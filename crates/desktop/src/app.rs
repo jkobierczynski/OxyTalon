@@ -5034,7 +5034,7 @@ impl App {
         // The Tags ▾ menu follows the transform module's switch.
         let tags = self.modules.shows("transform");
         self.replay_editor.tags_button = tags;
-        self.fuzzer.editor.tags_button = tags;
+        self.fuzzer.cur_mut().editor.tags_button = tags;
         match self.view {
             View::History => self.history_view(ui),
             View::Proxy => self.intercept_view(ui),

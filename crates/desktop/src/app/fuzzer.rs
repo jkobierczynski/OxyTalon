@@ -541,11 +541,17 @@ impl Results {
     }
 }
 
-pub struct FuzzerUi {
-    pub mode: Mode,
-    tab: Tab,
-    pub form: Form,
-    pub editor: ByteEditor,
+/// One attack: its base request, payloads, settings and preview. The
+/// Intruder view keeps a tab per attack (Burp-style), each with its own
+/// `Attack`; the jobs and the Results sub-tab are shared on `FuzzerUi`.
+pub struct Attack {
+    /// Stable id for egui and the tab bar.
+    id: u64,
+    /// The tab label, editable (double-click to rename).
+    name: String,
+    pub(crate) mode: Mode,
+    pub(crate) form: Form,
+    pub(crate) editor: ByteEditor,
     /// Repeater-style versions of the base request (client-side, this window).
     versions: crate::versions::Versions,
     base_label: String,
@@ -555,9 +561,41 @@ pub struct FuzzerUi {
     /// The last preview (dry run), or why the form is not valid.
     preview: Option<Result<pb::Job, String>>,
     starting: bool,
+    /// The in-progress rename of this attack's tab: the draft label and
+    /// whether focus still needs to be grabbed.
+    renaming: Option<(String, bool)>,
+}
+
+impl Attack {
+    fn new(id: u64) -> Self {
+        Self {
+            id,
+            name: format!("{id}"),
+            mode: Mode::Fuzz,
+            form: Form::default(),
+            editor: ByteEditor::new("fuzz-base", false)
+                .with_section_signs()
+                .with_tags_button(),
+            versions: Default::default(),
+            base_label: String::new(),
+            session_pick: None,
+            flow_input: String::new(),
+            preview: None,
+            starting: false,
+            renaming: None,
+        }
+    }
+}
+
+pub struct FuzzerUi {
+    /// One per attack tab; always at least one.
+    attacks: Vec<Attack>,
+    /// Index of the attack tab on screen.
+    active: usize,
+    /// Next attack id to hand out.
+    next_id: u64,
+    tab: Tab,
     pub jobs: Vec<pb::Job>,
-    /// "Remove finished jobs" asked; waiting for the confirm click.
-    confirm_remove_all: bool,
     pub selected_job: Option<i64>,
     /// The selected job with its request and summary.
     job: Option<pb::Job>,
@@ -584,6 +622,36 @@ pub struct FuzzerUi {
 }
 
 impl FuzzerUi {
+    /// The attack tab on screen.
+    pub(crate) fn cur(&self) -> &Attack {
+        &self.attacks[self.active]
+    }
+
+    pub(crate) fn cur_mut(&mut self) -> &mut Attack {
+        &mut self.attacks[self.active]
+    }
+
+    /// Add a fresh attack tab and make it active.
+    fn add_attack(&mut self) {
+        let id = self.next_id;
+        self.next_id += 1;
+        self.attacks.push(Attack::new(id));
+        self.active = self.attacks.len() - 1;
+    }
+
+    /// Close the attack tab at `i` (never the last one).
+    fn close_attack(&mut self, i: usize) {
+        if self.attacks.len() <= 1 || i >= self.attacks.len() {
+            return;
+        }
+        self.attacks.remove(i);
+        if self.active >= self.attacks.len() {
+            self.active = self.attacks.len() - 1;
+        } else if self.active > i {
+            self.active -= 1;
+        }
+    }
+
     fn col_width(&self, c: Col) -> f32 {
         self.col_widths
             .iter()
@@ -604,14 +672,6 @@ impl FuzzerUi {
     }
 }
 
-/// What a job row's right-click menu chose.
-#[derive(Debug, Clone, Copy)]
-enum JobAct {
-    Cancel(i64),
-    Remove(i64),
-    RemoveAll,
-}
-
 /// Narrowest a result column can be dragged to.
 const MIN_COL_WIDTH: f32 = 30.0;
 
@@ -622,20 +682,11 @@ impl Default for FuzzerUi {
             ..Default::default()
         };
         Self {
-            mode: Mode::Fuzz,
+            attacks: vec![Attack::new(1)],
+            active: 0,
+            next_id: 2,
             tab: Tab::Positions,
-            form: Form::default(),
-            editor: ByteEditor::new("fuzz-base", false)
-                .with_section_signs()
-                .with_tags_button(),
-            versions: Default::default(),
-            base_label: String::new(),
-            session_pick: None,
-            flow_input: String::new(),
-            preview: None,
-            starting: false,
             jobs: Vec::new(),
-            confirm_remove_all: false,
             selected_job: None,
             job: None,
             results,
@@ -823,10 +874,11 @@ impl App {
 
     /// Fuzz the WebSocket connection whose handshake is flow `id`.
     pub(super) fn fuzz_ws_connection(&mut self, id: i64) {
-        self.fuzzer.form.ws = true;
-        self.fuzzer.form.from_flow = Some(id);
-        self.fuzzer.form.url.clear();
-        self.fuzzer.flow_input = id.to_string();
+        let a = self.fuzzer.cur_mut();
+        a.form.ws = true;
+        a.form.from_flow = Some(id);
+        a.form.url.clear();
+        a.flow_input = id.to_string();
         self.fuzzer.tab = Tab::Positions;
         self.view = View::Fuzzer;
         // The editor starts from the connection's last client message.
@@ -925,25 +977,26 @@ impl App {
                     request,
                 } = *b;
                 self.log.info(format!("fuzzer: loaded {label}"));
-                f.base_label = label;
-                f.form.url = url;
-                f.form.sni = sni.unwrap_or_default();
-                f.form.http_version = http_version;
-                f.editor.set(request.clone());
-                f.versions.clear();
-                f.versions.ensure(&request);
-                f.preview = None;
+                let a = f.cur_mut();
+                a.base_label = label;
+                a.form.url = url;
+                a.form.sni = sni.unwrap_or_default();
+                a.form.http_version = http_version;
+                a.editor.set(request.clone());
+                a.versions.clear();
+                a.versions.ensure(&request);
+                a.preview = None;
             }
             Reply::JobStarted(j) => {
-                f.starting = false;
+                f.cur_mut().starting = false;
                 if j.state == "preview" {
-                    f.preview = Some(Ok(*j));
+                    f.cur_mut().preview = Some(Ok(*j));
                 } else {
                     self.log.info(format!("started {} job #{}", j.kind, j.id));
                     let id = j.id;
                     f.jobs.retain(|x| x.id != id);
                     f.jobs.insert(0, (*j).clone());
-                    f.preview = None;
+                    f.cur_mut().preview = None;
                     self.select_job(id);
                 }
             }
@@ -1030,8 +1083,9 @@ impl App {
     pub(super) fn fuzzer_error(&mut self, op: &'static str, err: &ApiError) -> bool {
         match op {
             "StartFuzz" | "StartRace" => {
-                self.fuzzer.starting = false;
-                self.fuzzer.preview = Some(Err(format!("[{}] {}", err.code, err.message)));
+                let a = self.fuzzer.cur_mut();
+                a.starting = false;
+                a.preview = Some(Err(format!("[{}] {}", err.code, err.message)));
                 // Shown by the form; other failures go to the log too.
                 err.code == "invalid_argument"
             }
@@ -1064,13 +1118,10 @@ impl App {
     }
 
     pub(super) fn fuzzer_view(&mut self, ui: &mut egui::Ui) {
-        crate::panes::Pane::left("fuzz-jobs")
-            .resizable(true)
-            .default_size(260.0)
-            .show(ui, |ui| {
-                ui.set_min_size(ui.available_size());
-                self.jobs_list(ui);
-            });
+        // One tab per attack (Burp-style); the jobs list lives on the
+        // Dashboard now. The versions bar is per attack, inside the tab.
+        self.attack_bar(ui);
+        ui.separator();
         // Attack-level header: fuzz/race, where the base comes from, the target.
         self.base_bar(ui);
         // The attack's four stages, Burp-Intruder style. The request pane on
@@ -1122,6 +1173,97 @@ impl App {
         self.request_pane(ui);
     }
 
+    /// The attack tab bar: one tab per attack, renamable (double-click or
+    /// the context menu), closable (the × or the menu), and a **+** that
+    /// opens a fresh attack.
+    fn attack_bar(&mut self, ui: &mut egui::Ui) {
+        let active = self.fuzzer.active;
+        let n = self.fuzzer.attacks.len();
+        let mut select = None;
+        let mut close = None;
+        let mut rename_start = None;
+        let mut commit: Option<(usize, String)> = None;
+        let mut cancel = None;
+        let mut add = false;
+        ui.horizontal_wrapped(|ui| {
+            for i in 0..n {
+                let a = &mut self.fuzzer.attacks[i];
+                if let Some((draft, focus)) = a.renaming.as_mut() {
+                    let edit = ui.add(
+                        egui::TextEdit::singleline(draft)
+                            .desired_width(crate::panes::z(70.0))
+                            .id_salt(("attack-rename", a.id)),
+                    );
+                    if *focus {
+                        edit.request_focus();
+                        *focus = false;
+                    }
+                    if ui.input(|i| i.key_pressed(egui::Key::Escape)) {
+                        cancel = Some(i);
+                    } else if edit.lost_focus() {
+                        if ui.input(|i| i.key_pressed(egui::Key::Enter)) {
+                            commit = Some((i, draft.clone()));
+                        } else {
+                            cancel = Some(i);
+                        }
+                    }
+                    continue;
+                }
+                let tab = ui
+                    .selectable_label(i == active, &a.name)
+                    .on_hover_text("Double-click to rename; the × closes it");
+                if tab.clicked() {
+                    select = Some(i);
+                }
+                if tab.double_clicked() {
+                    rename_start = Some(i);
+                }
+                tab.context_menu(|ui| {
+                    if ui.button("Rename").clicked() {
+                        rename_start = Some(i);
+                        ui.close();
+                    }
+                    if ui
+                        .add_enabled(n > 1, egui::Button::new("Close attack"))
+                        .on_disabled_hover_text("The only attack cannot be closed")
+                        .clicked()
+                    {
+                        close = Some(i);
+                        ui.close();
+                    }
+                });
+                if n > 1 && ui.small_button("×").on_hover_text("Close attack").clicked() {
+                    close = Some(i);
+                }
+            }
+            if ui.button("+").on_hover_text("New attack").clicked() {
+                add = true;
+            }
+        });
+        if let Some((i, draft)) = commit {
+            let name = draft.trim();
+            if !name.is_empty() {
+                self.fuzzer.attacks[i].name = name.to_string();
+            }
+            self.fuzzer.attacks[i].renaming = None;
+        } else if let Some(i) = cancel {
+            self.fuzzer.attacks[i].renaming = None;
+        }
+        if let Some(i) = rename_start {
+            let name = self.fuzzer.attacks[i].name.clone();
+            self.fuzzer.attacks[i].renaming = Some((name, true));
+        }
+        if let Some(i) = select {
+            self.fuzzer.active = i;
+        }
+        if let Some(i) = close {
+            self.fuzzer.close_attack(i);
+        }
+        if add {
+            self.fuzzer.add_attack();
+        }
+    }
+
     /// A short "running N / M" (or final count) for the Results sub-tab, or
     /// nothing when no job is selected.
     fn results_badge(&self) -> Option<String> {
@@ -1136,7 +1278,7 @@ impl App {
 
     /// The Repeater-style request-version bar (shown once a base is loaded).
     fn request_versions(&mut self, ui: &mut egui::Ui) {
-        let f = &mut self.fuzzer;
+        let f = self.fuzzer.cur_mut();
         if f.editor.bytes().is_empty() {
             return;
         }
@@ -1161,135 +1303,13 @@ impl App {
         }
     }
 
-    fn jobs_list(&mut self, ui: &mut egui::Ui) {
-        ui.horizontal(|ui| {
-            ui.strong("Jobs");
-            if ui.small_button("Refresh").clicked() {
-                self.backend.list_jobs();
-            }
-            let finished = self
-                .fuzzer
-                .jobs
-                .iter()
-                .filter(|j| !is_live(&j.state))
-                .count();
-            if self.fuzzer.confirm_remove_all {
-                if ui
-                    .small_button(RichText::new(format!("Remove {finished}?")).color(RED))
-                    .on_hover_text(
-                        "Removes every finished job and its results; flows stay in History",
-                    )
-                    .clicked()
-                {
-                    self.backend.delete_jobs(Vec::new(), true);
-                    self.fuzzer.confirm_remove_all = false;
-                }
-                if ui.small_button("Keep").clicked() {
-                    self.fuzzer.confirm_remove_all = false;
-                }
-            } else if ui
-                .add_enabled(finished > 0, egui::Button::new("Remove finished").small())
-                .on_hover_text(
-                    "Remove every finished job and its results (live jobs stay; \
-                     the flows they recorded stay in History)",
-                )
-                .clicked()
-            {
-                self.fuzzer.confirm_remove_all = true;
-            }
-        });
-        let keys = crate::nav::ListNav::begin(
-            ui,
-            self.fuzzer.jobs.iter().map(|j| j.id),
-            self.fuzzer.selected_job,
-        );
-        let mut pick = keys.pick;
-        let mut act = None;
-        egui::ScrollArea::vertical()
-            .id_salt("fuzz-jobs-scroll")
-            .auto_shrink(false)
-            .show(ui, |ui| {
-                if self.fuzzer.jobs.is_empty() {
-                    ui.label(RichText::new("No fuzz or race jobs yet.").weak());
-                }
-                for j in &self.fuzzer.jobs {
-                    let text = format!(
-                        "#{} {} {} {}/{}{}",
-                        j.id,
-                        j.kind,
-                        j.state,
-                        j.sent,
-                        j.total,
-                        if j.actor.starts_with("agent:") {
-                            format!(" · {}", j.actor)
-                        } else {
-                            String::new()
-                        }
-                    );
-                    let r = ui
-                        .selectable_label(
-                            Some(j.id) == self.fuzzer.selected_job,
-                            RichText::new(text).monospace().color(job_color(&j.state)),
-                        )
-                        .on_hover_text(format!(
-                            "{}\n{}{}",
-                            j.target,
-                            j.message.clone().unwrap_or_default(),
-                            if j.refused > 0 {
-                                format!("\n{} refused by scope", j.refused)
-                            } else {
-                                String::new()
-                            }
-                        ));
-                    keys.row(j.id, &r);
-                    if r.clicked() {
-                        pick = Some(j.id);
-                    }
-                    let live = is_live(&j.state);
-                    r.context_menu(|ui| {
-                        if ui
-                            .add_enabled(live, egui::Button::new(format!("Cancel #{}", j.id)))
-                            .clicked()
-                        {
-                            act = Some(JobAct::Cancel(j.id));
-                            ui.close();
-                        }
-                        if ui
-                            .add_enabled(!live, egui::Button::new(format!("Remove #{}", j.id)))
-                            .on_disabled_hover_text("Cancel the job before removing it")
-                            .on_hover_text(
-                                "Remove the job and its results; its flows stay in History",
-                            )
-                            .clicked()
-                        {
-                            act = Some(JobAct::Remove(j.id));
-                            ui.close();
-                        }
-                        if ui.button("Remove all finished jobs").clicked() {
-                            act = Some(JobAct::RemoveAll);
-                            ui.close();
-                        }
-                    });
-                }
-            });
-        if let Some(id) = pick {
-            self.select_job(id);
-        }
-        match act {
-            Some(JobAct::Cancel(id)) => self.backend.control_job(id, "cancel"),
-            Some(JobAct::Remove(id)) => self.backend.delete_jobs(vec![id], false),
-            Some(JobAct::RemoveAll) => self.fuzzer.confirm_remove_all = true,
-            None => {}
-        }
-    }
-
     // ---- Setup ----------------------------------------------------------
 
     /// The left column of the setup sub-tabs: the request, its attack type,
     /// the insertion-point count, the markers, and Start / Preview.
     fn request_pane(&mut self, ui: &mut egui::Ui) {
         let positions = self.position_summary();
-        let f = &mut self.fuzzer;
+        let f = self.fuzzer.cur_mut();
         let mode = f.mode;
         let mut changed = false;
         ui.horizontal_wrapped(|ui| {
@@ -1363,7 +1383,7 @@ impl App {
         });
         ui.separator();
         ui.horizontal(|ui| {
-            let busy = self.fuzzer.starting;
+            let busy = self.fuzzer.cur().starting;
             if ui
                 .add_enabled(
                     !busy,
@@ -1395,7 +1415,7 @@ impl App {
                 ui.spinner();
             }
         });
-        if let Some(p) = &self.fuzzer.preview {
+        if let Some(p) = &self.fuzzer.cur().preview {
             match p {
                 Ok(j) => preview_text(ui, j),
                 Err(e) => {
@@ -1408,7 +1428,7 @@ impl App {
     /// How the insertion points read in the Request header, e.g. "2 positions"
     /// or "automatic points".
     fn position_summary(&self) -> String {
-        let f = &self.fuzzer;
+        let f = self.fuzzer.cur();
         if f.form.auto && f.mode == Mode::Fuzz {
             return "automatic points".into();
         }
@@ -1436,7 +1456,7 @@ impl App {
         let mut load_session = None;
         let mut load_flow = None;
         ui.horizontal_wrapped(|ui| {
-            let f = &mut self.fuzzer;
+            let f = self.fuzzer.cur_mut();
             ui.radio_value(&mut f.mode, Mode::Fuzz, RichText::new("Fuzz").strong());
             ui.radio_value(&mut f.mode, Mode::Race, RichText::new("Race").strong())
                 .on_hover_text("Send copies (or variants) so they arrive together: HTTP/1.1 last-byte sync, HTTP/2 single packet");
@@ -1483,7 +1503,7 @@ impl App {
             }
         });
         ui.horizontal(|ui| {
-            let f = &mut self.fuzzer.form;
+            let f = &mut self.fuzzer.cur_mut().form;
             ui.label("Target");
             ui.add(
                 egui::TextEdit::singleline(&mut f.url)
@@ -1516,7 +1536,7 @@ impl App {
 
     /// Positions sub-tab: how insertion points are chosen.
     fn positions_config(&mut self, ui: &mut egui::Ui) {
-        let f = &mut self.fuzzer;
+        let f = self.fuzzer.cur_mut();
         let mode = f.mode;
         let form = &mut f.form;
         let mut changed = false;
@@ -1570,7 +1590,7 @@ impl App {
 
     /// Payloads sub-tab: the payload sets and their processing.
     fn payloads_config(&mut self, ui: &mut egui::Ui) {
-        let f = &mut self.fuzzer;
+        let f = self.fuzzer.cur_mut();
         let mode = f.mode;
         let form = &mut f.form;
         let mut changed = false;
@@ -1614,7 +1634,7 @@ impl App {
     /// Settings sub-tab: limits, grep, redirects and the rest of the knobs.
     fn settings_config(&mut self, ui: &mut egui::Ui) {
         let names = self.profiles.names();
-        let f = &mut self.fuzzer;
+        let f = self.fuzzer.cur_mut();
         let mode = f.mode;
         let form = &mut f.form;
         let mut changed = false;
@@ -1765,7 +1785,7 @@ impl App {
     }
 
     fn start_job(&mut self, dry_run: bool) {
-        let f = &mut self.fuzzer;
+        let f = self.fuzzer.cur_mut();
         let request = f.editor.bytes().to_vec();
         let built = match f.mode {
             Mode::Fuzz => f
@@ -1787,7 +1807,7 @@ impl App {
 
     fn job_results(&mut self, ui: &mut egui::Ui) {
         let Some(id) = self.fuzzer.selected_job else {
-            ui.label(RichText::new("Select a job on the left, or start one.").weak());
+            ui.label(RichText::new("Start an attack, or open a job from the Dashboard.").weak());
             return;
         };
         let Some(job) = self.fuzzer.job.clone() else {
@@ -1884,21 +1904,21 @@ impl App {
                     .on_hover_text("Load this job's request (points marked) into the setup")
                     .clicked()
             {
-                let f = &mut self.fuzzer;
-                f.editor.set(job.request.clone());
-                f.versions.clear();
-                f.versions.ensure(&job.request);
-                f.base_label = format!("job #{id}");
+                let a = self.fuzzer.cur_mut();
+                a.editor.set(job.request.clone());
+                a.versions.clear();
+                a.versions.ensure(&job.request);
+                a.base_label = format!("job #{id}");
                 if let Some((scheme_host, version)) = job.target.rsplit_once(' ') {
-                    f.form.url = scheme_host.to_string();
-                    f.form.http_version = version.to_string();
+                    a.form.url = scheme_host.to_string();
+                    a.form.http_version = version.to_string();
                 }
-                f.mode = if job.kind == "race" {
+                a.mode = if job.kind == "race" {
                     Mode::Race
                 } else {
                     Mode::Fuzz
                 };
-                f.tab = Tab::Positions;
+                self.fuzzer.tab = Tab::Positions;
             }
         });
         let frac = if job.total > 0 {
@@ -2891,5 +2911,51 @@ mod tests {
                 && s.contains("within 40 µs"),
             "{s}"
         );
+    }
+
+    #[test]
+    fn attacks_add_and_close_with_unique_ids() {
+        let mut ui = FuzzerUi::default();
+        assert_eq!(ui.attacks.len(), 1);
+        assert_eq!(ui.active, 0);
+        assert_eq!(ui.cur().id, 1);
+
+        ui.add_attack();
+        ui.add_attack();
+        assert_eq!(ui.attacks.len(), 3);
+        // The new tab is active and ids are unique and increasing.
+        assert_eq!(ui.active, 2);
+        let ids: Vec<u64> = ui.attacks.iter().map(|a| a.id).collect();
+        assert_eq!(ids, vec![1, 2, 3]);
+
+        // Closing a tab before the active one shifts the active index down.
+        ui.close_attack(0);
+        assert_eq!(
+            ui.attacks.iter().map(|a| a.id).collect::<Vec<_>>(),
+            vec![2, 3]
+        );
+        assert_eq!(ui.active, 1);
+        assert_eq!(ui.cur().id, 3);
+
+        // Closing the active (last) tab moves the active back onto the list.
+        ui.close_attack(1);
+        assert_eq!(ui.active, 0);
+        assert_eq!(ui.cur().id, 2);
+
+        // The only remaining attack cannot be closed.
+        ui.close_attack(0);
+        assert_eq!(ui.attacks.len(), 1);
+        assert_eq!(ui.cur().id, 2);
+    }
+
+    #[test]
+    fn per_attack_state_is_independent() {
+        let mut ui = FuzzerUi::default();
+        ui.cur_mut().form.url = "https://one.test".into();
+        ui.add_attack();
+        ui.cur_mut().form.url = "https://two.test".into();
+        assert_eq!(ui.cur().form.url, "https://two.test");
+        ui.active = 0;
+        assert_eq!(ui.cur().form.url, "https://one.test");
     }
 }
