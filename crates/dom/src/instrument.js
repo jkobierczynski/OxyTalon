@@ -78,9 +78,38 @@
     });
   };
 
+  // --- open-redirect confirmation ---
+  //
+  // The driver plants an off-origin URL marker (the operator table, in the
+  // engine, holds the actual URL; this script only knows the host to watch)
+  // into a source. If the page feeds that source into a navigation sink as the
+  // destination, the navigation would leave for the marker host — a client-side
+  // open redirect. We recognise it by the destination host, never by a tracer,
+  // and never contact the host: the report fires before the real API runs, and
+  // the scan's proxy refuses the out-of-scope host anyway.
+  var REDIR_MARKER = 'oxy-redirect.invalid';
+  var redirReported = false;
+  var checkRedirect = function (sinkName, value) {
+    if (redirReported || typeof value !== 'string') return;
+    var host;
+    try { host = new URL(value, location.href).hostname; } catch (e) { return; }
+    if (host.toLowerCase() !== REDIR_MARKER) return;
+    redirReported = true;
+    report({
+      kind: 'proof',
+      sink: 'navigation',
+      sink_name: sinkName,
+      source: 'other',
+      source_name: '',
+      marker: REDIR_MARKER,
+      url: location.href,
+    });
+  };
+
   // One signal per (sink, sinkName, source, tracer).
   var seen = new Set();
   var check = function (sinkName, sinkKind, value) {
+    if (sinkKind === 'navigation') checkRedirect(sinkName, value);
     if (typeof value !== 'string' || value.indexOf(PREFIX) < 0) return;
     tracers.forEach(function (src, t) {
       var off = value.indexOf(t);

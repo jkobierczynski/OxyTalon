@@ -2,7 +2,10 @@
 //! small page on a local origin through the job's own proxy listener, seeds a
 //! tracer into the URL fragment, watches it reach `innerHTML`, and confirms the
 //! DOM XSS by planting a benign `<oxy-proof>` custom element that parses into
-//! the DOM. A safe twin that uses `textContent` stays quiet. Preview sends
+//! the DOM. A safe twin that uses `textContent` stays quiet. An anchor whose
+//! `href` is built from the fragment is a confirmed client-side open redirect
+//! (the marker host `oxy-redirect.invalid` becomes the destination; it is never
+//! contacted), and a twin with a fixed destination stays quiet. Preview sends
 //! nothing, an agent's scan waits for approval with nothing sent before it, and
 //! the module switch refuses the scan.
 //!
@@ -49,7 +52,26 @@ const SAFE: &str = r##"<!doctype html><html><head><title>Safe</title></head><bod
   document.getElementById('view').textContent = decodeURIComponent(h);
 </script></body></html>"##;
 
-/// A lab serving the vulnerable `/vuln` page and the safe `/safe` twin.
+// Client-side open redirection: the fragment sets an anchor's `href`, so the
+// source controls the navigation destination. The href is set but never
+// followed, so the browser does not leave the page.
+const VULN_REDIR: &str = r##"<!doctype html><html><head><title>Redir</title></head><body>
+<a id="go" href="/">go</a>
+<script>
+  var h = location.hash.slice(1);
+  document.getElementById('go').href = decodeURIComponent(h);
+</script></body></html>"##;
+
+// The safe twin keeps the destination a fixed same-origin path; the fragment
+// never reaches the navigation sink.
+const SAFE_REDIR: &str = r##"<!doctype html><html><head><title>SafeRedir</title></head><body>
+<a id="go" href="/">go</a>
+<script>
+  document.getElementById('go').href = '/home';
+</script></body></html>"##;
+
+/// A lab serving the vulnerable `/vuln` page and the safe `/safe` twin, plus the
+/// open-redirect pair `/openredir` and `/safe-redir`.
 async fn origin() -> u16 {
     let l = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let port = l.local_addr().unwrap().port();
@@ -80,6 +102,10 @@ async fn origin() -> u16 {
                     // safe one, never the vulnerable page by accident.
                     let body = if path.starts_with("/vuln") {
                         VULN
+                    } else if path.starts_with("/openredir") {
+                        VULN_REDIR
+                    } else if path.starts_with("/safe-redir") {
+                        SAFE_REDIR
                     } else {
                         SAFE
                     };
@@ -201,6 +227,58 @@ async fn the_safe_twin_stays_quiet() {
     assert!(
         !f.iter().any(|f| f.path == "/safe"),
         "the textContent twin raised a finding: {f:?}"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_fragment_to_an_anchor_href_is_a_confirmed_open_redirect() {
+    if !browser_or_skip() {
+        return;
+    }
+    let port = origin().await;
+    let dir = tempfile::tempdir().unwrap();
+    let e = engine(dir.path(), port);
+
+    let job = e.start_dom_scan(&me(), spec(port, "/openredir")).unwrap();
+    let j = wait_done(&e, job.id).await;
+    assert_eq!(j.state, "done", "{j:?}");
+    let s = j.summary.clone().unwrap();
+    assert!(s["confirmed"].as_u64().unwrap_or(0) >= 1, "{s}");
+
+    let f = dom_findings(&e);
+    let redir = f
+        .iter()
+        .find(|f| f.check_id == "dom/open-redirect" && f.path == "/openredir")
+        .unwrap_or_else(|| panic!("no confirmed dom/open-redirect on /openredir: {f:?}"));
+    assert_eq!(redir.tier, Tier::Confirmed, "{redir:?}");
+    assert!(
+        redir
+            .param
+            .as_deref()
+            .unwrap_or("")
+            .to_ascii_lowercase()
+            .contains("fragment"),
+        "{redir:?}"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn the_fixed_destination_twin_raises_no_open_redirect() {
+    if !browser_or_skip() {
+        return;
+    }
+    let port = origin().await;
+    let dir = tempfile::tempdir().unwrap();
+    let e = engine(dir.path(), port);
+
+    let job = e.start_dom_scan(&me(), spec(port, "/safe-redir")).unwrap();
+    let j = wait_done(&e, job.id).await;
+    assert_eq!(j.state, "done", "{j:?}");
+
+    let f = dom_findings(&e);
+    assert!(
+        !f.iter().any(|f| f.path == "/safe-redir"),
+        "the fixed-destination twin raised a finding: {f:?}"
     );
 }
 

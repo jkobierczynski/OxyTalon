@@ -77,12 +77,24 @@ const SUMMARY_FINDINGS: usize = 500;
 /// mutation-XSS, framework idioms) belong here too, added by an operator; the
 /// `crates/dom` crate ships none so it carries no weaponised strings.
 fn markers() -> Vec<Marker> {
-    vec![Marker {
-        class: Class::Xss,
-        // A custom element with no handler and no script: parsing it into an
-        // element demonstrates the context is injectable, nothing executes.
-        value: "<oxy-proof></oxy-proof>".into(),
-    }]
+    vec![
+        Marker {
+            class: Class::Xss,
+            // A custom element with no handler and no script: parsing it into
+            // an element demonstrates the context is injectable, nothing runs.
+            value: "<oxy-proof></oxy-proof>".into(),
+        },
+        Marker {
+            // An off-origin URL to steer a navigation sink to. Its host is
+            // unregistrable (`.invalid`) and out of scope, so the proxy refuses
+            // it: nothing is ever contacted. The instrumentation recognises the
+            // host and reports before the real navigation would run. A reached
+            // navigation sink steered to this host is a client-side open
+            // redirect.
+            class: Class::OpenRedirect,
+            value: "https://oxy-redirect.invalid/".into(),
+        },
+    ]
 }
 
 /// What to scan and how.
@@ -973,6 +985,155 @@ async fn run_probe(
     Ok(())
 }
 
+/// How confident, how severe and how to describe one finding, per class.
+struct Grade {
+    tier: &'static str,
+    confidence: Confidence,
+    severity: Severity,
+    title: String,
+    description: String,
+    remediation: String,
+    cwe: u32,
+    wasc: Option<u32>,
+    reference: &'static str,
+    outcome: VerifyOutcome,
+    note: String,
+}
+
+/// Grade a finding by its class and how far the scan got. DOM XSS has a
+/// break-out middle tier (likely); open redirect goes reach (tentative) →
+/// confirmed, since a navigation sink has no markup context.
+fn grade(f: &DomFinding, src: &str) -> Grade {
+    let sink = &f.sink_name;
+    if f.class == Class::OpenRedirect {
+        let xss_ref = "https://portswigger.net/web-security/dom-based/open-redirection";
+        if f.confirmed {
+            Grade {
+                tier: "confirmed",
+                confidence: Confidence::High,
+                severity: Severity::Medium,
+                title: format!("Client-side open redirection ({src} → {sink})"),
+                description: format!(
+                    "A value from {src} reaches the navigation sink {sink} and can set the \
+                     destination to an external origin, so an attacker who controls {src} can \
+                     redirect the victim to a site of their choosing (client-side open \
+                     redirection). OxyTalon loaded the page in a headless browser, watched the \
+                     tracer flow from the source to the sink, and confirmed it by steering the \
+                     navigation to a benign off-origin marker host. Nothing was sent to that \
+                     host: it is out of scope and the scan's proxy refuses it, and the report \
+                     fires before the navigation would run."
+                ),
+                remediation: redirect_remediation(),
+                cwe: 601,
+                wasc: Some(38),
+                reference: xss_ref,
+                outcome: VerifyOutcome::Confirmed,
+                note: format!(
+                    "a benign off-origin marker planted in {src} became the navigation target at \
+                     {sink}, so the source controls where the page navigates"
+                ),
+            }
+        } else {
+            Grade {
+                tier: "tentative",
+                confidence: Confidence::Low,
+                severity: Severity::Medium,
+                title: format!(
+                    "Possible client-side open redirection ({src} → {sink}): source reaches the \
+                     navigation sink"
+                ),
+                description: format!(
+                    "A value from {src} reaches the navigation sink {sink}. OxyTalon watched the \
+                     tracer flow from the source to the sink in a headless browser, but could not \
+                     steer the destination to an external origin, so the source may only control \
+                     a same-origin path. Review whether {src} can set the destination host."
+                ),
+                remediation: redirect_remediation(),
+                cwe: 601,
+                wasc: Some(38),
+                reference: xss_ref,
+                outcome: VerifyOutcome::Inconclusive,
+                note: format!(
+                    "{src} reaches {sink} but the destination was not steered off-origin"
+                ),
+            }
+        }
+    } else {
+        let xss_ref = "https://portswigger.net/web-security/dom-based";
+        let breaks = oxytalon_dom::breaks_out(&f.survived);
+        let (tier, confidence, title, how, outcome, note) = if f.confirmed {
+            (
+                "confirmed",
+                Confidence::High,
+                format!("DOM-based cross-site scripting ({src} → {sink})"),
+                ", and confirmed it by planting a benign marker that parsed into the DOM",
+                VerifyOutcome::Confirmed,
+                format!(
+                    "a benign marker planted in {src} parsed into the DOM via {sink}, so the \
+                     source reaches the sink and breaks out of its context"
+                ),
+            )
+        } else if breaks {
+            (
+                "likely",
+                Confidence::Medium,
+                format!(
+                    "Possible DOM-based cross-site scripting ({src} → {sink}): break-out survived"
+                ),
+                ", and the characters needed to break out of the sink's context survived",
+                VerifyOutcome::Reproduced,
+                format!(
+                    "the break-out characters ({}) reached {sink} intact; not auto-confirmed",
+                    f.survived
+                ),
+            )
+        } else {
+            (
+                "tentative",
+                Confidence::Low,
+                format!(
+                    "Possible DOM-based cross-site scripting ({src} → {sink}): source reaches the sink"
+                ),
+                "",
+                VerifyOutcome::Inconclusive,
+                format!("{src} reaches {sink} but the break-out characters did not survive"),
+            )
+        };
+        Grade {
+            tier,
+            confidence,
+            severity: Severity::High,
+            title,
+            description: format!(
+                "A value from {src} reaches the DOM sink {sink} without being neutralised. An \
+                 attacker who controls {src} can run script in the victim's browser (DOM-based \
+                 cross-site scripting). OxyTalon loaded the page in a headless browser and \
+                 watched the tracer flow from the source to the sink{how}. It only observed; the \
+                 confirmation marker is a bare custom element that runs no code."
+            ),
+            remediation: "Do not pass untrusted input to a DOM sink that interprets it as markup \
+                 or code. Use textContent instead of innerHTML, set properties rather than build \
+                 HTML, and where HTML is unavoidable sanitise it with a vetted library (such as \
+                 DOMPurify). Validate and encode values from the URL, window.name, storage and \
+                 messages before use."
+                .to_string(),
+            cwe: 79,
+            wasc: Some(8),
+            reference: xss_ref,
+            outcome,
+            note,
+        }
+    }
+}
+
+fn redirect_remediation() -> String {
+    "Do not build a navigation target (location, window.open, an anchor href or a frame src) from \
+     untrusted input. Allow only same-origin paths, or validate the destination against an \
+     allow-list of permitted URLs, and reject absolute and scheme-relative URLs taken from the \
+     URL, window.name, storage, cookies and messages."
+        .to_string()
+}
+
 /// Turn a page's findings into stored issues, and record what the scan knows
 /// as a verification (the marker fired → confirmed; break-out survived →
 /// likely; a bare reach → tentative).
@@ -995,34 +1156,15 @@ fn record_findings(
     };
     for f in &findings {
         let src = source_label(f.source, &f.source_name);
-        let breaks = oxytalon_dom::breaks_out(&f.survived);
-        let (confidence, title) = if f.confirmed {
-            done.confirmed += 1;
-            (
-                Confidence::High,
-                format!("DOM-based cross-site scripting ({src} → {})", f.sink_name),
-            )
-        } else if breaks {
-            done.likely += 1;
-            (
-                Confidence::Medium,
-                format!(
-                    "Possible DOM-based cross-site scripting ({src} → {}): break-out survived",
-                    f.sink_name
-                ),
-            )
-        } else {
-            done.tentative += 1;
-            (
-                Confidence::Low,
-                format!(
-                    "Possible DOM-based cross-site scripting ({src} → {}): source reaches the sink",
-                    f.sink_name
-                ),
-            )
-        };
+        let g = grade(f, &src);
+        match g.tier {
+            "confirmed" => done.confirmed += 1,
+            "likely" => done.likely += 1,
+            _ => done.tentative += 1,
+        }
         if done.findings.len() < SUMMARY_FINDINGS {
             done.findings.push(json!({
+                "class": f.class.check_id(),
                 "url": f.url,
                 "source": src,
                 "sink": f.sink_name,
@@ -1032,32 +1174,13 @@ fn record_findings(
         }
         let issue = Issue {
             check_id: f.class.check_id().to_string(),
-            title,
-            severity: Severity::High,
-            confidence,
+            title: g.title,
+            severity: g.severity,
+            confidence: g.confidence,
             dedup: Dedup::Path,
             param: Some(format!("{src}:{}", f.sink_name)),
-            description: format!(
-                "A value from {src} reaches the DOM sink {} without being neutralised. An \
-                 attacker who controls {src} can run script in the victim's browser (DOM-based \
-                 cross-site scripting). OxyTalon loaded the page in a headless browser and \
-                 watched the tracer flow from the source to the sink{}. It only observed; the \
-                 confirmation marker is a bare custom element that runs no code.",
-                f.sink_name,
-                if f.confirmed {
-                    ", and confirmed it by planting a benign marker that parsed into the DOM"
-                } else if breaks {
-                    ", and the characters needed to break out of the sink's context survived"
-                } else {
-                    ""
-                },
-            ),
-            remediation: "Do not pass untrusted input to a DOM sink that interprets it as markup \
-                 or code. Use textContent instead of innerHTML, set properties rather than \
-                 build HTML, and where HTML is unavoidable sanitise it with a vetted library \
-                 (such as DOMPurify). Validate and encode values from the URL, window.name, \
-                 storage and messages before use."
-                .to_string(),
+            description: g.description,
+            remediation: g.remediation,
             evidence: Evidence {
                 flow_id: Some(flow_id),
                 location: Location::ResponseBody,
@@ -1071,10 +1194,9 @@ fn record_findings(
             },
             taxonomy: Taxonomy {
                 zap_alert: None,
-                // CWE-79: improper neutralization of input during web page generation.
-                cwe: Some(79),
-                wasc: Some(8),
-                references: vec!["https://portswigger.net/web-security/dom-based".to_string()],
+                cwe: Some(g.cwe),
+                wasc: g.wasc,
+                references: vec![g.reference.to_string()],
             },
         };
         let flow = FindingFlow {
@@ -1095,32 +1217,6 @@ fn record_findings(
         match recorded {
             Ok(rec) => {
                 done.recorded += 1;
-                let (outcome, note) = if f.confirmed {
-                    (
-                        VerifyOutcome::Confirmed,
-                        format!(
-                            "a benign marker planted in {src} parsed into the DOM via {}, so the \
-                             source reaches the sink and breaks out of its context",
-                            f.sink_name
-                        ),
-                    )
-                } else if breaks {
-                    (
-                        VerifyOutcome::Reproduced,
-                        format!(
-                            "the break-out characters ({}) reached {} intact; not auto-confirmed",
-                            f.survived, f.sink_name
-                        ),
-                    )
-                } else {
-                    (
-                        VerifyOutcome::Inconclusive,
-                        format!(
-                            "{src} reaches {} but the break-out characters did not survive",
-                            f.sink_name
-                        ),
-                    )
-                };
                 if let Some(r) = rec.first() {
                     crate::scan_verify::note_verification(
                         engine,
@@ -1128,9 +1224,9 @@ fn record_findings(
                         actor,
                         Some(job_id),
                         "dom-marker",
-                        outcome,
+                        g.outcome,
                         &[flow_id],
-                        &note,
+                        &g.note,
                     );
                 }
             }
