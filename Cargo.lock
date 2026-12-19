@@ -3816,6 +3816,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "oxytalon-dom"
+version = "0.6.0"
+dependencies = [
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "oxytalon-ext"
 version = "0.6.0"
 dependencies = [
