@@ -1319,6 +1319,7 @@ pub fn fuzz_spec_from_pb(r: pb::StartFuzzRequest) -> Result<FuzzSpec, Error> {
     };
     Ok(FuzzSpec {
         transform: r.transform,
+        flag_reflected: r.flag_reflected,
         source: job_source_from_pb(r.source)?,
         points,
         attack: if r.attack.is_empty() {

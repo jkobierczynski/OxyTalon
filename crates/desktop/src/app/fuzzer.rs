@@ -109,6 +109,8 @@ pub struct Form {
     /// One rule per line.
     pub grep: String,
     pub grep_regex: bool,
+    /// Flag a result "reflected" when the payload shows up in the response.
+    pub grep_payloads: bool,
     pub update_cl: bool,
     /// Expand transform tags in every request (after the payloads).
     pub transform: bool,
@@ -154,6 +156,7 @@ impl Default for Form {
             stop_throttled: String::new(),
             grep: String::new(),
             grep_regex: false,
+            grep_payloads: false,
             update_cl: false,
             transform: false,
             baseline: true,
@@ -292,6 +295,7 @@ impl Form {
             .collect::<Result<Vec<u32>, _>>()?;
         Ok(pb::StartFuzzRequest {
             transform: self.transform,
+            flag_reflected: self.grep_payloads,
             source: Some(self.source(request.clone())?),
             marker_start,
             marker_end,
@@ -1491,6 +1495,12 @@ impl App {
                 .checkbox(
                     &mut form.grep_regex,
                     "Regular expressions (group 1 is extracted)",
+                )
+                .changed();
+            changed |= ui
+                .checkbox(&mut form.grep_payloads, "Grep payloads (flag reflected)")
+                .on_hover_text(
+                    "Flag a result \"reflected\" when the payload (3+ bytes) shows up in its response",
                 )
                 .changed();
             changed |= ui

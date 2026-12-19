@@ -133,6 +133,7 @@ fn fast() -> JobLimits {
 fn spec(source: JobSource, attack: Attack, sets: Vec<PayloadSet>) -> FuzzSpec {
     FuzzSpec {
         transform: false,
+        flag_reflected: false,
         source,
         points: PointSpec::Markers(Markers::default()),
         attack,
@@ -268,6 +269,37 @@ async fn each_attack_sends_exactly_its_requests() {
 }
 
 #[tokio::test]
+async fn grep_payloads_flags_reflected_responses() {
+    // The origin echoes the request target in the body, so a query payload
+    // is reflected; a payload sent only in a header is not.
+    let template = "GET /?a=§x§ HTTP/1.1\r\nHost: 127.0.0.1\r\nX-Probe: §y§\r\n\r\n";
+    let (port, _seen) = origin().await;
+    let dir = tempfile::tempdir().unwrap();
+    let engine = engine(dir.path(), port);
+    let mut spec = spec(
+        raw(port, template),
+        Attack::Pitchfork,
+        vec![set(&["reflectme", "aa"])],
+    );
+    spec.flag_reflected = true;
+    let job = engine.start_fuzz(&me(), spec).unwrap();
+    let done = wait_done(&engine, job.id).await;
+    assert_eq!(done.state, "done", "{:?}", done.message);
+    let page = engine
+        .job_results(job.id, JobResultQuery::default())
+        .unwrap();
+    // "aa" is below the 3-byte floor and sits in a header: never reflected.
+    // "reflectme" goes into the query, which the body echoes.
+    let reflected: Vec<_> = page
+        .results
+        .iter()
+        .filter(|r| r.anomalies.iter().any(|a| a == "reflected"))
+        .map(|r| r.payloads[0].clone().unwrap())
+        .collect();
+    assert_eq!(reflected, ["reflectme"]);
+}
+
+#[tokio::test]
 async fn generated_payloads_and_per_set_processing() {
     // Cluster bomb: set 1 is usernames from a full name, upper-cased with
     // `jsmith` left out; set 2 is brute force with its own processing.
@@ -308,7 +340,10 @@ async fn generated_payloads_and_per_set_processing() {
     assert!(got.contains(&req("SMITH", "p01")), "{got:?}");
     assert!(got.contains(&req("J.SMITH", "p11")), "{got:?}");
     // `jsmith` was skipped: never sent, a result saying why for each pair.
-    assert!(!got.iter().any(|r| r.contains("JSMITH") || r.contains("jsmith")));
+    assert!(
+        !got.iter()
+            .any(|r| r.contains("JSMITH") || r.contains("jsmith"))
+    );
     assert_eq!(got.len() as u64, (n_users - 1) * 4);
     let page = engine
         .job_results(job.id, JobResultQuery::default())

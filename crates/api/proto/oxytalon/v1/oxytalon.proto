@@ -1177,6 +1177,9 @@ message StartFuzzRequest {
   // Expand transform tags in every request after its payloads are placed
   // (payloads can sit inside tags). HTTP only.
   bool transform = 16;
+  // Flag a result as "reflected" (an anomaly) when one of the request's
+  // processed payloads (at least 3 bytes) is found in the response.
+  bool flag_reflected = 17;
 }
 message WsFuzz {
   // Quiet time to wait for the server's replies after the payload message;

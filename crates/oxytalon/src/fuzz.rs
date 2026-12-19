@@ -176,6 +176,10 @@ pub(crate) enum FuzzCmd {
         /// Regular expression to look for; its first group is extracted (repeatable).
         #[arg(long)]
         grep_regex: Vec<String>,
+        /// Flag a result "reflected" when the payload (3+ bytes) shows up in
+        /// the response (Burp's grep payloads).
+        #[arg(long)]
+        grep_payloads: bool,
         /// Rewrite Content-Length values to each request's body length.
         #[arg(long)]
         update_content_length: bool,
@@ -827,6 +831,7 @@ pub(crate) async fn fuzz(cmd: FuzzCmd, c: &mut Client, out: &Output) -> Result<(
             stop_throttled,
             grep,
             grep_regex,
+            grep_payloads,
             update_content_length,
             transform,
             baseline,
@@ -887,6 +892,7 @@ pub(crate) async fn fuzz(cmd: FuzzCmd, c: &mut Client, out: &Output) -> Result<(
                     stop_throttled,
                 }),
                 grep,
+                flag_reflected: grep_payloads,
                 update_content_length,
                 transform,
                 baseline,

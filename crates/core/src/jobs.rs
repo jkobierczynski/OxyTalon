@@ -253,6 +253,9 @@ pub struct FuzzSpec {
     /// its payloads are placed; the flow keeps the tagged request as
     /// `original_request`. HTTP only.
     pub transform: bool,
+    /// Flag a result `reflected` (an anomaly) when one of the request's
+    /// processed payloads is found in the response (Burp's "grep payloads").
+    pub flag_reflected: bool,
 }
 
 /// A workflow as a fuzzer payload processor.
@@ -440,6 +443,7 @@ impl PreparedFuzz {
             "grep": spec.grep,
             "update_content_length": spec.update_content_length,
             "transform": spec.transform,
+            "flag_reflected": spec.flag_reflected,
             "session": spec.session.as_ref().map(|s| &s.profile),
             "markers": [String::from_utf8_lossy(&self.markers.start), String::from_utf8_lossy(&self.markers.end)],
             "websocket": self.ws.as_ref().map(|w| serde_json::json!({
@@ -1517,9 +1521,20 @@ struct Metrics {
     words: Option<u64>,
     lines: Option<u64>,
     matches: Vec<Option<String>>,
+    /// A `reflect` needle was found in the response (grep payloads).
+    reflected: bool,
 }
 
-fn metrics(flow: &NewFlow, matchers: &[Matcher], limits: &oxytalon_http::DecodeLimits) -> Metrics {
+/// Bytes worth looking for: non-empty, and not so short that they match
+/// almost any page.
+const MIN_REFLECT: usize = 3;
+
+fn metrics(
+    flow: &NewFlow,
+    matchers: &[Matcher],
+    reflect: &[Vec<u8>],
+    limits: &oxytalon_http::DecodeLimits,
+) -> Metrics {
     let Some(resp) = &flow.response else {
         return Metrics {
             status: flow.status,
@@ -1528,11 +1543,15 @@ fn metrics(flow: &NewFlow, matchers: &[Matcher], limits: &oxytalon_http::DecodeL
             words: None,
             lines: None,
             matches: matchers.iter().map(|_| None).collect(),
+            reflected: false,
         };
     };
     let decoded =
         oxytalon_http::decode_message(&resp.head, &resp.body, resp.body_truncated, limits);
     let body = &decoded.body;
+    let contains = |hay: &[u8], needle: &[u8]| {
+        needle.len() >= MIN_REFLECT && hay.windows(needle.len()).any(|w| w == needle)
+    };
     Metrics {
         status: flow.status,
         length: Some(resp.body.len() as u64),
@@ -1543,6 +1562,9 @@ fn metrics(flow: &NewFlow, matchers: &[Matcher], limits: &oxytalon_http::DecodeL
             .iter()
             .map(|m| m.find(&resp.head).or_else(|| m.find(body)))
             .collect(),
+        reflected: reflect
+            .iter()
+            .any(|p| contains(&resp.head, p) || contains(body, p)),
     }
 }
 
@@ -1551,8 +1573,21 @@ fn metrics(flow: &NewFlow, matchers: &[Matcher], limits: &oxytalon_http::DecodeL
 pub(crate) async fn record(
     engine: &Arc<Engine>,
     sent: oxytalon_replay::Sent,
+    result: JobResult,
+    matchers: &[Matcher],
+    baseline: Baseline,
+) -> Result<JobResult, Error> {
+    record_reflecting(engine, sent, result, matchers, &[], baseline).await
+}
+
+/// Like [`record`], flagging a result `reflected` when one of `reflect`
+/// (the request's processed payloads) is found in the response.
+pub(crate) async fn record_reflecting(
+    engine: &Arc<Engine>,
+    sent: oxytalon_replay::Sent,
     mut result: JobResult,
     matchers: &[Matcher],
+    reflect: &[Vec<u8>],
     baseline: Baseline,
 ) -> Result<JobResult, Error> {
     // A throttled answer is not a test: no grep matches, no anomaly hints.
@@ -1564,7 +1599,8 @@ pub(crate) async fn record(
             result.outcome = Some("refused".into());
         }
     } else {
-        let m = metrics(&sent.flow, matchers, &engine.decode_limits());
+        let reflect: &[Vec<u8>] = if throttled { &[] } else { reflect };
+        let m = metrics(&sent.flow, matchers, reflect, &engine.decode_limits());
         result.status = m.status;
         result.length = m.length;
         result.time_ms = m.time_ms;
@@ -1574,6 +1610,9 @@ pub(crate) async fn record(
             result.matches = matchers.iter().map(|_| None).collect();
         } else {
             result.matches = m.matches;
+            if m.reflected {
+                result.anomalies.push("reflected".into());
+            }
         }
         if result.error.is_none() {
             result.error = sent.flow.error.clone();
@@ -1613,7 +1652,7 @@ pub(crate) async fn record_as(
         result.refused = true;
         result.error = Some(e.message.clone());
     } else {
-        let m = metrics(&sent.flow, &[], &engine.decode_limits());
+        let m = metrics(&sent.flow, &[], &[], &engine.decode_limits());
         result.status = m.status;
         result.length = m.length;
         result.time_ms = m.time_ms;
@@ -1835,6 +1874,7 @@ async fn run_fuzz(
             );
             let stop = spec.limits.stop.clone();
             let transform = spec.transform;
+            let flag_reflected = spec.flag_reflected;
             async move {
                 let _permit = permit;
                 // Count a result that was never sent and store it.
@@ -1892,6 +1932,12 @@ async fn run_fuzz(
                     None => payloads,
                 };
                 let refs: Vec<Option<&[u8]>> = payloads.iter().map(|p| p.as_deref()).collect();
+                // The payloads actually placed, for grep payloads (reflection).
+                let reflect: Vec<Vec<u8>> = if flag_reflected {
+                    payloads.iter().flatten().cloned().collect()
+                } else {
+                    Vec::new()
+                };
                 let mut bytes = prep.template.render(&refs);
                 let texts: Vec<Option<String>> = payloads
                     .iter()
@@ -2048,7 +2094,15 @@ async fn run_fuzz(
                         }
                         result.outcome = Some(outcome.as_str().into());
                         let base = *baseline.lock().unwrap_or_else(|p| p.into_inner());
-                        let r = record(&engine, sent, result, &prep.matchers, base).await?;
+                        let r = record_reflecting(
+                            &engine,
+                            sent,
+                            result,
+                            &prep.matchers,
+                            &reflect,
+                            base,
+                        )
+                        .await?;
                         if !links.is_empty() {
                             let (engine, main) = (engine.clone(), r.flow_id);
                             tokio::task::spawn_blocking(move || engine.link_session(&links, main))
