@@ -20,7 +20,7 @@
 //! counts and the limits, and the budget counts every planned request.
 
 use std::collections::HashMap;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -50,8 +50,8 @@ pub use crate::ws::WsStep;
 use crate::ws::{DEFAULT_SETTLE, MAX_STEPS, WsQuery};
 use crate::{Engine, EventKind};
 pub use oxytalon_fuzz::{
-    Attack, AutoKind, CaseMode, DateUnit, Grep, GrepKind, Markers, PayloadSet, Processor, Source,
-    VariantKind,
+    Attack, AutoKind, CaseMode, DateUnit, Grep, GrepKind, Markers, PayloadSet, Processor,
+    RecursiveGrep, Source, VariantKind,
 };
 pub use oxytalon_model::FollowRedirects;
 pub use oxytalon_replay::race::MAX_RACE as MAX_RACE_REQUESTS;
@@ -268,6 +268,13 @@ pub struct FuzzSpec {
     pub follow_redirects: FollowRedirects,
     /// While following redirects, send the cookies each response sets.
     pub redirect_cookies: bool,
+    /// Recursive grep ("payload chaining"): run one request at a time, the
+    /// first with the seed, each next with the grep extract of the previous
+    /// response. Needs exactly one insertion point and no payload sets; the
+    /// request cap is `limits.max_requests`. HTTP only (no WebSocket, no
+    /// race, no redirects, no payload workflow or transform tags). `None`
+    /// means an ordinary (concurrent) fuzz.
+    pub recursive: Option<RecursiveGrep>,
 }
 
 /// A workflow as a fuzzer payload processor.
@@ -327,6 +334,17 @@ pub struct PreparedFuzz {
     pub ws: Option<PreparedWs>,
     /// The payload processor workflow, checked.
     pub payload_workflow: Option<Arc<oxytalon_workflow::Compiled>>,
+    /// Set when the job is a recursive-grep chain: the compiled extract rule
+    /// and the seed. The chain runs sequentially in `run_recursive`.
+    pub recursive: Option<RecursivePrep>,
+}
+
+/// A resolved recursive-grep chain: the compiled extract rule and the first
+/// request's payload.
+#[derive(Debug, Clone)]
+pub struct RecursivePrep {
+    pub matcher: Matcher,
+    pub seed: Vec<u8>,
 }
 
 /// A resolved WebSocket fuzz: what opens every connection and what is sent
@@ -469,11 +487,40 @@ impl PreparedFuzz {
                 "name": w.def.name,
                 "steps": w.def.steps.len(),
             })),
+            "recursive": self.recursive.as_ref().map(|r| serde_json::json!({
+                "pattern": r.matcher.rule().pattern,
+                "regex": matches!(r.matcher.rule().kind, GrepKind::Regex),
+                "seed_len": r.seed.len(),
+                "cap": self.planned,
+            })),
         })
     }
 
     /// One line for approvals and logs.
     pub fn summary(&self, spec: &FuzzSpec) -> String {
+        if let Some(r) = &self.recursive {
+            return format!(
+                "fuzz {} recursive grep: 1 insertion point ({}), chain the {} extract {:?} from each response, up to {} request(s); {}/s{}",
+                target_text(&self.target),
+                self.template
+                    .points
+                    .first()
+                    .map(|p| p.name.as_str())
+                    .unwrap_or_default(),
+                if matches!(r.matcher.rule().kind, GrepKind::Regex) {
+                    "regex"
+                } else {
+                    "literal"
+                },
+                r.matcher.rule().pattern,
+                self.planned,
+                spec.limits.rate_per_s,
+                spec.session
+                    .as_ref()
+                    .map(|s| format!("; session profile {}", s.profile))
+                    .unwrap_or_default(),
+            );
+        }
         let sizes: Vec<String> = self.plan.sets.iter().map(|s| s.len().to_string()).collect();
         format!(
             "fuzz {} {}: {} insertion point(s) ({}), payloads {}, {} request(s){}; {} concurrent, {}/s",
@@ -638,6 +685,9 @@ impl Engine {
                 ));
             }
         };
+        if let Some(rg) = &spec.recursive {
+            return self.prepare_recursive(spec, target, template, markers, matchers, rg);
+        }
         let plan = Plan::with_copies(
             spec.attack,
             template.points.len(),
@@ -667,6 +717,82 @@ impl Engine {
             matchers,
             ws,
             payload_workflow,
+            recursive: None,
+        })
+    }
+
+    /// Check and resolve a recursive-grep ("payload chaining") chain: one
+    /// insertion point, no payload sets, HTTP only. The chain runs
+    /// sequentially (see [`run_recursive`]); the request cap is
+    /// `limits.max_requests`, which is also the planned (worst-case) count.
+    fn prepare_recursive(
+        &self,
+        spec: &FuzzSpec,
+        target: SessionTarget,
+        template: Template,
+        markers: Markers,
+        matchers: Vec<Matcher>,
+        rg: &RecursiveGrep,
+    ) -> Result<PreparedFuzz, Error> {
+        if spec.ws.is_some() {
+            return Err(Error::invalid(
+                "recursive grep fuzzes HTTP requests, not WebSocket messages",
+            ));
+        }
+        if spec.transform {
+            return Err(Error::invalid(
+                "recursive grep cannot expand transform tags",
+            ));
+        }
+        if spec.payload_workflow.is_some() {
+            return Err(Error::invalid(
+                "recursive grep cannot use a payload workflow",
+            ));
+        }
+        if spec.follow_redirects != FollowRedirects::Never {
+            return Err(Error::invalid("recursive grep does not follow redirects"));
+        }
+        if !spec.sets.is_empty() {
+            return Err(Error::invalid(
+                "recursive grep draws its own payloads from the chain: give no payload sets",
+            ));
+        }
+        if template.points.len() != 1 {
+            return Err(Error::invalid(format!(
+                "recursive grep needs exactly one insertion point, found {}",
+                template.points.len()
+            )));
+        }
+        let matcher = rg.grep.compile()?;
+        // A one-request sniper plan over the seed keeps the stored config and
+        // the summary readable; the chain itself runs in run_recursive, not
+        // from the plan.
+        let plan = Plan::with_copies(
+            Attack::Sniper,
+            1,
+            vec![PayloadSet {
+                sources: vec![Source::List {
+                    items: vec![rg.seed.clone()],
+                }],
+                processors: Vec::new(),
+            }],
+            Vec::new(),
+        )?;
+        let planned = spec.limits.max_requests.max(1);
+        Ok(PreparedFuzz {
+            target,
+            template,
+            markers,
+            plan,
+            attack_count: planned,
+            planned,
+            matchers,
+            ws: None,
+            payload_workflow: None,
+            recursive: Some(RecursivePrep {
+                matcher,
+                seed: rg.seed.clone(),
+            }),
         })
     }
 
@@ -911,7 +1037,11 @@ impl Engine {
         }
         let engine = self.clone();
         tokio::spawn(async move {
-            run_fuzz(engine, id, Arc::new(prep), spec, session, live, rx, resumed).await;
+            if prep.recursive.is_some() {
+                run_recursive(engine, id, Arc::new(prep), spec, session, live, rx).await;
+            } else {
+                run_fuzz(engine, id, Arc::new(prep), spec, session, live, rx, resumed).await;
+            }
         });
     }
 
@@ -2293,6 +2423,321 @@ async fn run_fuzz(
     }
     let b = *baseline.lock().unwrap_or_else(|p| p.into_inner());
     t.lock().summary = Some(summary(&rel, b));
+    t.finish(&live, was_cancelled, failure);
+}
+
+/// The recursive-grep extract of a response: the matcher applied to the
+/// decoded response (the head first, then the body), as the fuzzer's grep
+/// reads it. `None` when there is no response or no match.
+fn recursive_extract(
+    flow: &NewFlow,
+    matcher: &Matcher,
+    limits: &oxytalon_http::DecodeLimits,
+) -> Option<String> {
+    let resp = flow.response.as_ref()?;
+    let decoded =
+        oxytalon_http::decode_message(&resp.head, &resp.body, resp.body_truncated, limits);
+    matcher
+        .find(&resp.head)
+        .or_else(|| matcher.find(&decoded.body))
+}
+
+/// Run a recursive-grep ("payload chaining") fuzz job: one request at a time,
+/// the first with the seed, each next with the grep extract of the previous
+/// response. The chain ends when the extract is empty, unchanged from the
+/// value just used, a request fails or is throttled, the cap
+/// (`prep.planned` = `limits.max_requests`) is reached, or the job is
+/// cancelled or hits a stop condition.
+async fn run_recursive(
+    engine: Arc<Engine>,
+    id: i64,
+    prep: Arc<PreparedFuzz>,
+    spec: FuzzSpec,
+    session: Option<Arc<SessionUse>>,
+    live: Arc<LiveJob>,
+    mut ctl: watch::Receiver<Control>,
+) {
+    use crate::fuzz_run::{Judged, Reliability, endpoint_key, judge};
+    use oxytalon_fuzz::Outcome;
+
+    let rp = prep.recursive.clone().expect("a recursive-grep prep");
+    let t = Arc::new(Tracker {
+        engine: engine.clone(),
+        id,
+        kind: "fuzz",
+        actor: live.actor.to_string(),
+        p: Mutex::new(JobProgress {
+            state: "running".into(),
+            total: prep.planned,
+            started_ms: Some(now_ms()),
+            ..Default::default()
+        }),
+        last: Mutex::new(Instant::now()),
+        stop: Mutex::new(None),
+    });
+    let rel = Reliability::new(
+        engine.clone(),
+        format!(
+            "{}:{}",
+            prep.target.host.to_ascii_lowercase(),
+            prep.target.port
+        ),
+        &spec.limits,
+    );
+    let note: Arc<Mutex<Option<String>>> = Arc::new(Mutex::new(None));
+    let chain = Arc::new(AtomicU64::new(0));
+    let summary = {
+        let note = note.clone();
+        let chain = chain.clone();
+        move |rel: &Reliability| {
+            let mut s = rel.summary();
+            if let Some(m) = s.as_object_mut() {
+                m.insert(
+                    "recursive_requests".into(),
+                    json!(chain.load(Ordering::SeqCst)),
+                );
+                if let Some(n) = note.lock().unwrap_or_else(|p| p.into_inner()).clone() {
+                    m.insert("recursive_note".into(), json!(n));
+                }
+            }
+            s
+        }
+    };
+    t.lock().summary = Some(summary(&rel));
+    t.flush(true);
+    let is_agent = matches!(live.actor, Origin::Agent(_));
+    let mut opts = SendOptions::new(live.actor.clone());
+    opts.update_content_length = spec.update_content_length;
+    opts.timeout = Duration::from_millis(spec.limits.timeout_ms);
+    let opts = Arc::new(opts);
+    let target = target_of(&prep.target);
+    let stop = spec.limits.stop.clone();
+    let matcher = rp.matcher;
+    let mut current = rp.seed;
+    let mut was_cancelled = false;
+    let mut failure: Option<String> = None;
+
+    enum Done {
+        Sent(
+            Box<oxytalon_replay::Sent>,
+            Vec<crate::session::SessionFlowLink>,
+            Outcome,
+        ),
+        NotSent(bool, String),
+        Stopped,
+    }
+
+    'chain: for seq in 0..prep.planned {
+        if !runnable(&mut ctl, &t).await {
+            was_cancelled = true;
+            break;
+        }
+        if t.stop_reason().is_some() {
+            break;
+        }
+        if is_agent && engine.agents_stopped() {
+            *live.reason.lock().unwrap_or_else(|p| p.into_inner()) =
+                Some("agents were stopped (kill switch)".into());
+            was_cancelled = true;
+            break;
+        }
+        let refs: Vec<Option<&[u8]>> = vec![Some(current.as_slice())];
+        let bytes = prep.template.render(&refs);
+        let mut result = empty_result(id, seq, vec![Some(payload_text(&current))]);
+        let key = endpoint_key(&bytes);
+        let mut attempt = 0u32;
+        let done = loop {
+            if !rel.turn(&key, &ctl).await || !until_running(ctl.clone()).await {
+                break Done::Stopped;
+            }
+            let send = async {
+                match &session {
+                    Some(u) => engine
+                        .session_send(u, &opts.origin, &target, &bytes, &opts, true)
+                        .await
+                        .map(|s| (s.sent, s.links)),
+                    None => oxytalon_replay::send(engine.connector(), &target, &bytes, &opts)
+                        .await
+                        .map(|s| (s, Vec::new())),
+                }
+            };
+            let sent = tokio::select! {
+                r = send => r,
+                _ = cancelled(ctl.clone()) => break Done::Stopped,
+            };
+            let (sent, links) = match sent {
+                Ok(s) => s,
+                Err(e) => break Done::NotSent(e.code == ErrorCode::OutOfScope, e.message),
+            };
+            let judged = if sent.refusal.is_some() {
+                Judged::Answer
+            } else {
+                judge(&sent)
+            };
+            let again = matches!(judged, Judged::Throttled(_) | Judged::Unreachable(_))
+                && attempt < rel.max_retries
+                && !sent.flow.status.is_some_and(|s| stop.statuses.contains(&s))
+                && t.stop_reason().is_none()
+                && *ctl.borrow() != Control::Cancel;
+            if again {
+                // Keep the attempt's flow (it is traffic), then wait and retry.
+                let wait = rel.backoff(&key, &judged, attempt);
+                attempt += 1;
+                let engine2 = engine.clone();
+                let flow = sent.flow;
+                let links2 = links.clone();
+                if let Err(e) = tokio::task::spawn_blocking(move || {
+                    let fid = engine2.record_flow(flow)?.0;
+                    if !links2.is_empty() {
+                        engine2.link_session(&links2, Some(fid))?;
+                    }
+                    Ok::<(), Error>(())
+                })
+                .await
+                .map_err(|e| Error::internal(e.to_string()))
+                .and_then(|r| r)
+                {
+                    failure = Some(e.message);
+                    break 'chain;
+                }
+                if matches!(judged, Judged::Unreachable(_)) {
+                    tokio::select! {
+                        _ = tokio::time::sleep(wait) => {}
+                        _ = cancelled(ctl.clone()) => break Done::Stopped,
+                    }
+                }
+                continue;
+            }
+            let outcome = match &judged {
+                _ if sent.refusal.is_some() => Outcome::Refused,
+                Judged::Answer => Outcome::Tested,
+                Judged::Failed => Outcome::Failed,
+                Judged::Throttled(_) => Outcome::Throttled,
+                Judged::Unreachable(_) => Outcome::Unreachable,
+            };
+            if let Judged::Throttled(th) = &judged {
+                rel.backoff(&key, &judged, attempt);
+                result.error = Some(format!("throttled ({}); not tested", th.reason));
+            }
+            if attempt > 0 {
+                result.extra = Some(json!({ "attempts": attempt + 1 }));
+            }
+            break Done::Sent(Box::new(sent), links, outcome);
+        };
+        match done {
+            Done::Stopped => {
+                was_cancelled = true;
+                break;
+            }
+            Done::NotSent(refused, msg) => {
+                let o = if refused {
+                    Outcome::Refused
+                } else {
+                    Outcome::NotSent
+                };
+                result.refused = refused;
+                result.error = Some(msg.clone());
+                result.outcome = Some(o.as_str().into());
+                let r = result.clone();
+                let engine2 = engine.clone();
+                if let Err(e) =
+                    tokio::task::spawn_blocking(move || engine2.store().insert_job_result(&r))
+                        .await
+                        .map_err(|e| Error::internal(e.to_string()))
+                        .and_then(|r| r)
+                {
+                    failure = Some(e.message);
+                    break;
+                }
+                rel.settle(o, None);
+                account(&t, &result, &stop);
+                *note.lock().unwrap_or_else(|p| p.into_inner()) =
+                    Some(format!("chain stopped at request {seq}: {msg}"));
+                break;
+            }
+            Done::Sent(sent, links, outcome) => {
+                // Read the next payload before the response is moved away.
+                let extract = if outcome == Outcome::Tested {
+                    recursive_extract(&sent.flow, &matcher, &engine.decode_limits())
+                } else {
+                    None
+                };
+                result.outcome = Some(outcome.as_str().into());
+                let r = match record_reflecting(&engine, *sent, result, &prep.matchers, &[], None)
+                    .await
+                {
+                    Ok(r) => r,
+                    Err(e) => {
+                        failure = Some(e.message);
+                        break;
+                    }
+                };
+                if !links.is_empty() {
+                    let engine2 = engine.clone();
+                    let main = r.flow_id;
+                    if let Err(e) =
+                        tokio::task::spawn_blocking(move || engine2.link_session(&links, main))
+                            .await
+                            .map_err(|e| Error::internal(e.to_string()))
+                            .and_then(|r| r)
+                    {
+                        failure = Some(e.message);
+                        break;
+                    }
+                }
+                if let Some(why) = rel.settle(outcome, r.status) {
+                    t.request_stop(why);
+                }
+                account(&t, &r, &stop);
+                chain.fetch_add(1, Ordering::SeqCst);
+                t.lock().summary = Some(summary(&rel));
+                t.flush(false);
+                // Decide the next request's payload, or end the chain.
+                if outcome != Outcome::Tested {
+                    *note.lock().unwrap_or_else(|p| p.into_inner()) = Some(format!(
+                        "chain stopped at request {seq}: the response was {}",
+                        outcome.as_str()
+                    ));
+                    break;
+                }
+                match extract {
+                    None => {
+                        *note.lock().unwrap_or_else(|p| p.into_inner()) = Some(format!(
+                            "chain ended: request {seq} had no extract to feed the next request"
+                        ));
+                        break;
+                    }
+                    Some(e) if e.is_empty() => {
+                        *note.lock().unwrap_or_else(|p| p.into_inner()) = Some(format!(
+                            "chain ended: request {seq} extracted an empty value"
+                        ));
+                        break;
+                    }
+                    Some(e) if e.as_bytes() == current.as_slice() => {
+                        *note.lock().unwrap_or_else(|p| p.into_inner()) = Some(format!(
+                            "chain ended at request {seq}: the extract repeated the value just used"
+                        ));
+                        break;
+                    }
+                    Some(e) => current = e.into_bytes(),
+                }
+            }
+        }
+        if t.stop_reason().is_some() {
+            break;
+        }
+    }
+    if note.lock().unwrap_or_else(|p| p.into_inner()).is_none()
+        && !was_cancelled
+        && failure.is_none()
+        && t.stop_reason().is_none()
+    {
+        *note.lock().unwrap_or_else(|p| p.into_inner()) = Some(format!(
+            "reached the request cap of {}; raise limits.max_requests to chain further",
+            prep.planned
+        ));
+    }
+    t.lock().summary = Some(summary(&rel));
     t.finish(&live, was_cancelled, failure);
 }
 

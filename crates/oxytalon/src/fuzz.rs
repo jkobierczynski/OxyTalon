@@ -119,7 +119,11 @@ pub(crate) enum FuzzCmd {
         /// the payload placed at the 0-based POINT; pitchfork or cluster
         /// bomb, one set per point). Several sources for one set: join with
         /// `+`.
-        #[arg(long = "payloads", required = true, value_name = "SPEC")]
+        #[arg(
+            long = "payloads",
+            required_unless_present_any = ["recursive_grep", "recursive_literal"],
+            value_name = "SPEC"
+        )]
         payloads: Vec<String>,
         /// Processors applied to every set's payloads, in order (repeatable
         /// or comma-separated): url, url_all, url_chars:CHARS, url_decode,
@@ -182,6 +186,19 @@ pub(crate) enum FuzzCmd {
         /// the response (Burp's grep payloads).
         #[arg(long)]
         grep_payloads: bool,
+        /// Recursive grep (payload chaining): a regex whose first capture
+        /// group (or whole match) is extracted from each response and placed
+        /// in the next request's single insertion point. Runs one request at
+        /// a time; --max-requests caps the chain. One point, no --payloads.
+        #[arg(long, value_name = "REGEX")]
+        recursive_grep: Option<String>,
+        /// Like --recursive-grep but a case-insensitive literal (the matched
+        /// text is the extract).
+        #[arg(long, value_name = "TEXT", conflicts_with = "recursive_grep")]
+        recursive_literal: Option<String>,
+        /// The first request's payload for recursive grep (default empty).
+        #[arg(long, value_name = "SEED")]
+        recursive_seed: Option<String>,
         /// Rewrite Content-Length values to each request's body length.
         #[arg(long)]
         update_content_length: bool,
@@ -857,6 +874,9 @@ pub(crate) async fn fuzz(cmd: FuzzCmd, c: &mut Client, out: &Output) -> Result<(
             grep,
             grep_regex,
             grep_payloads,
+            recursive_grep,
+            recursive_literal,
+            recursive_seed,
             update_content_length,
             follow_redirects,
             redirect_cookies,
@@ -890,6 +910,20 @@ pub(crate) async fn fuzz(cmd: FuzzCmd, c: &mut Client, out: &Output) -> Result<(
                 Some(p) => read_raw(p)?,
                 None => Vec::new(),
             };
+            let recursive_grep = match (recursive_grep, recursive_literal) {
+                (Some(pattern), None) => Some(pb::GrepRule {
+                    pattern,
+                    regex: true,
+                }),
+                (None, Some(pattern)) => Some(pb::GrepRule {
+                    pattern,
+                    regex: false,
+                }),
+                (None, None) => None,
+                // clap's conflicts_with already rules this out.
+                (Some(_), Some(_)) => unreachable!(),
+            };
+            let recursive_seed = recursive_seed.unwrap_or_default().into_bytes();
             let req = pb::StartFuzzRequest {
                 source: Some(source.to_pb()?),
                 marker_start,
@@ -920,6 +954,8 @@ pub(crate) async fn fuzz(cmd: FuzzCmd, c: &mut Client, out: &Output) -> Result<(
                 }),
                 grep,
                 flag_reflected: grep_payloads,
+                recursive_grep,
+                recursive_seed,
                 follow_redirects,
                 redirect_cookies,
                 update_content_length,

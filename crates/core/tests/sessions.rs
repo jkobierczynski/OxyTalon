@@ -382,6 +382,7 @@ async fn fuzz_job_requests_each_get_a_fresh_token() {
         points: PointSpec::Markers(Markers::default()),
         attack: Attack::Sniper,
         copies: Vec::new(),
+        recursive: None,
         sets: vec![PayloadSet::list(payloads)],
         limits: JobLimits {
             rate_per_s: 1000.0,
@@ -654,6 +655,7 @@ async fn agents_see_the_macro_in_one_approval_and_pay_for_it() {
         points: PointSpec::Auto(Vec::new()),
         attack: Attack::Sniper,
         copies: Vec::new(),
+        recursive: None,
         sets: vec![PayloadSet::list((0..7).map(|i| vec![b'a' + i]))],
         limits: JobLimits::default(),
         grep: Vec::new(),
