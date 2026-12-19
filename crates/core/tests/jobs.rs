@@ -308,7 +308,10 @@ async fn generated_payloads_and_per_set_processing() {
     assert!(got.contains(&req("SMITH", "p01")), "{got:?}");
     assert!(got.contains(&req("J.SMITH", "p11")), "{got:?}");
     // `jsmith` was skipped: never sent, a result saying why for each pair.
-    assert!(!got.iter().any(|r| r.contains("JSMITH") || r.contains("jsmith")));
+    assert!(
+        !got.iter()
+            .any(|r| r.contains("JSMITH") || r.contains("jsmith"))
+    );
     assert_eq!(got.len() as u64, (n_users - 1) * 4);
     let page = engine
         .job_results(job.id, JobResultQuery::default())
