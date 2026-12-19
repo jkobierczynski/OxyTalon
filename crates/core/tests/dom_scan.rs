@@ -5,9 +5,11 @@
 //! the DOM. A safe twin that uses `textContent` stays quiet. An anchor whose
 //! `href` is built from the fragment is a confirmed client-side open redirect
 //! (the marker host `oxy-redirect.invalid` becomes the destination; it is never
-//! contacted), and a twin with a fixed destination stays quiet. Preview sends
-//! nothing, an agent's scan waits for approval with nothing sent before it, and
-//! the module switch refuses the scan.
+//! contacted), and a twin with a fixed destination stays quiet. A query merged
+//! into an object by an unguarded gadget is a confirmed prototype pollution
+//! (the harmless tracer appears on `Object.prototype`), and a guarded twin
+//! stays quiet. Preview sends nothing, an agent's scan waits for approval with
+//! nothing sent before it, and the module switch refuses the scan.
 //!
 //! Skips when no browser is found, unless `OXYTALON_REQUIRE_BROWSER` is set
 //! (CI sets it).
@@ -70,6 +72,45 @@ const SAFE_REDIR: &str = r##"<!doctype html><html><head><title>SafeRedir</title>
   document.getElementById('go').href = '/home';
 </script></body></html>"##;
 
+// Prototype pollution: a naive recursive merge of the query string into an
+// object follows a key path split on brackets without guarding __proto__ or
+// constructor, so `?__proto__[x]=y` (or `constructor[prototype][x]=y`) writes
+// onto Object.prototype. This is the classic vulnerable gadget.
+const VULN_PROTO: &str = r##"<!doctype html><html><head><title>Proto</title></head><body>
+<div id="view">proto</div>
+<script>
+  function setDeep(obj, path, val) {
+    var keys = path.split(/[\[\]]+/).filter(Boolean);
+    var cur = obj;
+    for (var i = 0; i < keys.length - 1; i++) {
+      if (!(keys[i] in cur)) cur[keys[i]] = {};
+      cur = cur[keys[i]];
+    }
+    cur[keys[keys.length - 1]] = val;
+  }
+  var o = {};
+  new URLSearchParams(location.search).forEach(function (v, k) { setDeep(o, k, v); });
+</script></body></html>"##;
+
+// The safe twin guards the dangerous keys, so the prototype is never touched.
+const SAFE_PROTO: &str = r##"<!doctype html><html><head><title>SafeProto</title></head><body>
+<div id="view">proto</div>
+<script>
+  function setDeep(obj, path, val) {
+    var keys = path.split(/[\[\]]+/).filter(Boolean);
+    var cur = obj;
+    for (var i = 0; i < keys.length - 1; i++) {
+      var k = keys[i];
+      if (k === '__proto__' || k === 'constructor' || k === 'prototype') return;
+      if (!(k in cur)) cur[k] = {};
+      cur = cur[k];
+    }
+    cur[keys[keys.length - 1]] = val;
+  }
+  var o = {};
+  new URLSearchParams(location.search).forEach(function (v, k) { setDeep(o, k, v); });
+</script></body></html>"##;
+
 /// A lab serving the vulnerable `/vuln` page and the safe `/safe` twin, plus the
 /// open-redirect pair `/openredir` and `/safe-redir`.
 async fn origin() -> u16 {
@@ -100,7 +141,11 @@ async fn origin() -> u16 {
                     // `/vuln/<tracer>` must still serve the vulnerable page and
                     // every other path (including path-seeded `/safe/...`) the
                     // safe one, never the vulnerable page by accident.
-                    let body = if path.starts_with("/vuln") {
+                    let body = if path.starts_with("/vuln-proto") {
+                        VULN_PROTO
+                    } else if path.starts_with("/safe-proto") {
+                        SAFE_PROTO
+                    } else if path.starts_with("/vuln") {
                         VULN
                     } else if path.starts_with("/openredir") {
                         VULN_REDIR
@@ -279,6 +324,49 @@ async fn the_fixed_destination_twin_raises_no_open_redirect() {
     assert!(
         !f.iter().any(|f| f.path == "/safe-redir"),
         "the fixed-destination twin raised a finding: {f:?}"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_query_that_pollutes_the_prototype_is_confirmed() {
+    if !browser_or_skip() {
+        return;
+    }
+    let port = origin().await;
+    let dir = tempfile::tempdir().unwrap();
+    let e = engine(dir.path(), port);
+
+    let job = e.start_dom_scan(&me(), spec(port, "/vuln-proto")).unwrap();
+    let j = wait_done(&e, job.id).await;
+    assert_eq!(j.state, "done", "{j:?}");
+    let s = j.summary.clone().unwrap();
+    assert!(s["confirmed"].as_u64().unwrap_or(0) >= 1, "{s}");
+
+    let f = dom_findings(&e);
+    let poll = f
+        .iter()
+        .find(|f| f.check_id == "dom/prototype-pollution" && f.path == "/vuln-proto")
+        .unwrap_or_else(|| panic!("no confirmed dom/prototype-pollution on /vuln-proto: {f:?}"));
+    assert_eq!(poll.tier, Tier::Confirmed, "{poll:?}");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn the_guarded_merge_twin_raises_no_pollution() {
+    if !browser_or_skip() {
+        return;
+    }
+    let port = origin().await;
+    let dir = tempfile::tempdir().unwrap();
+    let e = engine(dir.path(), port);
+
+    let job = e.start_dom_scan(&me(), spec(port, "/safe-proto")).unwrap();
+    let j = wait_done(&e, job.id).await;
+    assert_eq!(j.state, "done", "{j:?}");
+
+    let f = dom_findings(&e);
+    assert!(
+        !f.iter().any(|f| f.path == "/safe-proto"),
+        "the guarded-merge twin raised a finding: {f:?}"
     );
 }
 

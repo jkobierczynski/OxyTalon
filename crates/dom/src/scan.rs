@@ -31,6 +31,15 @@
 //! The markers are passed in through [`Options::markers`]; with none, the
 //! scan does reach and survive only (the default until the engine supplies
 //! its safe-default table).
+//!
+//! A fourth, independent phase tests **prototype pollution**: for each payload
+//! template in [`Options::pollution`] and each source in
+//! [`Options::pollution_sources`], plant a payload that carries a fresh tracer
+//! as both the poison key and value (e.g. `__proto__[{k}]={v}`) and watch for a
+//! [`Signal::Pollution`] — the instrumentation reporting that `Object.prototype`
+//! gained a property named with the tracer. A hit confirms the source pollutes
+//! the prototype. The payload templates are the engine's operator table; this
+//! crate ships none, and the instrumentation only reads `Object.prototype`.
 
 use std::collections::HashMap;
 
@@ -49,6 +58,11 @@ pub struct Plant {
     pub name: String,
     /// The bytes to seed there.
     pub value: String,
+    /// Seed the value as a raw URL part (do not percent-encode it), and for a
+    /// query seed it as a whole raw `key=value` segment rather than one named
+    /// parameter. Used by the prototype-pollution phase, whose payload keeps
+    /// its `[`, `]` and `.` structure; every other plant is not raw.
+    pub raw: bool,
 }
 
 /// A source to seed, with the distinct tracer that names it. The driver
@@ -82,6 +96,8 @@ pub enum Phase {
     Survive,
     /// Plant a confirmation marker; watch for a proof.
     Confirm,
+    /// Plant a prototype-pollution payload; watch for a polluted property.
+    Pollute,
 }
 
 /// One page load for the driver: plant each [`Plant`], load the page with the
@@ -114,6 +130,14 @@ pub struct Options {
     pub delimiters: String,
     /// Confirmation markers from the operator table (empty: no confirm phase).
     pub markers: Vec<Marker>,
+    /// Prototype-pollution payload templates from the operator table, each with
+    /// a `{k}` (poison key) and `{v}` (poison value) placeholder the scan fills
+    /// with a fresh tracer. Empty: no pollution phase. This crate ships none —
+    /// the `__proto__`/`constructor` payloads live in the engine's table.
+    pub pollution: Vec<String>,
+    /// The sources to plant pollution payloads in (the URL-structured ones:
+    /// the query and the fragment). Empty: no pollution phase.
+    pub pollution_sources: Vec<Source>,
     /// Probes a scan of one page makes at most (after the reach probe).
     pub max_probes: usize,
 }
@@ -124,6 +148,8 @@ impl Default for Options {
             sources: Vec::new(),
             delimiters: DEFAULT_DELIMITERS.to_string(),
             markers: Vec::new(),
+            pollution: Vec::new(),
+            pollution_sources: Vec::new(),
             max_probes: 64,
         }
     }
@@ -184,12 +210,24 @@ struct Cand {
     confirm_sent: bool,
 }
 
+/// A prototype-pollution probe: one payload template planted in one source,
+/// with the tracer it carries as the poison key and value.
+#[derive(Debug, Clone)]
+struct Poison {
+    source: Source,
+    template: String,
+    tracer: String,
+    sent: bool,
+    confirmed: bool,
+}
+
 /// What a probe id was for, so [`DomScan::record`] knows how to read it.
 #[derive(Debug, Clone, Copy)]
 enum Job {
     Reach,
     Survive(usize),
     Confirm(usize),
+    Pollute(usize),
 }
 
 /// A DOM XSS scan of one page.
@@ -199,6 +237,8 @@ pub struct DomScan {
     next_id: u32,
     reach_sent: bool,
     cands: Vec<Cand>,
+    poisons: Vec<Poison>,
+    poisons_built: bool,
     jobs: HashMap<u32, Job>,
     probes: usize,
 }
@@ -212,17 +252,21 @@ impl DomScan {
             next_id: 1,
             reach_sent: false,
             cands: Vec::new(),
+            poisons: Vec::new(),
+            poisons_built: false,
             jobs: HashMap::new(),
             probes: 0,
         }
     }
 
     /// The most probes a scan with these options could make (for budgets and
-    /// approval costs): the reach probe plus one survive and one confirm per
-    /// source, capped at `max_probes`.
+    /// approval costs): the reach probe, plus one survive and one confirm per
+    /// source and one per prototype-pollution (source, template), capped at
+    /// `max_probes`.
     pub fn planned(opts: &Options) -> usize {
         let per = if opts.markers.is_empty() { 1 } else { 2 };
-        1 + (opts.sources.len() * per).min(opts.max_probes)
+        let pollute = opts.pollution_sources.len() * opts.pollution.len();
+        1 + (opts.sources.len() * per + pollute).min(opts.max_probes)
     }
 
     fn id(&mut self) -> u32 {
@@ -249,6 +293,7 @@ impl DomScan {
                     source: s.source,
                     name: s.name.clone(),
                     value: s.tracer.clone(),
+                    raw: false,
                 })
                 .collect();
             return Step::Probe(Probe {
@@ -275,6 +320,7 @@ impl DomScan {
                     source: c.source,
                     name: c.source_name.clone(),
                     value,
+                    raw: false,
                 }],
                 note: format!(
                     "survive, {} -> {}",
@@ -301,6 +347,7 @@ impl DomScan {
                     source: c.source,
                     name: c.source_name.clone(),
                     value: marker.value,
+                    raw: false,
                 }],
                 note: format!(
                     "confirm, {} -> {}",
@@ -309,7 +356,58 @@ impl DomScan {
                 ),
             });
         }
+        // 4. Pollute: one load per (source, payload template), independent of
+        //    the reach phase — prototype pollution needs no prior reach.
+        if !self.poisons_built {
+            self.build_poisons();
+        }
+        if self.probes < self.opts.max_probes
+            && let Some(i) = self.poisons.iter().position(|p| !p.sent)
+        {
+            self.poisons[i].sent = true;
+            self.probes += 1;
+            let id = self.id();
+            self.jobs.insert(id, Job::Pollute(i));
+            let p = &self.poisons[i];
+            let value = p
+                .template
+                .replace("{k}", &p.tracer)
+                .replace("{v}", &p.tracer);
+            return Step::Probe(Probe {
+                id,
+                phase: Phase::Pollute,
+                plants: vec![Plant {
+                    source: p.source,
+                    name: String::new(),
+                    value,
+                    raw: true,
+                }],
+                note: format!("pollute, {:?}", p.source),
+            });
+        }
         Step::Done
+    }
+
+    /// Build the prototype-pollution probes: one per (source, template), each
+    /// with a fresh tracer used as both the poison key and value.
+    fn build_poisons(&mut self) {
+        self.poisons_built = true;
+        if self.opts.pollution.is_empty() || self.opts.pollution_sources.is_empty() {
+            return;
+        }
+        let mut n = 0u32;
+        for &source in &self.opts.pollution_sources {
+            for template in &self.opts.pollution {
+                n += 1;
+                self.poisons.push(Poison {
+                    source,
+                    template: template.clone(),
+                    tracer: format!("{}p{n:x}", crate::TRACER_PREFIX),
+                    sent: false,
+                    confirmed: false,
+                });
+            }
+        }
     }
 
     /// Whether candidate `c` should get a confirm probe: a marker exists for
@@ -344,6 +442,7 @@ impl DomScan {
             Job::Reach => self.record_reach(signals),
             Job::Survive(i) => self.record_survive(i, signals),
             Job::Confirm(i) => self.record_confirm(i, signals),
+            Job::Pollute(i) => self.record_pollute(i, signals),
         }
     }
 
@@ -449,9 +548,25 @@ impl DomScan {
         }
     }
 
-    /// The findings so far: one per reached source → sink.
+    /// Take a pollution probe's signals: a reported property named with this
+    /// poison's tracer means `Object.prototype` was polluted from its source.
+    fn record_pollute(&mut self, i: usize, signals: &[Signal]) {
+        let Some(p) = self.poisons.get_mut(i) else {
+            return;
+        };
+        let hit = signals
+            .iter()
+            .any(|sig| matches!(sig, Signal::Pollution(h) if h.property.starts_with(&p.tracer)));
+        if hit {
+            p.confirmed = true;
+        }
+    }
+
+    /// The findings so far: one per reached source → sink, and one per
+    /// confirmed prototype pollution.
     pub fn report(&self) -> Vec<DomFinding> {
-        self.cands
+        let mut out: Vec<DomFinding> = self
+            .cands
             .iter()
             .map(|c| DomFinding {
                 class: c.sink.class(),
@@ -467,7 +582,32 @@ impl DomScan {
                 stack: c.stack.clone(),
                 hits: c.hits,
             })
-            .collect()
+            .collect();
+        // Prototype pollution: only confirmed poisons are findings (a payload
+        // that changed nothing is not a vulnerability, unlike a bare reach),
+        // one per source (several payload notations can confirm the same one).
+        let mut polluted: Vec<Source> = Vec::new();
+        for p in self.poisons.iter().filter(|p| p.confirmed) {
+            if polluted.contains(&p.source) {
+                continue;
+            }
+            polluted.push(p.source);
+            out.push(DomFinding {
+                class: Class::PrototypePollution,
+                source: p.source,
+                source_name: String::new(),
+                sink: Sink::Other,
+                sink_name: "Object.prototype".into(),
+                url: self.url.clone(),
+                confirmed: true,
+                survived: String::new(),
+                value: p.template.clone(),
+                offset: 0,
+                stack: Vec::new(),
+                hits: 1,
+            });
+        }
+        out
     }
 
     /// The page being scanned.
