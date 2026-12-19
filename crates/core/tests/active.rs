@@ -305,6 +305,7 @@ fn spec_for(url: String, target: &str) -> ActiveSpec {
         found_inputs: false,
         scan_forms: false,
         verification: oxytalon_core::active::VerifyLevel::Off,
+        pool: None,
     }
 }
 
@@ -617,6 +618,24 @@ async fn out_of_scope_targets_are_never_contacted() {
     let s = spec_for(format!("http://{other}"), "/vuln/search?q=shoes");
     let done = scan(&engine, s).await;
     assert!(done.refused >= 1, "{done:?}");
+}
+
+#[tokio::test]
+async fn an_unknown_pool_is_refused_before_the_scan_starts() {
+    let (port, seen) = origin().await;
+    let dir = tempfile::tempdir().unwrap();
+    let engine = engine(dir.path(), port);
+    let mut s = spec(port, "/vuln/search?q=shoes");
+    s.pool = Some("ghost".into());
+    // Both the preview and the start refuse an unknown pool, and nothing is sent.
+    let err = engine.preview_active(&me(), &s).unwrap_err();
+    assert_eq!(err.code, ErrorCode::InvalidArgument);
+    assert!(format!("{err}").contains("ghost"), "{err}");
+    let err = engine.start_active(&me(), s).unwrap_err();
+    assert_eq!(err.code, ErrorCode::InvalidArgument);
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    assert!(seen.lock().unwrap().is_empty(), "nothing sent");
+    assert!(engine.list_jobs(0).unwrap().is_empty(), "no job created");
 }
 
 #[tokio::test]
@@ -956,6 +975,7 @@ async fn forms_on_a_page_are_scanned_as_extra_targets() {
         found_inputs: false,
         scan_forms,
         verification: oxytalon_core::active::VerifyLevel::Off,
+        pool: None,
     };
 
     // Off: the GET page has only static HTML, no injectable point: no finding.

@@ -14,8 +14,11 @@
 //! feel the new ceiling. The live budgets live in the engine, keyed by pool
 //! name, and are shared by every job on the pool for as long as one runs.
 //!
-//! Only fuzz jobs (ordinary and recursive-grep) draw from a pool today; the
-//! other job kinds keep their own limits until a later change wires them in.
+//! Fuzz jobs (ordinary and recursive-grep) draw from a pool through the
+//! fuzzer's [`Reliability`]; the active scanner, template scans, parameter
+//! mining and the smuggler draw from the same shared budget through
+//! [`Engine::job_budget`], competing for the pool's slots and rate with every
+//! other job on it.
 
 use std::sync::Arc;
 
@@ -197,6 +200,32 @@ impl Engine {
         live.entry(cfg.name.clone())
             .or_insert_with(|| PoolBudget::new(cfg.max_concurrency, cfg.rate_per_s, None, true))
             .clone()
+    }
+
+    /// The concurrency and rate budget for a job that is not the fuzzer: the
+    /// shared pool's when `pool` names a saved one, or a private budget sized
+    /// from the job's own `concurrency` and `rate_per_s` otherwise (a pool of
+    /// one, exactly as before). A `pool` that is not saved falls back to the
+    /// private budget too, so a job whose pool was deleted after it started
+    /// still runs, unpooled. Unlike the fuzzer, these jobs do not drive the
+    /// adaptive controller; a shared pool's one is still driven by any fuzz
+    /// job on the same pool, which the scanners then feel through the gate.
+    pub(crate) fn job_budget(
+        &self,
+        pool: Option<&str>,
+        concurrency: u32,
+        rate_per_s: f64,
+    ) -> Arc<PoolBudget> {
+        if let Some(name) = pool
+            && let Ok(cfg) = self.pool(name)
+        {
+            let mut live = self.pool_budgets.lock().unwrap_or_else(|p| p.into_inner());
+            return live
+                .entry(cfg.name.clone())
+                .or_insert_with(|| PoolBudget::new(cfg.max_concurrency, cfg.rate_per_s, None, true))
+                .clone();
+        }
+        PoolBudget::new(concurrency.max(1), rate_per_s, None, false)
     }
 
     /// A fuzz job's reliability state over the right budget: a shared pool's

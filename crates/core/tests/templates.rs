@@ -244,6 +244,7 @@ fn spec(dirs: Vec<PathBuf>, urls: Vec<String>) -> TemplateScanSpec {
         resolved: None,
         // Request counts below are exact; verification has its own test.
         verification: VerifyLevel::Off,
+        pool: None,
     }
 }
 
@@ -516,6 +517,27 @@ async fn filters_opt_ins_and_bad_targets() {
         done.message
     );
     assert_eq!(seen.lock().unwrap().len(), 3);
+}
+
+#[tokio::test]
+async fn an_unknown_pool_is_refused_before_the_scan_starts() {
+    let (port, seen) = origin(true).await;
+    let dir = tempfile::tempdir().unwrap();
+    let engine = engine(dir.path(), &[port]);
+    let url = format!("http://127.0.0.1:{port}/");
+    let mut s = spec(
+        vec![fixture("http/exposures/configs/git-config.yaml")],
+        vec![url],
+    );
+    s.pool = Some("ghost".into());
+    let e = engine.preview_template_scan(&me(), &s).await.unwrap_err();
+    assert_eq!(e.code, ErrorCode::InvalidArgument);
+    assert!(format!("{e}").contains("ghost"), "{e}");
+    let e = engine.start_template_scan(&me(), s).await.unwrap_err();
+    assert_eq!(e.code, ErrorCode::InvalidArgument);
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    assert!(seen.lock().unwrap().is_empty(), "nothing sent");
+    assert!(engine.list_jobs(0).unwrap().is_empty(), "no job created");
 }
 
 #[tokio::test]

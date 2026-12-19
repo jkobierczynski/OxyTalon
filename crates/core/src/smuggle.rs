@@ -77,6 +77,9 @@ pub struct SmuggleSpec {
     /// Extra differential rounds required to confirm a finding.
     pub verify_rounds: usize,
     pub max_duration_ms: u64,
+    /// A resource pool to draw concurrency and rate from, shared with every
+    /// other job on it; `None` uses the scan's own `rate`.
+    pub pool: Option<String>,
 }
 
 impl Default for SmuggleSpec {
@@ -91,6 +94,7 @@ impl Default for SmuggleSpec {
             diff_timeout_ms: DEFAULT_DIFF_TIMEOUT_MS,
             verify_rounds: DEFAULT_VERIFY_ROUNDS,
             max_duration_ms: 0,
+            pool: None,
         }
     }
 }
@@ -172,6 +176,7 @@ impl SmugglePlan {
             "rate_per_s": spec.effective_rate(),
             "per_endpoint": spec.per_endpoint(),
             "verify_rounds": spec.verify_rounds(),
+            "pool": spec.pool,
         })
     }
 
@@ -190,6 +195,9 @@ impl Engine {
     /// sending anything.
     pub fn prepare_smuggle(&self, spec: &SmuggleSpec) -> Result<SmugglePlan, Error> {
         self.require_module(MODULE)?;
+        if let Some(name) = &spec.pool {
+            self.pool(name)?;
+        }
         let all = catalogue();
         let techniques: Vec<Technique> = if spec.techniques.is_empty() {
             all
@@ -351,7 +359,10 @@ async fn run_smuggle(
 
     let limits = engine.decode_limits();
     let rate = spec.effective_rate();
-    let min_interval = Duration::from_secs_f64(1.0 / rate.max(0.001));
+    // Concurrency and rate: the scan's own budget, or a resource pool's shared
+    // with every other job on it. The scan is sequential, so a private budget
+    // is a gate of one paced at `rate` — exactly the old single rate limiter.
+    let pool_budget = engine.job_budget(spec.pool.as_deref(), 1, rate);
     let deadline = (spec.max_duration_ms > 0)
         .then(|| Instant::now() + Duration::from_millis(spec.max_duration_ms));
     let detect_limits = spec.detect_limits();
@@ -359,7 +370,6 @@ async fn run_smuggle(
     let (mut sent, mut refused, mut errors) = (0u64, 0u64, 0u64);
     let mut tally = Tally::default();
     let mut was_cancelled = false;
-    let mut last_send = Instant::now() - min_interval;
     let mut seq = 0u64;
 
     'targets: for (ti, pt) in plan.targets.iter().enumerate() {
@@ -425,14 +435,18 @@ async fn run_smuggle(
                 .count()
                 .max(1) as u64;
 
-            let wait = min_interval.saturating_sub(last_send.elapsed());
-            if !wait.is_zero() {
-                tokio::select! {
-                    _ = tokio::time::sleep(wait) => {}
-                    _ = cancelled(ctl.clone()) => { was_cancelled = true; break 'targets; }
+            let _slot = tokio::select! {
+                p = pool_budget.slot() => p,
+                _ = cancelled(ctl.clone()) => { was_cancelled = true; break 'targets; }
+            };
+            {
+                let stop = || *ctl.borrow() == Control::Cancel || t.stop_reason().is_some();
+                pool_budget.pace(&pt.host, &stop).await;
+                if stop() {
+                    was_cancelled = true;
+                    break 'targets;
                 }
             }
-            last_send = Instant::now();
 
             let run = run_probe(
                 engine.connector(),

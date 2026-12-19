@@ -18,7 +18,6 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
 use oxytalon_active::{self as av, ActiveRule, PointOptions, Policy};
-use oxytalon_fuzz::RateLimiter;
 use oxytalon_model::{Dedup, Error, Evidence, Issue, NewFlow, Origin, Taxonomy};
 use oxytalon_replay::{SendOptions, Target};
 use oxytalon_store::{JobResult, MinerInputQuery, SessionTarget};
@@ -102,6 +101,9 @@ pub struct ActiveSpec {
     /// verifies Medium and above within a fifth of the request budget,
     /// `thorough` everything within half of it, `off` nothing.
     pub verification: VerifyLevel,
+    /// A resource pool to draw concurrency and rate from, shared with every
+    /// other job on it; `None` uses the scan's own `limits`.
+    pub pool: Option<String>,
 }
 
 /// How hard a scan verifies its findings.
@@ -323,7 +325,9 @@ fn parse_response_head(head: &[u8]) -> (u16, String, Vec<(String, String)>) {
 /// State shared by every probe of one active scan.
 pub(crate) struct ActiveShared {
     pub engine: std::sync::Arc<Engine>,
-    pub limiter: tokio::sync::Mutex<RateLimiter>,
+    /// The concurrency and rate budget: the scan's own, or a resource pool's
+    /// shared with every other job on it.
+    pub budget: std::sync::Arc<crate::fuzz_run::PoolBudget>,
     pub sent: AtomicU64,
     pub refused: AtomicU64,
     pub failed: AtomicU64,
@@ -724,13 +728,11 @@ impl ActiveProbe {
                     }
                     *c += 1;
                 }
-                let delay = {
-                    let mut l = self.shared.limiter.lock().await;
-                    l.acquire(Instant::now())
-                };
-                if !delay.is_zero() {
-                    tokio::time::sleep(delay).await;
-                }
+                // A concurrency slot and the shared rate, from the scan's own
+                // budget or a resource pool's. Held across the send.
+                let _slot = self.shared.budget.slot().await;
+                let stop = || self.shared.is_stopped();
+                self.shared.budget.pace(&self.host, &stop).await;
                 let sent = match &self.shared.session {
                     Some(u) => self
                         .shared
@@ -949,6 +951,9 @@ impl Engine {
     pub fn prepare_active(&self, spec: &ActiveSpec) -> Result<PreparedActive, Error> {
         self.require_module("scanner.active")?;
         validate_active_limits(&spec.limits)?;
+        if let Some(name) = &spec.pool {
+            self.pool(name)?;
+        }
         let mut targets = self.resolve_active_targets(&spec.targets)?;
         let policy = spec.policy.clone();
         let rules: Vec<Box<dyn ActiveRule>> = self

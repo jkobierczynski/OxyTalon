@@ -285,6 +285,7 @@ pub(super) fn tools() -> Vec<Tool> {
                         "found_inputs": { "type": "boolean", "description": "Also attack the hidden inputs Param Miner found on each target (miner_inputs_list), added as insertion points: \"mine, then scan\". Query, form, header and cookie inputs, HTTP/1.x targets." },
                         "scan_forms": { "type": "boolean", "description": "Also scan the HTML forms found on each recorded page as extra targets, so form-body parameters are probed even when only the page (not the submitted form) was recorded. On by default." },
                         "verification": { "type": "string", "enum": ["off", "standard", "thorough"], "description": "How findings are re-tested before they are recorded, which sets their tier (confirmed, likely, tentative, refuted): standard (default) re-tests Medium and above within a fifth of max_requests; thorough re-tests everything, with more rounds, within half of it; off re-tests nothing." },
+                        "pool": { "type": "string", "description": "Draw concurrency and rate from this named resource pool (resource_pools_list), shared with every other job on it, instead of concurrency/rate_per_s. Omit to keep the scan's own budget." },
                         "session_profile": { "type": "string", "description": super::SESSION_PROFILE },
                         "dry_run": { "type": "boolean", "description": "Describe the scan (targets, rules, request estimate); send nothing." }
                     }),
@@ -355,6 +356,7 @@ pub(super) fn tools() -> Vec<Tool> {
                         "session_profile": { "type": "string", "description": super::SESSION_PROFILE },
                         "cache": { "type": "boolean", "description": "After mining each endpoint, run cache-key analysis: is it cached, and is any input (found or a built-in suspect like X-Forwarded-Host) unkeyed, i.e. web cache poisoning? Findings go to findings_list source=miner, check miner/unkeyed-input. Off by default. Every probe carries its own random cache buster, so the bare URL is never written to." },
                         "verification": { "type": "string", "enum": ["off", "standard", "thorough"], "description": "How cache findings are verified, which sets their tier: each unkeyed input is tested again alone with a fresh buster and canary (standard, the default, and thorough), or not (off). Hidden-input finds take their tier from the search itself: a reflected canary is confirmed, a change that held is likely, a weak signal tentative." },
+                        "pool": { "type": "string", "description": "Draw concurrency and rate from this named resource pool (resource_pools_list), shared with every other job on it, instead of rate_per_s. Omit to keep the job's own budget." },
                         "dry_run": { "type": "boolean", "description": "Describe it (endpoints, names, caps); send nothing." }
                     }),
                     wait.clone(),
@@ -627,6 +629,7 @@ pub(super) fn tools() -> Vec<Tool> {
                         "diff_timeout_ms": { "type": "integer", "minimum": 0, "description": "Differential-probe read timeout, ms (0: a default)." },
                         "verify_rounds": { "type": "integer", "minimum": 0, "maximum": 20, "description": "Times a positive must reproduce before it is confirmed (default 2)." },
                         "max_duration_s": { "type": "number", "minimum": 0, "description": "Stop after this long (0: no limit)." },
+                        "pool": { "type": "string", "description": "Draw concurrency and rate from this named resource pool (resource_pools_list), shared with every other job on it, instead of rate_per_s. Omit to keep the scan's own budget." },
                         "dry_run": { "type": "boolean", "description": "Describe the scan (targets, techniques, request estimate); send nothing." }
                     }),
                     wait.clone(),
@@ -1724,6 +1727,7 @@ async fn active_scan_start(ctx: &Ctx, a: &Args<'_>) -> R {
         found_inputs: a.flag("found_inputs")?,
         scan_forms: a.bool("scan_forms")?,
         verification: a.str("verification")?.unwrap_or_default(),
+        pool: a.str("pool")?.unwrap_or_default(),
     };
     let r = ctx.client().start_active_scan(ctx.req(req)).await;
     if dry_run {
@@ -1876,6 +1880,7 @@ async fn mine_start(ctx: &Ctx, a: &Args<'_>) -> R {
         dry_run,
         cache: a.flag("cache")?,
         verification: a.str("verification")?.unwrap_or_default(),
+        pool: a.str("pool")?.unwrap_or_default(),
     };
     let r = ctx.client().start_mine(ctx.req(req)).await;
     if dry_run {
@@ -2141,6 +2146,7 @@ async fn smuggle_scan_start(ctx: &Ctx, a: &Args<'_>) -> R {
             Some(s) if s > 0.0 => (s * 1000.0).round() as u64,
             _ => 0,
         },
+        pool: a.str("pool")?.unwrap_or_default(),
         dry_run,
     };
     let r = ctx.client().start_smuggle_scan(ctx.req(req)).await;

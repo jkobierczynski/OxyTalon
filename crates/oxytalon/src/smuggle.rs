@@ -42,6 +42,11 @@ pub(crate) enum SmuggleCmd {
         /// Stop after this long, ms (0: no limit).
         #[arg(long, default_value_t = 0)]
         max_duration: u64,
+        /// Draw concurrency and rate from this named resource pool, shared
+        /// with every other job on it, instead of --rate (oxytalon pools).
+        /// Omit to keep the scan's own budget.
+        #[arg(long, value_name = "NAME")]
+        pool: Option<String>,
         /// Check and describe the scan without sending anything.
         #[arg(long)]
         dry_run: bool,
@@ -142,6 +147,7 @@ pub(crate) async fn smuggle(cmd: SmuggleCmd, c: &mut Client, out: &Output) -> Re
             diff_timeout,
             verify_rounds,
             max_duration,
+            pool,
             dry_run,
             no_wait,
         } => {
@@ -163,6 +169,7 @@ pub(crate) async fn smuggle(cmd: SmuggleCmd, c: &mut Client, out: &Output) -> Re
                 diff_timeout_ms: diff_timeout.unwrap_or(0),
                 verify_rounds: verify_rounds.unwrap_or(0),
                 max_duration_ms: max_duration,
+                pool: pool.unwrap_or_default(),
                 dry_run,
             };
             let job = c.start_smuggle_scan(req).await.map_err(st)?.into_inner();

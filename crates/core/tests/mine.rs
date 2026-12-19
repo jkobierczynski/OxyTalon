@@ -491,6 +491,19 @@ async fn out_of_scope_bad_specs_module_off_and_agents() {
         ErrorCode::InvalidArgument
     );
 
+    // An unknown resource pool is refused at preview and start, nothing sent.
+    let mut s = spec(raw(port, "GET", "/api/items?x=1", ""));
+    s.pool = Some("ghost".into());
+    let e = engine.preview_mine(&me(), &s).unwrap_err();
+    assert_eq!(e.code, ErrorCode::InvalidArgument);
+    assert!(format!("{e}").contains("ghost"), "{e}");
+    assert_eq!(
+        engine.start_mine(&me(), s).unwrap_err().code,
+        ErrorCode::InvalidArgument
+    );
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    assert!(seen.lock().unwrap().is_empty(), "nothing sent");
+
     // An agent waits for approval; nothing is sent before it.
     let agent = Origin::Agent("miner".into());
     let s = spec(raw(port, "GET", "/api/items?x=1", ""));

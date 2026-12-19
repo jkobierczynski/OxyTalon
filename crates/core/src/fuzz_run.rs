@@ -257,6 +257,56 @@ impl PoolBudget {
             rate_per_s: a.rate(),
         }
     }
+
+    /// Take one concurrency slot of the budget, held until the permit drops.
+    /// Jobs other than the fuzzer use this in place of their own semaphore, so
+    /// every job on one pool competes for the pool's slots.
+    pub(crate) async fn slot(self: &Arc<Self>) -> GatePermit {
+        self.gate.acquire().await
+    }
+
+    /// Wait until a request keyed `key` (the target host, say) may be sent,
+    /// pacing it through the shared rate limiter, for jobs other than the
+    /// fuzzer. Unlike [`Reliability::turn`] it never touches the engine's
+    /// host pauses or the adaptive counters (the scanners do not reclassify
+    /// throttling); it does honour a pause another job on the same pool set
+    /// on the pacer. `stopped` ends the wait early, checked at least every
+    /// 250 ms so a cancelled job does not wait out a long pause.
+    pub(crate) async fn pace(&self, key: &str, stopped: &(dyn Fn() -> bool + Sync)) {
+        loop {
+            if stopped() {
+                return;
+            }
+            let (wait, go) = {
+                let mut p = self.pacer.lock().unwrap_or_else(|p| p.into_inner());
+                match p.ready(key, Instant::now()) {
+                    Ready::Go(d) => (d, true),
+                    Ready::Paused(d) => (d, false),
+                }
+            };
+            sleep_in_slices(wait, stopped).await;
+            if go {
+                // The slot is already reserved; the wait is spent, send now.
+                return;
+            }
+            // Paused: the slot was not taken, so wait and ask again.
+        }
+    }
+}
+
+/// Sleep for `wait`, in slices of at most 250 ms, so a `stopped` job stops
+/// waiting promptly instead of sleeping out a long host pause.
+async fn sleep_in_slices(wait: Duration, stopped: &(dyn Fn() -> bool + Sync)) {
+    let mut left = wait;
+    let slice = Duration::from_millis(250);
+    while !left.is_zero() {
+        if stopped() {
+            return;
+        }
+        let step = left.min(slice);
+        tokio::time::sleep(step).await;
+        left -= step;
+    }
 }
 
 /// A read of a live pool budget's current state.

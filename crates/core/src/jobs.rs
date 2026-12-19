@@ -25,7 +25,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use oxytalon_fuzz::grep::{MAX_GREPS, Matcher};
-use oxytalon_fuzz::{Plan, RateLimiter, Template, count_lines, count_words};
+use oxytalon_fuzz::{Plan, Template, count_lines, count_words};
 use oxytalon_model::{
     Error, ErrorCode, HttpVersion, NewFlow, NewWsMessage, Origin, ReplaySettings, WsDirection,
     WsOpcode,
@@ -2960,9 +2960,14 @@ async fn run_active(
     } else {
         None
     };
+    let budget = engine.job_budget(
+        spec.pool.as_deref(),
+        spec.limits.concurrency,
+        spec.limits.rate_per_s,
+    );
     let shared = Arc::new(ActiveShared {
         engine: engine.clone(),
-        limiter: tokio::sync::Mutex::new(RateLimiter::new(spec.limits.rate_per_s, 1)),
+        budget,
         sent: std::sync::atomic::AtomicU64::new(0),
         refused: std::sync::atomic::AtomicU64::new(0),
         failed: std::sync::atomic::AtomicU64::new(0),

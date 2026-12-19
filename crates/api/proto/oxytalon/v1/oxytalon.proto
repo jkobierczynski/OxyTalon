@@ -1356,6 +1356,9 @@ message StartActiveScanRequest {
   // (Medium and above, within a fifth of the request budget) or "thorough"
   // (everything, within half of it). Empty means "standard".
   string verification = 15;
+  // Draw concurrency and rate from this named resource pool, shared with every
+  // other job on it; empty uses the scan's own limits.
+  string pool = 16;
 }
 message StartCrawlRequest {
   // Absolute http(s) seed URLs.
@@ -3953,6 +3956,9 @@ message StartTemplateScanRequest {
   // "thorough" (every match): the template runs again, then below a path
   // that does not exist. Empty means "standard".
   string verification = 6;
+  // Draw concurrency and rate from this named resource pool, shared with every
+  // other job on it; empty uses the scan's own limits.
+  string pool = 7;
 }
 message GetTemplateSettingsRequest {}
 message SetTemplateSettingsRequest {
@@ -4038,6 +4044,9 @@ message StartMineRequest {
   // test an unkeyed input again alone, with a fresh buster and canary).
   // Empty means "standard".
   string verification = 20;
+  // Draw concurrency and rate from this named resource pool, shared with every
+  // other job on it; empty uses the job's own limits.
+  string pool = 21;
 }
 message ListMinerInputsRequest {
   // Only this host (empty: all).
@@ -4646,4 +4655,7 @@ message StartSmuggleScanRequest {
   uint64 max_duration_ms = 11;
   // Check and describe it (id 0, state "preview"); send nothing.
   bool dry_run = 12;
+  // Draw concurrency and rate from this named resource pool, shared with every
+  // other job on it; empty uses the scan's own limits.
+  string pool = 14;
 }

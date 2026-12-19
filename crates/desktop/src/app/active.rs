@@ -94,6 +94,7 @@ pub struct ActiveDialog {
     found_inputs: bool,
     scan_forms: bool,
     session_profile: String,
+    pool: String,
     busy: bool,
     plan: Option<Result<pb::Job, String>>,
 }
@@ -120,6 +121,7 @@ impl ActiveDialog {
             found_inputs: false,
             scan_forms: true,
             session_profile: String::new(),
+            pool: String::new(),
             busy: false,
             plan: None,
         }
@@ -221,6 +223,7 @@ impl ActiveDialog {
             verification: VERIFICATION[self.verification].into(),
             session_profile: Some(self.session_profile.trim().to_string())
                 .filter(|s| !s.is_empty()),
+            pool: self.pool.trim().to_string(),
             dry_run,
         }
     }
@@ -480,6 +483,18 @@ impl App {
                         egui::TextEdit::singleline(&mut d.session_profile)
                             .desired_width(crate::panes::z(260.0))
                             .hint_text("optional: scan authenticated"),
+                    );
+                    ui.end_row();
+                    ui.label("Resource pool");
+                    ui.add(
+                        egui::TextEdit::singleline(&mut d.pool)
+                            .desired_width(crate::panes::z(260.0))
+                            .hint_text("optional: share a budget (Dashboard)"),
+                    )
+                    .on_hover_text(
+                        "Draw concurrency and rate from this named resource pool, shared with \
+                         every other job on it, instead of the limits above. Leave empty to use \
+                         the scan's own budget.",
                     );
                     ui.end_row();
                     ui.label("Record");

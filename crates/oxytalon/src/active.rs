@@ -208,6 +208,11 @@ pub(crate) struct ScanArgs {
     #[arg(long = "verify", value_name = "LEVEL", default_value = "standard",
           value_parser = ["off", "standard", "thorough"])]
     verify: String,
+    /// Draw concurrency and rate from this named resource pool, shared with
+    /// every other job on it, instead of the scan's own limits
+    /// (oxytalon pools). Omit to keep the scan's own budget.
+    #[arg(long, value_name = "NAME")]
+    pool: Option<String>,
 }
 
 impl ScanArgs {
@@ -405,6 +410,7 @@ pub(crate) async fn active(cmd: ActiveCmd, c: &mut Client, out: &Output) -> Resu
                 found_inputs: args.found_inputs,
                 scan_forms: Some(!args.no_scan_forms),
                 verification: args.verify.clone(),
+                pool: args.pool.clone().unwrap_or_default(),
             };
             let job = c.start_active_scan(req).await.map_err(st)?.into_inner();
             if dry_run || no_wait {

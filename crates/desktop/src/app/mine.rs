@@ -47,6 +47,7 @@ pub struct MineDialog {
     /// Index into [`super::active::VERIFICATION`].
     verification: usize,
     session_profile: String,
+    pool: String,
     busy: bool,
     plan: Option<Result<pb::Job, String>>,
 }
@@ -69,6 +70,7 @@ impl MineDialog {
             cache: false,
             verification: 1,
             session_profile: String::new(),
+            pool: String::new(),
             busy: false,
             plan: None,
         }
@@ -133,6 +135,7 @@ impl MineDialog {
             dry_run,
             cache: self.cache,
             verification: super::active::VERIFICATION[self.verification].into(),
+            pool: self.pool.trim().to_string(),
         }
     }
 }
@@ -319,6 +322,18 @@ impl App {
                         egui::TextEdit::singleline(&mut d.session_profile)
                             .desired_width(crate::panes::z(260.0))
                             .hint_text("optional: mine authenticated"),
+                    );
+                    ui.end_row();
+                    ui.label("Resource pool");
+                    ui.add(
+                        egui::TextEdit::singleline(&mut d.pool)
+                            .desired_width(crate::panes::z(260.0))
+                            .hint_text("optional: share a budget (Dashboard)"),
+                    )
+                    .on_hover_text(
+                        "Draw concurrency and rate from this named resource pool, shared with \
+                         every other job on it, instead of the rate above. Leave empty to use \
+                         the job's own budget.",
                     );
                     ui.end_row();
                     ui.label("Cache keys");
