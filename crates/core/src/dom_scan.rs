@@ -1,0 +1,1237 @@
+//! The `dom_scan` job: DOM security testing in a headless browser in the
+//! daemon, driven over the DevTools pipe ([`oxytalon_cdp`]) by the DOM scan
+//! logic ([`oxytalon_dom::DomScan`]).
+//!
+//! **Every request the browser makes goes through a private proxy listener**
+//! that this job starts on `127.0.0.1:0` for itself alone, so scope is
+//! checked on the resolved address as everywhere else, the job's request
+//! budget (`max_requests`) and rate are enforced, and each page load is
+//! recorded as a flow (component `dom`). Nothing of the scanner's own is sent
+//! to a target: the browser does the loading, and the instrumentation only
+//! observes.
+//!
+//! For each URL the job seeds an opaque tracer into every source the page can
+//! read (the fragment, each query parameter, a path segment, `window.name`),
+//! loads the page with [`oxytalon_dom::INSTRUMENT_JS`] injected, and watches
+//! which tracers reach a dangerous sink (DOM XSS). For a reach whose break-out
+//! characters survive, it plants a **benign confirmation marker** — a bare
+//! custom element (`<oxy-proof>`) with no handler and no script — and a
+//! `MutationObserver` in the instrumentation reports when it parses into the
+//! DOM. That parsing is the demonstration: the context is injectable, and
+//! nothing executed.
+//!
+//! The marker's break-out string is the engine's operator table ([`MARKERS`]);
+//! the `crates/dom` crate carries none, so no weaponised string lives there.
+//!
+//! A Send-class job (audited `dom_scan.start`, approval for agents with the
+//! request cap as cost). The module `dom` requires `crawl.browser` and is off
+//! by default.
+
+use std::collections::HashMap;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, Weak};
+use std::time::{Duration, Instant};
+
+use oxytalon_cdp::{Event, Events, Headless, HeadlessOptions, Network, Page};
+use oxytalon_dom::{
+    BINDING, Class, DomFinding, DomScan, INSTRUMENT_JS, Marker, Options, Phase, Plant, Probe,
+    SeedSource, Signal, Source, Step,
+};
+use oxytalon_model::{
+    Confidence, Dedup, Error, ErrorCode, Evidence, Issue, Location, NewFlow, Origin, Severity,
+    Taxonomy,
+};
+use oxytalon_proxy::{
+    BoxFuture, Direction, FlowSink, Interest, Message, Outcome as StageOutcome, Pipeline, Proxy,
+    ProxyConfig, Stage, Verdict,
+};
+use oxytalon_store::{FindingFlow, FlowSource, JobRecord, JobResult, VerifyOutcome, now_ms};
+use serde_json::{Value, json};
+use tokio::sync::oneshot;
+
+use crate::Engine;
+use crate::jobs::{Control, LiveJob, Tracker, cancelled, progress_of, runnable};
+
+/// The module that owns DOM scans.
+pub const MODULE: &str = "dom";
+/// The component the scan's flows are tagged with.
+pub const COMPONENT: &str = "dom";
+/// Upper bound on a scan's request budget.
+pub const MAX_REQUESTS: u64 = 100_000;
+/// Default request budget (the browser makes several requests per page load).
+pub const DEFAULT_MAX_REQUESTS: u64 = 2_000;
+/// Default rate (requests per second through the scan's listener).
+pub const DEFAULT_RATE: f64 = 10.0;
+/// Default follow-up probes per page (survive and confirm loads).
+pub const DEFAULT_PER_PAGE: usize = 64;
+/// URLs a scan visits at most.
+pub const MAX_PAGES: usize = 200;
+/// Query parameters seeded per URL at most.
+const MAX_QUERY_SOURCES: usize = 12;
+/// Findings and skipped notes kept in the job summary at most.
+const SUMMARY_FINDINGS: usize = 500;
+
+/// The operator table of confirmation markers (the safe defaults). Each is a
+/// benign probe whose only effect is to be observed: a bare custom element
+/// that parses into the DOM but runs no code. Exotic break-outs (SVG,
+/// mutation-XSS, framework idioms) belong here too, added by an operator; the
+/// `crates/dom` crate ships none so it carries no weaponised strings.
+fn markers() -> Vec<Marker> {
+    vec![Marker {
+        class: Class::Xss,
+        // A custom element with no handler and no script: parsing it into an
+        // element demonstrates the context is injectable, nothing executes.
+        value: "<oxy-proof></oxy-proof>".into(),
+    }]
+}
+
+/// What to scan and how.
+#[derive(Debug, Clone)]
+pub struct DomScanSpec {
+    /// Absolute http(s) page URLs.
+    pub urls: Vec<String>,
+    /// URLs visited at most (the rest are dropped).
+    pub max_pages: usize,
+    /// Follow-up probes per page at most (survive and confirm loads).
+    pub per_page: usize,
+    /// Requests the browser may make, all pages together.
+    pub max_requests: u64,
+    /// Requests per second.
+    pub rate: f64,
+    /// Longest one page load may take before the scan moves on.
+    pub nav_timeout_ms: u64,
+    /// The network counts as quiet after this long without a request.
+    pub quiet_ms: u64,
+    /// Stop after this long (0: no limit).
+    pub max_duration_ms: u64,
+}
+
+impl Default for DomScanSpec {
+    fn default() -> Self {
+        DomScanSpec {
+            urls: Vec::new(),
+            max_pages: 50,
+            per_page: DEFAULT_PER_PAGE,
+            max_requests: DEFAULT_MAX_REQUESTS,
+            rate: DEFAULT_RATE,
+            nav_timeout_ms: 15_000,
+            quiet_ms: 500,
+            max_duration_ms: 0,
+        }
+    }
+}
+
+impl DomScanSpec {
+    /// The request cap, as the budget counts it.
+    pub fn max_requests(&self) -> u64 {
+        self.max_requests.clamp(1, MAX_REQUESTS)
+    }
+
+    /// Check the spec; the valid URLs (capped at `max_pages`).
+    pub fn validate(&self) -> Result<Vec<String>, Error> {
+        let urls: Vec<String> = self
+            .urls
+            .iter()
+            .map(|s| s.trim().to_string())
+            .filter(|s| oxytalon_crawl::Url::parse(s).is_some())
+            .collect();
+        if urls.is_empty() {
+            return Err(Error::invalid(
+                "give at least one absolute http(s) page URL to scan",
+            ));
+        }
+        if urls.len() != self.urls.len() {
+            return Err(Error::invalid("every URL must be an absolute http(s) URL"));
+        }
+        if !(self.rate > 0.0 && self.rate <= 1000.0) {
+            return Err(Error::invalid("the scan rate must be between 0 and 1000/s"));
+        }
+        if self.max_requests > MAX_REQUESTS {
+            return Err(Error::invalid(format!(
+                "a DOM scan makes at most {MAX_REQUESTS} requests"
+            )));
+        }
+        if !(100..=120_000).contains(&self.nav_timeout_ms) {
+            return Err(Error::invalid(
+                "nav_timeout_ms must be between 100 and 120000",
+            ));
+        }
+        if !(50..=10_000).contains(&self.quiet_ms) {
+            return Err(Error::invalid("quiet_ms must be between 50 and 10000"));
+        }
+        let max_pages = self.max_pages.clamp(1, MAX_PAGES);
+        Ok(urls.into_iter().take(max_pages).collect())
+    }
+
+    fn config(&self, urls: &[String]) -> Value {
+        json!({
+            "urls": urls,
+            "max_pages": self.max_pages.clamp(1, MAX_PAGES),
+            "per_page": self.per_page,
+            "max_requests": self.max_requests(),
+            "rate_per_s": self.rate,
+            "nav_timeout_ms": self.nav_timeout_ms,
+            "quiet_ms": self.quiet_ms,
+            "max_duration_ms": self.max_duration_ms,
+        })
+    }
+}
+
+impl Engine {
+    /// What [`Self::start_dom_scan`] would start, without starting a browser
+    /// or sending anything: id 0, state `preview`.
+    pub fn preview_dom_scan(&self, actor: &Origin, spec: &DomScanSpec) -> Result<JobRecord, Error> {
+        self.require_module(MODULE)?;
+        let urls = spec.validate()?;
+        let browser = oxytalon_cdp::find(None).map(|b| b.name);
+        let message = format!(
+            "DOM security scan of {} page(s), up to {} probes each and {} requests at {}/s; browser: {}",
+            urls.len(),
+            spec.per_page,
+            spec.max_requests(),
+            spec.rate,
+            browser.unwrap_or_else(|e| format!("none found ({})", e.message)),
+        );
+        Ok(JobRecord {
+            id: 0,
+            kind: "dom_scan".into(),
+            actor: actor.to_string(),
+            state: "preview".into(),
+            target: urls[0].clone(),
+            request_len: 0,
+            request: Vec::new(),
+            config: spec.config(&urls),
+            total: urls.len() as u64,
+            sent: 0,
+            refused: 0,
+            errors: 0,
+            created_ms: now_ms(),
+            started_ms: None,
+            finished_ms: None,
+            message: Some(message),
+            summary: None,
+        })
+    }
+
+    /// Start a DOM scan now, as `actor` (agents come through
+    /// [`Engine::perform`]).
+    pub fn start_dom_scan(
+        self: &Arc<Self>,
+        actor: &Origin,
+        spec: DomScanSpec,
+    ) -> Result<JobRecord, Error> {
+        self.require_module(MODULE)?;
+        let urls = spec.validate()?;
+        let browser = oxytalon_cdp::find(None).map_err(|e| {
+            Error::new(
+                ErrorCode::NotFound,
+                format!(
+                    "the DOM scanner needs Chrome, Chromium, Edge or Brave on the daemon's host: {}",
+                    e.message
+                ),
+            )
+        })?;
+        let target = format!(
+            "{}{}",
+            urls[0],
+            if urls.len() > 1 {
+                format!(" (+{} more)", urls.len() - 1)
+            } else {
+                String::new()
+            },
+        );
+        let config = spec.config(&urls);
+        let mut audit = config.clone();
+        audit["browser"] = json!(browser.name);
+        let job = self.store().create_job(
+            actor,
+            "dom_scan",
+            &target,
+            &[],
+            &config,
+            urls.len() as u64,
+            "dom_scan.start",
+            &audit,
+        )?;
+        let (live, rx) = self.register_job(job.id, actor);
+        self.publish_job(&job.actor, job.id, "dom_scan", &progress_of(&job));
+        let engine = self.clone();
+        let id = job.id;
+        tokio::spawn(async move {
+            run(engine, id, spec, urls, browser, live, rx).await;
+        });
+        Ok(job)
+    }
+}
+
+/// What the gate and the sink share with the scan loop.
+struct Shared {
+    engine: Weak<Engine>,
+    job: i64,
+    actor: Origin,
+    budget: u64,
+    interval: Duration,
+    next_slot: Mutex<Instant>,
+    /// Requests let through.
+    used: AtomicU64,
+    /// Requests dropped because the budget was used up.
+    over: AtomicU64,
+    refused: AtomicU64,
+    errors: AtomicU64,
+    seq: AtomicU64,
+    stopped: AtomicBool,
+    /// The probe now running, for the flow's test label.
+    current: Mutex<String>,
+    /// The host of the page now being scanned (to pick its document flow).
+    base_host: Mutex<String>,
+    /// The id of a document flow of the current page, to anchor findings.
+    doc_flow: Mutex<Option<i64>>,
+}
+
+impl Shared {
+    fn current(&self) -> String {
+        self.current
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .clone()
+    }
+}
+
+/// The scan listener's one stage: stop, budget, rate.
+struct Gate(Arc<Shared>);
+
+fn gate_note(reason: String) -> Option<oxytalon_model::HookEvent> {
+    Some(oxytalon_model::HookEvent {
+        stage: "dom".into(),
+        action: "dropped".into(),
+        direction: "request".into(),
+        actor: None,
+        detail: Some(reason),
+    })
+}
+
+impl Stage for Gate {
+    fn name(&self) -> &'static str {
+        "dom"
+    }
+
+    fn interest(&self, msg: &Message) -> Interest {
+        match msg.direction {
+            Direction::Request => Interest::Head,
+            Direction::Response => Interest::None,
+        }
+    }
+
+    fn process<'a>(&'a self, msg: &'a Message) -> BoxFuture<'a, Verdict> {
+        let g = &self.0;
+        let drop = |reason: &str| Verdict {
+            outcome: StageOutcome::Drop {
+                reason: reason.to_string(),
+            },
+            event: gate_note(reason.to_string()),
+        };
+        if msg.direction != Direction::Request {
+            return Box::pin(async { Verdict::pass() });
+        }
+        if g.stopped.load(Ordering::SeqCst) {
+            return Box::pin(async move { drop("the DOM scan has stopped") });
+        }
+        if g.used.fetch_add(1, Ordering::SeqCst) >= g.budget {
+            g.used.fetch_sub(1, Ordering::SeqCst);
+            g.over.fetch_add(1, Ordering::SeqCst);
+            return Box::pin(async move { drop("the DOM scan's request budget is used up") });
+        }
+        // Rate: each request takes the next free slot.
+        let wait = {
+            let mut next = g.next_slot.lock().unwrap_or_else(|p| p.into_inner());
+            let now = Instant::now();
+            let at = (*next).max(now);
+            *next = at + g.interval;
+            at - now
+        };
+        if wait.is_zero() {
+            return Box::pin(async { Verdict::pass() });
+        }
+        Box::pin(async move {
+            Verdict {
+                outcome: StageOutcome::Hold(Box::pin(async move {
+                    tokio::time::sleep(wait).await;
+                    Verdict::pass()
+                })),
+                event: None,
+            }
+        })
+    }
+}
+
+/// Records what the scan listener captured, as the job's flows.
+struct Sink(Arc<Shared>);
+
+impl FlowSink for Sink {
+    fn record(&self, mut flow: NewFlow) {
+        let shared = self.0.clone();
+        let Some(engine) = shared.engine.upgrade() else {
+            return;
+        };
+        let label = shared.current();
+        flow.origin = shared.actor.clone();
+        let refused = flow.response.is_none()
+            && flow
+                .error
+                .as_deref()
+                .is_some_and(|e| e.contains("scope") || e.contains("refused"));
+        if refused {
+            shared.refused.fetch_add(1, Ordering::SeqCst);
+        } else if flow.response.is_none() {
+            shared.errors.fetch_add(1, Ordering::SeqCst);
+        }
+        // A document load of the current page anchors that page's findings.
+        let is_doc = flow.method.eq_ignore_ascii_case("GET")
+            && flow.host == *shared.base_host.lock().unwrap_or_else(|p| p.into_inner())
+            && matches!(flow.status, Some(s) if (200..400).contains(&s))
+            && flow
+                .response
+                .as_ref()
+                .is_some_and(|r| head_is_html(&r.head));
+        tokio::task::spawn_blocking(move || {
+            let status = flow.status;
+            let length = flow.response.as_ref().map(|r| r.body.len() as u64);
+            let time_ms = flow.duration_ms;
+            let error = flow.error.clone();
+            let url = result_url(flow.scheme.as_str(), &flow.host, flow.port, &flow.target);
+            let method = flow.method.clone();
+            let source = FlowSource {
+                component: COMPONENT.into(),
+                job_id: Some(shared.job),
+                identity: None,
+                test: Some(label.clone()),
+            };
+            let id = match engine.record_flow_from(flow, Some(&source)) {
+                Ok(id) => id.0,
+                Err(e) => {
+                    tracing::warn!(job = shared.job, error = %e.message, "DOM scan flow not stored");
+                    return;
+                }
+            };
+            if is_doc {
+                let mut doc = shared.doc_flow.lock().unwrap_or_else(|p| p.into_inner());
+                if doc.is_none() {
+                    *doc = Some(id);
+                }
+            }
+            let store = engine.store();
+            let seq = shared.seq.fetch_add(1, Ordering::SeqCst) + 1;
+            let _ = store.insert_job_result(&JobResult {
+                job_id: shared.job,
+                seq,
+                flow_id: Some(id),
+                payloads: vec![Some(label)],
+                status,
+                length,
+                time_ms,
+                words: None,
+                lines: None,
+                matches: Vec::new(),
+                anomalies: Vec::new(),
+                error,
+                refused,
+                extra: Some(json!({ "method": method, "url": url })),
+                outcome: None,
+            });
+        });
+    }
+}
+
+/// Whether a response head declares an HTML content type.
+fn head_is_html(head: &[u8]) -> bool {
+    let lower = head.to_ascii_lowercase();
+    // A content-type line carrying text/html or xhtml.
+    lower.windows(b"text/html".len()).any(|w| w == b"text/html")
+        || lower.windows(b"xhtml".len()).any(|w| w == b"xhtml")
+}
+
+/// A captured request's URL (same rule as the browser crawler's).
+fn result_url(scheme: &str, host: &str, port: u16, target: &str) -> String {
+    let lower = target.get(..8).unwrap_or(target).to_ascii_lowercase();
+    if lower.starts_with("http://") || lower.starts_with("https://") {
+        return target.to_string();
+    }
+    let path = if target.starts_with('/') { target } else { "" };
+    let default = matches!((scheme, port), ("http", 80) | ("https", 443));
+    if default {
+        format!("{scheme}://{host}{path}")
+    } else {
+        format!("{scheme}://{host}:{port}{path}")
+    }
+}
+
+/// Percent-encode a value for a URL (everything but the unreserved set), so a
+/// page that reads it with `decodeURIComponent` or `URLSearchParams` recovers
+/// the exact bytes — the tracers, delimiters and the confirmation marker.
+fn pct(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    for &b in s.as_bytes() {
+        match b {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => {
+                out.push(b as char)
+            }
+            _ => out.push_str(&format!("%{b:02X}")),
+        }
+    }
+    out
+}
+
+/// What the browser's network is doing, plus the signals the instrumentation
+/// reported over the binding since the last drain.
+#[derive(Default)]
+struct Net {
+    inflight: HashMap<String, bool>,
+    last: Option<Instant>,
+    signals: Vec<Signal>,
+}
+
+impl Net {
+    fn busy(&self) -> usize {
+        self.inflight.values().filter(|c| **c).count()
+    }
+}
+
+fn pump(page: Page, mut events: Events, net: Arc<Mutex<Net>>) {
+    tokio::spawn(async move {
+        while let Some(Event { method, params, .. }) = events.recv().await {
+            match method.as_str() {
+                "Network.requestWillBeSent" => {
+                    let id = params["requestId"].as_str().unwrap_or("").to_string();
+                    let ty = params["type"].as_str().unwrap_or("Other");
+                    let counts = !matches!(ty, "EventSource" | "WebSocket");
+                    let mut n = net.lock().unwrap_or_else(|p| p.into_inner());
+                    n.last = Some(Instant::now());
+                    n.inflight.insert(id, counts);
+                }
+                "Network.loadingFinished" | "Network.loadingFailed" => {
+                    let id = params["requestId"].as_str().unwrap_or("");
+                    let mut n = net.lock().unwrap_or_else(|p| p.into_inner());
+                    n.last = Some(Instant::now());
+                    n.inflight.remove(id);
+                }
+                "Runtime.bindingCalled" => {
+                    if params["name"].as_str() == Some(BINDING)
+                        && let Some(payload) = params["payload"].as_str()
+                        && let Ok(sig) = serde_json::from_str::<Signal>(payload)
+                    {
+                        net.lock()
+                            .unwrap_or_else(|p| p.into_inner())
+                            .signals
+                            .push(sig);
+                    }
+                }
+                "Page.javascriptDialogOpening" => {
+                    let p = page.clone();
+                    tokio::spawn(async move {
+                        let _ = p
+                            .call("Page.handleJavaScriptDialog", json!({"accept": false}))
+                            .await;
+                    });
+                }
+                _ => {}
+            }
+        }
+    });
+}
+
+/// Wait until no request is in flight and none started for `quiet`, or
+/// `timeout` passed.
+async fn settle(net: &Mutex<Net>, started: Instant, quiet: Duration, timeout: Duration) {
+    loop {
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        let (busy, last) = {
+            let n = net.lock().unwrap_or_else(|p| p.into_inner());
+            (n.busy(), n.last.unwrap_or(started).max(started))
+        };
+        if (busy == 0 && last.elapsed() >= quiet) || started.elapsed() >= timeout {
+            return;
+        }
+    }
+}
+
+/// Set `window.name` in the page's main world (persists to the next
+/// navigation in the same tab, so the instrumentation reads it on load).
+async fn set_window_name(page: &Page, value: &str) -> Result<(), String> {
+    page.call(
+        "Runtime.evaluate",
+        json!({ "expression": format!("window.name = {};", json!(value)), "returnByValue": true }),
+    )
+    .await
+    .map(|_| ())
+    .map_err(|e| e.to_string())
+}
+
+/// Build the URL to load for a probe's plants, and the `window.name` to set
+/// (empty when the probe plants none, so a leftover never bleeds in).
+fn apply_plants(base: &oxytalon_crawl::Url, plants: &[Plant]) -> (String, String) {
+    let mut params: Vec<(String, String)> = base
+        .query
+        .split('&')
+        .filter(|p| !p.is_empty())
+        .map(|p| match p.split_once('=') {
+            Some((k, v)) => (k.to_string(), v.to_string()),
+            None => (p.to_string(), String::new()),
+        })
+        .collect();
+    let mut path = base.path.clone();
+    let mut fragment: Option<String> = None;
+    let mut window_name = String::new();
+    for plant in plants {
+        match plant.source {
+            Source::Fragment => fragment = Some(pct(&plant.value)),
+            Source::WindowName => window_name = plant.value.clone(),
+            Source::Query => {
+                let v = pct(&plant.value);
+                match params.iter_mut().find(|(k, _)| *k == plant.name) {
+                    Some((_, val)) => *val = v,
+                    None => params.push((plant.name.clone(), v)),
+                }
+            }
+            Source::Path => {
+                path = format!("{}/{}", path.trim_end_matches('/'), pct(&plant.value));
+            }
+            _ => {}
+        }
+    }
+    let query = if params.is_empty() {
+        String::new()
+    } else {
+        let joined = params
+            .iter()
+            .map(|(k, v)| format!("{k}={v}"))
+            .collect::<Vec<_>>()
+            .join("&");
+        format!("?{joined}")
+    };
+    let frag = fragment.map(|f| format!("#{f}")).unwrap_or_default();
+    (
+        format!(
+            "{}://{}{}{}{}",
+            base.scheme.as_str(),
+            base.authority(),
+            path,
+            query,
+            frag
+        ),
+        window_name,
+    )
+}
+
+/// The sources to seed for a page: the fragment, each query parameter, a path
+/// segment and `window.name`, each with a distinct tracer.
+fn sources_for(base: &oxytalon_crawl::Url, next: &mut impl FnMut() -> String) -> Vec<SeedSource> {
+    let mut out = vec![
+        SeedSource {
+            source: Source::Fragment,
+            name: String::new(),
+            tracer: next(),
+        },
+        SeedSource {
+            source: Source::WindowName,
+            name: String::new(),
+            tracer: next(),
+        },
+    ];
+    for (k, _) in base
+        .query
+        .split('&')
+        .filter(|p| !p.is_empty())
+        .filter_map(|p| p.split_once('=').or(Some((p, ""))))
+        .take(MAX_QUERY_SOURCES)
+    {
+        out.push(SeedSource {
+            source: Source::Query,
+            name: k.to_string(),
+            tracer: next(),
+        });
+    }
+    out.push(SeedSource {
+        source: Source::Path,
+        name: String::new(),
+        tracer: next(),
+    });
+    out
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn run(
+    engine: Arc<Engine>,
+    id: i64,
+    spec: DomScanSpec,
+    urls: Vec<String>,
+    browser: oxytalon_cdp::Browser,
+    live: Arc<LiveJob>,
+    mut ctl: tokio::sync::watch::Receiver<Control>,
+) {
+    let t = Tracker {
+        engine: engine.clone(),
+        id,
+        kind: "dom_scan",
+        actor: live.actor.to_string(),
+        p: std::sync::Mutex::new(oxytalon_store::JobProgress {
+            state: "running".into(),
+            total: urls.len() as u64,
+            started_ms: Some(now_ms()),
+            ..Default::default()
+        }),
+        last: std::sync::Mutex::new(Instant::now()),
+        stop: std::sync::Mutex::new(None),
+    };
+    t.flush(true);
+    let shared = Arc::new(Shared {
+        engine: Arc::downgrade(&engine),
+        job: id,
+        actor: live.actor.clone(),
+        budget: spec.max_requests(),
+        interval: Duration::from_secs_f64(1.0 / spec.rate.max(0.001)),
+        next_slot: Mutex::new(Instant::now()),
+        used: AtomicU64::new(0),
+        over: AtomicU64::new(0),
+        refused: AtomicU64::new(0),
+        errors: AtomicU64::new(0),
+        seq: AtomicU64::new(0),
+        stopped: AtomicBool::new(false),
+        current: Mutex::new("start".into()),
+        base_host: Mutex::new(String::new()),
+        doc_flow: Mutex::new(None),
+    });
+    let mut done = Tally::default();
+    let result = scan(
+        &engine, &spec, &urls, &browser, &shared, &t, &live, &mut ctl, &mut done,
+    )
+    .await;
+    shared.stopped.store(true, Ordering::SeqCst);
+    let (was_cancelled, failure) = match result {
+        Ok(c) => (c, None),
+        Err(e) => (false, Some(e)),
+    };
+    {
+        let mut p = t.lock();
+        p.sent = shared.used.load(Ordering::SeqCst);
+        p.refused = shared.refused.load(Ordering::SeqCst);
+        p.errors = shared.errors.load(Ordering::SeqCst);
+        p.summary = Some(summary(&shared, &browser.name, &done));
+    }
+    t.finish(&live, was_cancelled, failure);
+}
+
+/// Per-scan counts and the findings list for the summary.
+#[derive(Default)]
+struct Tally {
+    pages: u64,
+    confirmed: u64,
+    likely: u64,
+    tentative: u64,
+    recorded: u64,
+    findings: Vec<Value>,
+}
+
+fn summary(sh: &Shared, browser: &str, t: &Tally) -> Value {
+    json!({
+        "browser": browser,
+        "pages": t.pages,
+        "requests": sh.used.load(Ordering::SeqCst),
+        "budget": sh.budget,
+        "over_budget": sh.over.load(Ordering::SeqCst),
+        "refused": sh.refused.load(Ordering::SeqCst),
+        "errors": sh.errors.load(Ordering::SeqCst),
+        "confirmed": t.confirmed,
+        "likely": t.likely,
+        "tentative": t.tentative,
+        "findings_recorded": t.recorded,
+        "findings": t.findings.iter().take(SUMMARY_FINDINGS).collect::<Vec<_>>(),
+    })
+}
+
+/// The scan: start the listener, drive the browser. `Ok(true)` when cancelled.
+#[allow(clippy::too_many_arguments)]
+async fn scan(
+    engine: &Arc<Engine>,
+    spec: &DomScanSpec,
+    urls: &[String],
+    browser: &oxytalon_cdp::Browser,
+    shared: &Arc<Shared>,
+    t: &Tracker,
+    live: &LiveJob,
+    ctl: &mut tokio::sync::watch::Receiver<Control>,
+    done: &mut Tally,
+) -> Result<bool, String> {
+    let ca = engine.ca_handle().map_err(|e| e.message)?;
+    let leaf = ca.get().info().leaf_spki_sha256;
+    let proxy = Proxy::with_ca_handle(
+        ca,
+        engine.connector().clone(),
+        Arc::new(Sink(shared.clone())),
+        ProxyConfig {
+            ca_page: false,
+            ..ProxyConfig::default()
+        },
+        Pipeline::new(vec![Arc::new(Gate(shared.clone()))]),
+    )
+    .map_err(|e| e.message)?;
+    let listener = oxytalon_proxy::bind("127.0.0.1:0".parse().expect("address"))
+        .await
+        .map_err(|e| e.message)?;
+    let addr = listener.local_addr().map_err(|e| e.to_string())?;
+    let (stop_proxy, proxy_stopped) = oneshot::channel::<()>();
+    let serving = tokio::spawn(async move {
+        proxy
+            .serve(listener, async {
+                let _ = proxy_stopped.await;
+            })
+            .await;
+    });
+
+    let out = drive(
+        engine, spec, browser, addr, leaf, urls, shared, t, live, ctl, done,
+    )
+    .await;
+    let _ = stop_proxy.send(());
+    let _ = serving.await;
+    out
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn drive(
+    engine: &Arc<Engine>,
+    spec: &DomScanSpec,
+    browser: &oxytalon_cdp::Browser,
+    addr: std::net::SocketAddr,
+    leaf: [u8; 32],
+    urls: &[String],
+    shared: &Arc<Shared>,
+    t: &Tracker,
+    live: &LiveJob,
+    ctl: &mut tokio::sync::watch::Receiver<Control>,
+    done: &mut Tally,
+) -> Result<bool, String> {
+    let mut b = Headless::launch(HeadlessOptions {
+        browser: Some(browser.path.clone()),
+        network: Network::Proxy {
+            addr,
+            leaf_spki_sha256: leaf,
+        },
+        ..HeadlessOptions::default()
+    })
+    .await
+    .map_err(|e| e.message)?;
+    let result = async {
+        let page = b.new_page().await.map_err(|e| e.to_string())?;
+        let events = b.take_events().ok_or("no event stream")?;
+        let net = Arc::new(Mutex::new(Net::default()));
+        pump(page.clone(), events, net.clone());
+        for (m, p) in [
+            ("Page.enable", json!({})),
+            ("Runtime.enable", json!({})),
+            ("Network.enable", json!({})),
+            ("Runtime.addBinding", json!({ "name": BINDING })),
+            (
+                "Page.addScriptToEvaluateOnNewDocument",
+                json!({ "source": INSTRUMENT_JS }),
+            ),
+            ("Page.setDownloadBehavior", json!({ "behavior": "deny" })),
+        ] {
+            page.call(m, p).await.map_err(|e| format!("{m}: {e}"))?;
+        }
+        let quiet = Duration::from_millis(spec.quiet_ms);
+        let timeout = Duration::from_millis(spec.nav_timeout_ms);
+        let deadline = (spec.max_duration_ms > 0)
+            .then(|| Instant::now() + Duration::from_millis(spec.max_duration_ms));
+        let mut tracer_n: u64 = 0;
+        let mut cancelled_now = false;
+        'pages: for url in urls {
+            if !runnable(ctl, t).await {
+                cancelled_now = true;
+                break;
+            }
+            if deadline.is_some_and(|d| Instant::now() >= d) {
+                t.request_stop("time limit reached".into());
+                break;
+            }
+            if matches!(live.actor, Origin::Agent(_)) && engine.agents_stopped() {
+                cancelled_now = true;
+                break;
+            }
+            if shared.used.load(Ordering::SeqCst) >= shared.budget
+                || shared.over.load(Ordering::SeqCst) > 0
+            {
+                break;
+            }
+            let Some(base) = oxytalon_crawl::Url::parse(url) else {
+                continue;
+            };
+            *shared.base_host.lock().unwrap_or_else(|p| p.into_inner()) = base.host.clone();
+            *shared.doc_flow.lock().unwrap_or_else(|p| p.into_inner()) = None;
+            let mut next = || {
+                tracer_n += 1;
+                format!("{}{tracer_n:x}", oxytalon_dom::TRACER_PREFIX)
+            };
+            let sources = sources_for(&base, &mut next);
+            let mut dom = DomScan::new(
+                url.clone(),
+                Options {
+                    sources,
+                    markers: markers(),
+                    max_probes: spec.per_page,
+                    ..Options::default()
+                },
+            );
+            loop {
+                if shared.used.load(Ordering::SeqCst) >= shared.budget
+                    || shared.over.load(Ordering::SeqCst) > 0
+                {
+                    break;
+                }
+                let probe = match dom.step() {
+                    Step::Probe(p) => p,
+                    Step::Done => break,
+                };
+                *shared.current.lock().unwrap_or_else(|p| p.into_inner()) = probe_label(&probe);
+                net.lock()
+                    .unwrap_or_else(|p| p.into_inner())
+                    .signals
+                    .clear();
+                let ran = tokio::select! {
+                    r = run_probe(&page, &net, &base, &probe, quiet, timeout) => r,
+                    _ = cancelled(ctl.clone()) => { cancelled_now = true; break 'pages; }
+                };
+                if let Err(e) = &ran
+                    && (e.contains("closed") || e.contains("Closed"))
+                {
+                    return Err(format!("the browser went away: {e}"));
+                }
+                let signals =
+                    std::mem::take(&mut net.lock().unwrap_or_else(|p| p.into_inner()).signals);
+                dom.record(probe.id, &signals);
+                {
+                    let mut p = t.lock();
+                    p.sent = shared.used.load(Ordering::SeqCst);
+                    p.refused = shared.refused.load(Ordering::SeqCst);
+                    p.errors = shared.errors.load(Ordering::SeqCst);
+                }
+                t.flush(false);
+            }
+            // Let the last flows reach the sink, then anchor this page's
+            // findings to a document flow.
+            tokio::time::sleep(Duration::from_millis(150)).await;
+            let doc = *shared.doc_flow.lock().unwrap_or_else(|p| p.into_inner());
+            record_findings(
+                engine,
+                &live.actor,
+                shared.job,
+                &base,
+                dom.report(),
+                doc,
+                done,
+            );
+            done.pages += 1;
+            t.flush(true);
+        }
+        Ok::<bool, String>(cancelled_now)
+    }
+    .await;
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    let _ = b.close().await;
+    result
+}
+
+fn probe_label(p: &Probe) -> String {
+    let phase = match p.phase {
+        Phase::Reach => "reach",
+        Phase::Survive => "survive",
+        Phase::Confirm => "confirm",
+    };
+    format!("dom {phase}: {}", p.note)
+}
+
+/// Load one probe: a fresh document, `window.name` set, then the seeded URL.
+async fn run_probe(
+    page: &Page,
+    net: &Mutex<Net>,
+    base: &oxytalon_crawl::Url,
+    probe: &Probe,
+    quiet: Duration,
+    timeout: Duration,
+) -> Result<(), String> {
+    let (url, window_name) = apply_plants(base, &probe.plants);
+    page.navigate("about:blank")
+        .await
+        .map_err(|e| e.to_string())?;
+    set_window_name(page, &window_name).await?;
+    let started = Instant::now();
+    net.lock().unwrap_or_else(|p| p.into_inner()).last = Some(started);
+    let r = page.navigate(&url).await.map_err(|e| e.to_string())?;
+    if let Some(err) = r["errorText"].as_str().filter(|e| !e.is_empty()) {
+        return Err(format!("navigation failed: {err}"));
+    }
+    settle(net, started, quiet, timeout).await;
+    Ok(())
+}
+
+/// Turn a page's findings into stored issues, and record what the scan knows
+/// as a verification (the marker fired → confirmed; break-out survived →
+/// likely; a bare reach → tentative).
+fn record_findings(
+    engine: &Arc<Engine>,
+    actor: &Origin,
+    job_id: i64,
+    base: &oxytalon_crawl::Url,
+    findings: Vec<DomFinding>,
+    doc_flow: Option<i64>,
+    done: &mut Tally,
+) {
+    let Some(flow_id) = doc_flow else {
+        return;
+    };
+    let path = if base.path.is_empty() {
+        "/"
+    } else {
+        &base.path
+    };
+    for f in &findings {
+        let src = source_label(f.source, &f.source_name);
+        let breaks = oxytalon_dom::breaks_out(&f.survived);
+        let (confidence, title) = if f.confirmed {
+            done.confirmed += 1;
+            (
+                Confidence::High,
+                format!("DOM-based cross-site scripting ({src} → {})", f.sink_name),
+            )
+        } else if breaks {
+            done.likely += 1;
+            (
+                Confidence::Medium,
+                format!(
+                    "Possible DOM-based cross-site scripting ({src} → {}): break-out survived",
+                    f.sink_name
+                ),
+            )
+        } else {
+            done.tentative += 1;
+            (
+                Confidence::Low,
+                format!(
+                    "Possible DOM-based cross-site scripting ({src} → {}): source reaches the sink",
+                    f.sink_name
+                ),
+            )
+        };
+        if done.findings.len() < SUMMARY_FINDINGS {
+            done.findings.push(json!({
+                "url": f.url,
+                "source": src,
+                "sink": f.sink_name,
+                "confirmed": f.confirmed,
+                "survived": f.survived,
+            }));
+        }
+        let issue = Issue {
+            check_id: f.class.check_id().to_string(),
+            title,
+            severity: Severity::High,
+            confidence,
+            dedup: Dedup::Path,
+            param: Some(format!("{src}:{}", f.sink_name)),
+            description: format!(
+                "A value from {src} reaches the DOM sink {} without being neutralised. An \
+                 attacker who controls {src} can run script in the victim's browser (DOM-based \
+                 cross-site scripting). OxyTalon loaded the page in a headless browser and \
+                 watched the tracer flow from the source to the sink{}. It only observed; the \
+                 confirmation marker is a bare custom element that runs no code.",
+                f.sink_name,
+                if f.confirmed {
+                    ", and confirmed it by planting a benign marker that parsed into the DOM"
+                } else if breaks {
+                    ", and the characters needed to break out of the sink's context survived"
+                } else {
+                    ""
+                },
+            ),
+            remediation: "Do not pass untrusted input to a DOM sink that interprets it as markup \
+                 or code. Use textContent instead of innerHTML, set properties rather than \
+                 build HTML, and where HTML is unavoidable sanitise it with a vetted library \
+                 (such as DOMPurify). Validate and encode values from the URL, window.name, \
+                 storage and messages before use."
+                .to_string(),
+            evidence: Evidence {
+                flow_id: Some(flow_id),
+                location: Location::ResponseBody,
+                start: None,
+                end: None,
+                excerpt: format!(
+                    "{} <- {src}: {}",
+                    f.sink_name,
+                    f.value.chars().take(200).collect::<String>()
+                ),
+            },
+            taxonomy: Taxonomy {
+                zap_alert: None,
+                // CWE-79: improper neutralization of input during web page generation.
+                cwe: Some(79),
+                wasc: Some(8),
+                references: vec!["https://portswigger.net/web-security/dom-based".to_string()],
+            },
+        };
+        let flow = FindingFlow {
+            id: flow_id,
+            scheme: base.scheme,
+            host: &base.host,
+            port: base.port,
+            path,
+            started_ms: now_ms(),
+        };
+        let payload = Some(format!("{src} -> {}", f.sink_name));
+        let recorded = engine.store().record_dom_issues(
+            &flow,
+            std::slice::from_ref(&issue),
+            std::slice::from_ref(&payload),
+            actor,
+        );
+        match recorded {
+            Ok(rec) => {
+                done.recorded += 1;
+                let (outcome, note) = if f.confirmed {
+                    (
+                        VerifyOutcome::Confirmed,
+                        format!(
+                            "a benign marker planted in {src} parsed into the DOM via {}, so the \
+                             source reaches the sink and breaks out of its context",
+                            f.sink_name
+                        ),
+                    )
+                } else if breaks {
+                    (
+                        VerifyOutcome::Reproduced,
+                        format!(
+                            "the break-out characters ({}) reached {} intact; not auto-confirmed",
+                            f.survived, f.sink_name
+                        ),
+                    )
+                } else {
+                    (
+                        VerifyOutcome::Inconclusive,
+                        format!(
+                            "{src} reaches {} but the break-out characters did not survive",
+                            f.sink_name
+                        ),
+                    )
+                };
+                if let Some(r) = rec.first() {
+                    crate::scan_verify::note_verification(
+                        engine,
+                        r.finding_id,
+                        actor,
+                        Some(job_id),
+                        "dom-marker",
+                        outcome,
+                        &[flow_id],
+                        &note,
+                    );
+                }
+            }
+            Err(e) => tracing::warn!("DOM scan: could not record a finding: {e}"),
+        }
+    }
+}
+
+fn source_label(source: Source, name: &str) -> String {
+    if name.is_empty() {
+        format!("{source:?}")
+    } else {
+        format!("{source:?}:{name}")
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn plants_build_the_seeded_url() {
+        let base = oxytalon_crawl::Url::parse("https://app.test/p?a=1").unwrap();
+        let plants = vec![
+            Plant {
+                source: Source::Fragment,
+                name: String::new(),
+                value: "<oxy-proof></oxy-proof>".into(),
+            },
+            Plant {
+                source: Source::Query,
+                name: "a".into(),
+                value: "<b>".into(),
+            },
+        ];
+        let (url, name) = apply_plants(&base, &plants);
+        assert!(url.starts_with("https://app.test/p?a=%3Cb%3E#"));
+        assert!(url.ends_with("#%3Coxy-proof%3E%3C%2Foxy-proof%3E"));
+        assert!(name.is_empty(), "no window.name plant");
+    }
+
+    #[test]
+    fn window_name_plant_is_raw_and_resets() {
+        let base = oxytalon_crawl::Url::parse("https://app.test/").unwrap();
+        let plants = vec![Plant {
+            source: Source::WindowName,
+            name: String::new(),
+            value: "oxsrc1".into(),
+        }];
+        let (url, name) = apply_plants(&base, &plants);
+        assert_eq!(url, "https://app.test/");
+        assert_eq!(name, "oxsrc1");
+        // A probe with no window.name plant resets it to empty.
+        let (_, empty) = apply_plants(&base, &[]);
+        assert!(empty.is_empty());
+    }
+
+    #[test]
+    fn sources_cover_fragment_query_path_and_window_name() {
+        let base = oxytalon_crawl::Url::parse("https://app.test/p?a=1&b=2").unwrap();
+        let mut n = 0u64;
+        let mut next = || {
+            n += 1;
+            format!("oxsrc{n:x}")
+        };
+        let s = sources_for(&base, &mut next);
+        let kinds: Vec<_> = s.iter().map(|x| x.source).collect();
+        assert!(kinds.contains(&Source::Fragment));
+        assert!(kinds.contains(&Source::WindowName));
+        assert!(kinds.contains(&Source::Path));
+        assert_eq!(s.iter().filter(|x| x.source == Source::Query).count(), 2);
+        // Every tracer is distinct and carries the prefix.
+        let mut seen = std::collections::HashSet::new();
+        for x in &s {
+            assert!(x.tracer.starts_with(oxytalon_dom::TRACER_PREFIX));
+            assert!(seen.insert(x.tracer.clone()));
+        }
+    }
+
+    #[test]
+    fn html_heads_are_recognised() {
+        assert!(head_is_html(
+            b"HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\n\r\n"
+        ));
+        assert!(head_is_html(
+            b"HTTP/1.1 200 OK\r\ncontent-type: application/xhtml+xml\r\n\r\n"
+        ));
+        assert!(!head_is_html(
+            b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n\r\n"
+        ));
+    }
+
+    #[test]
+    fn result_urls_are_whole_once() {
+        assert_eq!(
+            result_url("http", "127.0.0.1", 8765, "http://127.0.0.1:8765/a"),
+            "http://127.0.0.1:8765/a"
+        );
+        assert_eq!(
+            result_url("https", "app.test", 443, "/x"),
+            "https://app.test/x"
+        );
+    }
+}

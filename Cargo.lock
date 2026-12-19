@@ -3725,6 +3725,7 @@ dependencies = [
  "oxytalon-compare",
  "oxytalon-crawl",
  "oxytalon-discover",
+ "oxytalon-dom",
  "oxytalon-ext",
  "oxytalon-fuzz",
  "oxytalon-grpc",

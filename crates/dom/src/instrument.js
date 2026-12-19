@@ -169,6 +169,50 @@
     } catch (e) {}
   });
 
+  // --- confirmation marker observer ---
+  //
+  // The driver plants a benign custom element in a source (the operator table,
+  // in the engine, holds the break-out string; this script only knows the tag
+  // name to watch). If the sink's context let the source break out of its text
+  // and parse as markup, that element appears in the DOM. A MutationObserver
+  // reports a proof when it does. The element is a bare custom element with no
+  // handler and no script, so it never runs code: its mere parsing into an
+  // element is the whole demonstration that the context is injectable.
+  var MARKER = 'oxy-proof';
+  var proofReported = false;
+  var proveIf = function (node) {
+    if (proofReported || !node || node.nodeType !== 1) return;
+    var matched = false;
+    try {
+      if (node.tagName && node.tagName.toLowerCase() === MARKER) {
+        matched = true;
+      } else if (node.getElementsByTagName && node.getElementsByTagName(MARKER).length) {
+        matched = true;
+      }
+    } catch (e) { return; }
+    if (!matched) return;
+    proofReported = true;
+    report({
+      kind: 'proof',
+      sink: 'html',
+      sink_name: MARKER,
+      source: 'other',
+      source_name: '',
+      marker: MARKER,
+      url: location.href,
+    });
+  };
+
+  try {
+    var mo = new MutationObserver(function (records) {
+      for (var i = 0; i < records.length && !proofReported; i++) {
+        var added = records[i].addedNodes;
+        for (var j = 0; j < added.length && !proofReported; j++) proveIf(added[j]);
+      }
+    });
+    mo.observe(document, { childList: true, subtree: true });
+  } catch (e) {}
+
   scanSources();
   try { addEventListener('hashchange', scanSources, true); } catch (e) {}
   try { addEventListener('popstate', scanSources, true); } catch (e) {}

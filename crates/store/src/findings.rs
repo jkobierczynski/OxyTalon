@@ -103,6 +103,9 @@ pub const SOURCE_SMUGGLE: &str = "smuggle";
 /// `findings.source` for the API workbench's findings (conformance and
 /// undocumented endpoints seen in traffic).
 pub const SOURCE_API: &str = "api";
+/// The `source` of findings the DOM security scanner raises (DOM XSS and the
+/// other client-side classes).
+pub const SOURCE_DOM: &str = "dom";
 
 /// Migration 12: for active-scan findings, the attack payload that
 /// triggered the finding (first occurrence; redacted like evidence).
@@ -835,6 +838,19 @@ impl Store {
         raised_by: &Origin,
     ) -> Result<Vec<Recorded>, Error> {
         self.record_issues_from(flow, issues, &[], &[], Some(SOURCE_API), raised_by)
+    }
+
+    /// Record the DOM scanner's findings for one flow; `source` is
+    /// [`SOURCE_DOM`]. Each issue's payload (parallel to `issues`) is the
+    /// source → sink the scan exercised.
+    pub fn record_dom_issues(
+        &mut self,
+        flow: &FindingFlow<'_>,
+        issues: &[Issue],
+        payloads: &[Option<String>],
+        raised_by: &Origin,
+    ) -> Result<Vec<Recorded>, Error> {
+        self.record_issues_from(flow, issues, &[], payloads, Some(SOURCE_DOM), raised_by)
     }
 
     /// [`Self::record_issues`] for the request-smuggling scanner: `source` is

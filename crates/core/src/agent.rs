@@ -255,6 +255,9 @@ pub enum Action {
     /// Start a browser crawl. The budget counts its request cap; the
     /// approval shows the seeds, the limits and the do-not-click list.
     BrowserCrawlStart(Box<crate::browser_crawl::BrowserCrawlSpec>),
+    /// Start a DOM security scan (the `dom` module). The budget counts its
+    /// request cap; the approval shows the URLs and limits.
+    DomScanStart(Box<crate::dom_scan::DomScanSpec>),
     /// Start a content discovery. The budget counts its request cap; the
     /// approval shows the URLs, lists, depth, cap and rate.
     DiscoverStart(Box<crate::discover::DiscoverSpec>),
@@ -438,6 +441,7 @@ impl Action {
             | Action::RetestStart(_)
             | Action::CrawlStart(_)
             | Action::BrowserCrawlStart(_)
+            | Action::DomScanStart(_)
             | Action::DiscoverStart(_)
             | Action::MineStart(_)
             | Action::SequencerCapture(_)
@@ -478,6 +482,7 @@ impl Action {
             Action::JsMapFetch(_) => crate::jsminer::MODULE,
             Action::CrawlStart(_) => "crawl",
             Action::BrowserCrawlStart(_) => crate::browser_crawl::MODULE,
+            Action::DomScanStart(_) => crate::dom_scan::MODULE,
             Action::DiscoverStart(_) => "discover",
             Action::MineStart(_) => "discover",
             Action::SequencerCapture(_) => "sequencer",
@@ -524,6 +529,7 @@ impl Action {
             Action::RetestStart(_) => "retest.start",
             Action::CrawlStart(_) => "crawl.start",
             Action::BrowserCrawlStart(_) => "browser_crawl.start",
+            Action::DomScanStart(_) => "dom_scan.start",
             Action::DiscoverStart(_) => "discover.start",
             Action::MineStart(_) => "mine.start",
             Action::SequencerCapture(_) => "sequencer.start",
@@ -1171,6 +1177,9 @@ impl Engine {
                     snapshot_session(self, &mut spec.session)?.map_or(0, |c| c.extra_requests(1));
                 planned.saturating_add(extra)
             }
+            // DOM scans send no requests of their own (the browser does);
+            // the budget is the request cap the gate enforces.
+            Action::DomScanStart(spec) => spec.max_requests(),
             Action::DiscoverStart(spec) => {
                 let planned = spec.planned_requests() as u64;
                 let extra = snapshot_session(self, &mut spec.session)?
@@ -1650,6 +1659,14 @@ impl Engine {
                 target = Some(spec.seeds.first().cloned().unwrap_or_default());
                 (
                     preview.message.unwrap_or_else(|| "browser crawl".into()),
+                    preview.config,
+                )
+            }
+            Action::DomScanStart(spec) => {
+                let preview = self.preview_dom_scan(actor, spec)?;
+                target = Some(spec.urls.first().cloned().unwrap_or_default());
+                (
+                    preview.message.unwrap_or_else(|| "DOM scan".into()),
                     preview.config,
                 )
             }
@@ -2763,6 +2780,9 @@ impl Engine {
                 .map(|j| Outcome::Job(Box::new(j))),
             Action::BrowserCrawlStart(spec) => self
                 .start_browser_crawl(&a, *spec)
+                .map(|j| Outcome::Job(Box::new(j))),
+            Action::DomScanStart(spec) => self
+                .start_dom_scan(&a, *spec)
                 .map(|j| Outcome::Job(Box::new(j))),
             Action::DiscoverStart(spec) => self
                 .start_discovery(&a, *spec)
