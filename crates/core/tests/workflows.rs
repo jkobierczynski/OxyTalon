@@ -509,6 +509,8 @@ async fn a_workflow_processes_fuzzer_payloads() {
     let spec = |name: &str| FuzzSpec {
         transform: false,
         flag_reflected: false,
+        follow_redirects: oxytalon_core::jobs::FollowRedirects::Never,
+        redirect_cookies: false,
         source: JobSource::Raw {
             url: format!("http://127.0.0.1:{port}"),
             request: b"GET /?q=\xc2\xa7a\xc2\xa7 HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n".to_vec(),

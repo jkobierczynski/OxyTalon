@@ -34,7 +34,7 @@ use base64::Engine as _;
 use oxytalon_fuzz::throttle::{self, PauseScope, Ready};
 use oxytalon_fuzz::{Adaptive, Attack, AutoKind, Grep, Markers, Outcome, Pacer, PayloadSet};
 use oxytalon_fuzz::{Processor, Source};
-use oxytalon_model::{Error, ErrorCode, HttpVersion, Origin, Scheme};
+use oxytalon_model::{Error, ErrorCode, FollowRedirects, HttpVersion, Origin, Scheme};
 use oxytalon_store::{JobRecord, ResultQuery, SessionTarget};
 use serde::{Deserialize, Serialize};
 use tokio::sync::{Notify, watch};
@@ -458,6 +458,10 @@ pub(crate) struct ResumeDoc {
     transform: bool,
     #[serde(default)]
     flag_reflected: bool,
+    #[serde(default)]
+    follow_redirects: FollowRedirects,
+    #[serde(default)]
+    redirect_cookies: bool,
 }
 
 impl ResumeDoc {
@@ -534,6 +538,8 @@ impl ResumeDoc {
             payload_workflow,
             transform: spec.transform,
             flag_reflected: spec.flag_reflected,
+            follow_redirects: spec.follow_redirects,
+            redirect_cookies: spec.redirect_cookies,
         })
     }
 
@@ -602,6 +608,8 @@ impl ResumeDoc {
             }),
             transform: self.transform,
             flag_reflected: self.flag_reflected,
+            follow_redirects: self.follow_redirects,
+            redirect_cookies: self.redirect_cookies,
         })
     }
 }

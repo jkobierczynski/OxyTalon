@@ -1186,6 +1186,14 @@ message StartFuzzRequest {
   // Flag a result as "reflected" (an anomaly) when one of the request's
   // processed payloads (at least 3 bytes) is found in the response.
   bool flag_reflected = 17;
+  // Follow redirects in each response: "never" (default), "on_site" (same
+  // host), "in_scope" (any host the scope allows). Each hop is a send of its
+  // own, scope-checked and recorded; the final response is the one graded.
+  // HTTP only. Empty means "never".
+  string follow_redirects = 18;
+  // While following redirects, send the cookies each response sets on the
+  // later hops they apply to.
+  bool redirect_cookies = 19;
 }
 message WsFuzz {
   // Quiet time to wait for the server's replies after the payload message;

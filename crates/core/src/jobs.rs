@@ -27,7 +27,8 @@ use std::time::{Duration, Instant};
 use oxytalon_fuzz::grep::{MAX_GREPS, Matcher};
 use oxytalon_fuzz::{Plan, RateLimiter, Template, count_lines, count_words};
 use oxytalon_model::{
-    Error, ErrorCode, HttpVersion, NewFlow, NewWsMessage, Origin, WsDirection, WsOpcode,
+    Error, ErrorCode, HttpVersion, NewFlow, NewWsMessage, Origin, ReplaySettings, WsDirection,
+    WsOpcode,
 };
 use oxytalon_replay::SendOptions;
 use oxytalon_replay::race::{MAX_RACE, RaceReport};
@@ -52,6 +53,7 @@ pub use oxytalon_fuzz::{
     Attack, AutoKind, CaseMode, DateUnit, Grep, GrepKind, Markers, PayloadSet, Processor, Source,
     VariantKind,
 };
+pub use oxytalon_model::FollowRedirects;
 pub use oxytalon_replay::race::MAX_RACE as MAX_RACE_REQUESTS;
 pub use oxytalon_store::ws::{MAX_WS_LIMIT, WsMessage};
 pub use oxytalon_store::{
@@ -256,6 +258,12 @@ pub struct FuzzSpec {
     /// Flag a result `reflected` (an anomaly) when one of the request's
     /// processed payloads is found in the response (Burp's "grep payloads").
     pub flag_reflected: bool,
+    /// Follow redirects in each response (`Never` means no). Every hop is a
+    /// send of its own, scope-checked and recorded as a flow; the final
+    /// response is the one graded. HTTP only.
+    pub follow_redirects: FollowRedirects,
+    /// While following redirects, send the cookies each response sets.
+    pub redirect_cookies: bool,
 }
 
 /// A workflow as a fuzzer payload processor.
@@ -444,6 +452,8 @@ impl PreparedFuzz {
             "update_content_length": spec.update_content_length,
             "transform": spec.transform,
             "flag_reflected": spec.flag_reflected,
+            "follow_redirects": spec.follow_redirects.as_str(),
+            "redirect_cookies": spec.redirect_cookies,
             "session": spec.session.as_ref().map(|s| &s.profile),
             "markers": [String::from_utf8_lossy(&self.markers.start), String::from_utf8_lossy(&self.markers.end)],
             "websocket": self.ws.as_ref().map(|w| serde_json::json!({
@@ -1640,6 +1650,85 @@ pub(crate) async fn record_reflecting(
     .map_err(|e| Error::internal(e.to_string()))?
 }
 
+/// The status and response head of a flow that may be a redirect.
+fn fuzz_redirect_of(flow: &NewFlow) -> Option<(u16, Vec<u8>)> {
+    if flow.error.is_some() {
+        return None;
+    }
+    Some((flow.status?, flow.response.as_ref()?.head.clone()))
+}
+
+/// Follow the redirects from `sent` (which answered `first_request` sent to
+/// `first_target`). Each hop is a send of its own, scope-checked by
+/// [`oxytalon_replay::send`] and recorded as a flow; the redirect being left
+/// is stored as an intermediate hop and the final response is returned for the
+/// caller to grade. The chain stops at [`MAX_REDIRECTS`], a redirect the
+/// settings do not follow, or a hop that is refused or fails (with a note).
+/// HTTP only (the `next_hop` builder rewrites HTTP/1.x and HTTP/2 heads).
+async fn follow_fuzz(
+    engine: &Arc<Engine>,
+    opts: &SendOptions,
+    first_target: &oxytalon_replay::Target,
+    first_request: &[u8],
+    mut sent: oxytalon_replay::Sent,
+    settings: &ReplaySettings,
+) -> Result<(oxytalon_replay::Sent, Vec<i64>, Option<String>), Error> {
+    use oxytalon_replay::redirect::{Jar, Next, next_hop};
+    let mut hops: Vec<i64> = Vec::new();
+    let mut note = None;
+    let mut jar = Jar::default();
+    let (mut hop_target, mut hop_request) = (first_target.clone(), first_request.to_vec());
+    let mut last = fuzz_redirect_of(&sent.flow);
+    while let Some((status, head)) = last.take() {
+        let hop = match next_hop(&hop_target, &hop_request, status, &head, settings, &mut jar) {
+            Next::Done => break,
+            Next::Stop(why) => {
+                note = Some(why);
+                break;
+            }
+            Next::Follow(hop) => hop,
+        };
+        if hops.len() >= oxytalon_model::MAX_REDIRECTS {
+            note = Some(format!(
+                "stopped after {} redirects; the next goes to {}",
+                oxytalon_model::MAX_REDIRECTS,
+                hop.url
+            ));
+            break;
+        }
+        let next = match oxytalon_replay::send(engine.connector(), &hop.target, &hop.request, opts)
+            .await
+        {
+            Ok(s) => s,
+            Err(e) => {
+                note = Some(format!(
+                    "not following the redirect to {}: {}",
+                    hop.url, e.message
+                ));
+                break;
+            }
+        };
+        if let Some(e) = &next.refusal {
+            note = Some(format!(
+                "not following the redirect to {}: {}",
+                hop.url, e.message
+            ));
+            break;
+        }
+        // Record the redirect we are leaving as an intermediate hop flow; the
+        // newest response takes its place and the caller grades the last one.
+        let leaving = std::mem::replace(&mut sent, next).flow;
+        let engine2 = engine.clone();
+        let id = tokio::task::spawn_blocking(move || engine2.record_flow(leaving).map(|r| r.0))
+            .await
+            .map_err(|e| Error::internal(e.to_string()))??;
+        hops.push(id);
+        last = fuzz_redirect_of(&sent.flow);
+        (hop_target, hop_request) = (hop.target, hop.request);
+    }
+    Ok((sent, hops, note))
+}
+
 /// Like [`record`], for a tool's own probe (a verification): the flow is
 /// stored with `source` (not passively scanned).
 pub(crate) async fn record_as(
@@ -1807,6 +1896,14 @@ async fn run_fuzz(
     opts.update_content_length = spec.update_content_length;
     opts.timeout = Duration::from_millis(spec.limits.timeout_ms);
     let opts = Arc::new(opts);
+    // How redirects are followed (if at all); each hop is its own send.
+    let settings = Arc::new(ReplaySettings {
+        follow_redirects: spec.follow_redirects,
+        redirect_cookies: spec.redirect_cookies,
+        enforce_protocol: false,
+        update_content_length: spec.update_content_length,
+        ..ReplaySettings::default()
+    });
     let target = Arc::new(target_of(&prep.target));
     let baseline: Arc<Mutex<Baseline>> = Arc::new(Mutex::new(start_baseline));
     let mut set: JoinSet<Result<(), Error>> = JoinSet::new();
@@ -1861,7 +1958,7 @@ async fn run_fuzz(
             prep.plan.payloads(seq - u64::from(spec.baseline))
         };
         let task = {
-            let (engine, prep, t, opts, target, baseline, ctl, session, rel) = (
+            let (engine, prep, t, opts, target, baseline, ctl, session, rel, settings) = (
                 engine.clone(),
                 prep.clone(),
                 t.clone(),
@@ -1871,6 +1968,7 @@ async fn run_fuzz(
                 ctl.clone(),
                 session.clone(),
                 rel.clone(),
+                settings.clone(),
             );
             let stop = spec.limits.stop.clone();
             let transform = spec.transform;
@@ -2093,6 +2191,26 @@ async fn run_fuzz(
                             result.extra = Some(json!({ "attempts": attempt + 1 }));
                         }
                         result.outcome = Some(outcome.as_str().into());
+                        // Follow redirects: each hop is a send of its own,
+                        // recorded as a flow; the final response is graded.
+                        if outcome == Outcome::Tested
+                            && settings.follow_redirects != FollowRedirects::Never
+                            && fuzz_redirect_of(&sent.flow).is_some()
+                        {
+                            let (final_sent, hops, note) =
+                                follow_fuzz(&engine, &opts, &target, &bytes, sent, &settings)
+                                    .await?;
+                            sent = final_sent;
+                            if !hops.is_empty() || note.is_some() {
+                                let extra = result.extra.get_or_insert_with(|| json!({}));
+                                if let Some(o) = extra.as_object_mut() {
+                                    o.insert("redirect_hops".into(), json!(hops));
+                                    if let Some(n) = note {
+                                        o.insert("redirect_note".into(), json!(n));
+                                    }
+                                }
+                            }
+                        }
                         let base = *baseline.lock().unwrap_or_else(|p| p.into_inner());
                         let r = record_reflecting(
                             &engine,

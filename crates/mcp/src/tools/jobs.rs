@@ -131,6 +131,8 @@ pub(super) fn tools() -> Vec<Tool> {
                             "baseline": { "type": "boolean", "description": "Send the unmodified request first; results then flag status and length that differ from it." },
                             "payload_workflow": { "type": "string", "description": "A saved workflow (workflows_list) that every payload goes through after the set's processors: its `payload` variable is the payload, its `output` is what is sent. It must not send." },
                             "update_content_length": { "type": "boolean" },
+                            "follow_redirects": { "type": "string", "enum": ["never", "on_site", "in_scope"], "description": "Follow redirects in each response: never (default), on_site (same host) or in_scope (any host the scope allows). Each hop is a send of its own, scope-checked and recorded; the final response is graded (HTTP only)." },
+                            "redirect_cookies": { "type": "boolean", "description": "While following redirects, send the cookies each response sets on the later hops they apply to." },
                             "transform": { "type": "boolean", "description": "Expand transform tags in every request after its payloads are placed, so a payload can sit inside tags, e.g. <@urlencode><@base64>§x§</@base64></@urlencode> (HTTP only; see transform_tags_list)." },
                             "dry_run": { "type": "boolean", "description": "Describe the job (points, request count, limits); send nothing." }
                         }),
@@ -1235,6 +1237,8 @@ async fn fuzz_start(ctx: &Ctx, a: &Args<'_>) -> R {
         }),
         grep,
         flag_reflected: a.flag("grep_payloads")?,
+        follow_redirects: a.str("follow_redirects")?.unwrap_or_default(),
+        redirect_cookies: a.flag("redirect_cookies")?,
         update_content_length: a.flag("update_content_length")?,
         baseline: a.flag("baseline")?,
         dry_run,
