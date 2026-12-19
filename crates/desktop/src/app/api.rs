@@ -694,7 +694,7 @@ impl App {
                 }
                 if ui
                     .button("Fuzz…")
-                    .on_hover_text("Load the seed request into the Fuzzer")
+                    .on_hover_text("Load the seed request into Intruder")
                     .clicked()
                 {
                     fuzz = Some(s);

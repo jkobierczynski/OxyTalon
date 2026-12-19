@@ -125,7 +125,7 @@ impl View {
             "project" => View::Project,
             "agent" => View::Agent,
             "findings" => View::Findings,
-            "fuzzer" => View::Fuzzer,
+            "fuzzer" | "intruder" => View::Fuzzer,
             "sitemap" | "site-map" => View::SiteMap,
             "decoder" => View::Decoder,
             "sessions" => View::Sessions,
@@ -2586,7 +2586,7 @@ impl App {
                 }
                 if ui
                     .button(format!("Fuzz #{id}"))
-                    .on_hover_text("Load this request into the Fuzzer")
+                    .on_hover_text("Load this request into Intruder")
                     .clicked()
                 {
                     self.fuzz_flow(id);
@@ -3071,8 +3071,8 @@ impl App {
                         ui.close();
                     }
                     if ui
-                        .button(format!("Send #{id} to Fuzzer"))
-                        .on_hover_text("Load this request into the Fuzzer as a new job's base")
+                        .button(format!("Send #{id} to Intruder"))
+                        .on_hover_text("Load this request into Intruder as a new attack")
                         .clicked()
                     {
                         self.fuzz_flow(id);
@@ -4450,7 +4450,7 @@ impl App {
             }
             if ui
                 .button("Fuzz")
-                .on_hover_text("Load this request, as edited, into the Fuzzer")
+                .on_hover_text("Load this request, as edited, into Intruder")
                 .clicked()
             {
                 let t = s.target.clone().unwrap_or_default();

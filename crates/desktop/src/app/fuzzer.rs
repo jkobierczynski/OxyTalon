@@ -27,7 +27,9 @@ pub enum Mode {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Tab {
-    Setup,
+    Positions,
+    Payloads,
+    Settings,
     Results,
 }
 
@@ -621,7 +623,7 @@ impl Default for FuzzerUi {
         };
         Self {
             mode: Mode::Fuzz,
-            tab: Tab::Setup,
+            tab: Tab::Positions,
             form: Form::default(),
             editor: ByteEditor::new("fuzz-base", false)
                 .with_section_signs()
@@ -807,7 +809,7 @@ impl App {
     /// Load a flow as the base request and show the Fuzzer.
     pub(super) fn fuzz_flow(&mut self, id: i64) {
         self.backend.fuzz_base_from_flow(id);
-        self.fuzzer.tab = Tab::Setup;
+        self.fuzzer.tab = Tab::Positions;
         self.view = View::Fuzzer;
     }
 
@@ -815,7 +817,7 @@ impl App {
     /// request and show the Fuzzer.
     pub(super) fn fuzz_query(&mut self, query: String) {
         self.backend.fuzz_base_from_query(query);
-        self.fuzzer.tab = Tab::Setup;
+        self.fuzzer.tab = Tab::Positions;
         self.view = View::Fuzzer;
     }
 
@@ -825,7 +827,7 @@ impl App {
         self.fuzzer.form.from_flow = Some(id);
         self.fuzzer.form.url.clear();
         self.fuzzer.flow_input = id.to_string();
-        self.fuzzer.tab = Tab::Setup;
+        self.fuzzer.tab = Tab::Positions;
         self.view = View::Fuzzer;
         // The editor starts from the connection's last client message.
         self.backend.fuzz_ws_base_from_flow(id);
@@ -835,7 +837,7 @@ impl App {
     pub(super) fn fuzz_bytes(&mut self, label: String, mut base: FuzzBase) {
         base.label = label;
         self.fuzzer_reply(Reply::FuzzBase(Box::new(base)));
-        self.fuzzer.tab = Tab::Setup;
+        self.fuzzer.tab = Tab::Positions;
         self.view = View::Fuzzer;
     }
 
@@ -1055,9 +1057,9 @@ impl App {
             .filter(|j| is_live(&j.state))
             .count();
         if live > 0 {
-            RichText::new(format!("Fuzzer ({live})")).color(BLUE)
+            RichText::new(format!("Intruder ({live})")).color(BLUE)
         } else {
-            RichText::new("Fuzzer")
+            RichText::new("Intruder")
         }
     }
 
@@ -1069,23 +1071,93 @@ impl App {
                 ui.set_min_size(ui.available_size());
                 self.jobs_list(ui);
             });
+        // Attack-level header: fuzz/race, where the base comes from, the target.
+        self.base_bar(ui);
+        // The attack's four stages, Burp-Intruder style. The request pane on
+        // the left stays put; the right pane follows the sub-tab.
+        let results_badge = self.results_badge();
         ui.horizontal(|ui| {
             let f = &mut self.fuzzer;
-            ui.selectable_value(&mut f.tab, Tab::Setup, RichText::new("New job").strong());
             ui.selectable_value(
                 &mut f.tab,
-                Tab::Results,
-                RichText::new(match f.selected_job {
-                    Some(id) => format!("Results of #{id}"),
-                    None => "Results".into(),
-                })
-                .strong(),
+                Tab::Positions,
+                RichText::new("Positions").strong(),
             );
+            ui.selectable_value(
+                &mut f.tab,
+                Tab::Payloads,
+                RichText::new("Payloads").strong(),
+            );
+            ui.selectable_value(
+                &mut f.tab,
+                Tab::Settings,
+                RichText::new("Settings").strong(),
+            );
+            ui.selectable_value(&mut f.tab, Tab::Results, RichText::new("Results").strong());
+            if let Some(badge) = results_badge {
+                ui.label(RichText::new(badge).weak());
+            }
         });
         ui.separator();
-        match self.fuzzer.tab {
-            Tab::Setup => self.setup(ui),
-            Tab::Results => self.job_results(ui),
+        if self.fuzzer.tab == Tab::Results {
+            self.job_results(ui);
+            return;
+        }
+        self.request_versions(ui);
+        let tab = self.fuzzer.tab;
+        crate::panes::Pane::right("intruder-config")
+            .resizable(true)
+            .default_size(400.0)
+            .show(ui, |ui| {
+                egui::ScrollArea::vertical()
+                    .id_salt("intruder-config-scroll")
+                    .auto_shrink(false)
+                    .show(ui, |ui| match tab {
+                        Tab::Positions => self.positions_config(ui),
+                        Tab::Payloads => self.payloads_config(ui),
+                        Tab::Settings => self.settings_config(ui),
+                        Tab::Results => {}
+                    });
+            });
+        self.request_pane(ui);
+    }
+
+    /// A short "running N / M" (or final count) for the Results sub-tab, or
+    /// nothing when no job is selected.
+    fn results_badge(&self) -> Option<String> {
+        let id = self.fuzzer.selected_job?;
+        let job = self.fuzzer.job.as_ref().filter(|j| j.id == id)?;
+        Some(if is_live(&job.state) {
+            format!("{} {} / {}", job.state, job.sent, job.total)
+        } else {
+            format!("{} {}", job.state, job.sent)
+        })
+    }
+
+    /// The Repeater-style request-version bar (shown once a base is loaded).
+    fn request_versions(&mut self, ui: &mut egui::Ui) {
+        let f = &mut self.fuzzer;
+        if f.editor.bytes().is_empty() {
+            return;
+        }
+        f.versions.ensure(f.editor.bytes());
+        let modified = f.editor.is_modified();
+        let cur = f.editor.bytes().to_vec();
+        let mut load = None;
+        match f.versions.show(ui, modified, "fuzz") {
+            crate::versions::Act::None => {}
+            crate::versions::Act::Switch(k) => load = f.versions.switch(&cur, k),
+            crate::versions::Act::New => load = f.versions.new_version(&cur),
+            crate::versions::Act::Delete(k) => {
+                load = f.versions.delete(k).and_then(|d| d.restore);
+            }
+            crate::versions::Act::Back => load = f.versions.navigate(&cur, true),
+            crate::versions::Act::Forward => load = f.versions.navigate(&cur, false),
+            crate::versions::Act::Snapshot => f.versions.snapshot(&cur),
+        }
+        if let Some(b) = load {
+            f.editor.set(b);
+            f.preview = None;
         }
     }
 
@@ -1213,23 +1285,57 @@ impl App {
 
     // ---- Setup ----------------------------------------------------------
 
-    fn setup(&mut self, ui: &mut egui::Ui) {
-        self.base_bar(ui);
-        crate::panes::Pane::right("fuzz-config")
-            .resizable(true)
-            .default_size(400.0)
-            .show(ui, |ui| {
-                egui::ScrollArea::vertical()
-                    .id_salt("fuzz-config-scroll")
-                    .auto_shrink(false)
-                    .show(ui, |ui| self.config(ui));
-            });
+    /// The left column of the setup sub-tabs: the request, its attack type,
+    /// the insertion-point count, the markers, and Start / Preview.
+    fn request_pane(&mut self, ui: &mut egui::Ui) {
+        let positions = self.position_summary();
         let f = &mut self.fuzzer;
+        let mode = f.mode;
+        let mut changed = false;
+        ui.horizontal_wrapped(|ui| {
+            ui.strong("Request");
+            if mode == Mode::Fuzz {
+                ui.label("· attack type");
+                egui::ComboBox::from_id_salt("fuzz-attack")
+                    .selected_text(f.form.attack.replace('_', " "))
+                    .show_ui(ui, |ui| {
+                        for a in ATTACKS {
+                            changed |= ui
+                                .selectable_value(
+                                    &mut f.form.attack,
+                                    a.to_string(),
+                                    a.replace('_', " "),
+                                )
+                                .changed();
+                        }
+                    })
+                    .response
+                    .on_hover_text(
+                        "sniper: each point in turn, one set\nbattering ram: the same payload everywhere\npitchfork: sets in step, one per point\ncluster bomb: every combination",
+                    );
+            } else {
+                ui.label("· copies");
+                changed |= ui
+                    .add_enabled(
+                        !f.form.race_variants,
+                        egui::TextEdit::singleline(&mut f.form.race_count)
+                            .desired_width(crate::panes::z(40.0)),
+                    )
+                    .changed();
+            }
+            ui.label(RichText::new(format!("· {positions}")).weak());
+        });
+        if changed {
+            f.preview = None;
+        }
+        if f.editor.show(ui) {
+            f.preview = None;
+        }
         ui.horizontal(|ui| {
             let (start, end) = (f.form.marker_start.clone(), f.form.marker_end.clone());
             if ui
                 .add_enabled(
-                    !start.is_empty() && !end.is_empty(),
+                    !start.is_empty() && !end.is_empty() && !(f.form.auto && f.mode == Mode::Fuzz),
                     egui::Button::new(format!("Mark {start}…{end}")),
                 )
                 .on_hover_text(
@@ -1255,7 +1361,41 @@ impl App {
                 ui.label(RichText::new("automatic points: markers are ignored").weak());
             }
         });
-        if let Some(p) = &f.preview {
+        ui.separator();
+        ui.horizontal(|ui| {
+            let busy = self.fuzzer.starting;
+            if ui
+                .add_enabled(
+                    !busy,
+                    egui::Button::new(
+                        RichText::new(if mode == Mode::Fuzz {
+                            "Start attack"
+                        } else {
+                            "Race"
+                        })
+                        .strong()
+                        .color(GREEN),
+                    ),
+                )
+                .on_hover_text(
+                    "Every request goes through scope; out-of-scope ones are refused and counted",
+                )
+                .clicked()
+            {
+                self.start_job(false);
+            }
+            if ui
+                .add_enabled(!busy, egui::Button::new("Preview (dry run)"))
+                .on_hover_text("Check the job and count its requests; nothing is sent")
+                .clicked()
+            {
+                self.start_job(true);
+            }
+            if busy {
+                ui.spinner();
+            }
+        });
+        if let Some(p) = &self.fuzzer.preview {
             match p {
                 Ok(j) => preview_text(ui, j),
                 Err(e) => {
@@ -1263,31 +1403,33 @@ impl App {
                 }
             }
         }
-        // Repeater-style request versions (once a base request is loaded).
-        if !f.editor.bytes().is_empty() {
-            f.versions.ensure(f.editor.bytes());
-            let modified = f.editor.is_modified();
-            let cur = f.editor.bytes().to_vec();
-            let mut load = None;
-            match f.versions.show(ui, modified, "fuzz") {
-                crate::versions::Act::None => {}
-                crate::versions::Act::Switch(k) => load = f.versions.switch(&cur, k),
-                crate::versions::Act::New => load = f.versions.new_version(&cur),
-                crate::versions::Act::Delete(k) => {
-                    load = f.versions.delete(k).and_then(|d| d.restore);
-                }
-                crate::versions::Act::Back => load = f.versions.navigate(&cur, true),
-                crate::versions::Act::Forward => load = f.versions.navigate(&cur, false),
-                crate::versions::Act::Snapshot => f.versions.snapshot(&cur),
-            }
-            if let Some(b) = load {
-                f.editor.set(b);
-                f.preview = None;
-            }
+    }
+
+    /// How the insertion points read in the Request header, e.g. "2 positions"
+    /// or "automatic points".
+    fn position_summary(&self) -> String {
+        let f = &self.fuzzer;
+        if f.form.auto && f.mode == Mode::Fuzz {
+            return "automatic points".into();
         }
-        if f.editor.show(ui) {
-            f.preview = None;
-        }
+        let start = f.form.marker_start.as_bytes();
+        let n = if start.is_empty() {
+            0
+        } else {
+            f.editor
+                .bytes()
+                .windows(start.len())
+                .filter(|w| *w == start)
+                .count()
+        };
+        // In matched markers (start != end) each point opens and closes with
+        // the start byte only when start == end; otherwise count openings.
+        let n = if f.form.marker_start == f.form.marker_end {
+            n / 2
+        } else {
+            n
+        };
+        format!("{n} position{}", if n == 1 { "" } else { "s" })
     }
 
     fn base_bar(&mut self, ui: &mut egui::Ui) {
@@ -1372,8 +1514,8 @@ impl App {
         }
     }
 
-    fn config(&mut self, ui: &mut egui::Ui) {
-        let names = self.profiles.names();
+    /// Positions sub-tab: how insertion points are chosen.
+    fn positions_config(&mut self, ui: &mut egui::Ui) {
         let f = &mut self.fuzzer;
         let mode = f.mode;
         let form = &mut f.form;
@@ -1411,36 +1553,9 @@ impl App {
                     .changed();
             });
         }
-        ui.separator();
-        if mode == Mode::Fuzz {
-            ui.horizontal(|ui| {
-                ui.strong("Attack");
-                egui::ComboBox::from_id_salt("fuzz-attack")
-                    .selected_text(form.attack.replace('_', " "))
-                    .show_ui(ui, |ui| {
-                        for a in ATTACKS {
-                            changed |= ui
-                                .selectable_value(&mut form.attack, a.to_string(), a.replace('_', " "))
-                                .changed();
-                        }
-                    });
-            })
-            .response
-            .on_hover_text(
-                "sniper: each point in turn, one set\nbattering ram: the same payload everywhere\npitchfork: sets in step, one per point\ncluster bomb: every combination",
-            );
-        } else {
-            ui.horizontal(|ui| {
-                ui.strong("Copies");
-                changed |= ui
-                    .add_enabled(
-                        !form.race_variants,
-                        egui::TextEdit::singleline(&mut form.race_count)
-                            .desired_width(crate::panes::z(40.0)),
-                    )
-                    .changed();
-                ui.label("(2 to 100)");
-            });
+        if mode == Mode::Race {
+            ui.separator();
+            ui.label(RichText::new("Set the number of copies in the Request header.").weak());
             changed |= ui
                 .checkbox(
                     &mut form.race_variants,
@@ -1448,34 +1563,61 @@ impl App {
                 )
                 .changed();
         }
-        ui.separator();
-        let show_sets = mode == Mode::Fuzz || form.race_variants;
-        if show_sets {
-            ui.strong("Payloads");
-            let mut remove = None;
-            let n = form.sets.len();
-            for (i, s) in form.sets.iter_mut().enumerate() {
-                ui.push_id(("set", i), |ui| {
-                    changed |= set_editor(ui, i, n, s, &mut remove);
-                });
-            }
-            if let Some(i) = remove {
-                form.sets.remove(i);
-                changed = true;
-            }
-            if mode == Mode::Fuzz
-                && ui
-                    .button("Add a payload set")
-                    .on_hover_text(
-                        "Pitchfork and cluster bomb take one set per point (or one for all)",
-                    )
-                    .clicked()
-            {
-                form.sets.push(SetForm::default());
-                changed = true;
-            }
-            ui.separator();
+        if changed {
+            f.preview = None;
         }
+    }
+
+    /// Payloads sub-tab: the payload sets and their processing.
+    fn payloads_config(&mut self, ui: &mut egui::Ui) {
+        let f = &mut self.fuzzer;
+        let mode = f.mode;
+        let form = &mut f.form;
+        let mut changed = false;
+        let show_sets = mode == Mode::Fuzz || form.race_variants;
+        if !show_sets {
+            ui.label(
+                RichText::new(
+                    "This race sends identical copies. Turn on \"One request per payload of \
+                     set 1\" in Positions to vary them.",
+                )
+                .weak(),
+            );
+            return;
+        }
+        ui.strong("Payloads");
+        let mut remove = None;
+        let n = form.sets.len();
+        for (i, s) in form.sets.iter_mut().enumerate() {
+            ui.push_id(("set", i), |ui| {
+                changed |= set_editor(ui, i, n, s, &mut remove);
+            });
+        }
+        if let Some(i) = remove {
+            form.sets.remove(i);
+            changed = true;
+        }
+        if mode == Mode::Fuzz
+            && ui
+                .button("Add a payload set")
+                .on_hover_text("Pitchfork and cluster bomb take one set per point (or one for all)")
+                .clicked()
+        {
+            form.sets.push(SetForm::default());
+            changed = true;
+        }
+        if changed {
+            f.preview = None;
+        }
+    }
+
+    /// Settings sub-tab: limits, grep, redirects and the rest of the knobs.
+    fn settings_config(&mut self, ui: &mut egui::Ui) {
+        let names = self.profiles.names();
+        let f = &mut self.fuzzer;
+        let mode = f.mode;
+        let form = &mut f.form;
+        let mut changed = false;
         ui.strong("Limits");
         egui::Grid::new("fuzz-limits")
             .num_columns(2)
@@ -1620,40 +1762,6 @@ impl App {
         if changed {
             f.preview = None;
         }
-        ui.separator();
-        ui.horizontal(|ui| {
-            let busy = self.fuzzer.starting;
-            if ui
-                .add_enabled(!busy, egui::Button::new("Preview"))
-                .on_hover_text("Check the job and count its requests; nothing is sent")
-                .clicked()
-            {
-                self.start_job(true);
-            }
-            if ui
-                .add_enabled(
-                    !busy,
-                    egui::Button::new(
-                        RichText::new(if mode == Mode::Fuzz {
-                            "Start fuzzing"
-                        } else {
-                            "Race"
-                        })
-                        .strong()
-                        .color(GREEN),
-                    ),
-                )
-                .on_hover_text(
-                    "Every request goes through scope; out-of-scope ones are refused and counted",
-                )
-                .clicked()
-            {
-                self.start_job(false);
-            }
-            if busy {
-                ui.spinner();
-            }
-        });
     }
 
     fn start_job(&mut self, dry_run: bool) {
@@ -1790,7 +1898,7 @@ impl App {
                 } else {
                     Mode::Fuzz
                 };
-                f.tab = Tab::Setup;
+                f.tab = Tab::Positions;
             }
         });
         let frac = if job.total > 0 {
