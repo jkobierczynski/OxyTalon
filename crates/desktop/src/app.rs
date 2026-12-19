@@ -51,6 +51,7 @@ mod logger;
 mod mine;
 mod network;
 mod organizer;
+mod pools;
 mod proxy_settings;
 mod render_view;
 mod replay_options;
@@ -536,6 +537,7 @@ pub struct App {
     replay_profile: String,
     fuzzer: fuzzer::FuzzerUi,
     dashboard: dashboard::DashboardUi,
+    pools: pools::PoolsUi,
     scope: scope::ScopeUi,
     sitemap: sitemap::SiteMapUi,
     active: active::ActiveUi,
@@ -686,6 +688,7 @@ impl App {
             replay_profile: String::new(),
             fuzzer: fuzzer::FuzzerUi::default(),
             dashboard: dashboard::DashboardUi::default(),
+            pools: pools::PoolsUi::default(),
             scope: scope::ScopeUi::default(),
             sitemap: sitemap::SiteMapUi::default(),
             active: active::ActiveUi::default(),
@@ -869,6 +872,9 @@ impl App {
         // default for refused flows.
         self.proxy_settings.logging_reset();
         self.backend.proxy_logging();
+        // The defined pools drive the scan forms' pool picker, so load them on
+        // connect, not only when the Project or Dashboard view opens.
+        self.backend.resource_pools();
         self.restart_history(self.history.oldest_first);
         self.queue.clear();
         self.backend.get_intercept();
@@ -1256,7 +1262,7 @@ impl App {
             | Reply::WorkingScopeSet(_)
             | Reply::EngagementOpened(_)) => self.scope_reply(r),
             r @ (Reply::SiteMap(..) | Reply::TemplateScan(_)) => self.sitemap_reply(r),
-            Reply::ResourcePools(p) => self.dashboard.on_pools(&p),
+            Reply::ResourcePools(p) => self.pools.on_pools(&p),
             r @ (Reply::InterceptRules(_)
             | Reply::CaInfo(..)
             | Reply::ProxyListeners(_)
@@ -2354,6 +2360,8 @@ impl App {
             self.network_section(ui);
             ui.separator();
             self.browser_section(ui);
+            ui.separator();
+            self.pools_section(ui);
             ui.separator();
             self.modules_section(ui);
             ui.separator();

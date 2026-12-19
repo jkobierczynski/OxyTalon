@@ -1698,6 +1698,7 @@ impl App {
     /// Settings sub-tab: limits, grep, redirects and the rest of the knobs.
     fn settings_config(&mut self, ui: &mut egui::Ui) {
         let names = self.profiles.names();
+        let pool_names = self.pools.names();
         let f = self.fuzzer.cur_mut();
         let mode = f.mode;
         let form = &mut f.form;
@@ -1814,18 +1815,9 @@ impl App {
             }
             ui.horizontal(|ui| {
                 ui.label("Resource pool");
-                changed |= ui
-                    .add(
-                        egui::TextEdit::singleline(&mut form.pool)
-                            .desired_width(160.0)
-                            .hint_text("none (own budget)"),
-                    )
-                    .on_hover_text(
-                        "Draw concurrency and rate from this named resource pool (Dashboard), \
-                         shared with every other job on it, instead of this form's concurrency \
-                         and rate. Leave empty to keep the job's own budget.",
-                    )
-                    .changed();
+                let before = form.pool.clone();
+                super::pools::pool_picker(ui, "fuzzer-pool", &mut form.pool, &pool_names);
+                changed |= form.pool != before;
             });
             ui.horizontal(|ui| {
                 ui.label("Follow redirects");
