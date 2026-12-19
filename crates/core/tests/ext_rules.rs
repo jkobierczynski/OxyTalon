@@ -148,6 +148,7 @@ fn spec(host: &str, port: u16, target: &str) -> ActiveSpec {
         found_inputs: false,
         scan_forms: false,
         verification: oxytalon_core::active::VerifyLevel::Off,
+        pool: None,
     }
 }
 

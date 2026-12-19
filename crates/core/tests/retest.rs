@@ -137,6 +137,7 @@ fn sqli_spec(port: u16) -> ActiveSpec {
         found_inputs: false,
         scan_forms: false,
         verification: VerifyLevel::Standard,
+        pool: None,
     }
 }
 

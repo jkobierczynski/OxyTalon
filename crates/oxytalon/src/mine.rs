@@ -79,6 +79,11 @@ pub(crate) struct MineArgs {
     #[arg(long = "verify", value_name = "LEVEL", default_value = "standard",
           value_parser = ["off", "standard", "thorough"])]
     verify: String,
+    /// Draw concurrency and rate from this named resource pool, shared with
+    /// every other job on it, instead of --rate (oxytalon pools). Omit to
+    /// keep the job's own budget.
+    #[arg(long, value_name = "NAME")]
+    pool: Option<String>,
 }
 
 fn read_names(files: &[PathBuf], into: &mut Vec<String>) -> Result<(), Error> {
@@ -137,6 +142,7 @@ impl MineArgs {
             dry_run,
             cache: self.cache,
             verification: self.verify.clone(),
+            pool: self.pool.clone().unwrap_or_default(),
         })
     }
 }

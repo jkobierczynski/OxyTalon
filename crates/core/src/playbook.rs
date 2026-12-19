@@ -1183,6 +1183,7 @@ async fn run_step(
                 found_inputs: *found_inputs,
                 scan_forms: true,
                 verification: crate::active::VerifyLevel::Standard,
+                pool: None,
             };
             engine
                 .start_active(actor, s)
@@ -1241,6 +1242,7 @@ async fn run_step(
                 found_inputs: false,
                 scan_forms: false,
                 verification: crate::active::VerifyLevel::Standard,
+                pool: None,
             };
             engine
                 .start_active(actor, s)

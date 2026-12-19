@@ -977,6 +977,17 @@ async fn out_of_scope_bad_specs_module_off_and_agents() {
         ErrorCode::InvalidArgument
     );
 
+    // An unknown resource pool is refused at preview and start.
+    let mut pooled = spec(port);
+    pooled.pool = Some("ghost".into());
+    let e = engine.preview_smuggle(&me(), &pooled).unwrap_err();
+    assert_eq!(e.code, ErrorCode::InvalidArgument);
+    assert!(format!("{e}").contains("ghost"), "{e}");
+    assert_eq!(
+        engine.start_smuggle(&me(), pooled).unwrap_err().code,
+        ErrorCode::InvalidArgument
+    );
+
     // An agent waits for approval; nothing is sent before it.
     let agent = Origin::Agent("smuggler".into());
     engine

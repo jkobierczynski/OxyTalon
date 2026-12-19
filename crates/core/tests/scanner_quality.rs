@@ -1827,6 +1827,7 @@ fn spec(port: u16, case: &Case, variant: &str) -> ActiveSpec {
         // As a scan runs by default: every finding of Medium and above is
         // re-tested before it is recorded.
         verification: oxytalon_core::active::VerifyLevel::Standard,
+        pool: None,
     }
 }
 

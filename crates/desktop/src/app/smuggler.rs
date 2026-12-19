@@ -28,6 +28,7 @@ pub struct SmuggleDialog {
     per_endpoint: u64,
     verify_rounds: u64,
     max_minutes: u64,
+    pool: String,
     busy: bool,
     plan: Option<Result<pb::Job, String>>,
 }
@@ -42,6 +43,7 @@ impl SmuggleDialog {
             per_endpoint: 300,
             verify_rounds: 2,
             max_minutes: 0,
+            pool: String::new(),
             busy: false,
             plan: None,
         }
@@ -93,6 +95,7 @@ impl SmuggleDialog {
             diff_timeout_ms: 0,
             verify_rounds: self.verify_rounds,
             max_duration_ms: self.max_minutes * 60_000,
+            pool: self.pool.trim().to_string(),
             dry_run,
         }
     }
@@ -255,6 +258,18 @@ impl App {
                         ui.label("max minutes (0: none)");
                         ui.add(egui::DragValue::new(&mut d.max_minutes).range(0..=10_000));
                     });
+                    ui.end_row();
+                    ui.label("Resource pool");
+                    ui.add(
+                        egui::TextEdit::singleline(&mut d.pool)
+                            .desired_width(crate::panes::z(220.0))
+                            .hint_text("optional: share a budget (Dashboard)"),
+                    )
+                    .on_hover_text(
+                        "Draw concurrency and rate from this named resource pool, shared with \
+                         every other job on it, instead of the rate above. Leave empty to use \
+                         the scan's own budget.",
+                    );
                     ui.end_row();
                 });
             ui.label(

@@ -109,6 +109,9 @@ pub struct MineSpec {
     /// `off` verifies nothing. At most a fifth (thorough: half) of the
     /// request budget goes to it.
     pub verification: VerifyLevel,
+    /// A resource pool to draw concurrency and rate from, shared with every
+    /// other job on it; `None` uses the job's own `rate`.
+    pub pool: Option<String>,
 }
 
 impl Default for MineSpec {
@@ -130,6 +133,7 @@ impl Default for MineSpec {
             session: None,
             cache: false,
             verification: VerifyLevel::Standard,
+            pool: None,
         }
     }
 }
@@ -284,6 +288,7 @@ impl MineSpec {
             "session": self.session.as_ref().map(|s| &s.profile),
             "cache": self.cache,
             "verification": self.verification.as_str(),
+            "pool": self.pool,
         })
     }
 
@@ -395,6 +400,9 @@ impl Engine {
         spec: MineSpec,
     ) -> Result<JobRecord, Error> {
         self.require_module("attack-surface")?;
+        if let Some(name) = &spec.pool {
+            self.pool(name)?;
+        }
         let targets = self.mine_targets(&spec)?;
         let session = spec
             .session
@@ -434,6 +442,9 @@ impl Engine {
     /// anything: id 0, state `preview`.
     pub fn preview_mine(&self, actor: &Origin, spec: &MineSpec) -> Result<JobRecord, Error> {
         self.require_module("attack-surface")?;
+        if let Some(name) = &spec.pool {
+            self.pool(name)?;
+        }
         let targets = self.mine_targets(spec)?;
         // Refuse a preview the start would refuse (no SecLists found).
         self.mine_extra(spec, &targets)?;
@@ -516,14 +527,17 @@ async fn run_mine(
     send_opts.timeout = Duration::from_millis(DEFAULT_TIMEOUT_MS);
     let limits = engine.decode_limits();
     let mut rate = spec.rate;
-    let mut min_interval = Duration::from_secs_f64(1.0 / rate.max(0.001));
+    // Concurrency and rate: the job's own budget, or a resource pool's shared
+    // with every other job on it. Mining is sequential, so a private budget is
+    // a gate of one paced at `rate` — exactly the old single rate limiter.
+    let pool_budget = engine.job_budget(spec.pool.as_deref(), 1, rate);
+    let pooled = spec.pool.is_some();
     let deadline = (spec.max_duration_ms > 0)
         .then(|| Instant::now() + Duration::from_millis(spec.max_duration_ms));
     let (mut sent, mut refused, mut errors) = (0u64, 0u64, 0u64);
     let mut found = 0u64;
     let mut seq = 0u64;
     let mut was_cancelled = false;
-    let mut last_send = Instant::now() - min_interval;
     let mut reports: Vec<EndpointSummary> = Vec::new();
     let mut stop_all: Option<String> = None;
 
@@ -603,14 +617,18 @@ async fn run_mine(
 
             let mut tries = 0;
             let answer = loop {
-                let wait = min_interval.saturating_sub(last_send.elapsed());
-                if !wait.is_zero() {
-                    tokio::select! {
-                        _ = tokio::time::sleep(wait) => {}
-                        _ = cancelled(ctl.clone()) => { was_cancelled = true; break 'mining; }
+                let _slot = tokio::select! {
+                    p = pool_budget.slot() => p,
+                    _ = cancelled(ctl.clone()) => { was_cancelled = true; break 'mining; }
+                };
+                {
+                    let stop = || *ctl.borrow() == Control::Cancel || t.stop_reason().is_some();
+                    pool_budget.pace(&base.target.host, &stop).await;
+                    if stop() {
+                        was_cancelled = true;
+                        break 'mining;
                     }
                 }
-                last_send = Instant::now();
                 let result = match &session {
                     Some(u) => engine
                         .session_send(u, &live.actor, &target, &probe.raw, &send_opts, true)
@@ -673,7 +691,12 @@ async fn run_mine(
                         .unwrap_or(5)
                         .clamp(1, 60);
                     rate = (rate / 2.0).max(MIN_RATE);
-                    min_interval = Duration::from_secs_f64(1.0 / rate);
+                    // A private budget's pacer is slowed to match; a shared
+                    // pool's rate is left to its own jobs (a fuzz job on it
+                    // drives the adaptive controller).
+                    if !pooled {
+                        pool_budget.retune(1, rate);
+                    }
                     tracing::info!(
                         job = id,
                         wait_s = secs,
@@ -783,17 +806,17 @@ async fn run_mine(
                         target: &target,
                         send_opts: &send_opts,
                         limits: &limits,
-                        min_interval,
+                        pool_budget: &pool_budget,
+                        host: &base.target.host,
                     };
                     let mut n = Counts {
                         sent,
                         refused,
                         errors,
-                        last_send,
                     };
                     let run =
                         drive_cache(&mut cache, &cx, &mut ctl, &mut n, budget, "miner", "").await;
-                    (sent, refused, errors, last_send) = (n.sent, n.refused, n.errors, n.last_send);
+                    (sent, refused, errors) = (n.sent, n.refused, n.errors);
                     if run.cancelled {
                         was_cancelled = true;
                         break 'endpoints;
@@ -847,7 +870,6 @@ async fn run_mine(
                                         sent,
                                         refused,
                                         errors,
-                                        last_send,
                                     };
                                     let vrun = drive_cache(
                                         &mut again,
@@ -860,8 +882,7 @@ async fn run_mine(
                                     )
                                     .await;
                                     verify_sent += (n.sent - sent) as usize;
-                                    (sent, refused, errors, last_send) =
-                                        (n.sent, n.refused, n.errors, n.last_send);
+                                    (sent, refused, errors) = (n.sent, n.refused, n.errors);
                                     if vrun.cancelled {
                                         was_cancelled = true;
                                         break 'endpoints;
@@ -954,7 +975,10 @@ struct CacheCx<'a> {
     target: &'a oxytalon_replay::Target,
     send_opts: &'a SendOptions,
     limits: &'a oxytalon_http::DecodeLimits,
-    min_interval: Duration,
+    /// The job's concurrency and rate budget (its own, or a shared pool's).
+    pool_budget: &'a Arc<crate::fuzz_run::PoolBudget>,
+    /// The endpoint host, the pacing key.
+    host: &'a str,
 }
 
 /// The job's running counts.
@@ -962,7 +986,6 @@ struct Counts {
     sent: u64,
     refused: u64,
     errors: u64,
-    last_send: Instant,
 }
 
 /// What [`drive_cache`] did.
@@ -1005,14 +1028,18 @@ async fn drive_cache(
             CacheStep::Done | CacheStep::Wait => break,
             CacheStep::Send(p) => p,
         };
-        let wait = cx.min_interval.saturating_sub(n.last_send.elapsed());
-        if !wait.is_zero() {
-            tokio::select! {
-                _ = tokio::time::sleep(wait) => {}
-                _ = cancelled(ctl.clone()) => { run.cancelled = true; return run; }
+        let _slot = tokio::select! {
+            p = cx.pool_budget.slot() => p,
+            _ = cancelled(ctl.clone()) => { run.cancelled = true; return run; }
+        };
+        {
+            let stop = || *ctl.borrow() == Control::Cancel || cx.t.stop_reason().is_some();
+            cx.pool_budget.pace(cx.host, &stop).await;
+            if stop() {
+                run.cancelled = true;
+                return run;
             }
         }
-        n.last_send = Instant::now();
         let result = match cx.session {
             Some(u) => cx
                 .engine

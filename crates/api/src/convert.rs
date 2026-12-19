@@ -1596,6 +1596,7 @@ pub fn active_spec_from_pb(r: pb::StartActiveScanRequest) -> Result<ActiveSpec, 
         found_inputs: r.found_inputs,
         scan_forms: r.scan_forms.unwrap_or(true),
         verification: verify_level(&r.verification)?,
+        pool: Some(r.pool).filter(|p| !p.is_empty()),
     })
 }
 
@@ -2112,6 +2113,7 @@ pub fn mine_spec_from_pb(r: pb::StartMineRequest) -> Result<oxytalon_core::mine:
         session: session_sel(r.session_profile),
         cache: r.cache,
         verification: verify_level(&r.verification)?,
+        pool: Some(r.pool).filter(|p| !p.is_empty()),
     })
 }
 
@@ -2202,6 +2204,7 @@ pub fn smuggle_spec_from_pb(
             usize::try_from(r.verify_rounds).unwrap_or(usize::MAX)
         },
         max_duration_ms: r.max_duration_ms,
+        pool: Some(r.pool).filter(|p| !p.is_empty()),
     })
 }
 
@@ -3002,6 +3005,7 @@ pub fn template_scan_spec_from_pb(
         },
         resolved: None,
         verification: verify_level(&r.verification)?,
+        pool: Some(r.pool).filter(|p| !p.is_empty()),
     })
 }
 

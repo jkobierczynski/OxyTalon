@@ -31,7 +31,6 @@ use std::time::{Duration, Instant};
 
 use oxytalon_checks::run::{Match, Request, Response, SendError, Target, Transport};
 use oxytalon_checks::{Filter, Loaded, Template};
-use oxytalon_fuzz::RateLimiter;
 use oxytalon_model::{
     Confidence, Dedup, EVIDENCE_MAX, Error, ErrorCode, Evidence, HttpVersion, Issue, Location,
     Origin, Scheme, Severity, Taxonomy, clip,
@@ -152,6 +151,9 @@ pub struct TemplateScanSpec {
     /// match, `off` none. At most a fifth (thorough: half) of the request
     /// cap goes to it.
     pub verification: VerifyLevel,
+    /// A resource pool to draw concurrency and rate from, shared with every
+    /// other job on it; `None` uses the scan's own `limits`.
+    pub pool: Option<String>,
 }
 
 /// What a scan will run.
@@ -183,6 +185,9 @@ pub struct TemplatePlan {
     /// Requests set aside to verify matches, on top of `planned`: within
     /// `max_requests`, so the scan never sends more than an approval's cost.
     pub verify_budget: u64,
+    /// The resource pool the scan draws its concurrency and rate from, shared
+    /// with every other job on it; `None` uses the scan's own `limits`.
+    pub pool: Option<String>,
 }
 
 impl TemplatePlan {
@@ -224,6 +229,7 @@ impl TemplatePlan {
             "limits": self.limits,
             "verification": self.verification.as_str(),
             "verify_budget": self.verify_budget,
+            "pool": self.pool,
         })
     }
 
@@ -617,6 +623,9 @@ impl Engine {
             return Ok(p.clone());
         }
         spec.limits.validate()?;
+        if let Some(name) = &spec.pool {
+            self.pool(name)?;
+        }
         let targets = self.template_targets(&spec.targets)?;
         let dirs = self.template_dirs(&spec.dirs)?;
         let l = Self::load_templates(dirs.clone()).await?;
@@ -663,6 +672,7 @@ impl Engine {
             limits: spec.limits.clone(),
             verification: spec.verification,
             verify_budget: template_verify_budget(spec, estimate),
+            pool: spec.pool.clone(),
         }))
     }
 
@@ -966,10 +976,11 @@ struct Shared {
     t: Arc<Tracker>,
     opts: SendOptions,
     max_timeout: Duration,
-    sem: Arc<Semaphore>,
+    /// Concurrency and rate: the scan's own budget, or a resource pool's
+    /// shared with every other job on it.
+    budget: Arc<crate::fuzz_run::PoolBudget>,
     per_host: u32,
     hosts: Mutex<HashMap<String, Arc<Semaphore>>>,
-    limiter: Mutex<RateLimiter>,
     used: AtomicU64,
     max: u64,
     seq: AtomicU64,
@@ -1013,21 +1024,15 @@ impl Shared {
             ));
             return Err(SendError::Stopped);
         }
-        let delay = self
-            .limiter
-            .lock()
-            .unwrap_or_else(|p| p.into_inner())
-            .acquire(Instant::now());
-        if !delay.is_zero() {
-            tokio::select! {
-                _ = tokio::time::sleep(delay) => {}
-                _ = cancelled(self.ctl.clone()) => return Err(SendError::Stopped),
-            }
-        }
         let _permit = tokio::select! {
-            p = self.sem.clone().acquire_owned() => p.map_err(|_| SendError::Stopped)?,
+            p = self.budget.slot() => p,
             _ = cancelled(self.ctl.clone()) => return Err(SendError::Stopped),
         };
+        let stop = || self.t.stop_reason().is_some() || *self.ctl.borrow() == Control::Cancel;
+        self.budget.pace(&req.target.host, &stop).await;
+        if stop() {
+            return Err(SendError::Stopped);
+        }
         let _host = tokio::select! {
             p = self.host_sem(&req.target.host).acquire_owned() => p.map_err(|_| SendError::Stopped)?,
             _ = cancelled(self.ctl.clone()) => return Err(SendError::Stopped),
@@ -1331,10 +1336,9 @@ async fn run_scan(
         t: t.clone(),
         opts,
         max_timeout: Duration::from_millis(crate::jobs::MAX_JOB_TIMEOUT_MS),
-        sem: Arc::new(Semaphore::new(limits.concurrency as usize)),
+        budget: engine.job_budget(plan.pool.as_deref(), limits.concurrency, limits.rate_per_s),
         per_host: limits.per_host,
         hosts: Mutex::new(HashMap::new()),
-        limiter: Mutex::new(RateLimiter::new(limits.rate_per_s, 1)),
         used: AtomicU64::new(0),
         max: limits.max_requests,
         seq: AtomicU64::new(0),

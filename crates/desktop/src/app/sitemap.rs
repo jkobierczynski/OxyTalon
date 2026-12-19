@@ -73,6 +73,7 @@ pub struct TemplateDialog {
     max_requests: u64,
     /// Index into [`super::active::VERIFICATION`].
     verification: usize,
+    pool: String,
     busy: bool,
     plan: Option<Result<pb::Job, String>>,
 }
@@ -96,6 +97,7 @@ impl TemplateDialog {
             rate: 10.0,
             max_requests: 10_000,
             verification: 1,
+            pool: String::new(),
             busy: false,
             plan: None,
         }
@@ -154,6 +156,7 @@ impl TemplateDialog {
             }),
             dry_run,
             verification: super::active::VERIFICATION[self.verification].into(),
+            pool: self.pool.trim().to_string(),
         }
     }
 }
@@ -498,6 +501,18 @@ impl App {
                          exist; the outcome sets the finding's tier (a catch-all that matches \
                          there too is refuted). Standard verifies Medium and above within a \
                          fifth of the request budget; thorough every match within half of it.",
+                    );
+                    ui.end_row();
+                    ui.label("Resource pool");
+                    ui.add(
+                        egui::TextEdit::singleline(&mut d.pool)
+                            .desired_width(crate::panes::z(260.0))
+                            .hint_text("optional: share a budget (Dashboard)"),
+                    )
+                    .on_hover_text(
+                        "Draw concurrency and rate from this named resource pool, shared with \
+                         every other job on it, instead of the limits above. Leave empty to use \
+                         the scan's own budget.",
                     );
                     ui.end_row();
                 });

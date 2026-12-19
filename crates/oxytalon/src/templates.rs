@@ -123,6 +123,11 @@ pub(crate) enum TemplatesCmd {
         #[arg(long = "verify", value_name = "LEVEL", default_value = "standard",
               value_parser = ["off", "standard", "thorough"])]
         verify: String,
+        /// Draw concurrency and rate from this named resource pool, shared
+        /// with every other job on it, instead of --concurrency/--rate
+        /// (oxytalon pools). Omit to keep the scan's own budget.
+        #[arg(long, value_name = "NAME")]
+        pool: Option<String>,
     },
     /// A scan's state and progress.
     Status {
@@ -428,6 +433,7 @@ pub(crate) async fn templates(
             dry_run,
             wait: wait_for,
             verify,
+            pool,
         } => {
             let req = pb::StartTemplateScanRequest {
                 dirs: absolute(&templates)?,
@@ -447,6 +453,7 @@ pub(crate) async fn templates(
                 }),
                 dry_run,
                 verification: verify,
+                pool: pool.unwrap_or_default(),
             };
             let mut j = c.start_template_scan(req).await.map_err(st)?.into_inner();
             if dry_run {
