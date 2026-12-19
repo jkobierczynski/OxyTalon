@@ -275,6 +275,11 @@ pub struct FuzzSpec {
     /// race, no redirects, no payload workflow or transform tags). `None`
     /// means an ordinary (concurrent) fuzz.
     pub recursive: Option<RecursiveGrep>,
+    /// Draw concurrency and rate from this named resource pool, shared with
+    /// every other job on it, instead of the job's own `limits.concurrency`
+    /// and `limits.rate_per_s` (`crate::pools`). `None` means the job keeps
+    /// its own budget.
+    pub pool: Option<String>,
 }
 
 /// A workflow as a fuzzer payload processor.
@@ -648,6 +653,9 @@ impl Engine {
     /// Check a fuzz spec and work out what it will send, without sending.
     pub fn prepare_fuzz(&self, spec: &FuzzSpec) -> Result<PreparedFuzz, Error> {
         spec.limits.validate()?;
+        if let Some(name) = &spec.pool {
+            self.pool(name)?;
+        }
         if spec.transform {
             self.require_module(crate::transform::MODULE)?;
             if spec.ws.is_some() {
@@ -2000,14 +2008,14 @@ async fn run_fuzz(
         last: Mutex::new(Instant::now()),
         stop: Mutex::new(None),
     });
-    let rel = Reliability::new(
-        engine.clone(),
+    let rel = engine.fuzz_reliability(
         format!(
             "{}:{}",
             prep.target.host.to_ascii_lowercase(),
             prep.target.port
         ),
         &spec.limits,
+        spec.pool.as_deref(),
     );
     let (done, start_baseline) = match resumed {
         Some(r) => {
@@ -2071,7 +2079,7 @@ async fn run_fuzz(
         // pause while waiting for one.
         let permit = loop {
             tokio::select! {
-                p = rel.gate.acquire() => break Some(p),
+                p = rel.budget.gate.acquire() => break Some(p),
                 c = ctl.changed() => {
                     if c.is_err() || !runnable(&mut ctl, &t).await {
                         break None;
@@ -2475,14 +2483,14 @@ async fn run_recursive(
         last: Mutex::new(Instant::now()),
         stop: Mutex::new(None),
     });
-    let rel = Reliability::new(
-        engine.clone(),
+    let rel = engine.fuzz_reliability(
         format!(
             "{}:{}",
             prep.target.host.to_ascii_lowercase(),
             prep.target.port
         ),
         &spec.limits,
+        spec.pool.as_deref(),
     );
     let note: Arc<Mutex<Option<String>>> = Arc::new(Mutex::new(None));
     let chain = Arc::new(AtomicU64::new(0));

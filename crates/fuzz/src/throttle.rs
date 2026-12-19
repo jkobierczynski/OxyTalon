@@ -425,6 +425,17 @@ impl Adaptive {
         self.rate
     }
 
+    /// Change the ceilings (a resource pool's limits changed under way). The
+    /// current values are brought within the new ceilings, so a lowered pool
+    /// slows at once and a raised one may grow back up to the new maximum.
+    pub fn retune(&mut self, concurrency: u32, rate: f64) {
+        self.max_concurrency = concurrency.max(1);
+        self.max_rate = rate;
+        self.concurrency = self.concurrency.min(self.max_concurrency).max(1);
+        self.rate = self.rate.min(self.max_rate);
+        self.good = 0;
+    }
+
     /// A throttled answer: halve both.
     pub fn throttled(&mut self) {
         self.concurrency = (self.concurrency / 2).max(1);

@@ -987,6 +987,7 @@ impl App {
             | K::FindingChanged(_)
             | K::CheckChanged(_)
             | K::SuppressRulesChanged(_) => {}
+            K::ResourcePoolsChanged(_) => self.backend.resource_pools(),
             K::JobUpdated(u) => {
                 self.fuzzer_event(&u);
                 self.api_authz_event(&u);
@@ -1255,6 +1256,7 @@ impl App {
             | Reply::WorkingScopeSet(_)
             | Reply::EngagementOpened(_)) => self.scope_reply(r),
             r @ (Reply::SiteMap(..) | Reply::TemplateScan(_)) => self.sitemap_reply(r),
+            Reply::ResourcePools(p) => self.dashboard.on_pools(&p),
             r @ (Reply::InterceptRules(_)
             | Reply::CaInfo(..)
             | Reply::ProxyListeners(_)

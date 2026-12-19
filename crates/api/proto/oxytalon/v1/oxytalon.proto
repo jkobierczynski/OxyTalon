@@ -71,6 +71,11 @@ service OxyTalon {
   // Replace the table. Running listeners follow it: a removed row stops,
   // a changed row restarts. Person-only, audited proxy.listeners.set.
   rpc SetProxyListeners(SetProxyListenersRequest) returns (ProxyListeners);
+  // The resource pools, with a live read of each pool in use.
+  rpc GetResourcePools(GetResourcePoolsRequest) returns (ResourcePools);
+  // Replace the resource pool table. A live budget is retuned to its new
+  // ceiling at once. Person-only, audited resource.pools.set.
+  rpc SetResourcePools(SetResourcePoolsRequest) returns (ResourcePools);
   // Start or stop one saved listener by name. Person-only.
   rpc StartProxyListener(ProxyListenerName) returns (ProxyListeners);
   rpc StopProxyListener(ProxyListenerName) returns (ProxyListeners);
@@ -1228,6 +1233,10 @@ message StartFuzzRequest {
   optional GrepRule recursive_grep = 20;
   // The recursive chain's first payload (with recursive_grep).
   bytes recursive_seed = 21;
+  // Draw concurrency and rate from this named resource pool (shared with
+  // every other job on it) instead of concurrency/rate_per_s. Empty means the
+  // job keeps its own budget.
+  string pool = 22;
 }
 message WsFuzz {
   // Quiet time to wait for the server's replies after the payload message;
@@ -2698,6 +2707,7 @@ message Event {
     ResponseModsChanged response_mods_changed = 63;
     ProxyConnectionChanged proxy_connection_changed = 64;
     SuppressRulesChanged suppress_rules_changed = 65;
+    ResourcePoolsChanged resource_pools_changed = 66;
   }
 }
 // The findings' suppression rules changed and were applied to the stored
@@ -2706,6 +2716,8 @@ message SuppressRulesChanged {}
 // The project CA was imported or regenerated: call GetCaInfo again, and
 // relaunch managed browsers (the leaf key changed).
 message CaChanged {}
+// The resource pool table changed: call GetResourcePools again.
+message ResourcePoolsChanged {}
 // The proxy listener table changed: call GetProxyListeners again.
 message ProxyListenersChanged {}
 // The history logging settings changed: call GetProxyLogging again.
@@ -2862,6 +2874,29 @@ message SetProxyListenersRequest {
 }
 message ProxyListenerName {
   string name = 1;
+}
+// A resource pool: a shared ceiling on requests in flight and rate, drawn
+// from by every job assigned to it.
+message ResourcePool {
+  string name = 1;
+  uint32 max_concurrency = 2;
+  double rate_per_s = 3;
+  string description = 4;
+}
+message GetResourcePoolsRequest {}
+message SetResourcePoolsRequest {
+  repeated ResourcePool pools = 1;
+}
+// A pool with a live read of its shared budget (zero when no job runs on it).
+message ResourcePoolView {
+  ResourcePool pool = 1;
+  uint32 in_flight = 2;
+  uint32 concurrency = 3;
+  double rate_per_s = 4;
+  uint32 jobs = 5;
+}
+message ResourcePools {
+  repeated ResourcePoolView pools = 1;
 }
 message GetProxyLoggingRequest {}
 // History logging. These apply to traffic through the proxy only; the

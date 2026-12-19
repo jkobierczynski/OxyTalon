@@ -199,6 +199,11 @@ pub(crate) enum FuzzCmd {
         /// The first request's payload for recursive grep (default empty).
         #[arg(long, value_name = "SEED")]
         recursive_seed: Option<String>,
+        /// Draw concurrency and rate from this named resource pool, shared
+        /// with every other job on it, instead of --concurrency/--rate
+        /// (oxytalon pools). Omit to keep the job's own budget.
+        #[arg(long, value_name = "NAME")]
+        pool: Option<String>,
         /// Rewrite Content-Length values to each request's body length.
         #[arg(long)]
         update_content_length: bool,
@@ -877,6 +882,7 @@ pub(crate) async fn fuzz(cmd: FuzzCmd, c: &mut Client, out: &Output) -> Result<(
             recursive_grep,
             recursive_literal,
             recursive_seed,
+            pool,
             update_content_length,
             follow_redirects,
             redirect_cookies,
@@ -956,6 +962,7 @@ pub(crate) async fn fuzz(cmd: FuzzCmd, c: &mut Client, out: &Output) -> Result<(
                 flag_reflected: grep_payloads,
                 recursive_grep,
                 recursive_seed,
+                pool: pool.unwrap_or_default(),
                 follow_redirects,
                 redirect_cookies,
                 update_content_length,

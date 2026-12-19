@@ -61,6 +61,7 @@ pub mod oast;
 pub mod oauth_redirect;
 pub mod organizer;
 pub mod playbook;
+pub mod pools;
 pub mod presets;
 pub mod proxy;
 pub mod pwnfox;
@@ -273,6 +274,8 @@ pub enum EventKind {
     ProxyConnectionChanged,
     /// The findings' suppression rules changed (and were applied).
     SuppressRulesChanged,
+    /// The resource pool table changed (`resource.pools`).
+    ResourcePoolsChanged,
     /// A passive check was enabled or disabled.
     CheckChanged {
         id: String,
@@ -487,6 +490,10 @@ pub struct Engine {
     /// Hosts a throttled fuzz job paused (`host:port` to until when), so
     /// every fuzz job to that host waits too.
     host_pauses: Mutex<fuzz_run::HostPauses>,
+    /// Live shared budgets of the resource pools in use, by pool name, so
+    /// every job on a pool draws from one concurrency and rate budget
+    /// (`crate::pools`).
+    pool_budgets: Mutex<std::collections::HashMap<String, Arc<fuzz_run::PoolBudget>>>,
     /// The passive scanner's queue, checks and counters.
     passive: scan::Passive,
     /// The modules and what they register.
@@ -678,6 +685,7 @@ impl Engine {
             agents: Mutex::new(agent::AgentState::new(agent_policy)),
             jobs: Mutex::new(jobs::LiveJobs::new()),
             host_pauses: Mutex::new(fuzz_run::HostPauses::new()),
+            pool_budgets: Mutex::new(std::collections::HashMap::new()),
             passive: scan::Passive::new(disabled_checks),
             workflow_hooks: Mutex::new(Arc::new(Vec::new())),
             highlight: Mutex::new(Arc::new(highlight::LiveRules::default())),

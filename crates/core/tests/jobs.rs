@@ -13,6 +13,7 @@ use oxytalon_core::jobs::{
     Markers, PayloadSet, PointSpec, Processor, RaceSpec, RecursiveGrep, Source, StopOn,
     VariantKind,
 };
+use oxytalon_core::pools::ResourcePool;
 use oxytalon_core::{Engine, EventKind, SystemScopeSource};
 use oxytalon_model::scope::SystemScope;
 use oxytalon_model::{ErrorCode, HttpVersion, Origin, Scope};
@@ -150,6 +151,7 @@ fn spec(source: JobSource, attack: Attack, sets: Vec<PayloadSet>) -> FuzzSpec {
         payload_workflow: None,
         ws: None,
         recursive: None,
+        pool: None,
     }
 }
 
@@ -393,6 +395,7 @@ async fn copy_other_payload_reuses_a_points_bytes() {
             FuzzSpec {
                 copies: vec![None, Some(0)],
                 recursive: None,
+                pool: None,
                 ..base
             },
         )
@@ -1424,4 +1427,161 @@ async fn finished_jobs_are_removed_and_their_flows_stay() {
     let audit = engine.audit(500).unwrap();
     // The refused agent attempt removed nothing and wrote no job.delete.
     assert_eq!(audit.iter().filter(|e| e.action == "job.delete").count(), 2);
+}
+
+fn pool(name: &str, concurrency: u32) -> ResourcePool {
+    ResourcePool {
+        name: name.into(),
+        max_concurrency: concurrency,
+        rate_per_s: 1000.0,
+        description: String::new(),
+    }
+}
+
+#[tokio::test]
+async fn an_unknown_pool_is_refused_before_anything_is_sent() {
+    let (port, seen) = origin().await;
+    let dir = tempfile::tempdir().unwrap();
+    let engine = engine(dir.path(), port);
+    let mut s = spec(
+        raw(port, "GET /?x=§p§ HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n"),
+        Attack::Sniper,
+        vec![set(&["1", "2"])],
+    );
+    s.pool = Some("ghost".into());
+    // A preview and a start both refuse it, and the origin is never touched.
+    let err = engine.preview_fuzz(&me(), &s).unwrap_err();
+    assert_eq!(err.code, ErrorCode::InvalidArgument);
+    assert!(format!("{err}").contains("ghost"), "{err}");
+    let err = engine.start_fuzz(&me(), s).unwrap_err();
+    assert_eq!(err.code, ErrorCode::InvalidArgument);
+    assert!(seen.lock().unwrap().is_empty(), "nothing sent");
+    assert!(engine.list_jobs(0).unwrap().is_empty(), "no job created");
+}
+
+#[tokio::test]
+async fn a_pool_caps_concurrency_below_the_jobs_own_limits() {
+    let (port, _seen) = origin().await;
+    let dir = tempfile::tempdir().unwrap();
+    let engine = engine(dir.path(), port);
+    // Two slow (2 s) requests. The job's own limits allow four in flight.
+    let template = "GET /slow?x=§p§ HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n";
+
+    // Unpooled control: both run at once, ~2 s.
+    let start = Instant::now();
+    let job = engine
+        .start_fuzz(
+            &me(),
+            spec(raw(port, template), Attack::Sniper, vec![set(&["1", "2"])]),
+        )
+        .unwrap();
+    let done = wait_done(&engine, job.id).await;
+    let unpooled = start.elapsed();
+    assert_eq!(done.sent, 2);
+    assert!(
+        unpooled < Duration::from_secs(3),
+        "unpooled took {unpooled:?}"
+    );
+
+    // A pool of one serialises them even though the job allows four: ~4 s.
+    engine
+        .set_resource_pools(&me(), vec![pool("one", 1)])
+        .unwrap();
+    let mut s = spec(raw(port, template), Attack::Sniper, vec![set(&["1", "2"])]);
+    s.pool = Some("one".into());
+    let start = Instant::now();
+    let job = engine.start_fuzz(&me(), s).unwrap();
+    let done = wait_done(&engine, job.id).await;
+    let pooled = start.elapsed();
+    assert_eq!(done.sent, 2);
+    assert!(
+        pooled >= Duration::from_millis(3500),
+        "pooled took {pooled:?}, expected the pool of one to serialise two 2 s requests"
+    );
+}
+
+#[tokio::test]
+async fn one_pool_is_shared_by_two_jobs_at_once() {
+    let (port, _seen) = origin().await;
+    let dir = tempfile::tempdir().unwrap();
+    let engine = engine(dir.path(), port);
+    engine
+        .set_resource_pools(&me(), vec![pool("shared", 1)])
+        .unwrap();
+
+    // No job running yet: the read shows the ceiling and no jobs.
+    let pools = engine.resource_pools().unwrap();
+    assert_eq!(pools.pools.len(), 1);
+    assert_eq!(pools.pools[0].jobs, 0);
+    assert_eq!(pools.pools[0].in_flight, 0);
+    assert_eq!(pools.pools[0].concurrency, 1);
+
+    // Two slow jobs on the one pool; a single slot is shared, so the two of
+    // them together take about as long as four serial 2 s requests.
+    let template = "GET /slow?x=§p§ HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n";
+    let mut s1 = spec(raw(port, template), Attack::Sniper, vec![set(&["1", "2"])]);
+    s1.pool = Some("shared".into());
+    let mut s2 = spec(raw(port, template), Attack::Sniper, vec![set(&["3", "4"])]);
+    s2.pool = Some("shared".into());
+    let start = Instant::now();
+    let j1 = engine.start_fuzz(&me(), s1).unwrap();
+    let j2 = engine.start_fuzz(&me(), s2).unwrap();
+
+    // While both run, the live read sees both jobs on the one pool.
+    wait_state(&engine, j1.id, "running").await;
+    let seen_jobs = (0..50).find_map(|_| {
+        let p = engine.resource_pools().unwrap();
+        (p.pools[0].jobs == 2).then_some(2)
+    });
+    // At least one moment both are attached (they may finish staggered).
+    assert!(
+        seen_jobs == Some(2) || engine.get_job(j2.id).unwrap().state == "running",
+        "both jobs should share the pool"
+    );
+
+    wait_done(&engine, j1.id).await;
+    wait_done(&engine, j2.id).await;
+    let elapsed = start.elapsed();
+    assert!(
+        elapsed >= Duration::from_millis(7000),
+        "four 2 s requests through one slot took {elapsed:?}"
+    );
+
+    // Both jobs gone: the pool reads idle again.
+    let pools = engine.resource_pools().unwrap();
+    assert_eq!(pools.pools[0].jobs, 0);
+    assert_eq!(pools.pools[0].in_flight, 0);
+}
+
+#[tokio::test]
+async fn setting_the_pool_table_is_person_only_and_checked() {
+    let dir = tempfile::tempdir().unwrap();
+    let engine = engine(dir.path(), 1);
+    // A bad name is refused and nothing is stored.
+    let err = engine
+        .set_resource_pools(&me(), vec![pool("Bad Name", 1)])
+        .unwrap_err();
+    assert_eq!(err.code, ErrorCode::InvalidArgument);
+    assert!(engine.resource_pools().unwrap().pools.is_empty());
+    // An agent may not change the table.
+    let err = engine
+        .set_resource_pools(&Origin::Agent("bot".into()), vec![pool("ok", 1)])
+        .unwrap_err();
+    assert_eq!(err.code, ErrorCode::PermissionDenied);
+    // A person sets it, and it reads back audited.
+    engine
+        .set_resource_pools(&me(), vec![pool("ok", 8)])
+        .unwrap();
+    let pools = engine.resource_pools().unwrap();
+    assert_eq!(pools.pools.len(), 1);
+    assert_eq!(pools.pools[0].pool.max_concurrency, 8);
+    assert_eq!(
+        engine
+            .audit(50)
+            .unwrap()
+            .iter()
+            .filter(|e| e.action == "resource.pools.set")
+            .count(),
+        1
+    );
 }

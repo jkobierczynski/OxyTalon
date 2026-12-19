@@ -127,6 +127,9 @@ pub struct Form {
     pub recursive_regex: bool,
     /// The recursive chain's first payload.
     pub recursive_seed: String,
+    /// Draw concurrency and rate from this named resource pool (empty = the
+    /// job's own budget).
+    pub pool: String,
     /// Follow redirects: "never", "on_site" or "in_scope".
     pub follow_redirects: String,
     /// While following redirects, send the cookies each response sets.
@@ -181,6 +184,7 @@ impl Default for Form {
             recursive_grep: String::new(),
             recursive_regex: true,
             recursive_seed: String::new(),
+            pool: String::new(),
             follow_redirects: "never".into(),
             redirect_cookies: false,
             update_cl: false,
@@ -341,6 +345,7 @@ impl Form {
             flag_reflected: self.grep_payloads,
             recursive_grep,
             recursive_seed: self.recursive_seed.clone().into_bytes(),
+            pool: self.pool.trim().to_string(),
             follow_redirects: self.follow_redirects.clone(),
             redirect_cookies: self.redirect_cookies,
             source: Some(self.source(request.clone())?),
@@ -1807,6 +1812,21 @@ impl App {
                     });
                 });
             }
+            ui.horizontal(|ui| {
+                ui.label("Resource pool");
+                changed |= ui
+                    .add(
+                        egui::TextEdit::singleline(&mut form.pool)
+                            .desired_width(160.0)
+                            .hint_text("none (own budget)"),
+                    )
+                    .on_hover_text(
+                        "Draw concurrency and rate from this named resource pool (Dashboard), \
+                         shared with every other job on it, instead of this form's concurrency \
+                         and rate. Leave empty to keep the job's own budget.",
+                    )
+                    .changed();
+            });
             ui.horizontal(|ui| {
                 ui.label("Follow redirects");
                 for (value, label) in [

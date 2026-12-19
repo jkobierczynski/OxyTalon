@@ -242,6 +242,7 @@ pub fn event_to_pb(e: Event) -> pb::Event {
         EventKind::ProxyLoggingChanged => Kind::ProxyLoggingChanged(pb::ProxyLoggingChanged {}),
         EventKind::ResponseModsChanged => Kind::ResponseModsChanged(pb::ResponseModsChanged {}),
         EventKind::SuppressRulesChanged => Kind::SuppressRulesChanged(pb::SuppressRulesChanged {}),
+        EventKind::ResourcePoolsChanged => Kind::ResourcePoolsChanged(pb::ResourcePoolsChanged {}),
         EventKind::ProxyConnectionChanged => {
             Kind::ProxyConnectionChanged(pb::ProxyConnectionChanged {})
         }
@@ -1389,6 +1390,7 @@ pub fn fuzz_spec_from_pb(r: pb::StartFuzzRequest) -> Result<FuzzSpec, Error> {
             settle: std::time::Duration::from_millis(u64::from(w.settle_ms)),
             message: Some(w.message).filter(|m| !m.is_empty()),
         }),
+        pool: Some(r.pool).filter(|p| !p.is_empty()),
     })
 }
 
@@ -3891,6 +3893,36 @@ pub fn proxy_listeners_to_pb(l: oxytalon_core::listeners::Listeners) -> pb::Prox
             })
             .collect(),
         adhoc_listen: l.adhoc.map(|a| a.to_string()).unwrap_or_default(),
+    }
+}
+
+pub fn resource_pool_from_pb(p: pb::ResourcePool) -> oxytalon_core::pools::ResourcePool {
+    oxytalon_core::pools::ResourcePool {
+        name: p.name,
+        max_concurrency: p.max_concurrency,
+        rate_per_s: p.rate_per_s,
+        description: p.description,
+    }
+}
+
+pub fn resource_pools_to_pb(p: oxytalon_core::pools::ResourcePools) -> pb::ResourcePools {
+    pb::ResourcePools {
+        pools: p
+            .pools
+            .into_iter()
+            .map(|v| pb::ResourcePoolView {
+                pool: Some(pb::ResourcePool {
+                    name: v.pool.name,
+                    max_concurrency: v.pool.max_concurrency,
+                    rate_per_s: v.pool.rate_per_s,
+                    description: v.pool.description,
+                }),
+                in_flight: v.in_flight,
+                concurrency: v.concurrency,
+                rate_per_s: v.rate_per_s,
+                jobs: v.jobs,
+            })
+            .collect(),
     }
 }
 
