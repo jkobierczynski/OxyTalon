@@ -92,6 +92,27 @@ async fn the_dom_scan_preview_from_the_cli() {
     assert_eq!(out["data"]["state"], "preview");
     assert_eq!(out["data"]["id"], 0);
 
+    // The snapshot reads: a scan that captured nothing reads back empty (the
+    // read path works without a browser).
+    let (code, out) = run(v(&["dom", "shapes", "1"])).await;
+    assert_eq!(code, 0, "{out}");
+    assert_eq!(out["data"]["structures"], 0, "{out}");
+    assert_eq!(out["data"]["pages"], 0, "{out}");
+    assert!(
+        out["data"]["groups"]
+            .as_array()
+            .is_some_and(|g| g.is_empty()),
+        "{out}"
+    );
+    let (code, out) = run(v(&["dom", "pages", "1"])).await;
+    assert_eq!(code, 0, "{out}");
+    assert!(
+        out["data"]["snapshots"]
+            .as_array()
+            .is_some_and(|s| s.is_empty()),
+        "{out}"
+    );
+
     oxytalon_api::connect(&p)
         .await
         .unwrap()

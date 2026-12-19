@@ -336,6 +336,89 @@ impl Engine {
         self.require_module(MODULE)?;
         self.store().dom_snapshot(id)
     }
+
+    /// `DomShapes` as JSON: a scan's shape groups ("1 structure, N pages")
+    /// with the scan's total page and structure counts.
+    pub fn dom_shapes_json(&self, r: DomShapesReq) -> Result<Value, Error> {
+        let groups = self.dom_scan_shapes(r.job)?;
+        let pages: i64 = groups.iter().map(|g| g.pages).sum();
+        Ok(json!({
+            "job": r.job,
+            "structures": groups.len(),
+            "pages": pages,
+            "groups": groups,
+        }))
+    }
+
+    /// `DomSnapshots` as JSON: a scan's page snapshots, newest first; one
+    /// structure when `shape` is given.
+    pub fn dom_snapshots_json(&self, r: DomSnapshotsReq) -> Result<Value, Error> {
+        let shape = r.shape.as_deref().map(str::trim).filter(|s| !s.is_empty());
+        let limit = if r.limit == 0 { MAX_PAGES } else { r.limit };
+        let snapshots = self.dom_scan_snapshots(r.job, shape, limit)?;
+        Ok(json!({ "snapshots": snapshots }))
+    }
+
+    /// `DomSnapshot` as JSON: one page snapshot by id, its tag-structure tree
+    /// (parsed from the shape string, for a collapsible view), and — when
+    /// asked — the serialized DOM as text, cut at `max_dom` bytes.
+    pub fn dom_snapshot_json(&self, r: DomSnapshotReq) -> Result<Value, Error> {
+        let Some(full) = self.dom_snapshot(r.id)? else {
+            return Err(Error::new(
+                ErrorCode::NotFound,
+                format!("no DOM snapshot #{}", r.id),
+            ));
+        };
+        let shape = String::from_utf8_lossy(&full.shape);
+        let tree = oxytalon_dom::parse_shape(&shape);
+        let mut out = json!({
+            "snapshot": full.snapshot,
+            "shape": shape,
+            "tree": tree,
+        });
+        if r.dom {
+            let cap = if r.max_dom == 0 {
+                full.dom.len()
+            } else {
+                r.max_dom.min(full.dom.len())
+            };
+            let truncated = cap < full.dom.len();
+            let text = String::from_utf8_lossy(&full.dom[..cap]).into_owned();
+            let map = out.as_object_mut().expect("object");
+            map.insert("dom".into(), Value::String(text));
+            map.insert("dom_truncated".into(), Value::Bool(truncated));
+        }
+        Ok(out)
+    }
+}
+
+/// `DomShapes`: a DOM scan's shape groups.
+#[derive(Debug, Default, serde::Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct DomShapesReq {
+    /// The `dom_scan` job id.
+    pub job: i64,
+}
+
+/// `DomSnapshots`: a DOM scan's page snapshots, optionally one structure.
+#[derive(Debug, Default, serde::Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct DomSnapshotsReq {
+    pub job: i64,
+    /// A shape fingerprint (a group's `shape_hash`) to narrow to.
+    pub shape: Option<String>,
+    pub limit: usize,
+}
+
+/// `DomSnapshot`: one page snapshot, its tree, and optionally the DOM text.
+#[derive(Debug, Default, serde::Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct DomSnapshotReq {
+    pub id: i64,
+    /// Include the serialized DOM as text (off by default — it can be large).
+    pub dom: bool,
+    /// Cut the DOM text at this many bytes (0 = no cut).
+    pub max_dom: usize,
 }
 
 /// What the gate and the sink share with the scan loop.

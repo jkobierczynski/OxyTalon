@@ -3196,6 +3196,25 @@ async fn an_agent_previews_a_dom_scan() {
         assert_eq!(dry["job"]["kind"], "dom_scan", "{dry}");
         let bad = m.err("dom_scan_start", json!({ "urls": [], "dry_run": true }));
         assert!(bad.to_string().contains("URL") || bad.to_string().contains("url"), "{bad}");
+
+        // The read tools are listed and work (a scan with nothing captured
+        // reads back empty; a missing snapshot is an error).
+        for tool in ["dom_shapes_list", "dom_snapshots_list", "dom_snapshot_get"] {
+            assert!(names.iter().any(|n| n == tool), "{tool} missing: {names:?}");
+        }
+        let shapes = m.ok("dom_shapes_list", json!({ "job": 1 }));
+        assert_eq!(shapes["structures"], 0, "{shapes}");
+        assert!(
+            shapes["groups"].as_array().is_some_and(|g| g.is_empty()),
+            "{shapes}"
+        );
+        let snaps = m.ok("dom_snapshots_list", json!({ "job": 1 }));
+        assert!(
+            snaps["snapshots"].as_array().is_some_and(|s| s.is_empty()),
+            "{snaps}"
+        );
+        let missing = m.err("dom_snapshot_get", json!({ "id": 999 }));
+        assert!(missing.to_string().contains("999"), "{missing}");
     })
     .await;
 }

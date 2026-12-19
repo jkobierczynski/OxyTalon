@@ -7,9 +7,10 @@
 
 use egui::RichText;
 use oxytalon_api::pb;
+use serde_json::{Value, json};
 
 use super::{AMBER, App, RED, View};
-use crate::client::{ApiError, FlowPurpose, Reply};
+use crate::client::{ApiError, DomKind, FlowPurpose, Reply};
 
 pub struct DomDialog {
     /// The page URLs to scan (one per line in the editor).
@@ -65,7 +66,28 @@ pub struct DomUi {
     dialog: Option<DomDialog>,
     /// The scan-entry URL box in the view.
     entry: String,
+    /// The job id typed in to browse that scan's captured snapshots.
+    job_input: String,
+    /// The scan whose snapshots are loaded.
+    job: Option<i64>,
+    /// `DomShapes` reply: the structures grouped "1 structure, N pages".
+    shapes: Option<Value>,
+    /// The selected structure (a `shape_hash`), or None for every page.
+    sel_shape: Option<String>,
+    /// `DomSnapshots` reply: the pages of the selection.
+    snapshots: Option<Value>,
+    /// The selected page snapshot's id.
+    sel_snapshot: Option<i64>,
+    /// `DomSnapshot` reply: the selected snapshot and its tag-structure tree.
+    snapshot: Option<Value>,
+    /// Also fetch and show the serialized DOM of the selected page.
+    show_dom: bool,
+    busy: bool,
+    error: Option<String>,
 }
+
+/// DOM text asked for at most (bytes) when `show_dom` is on.
+const DOM_TEXT_CAP: u64 = 512 * 1024;
 
 impl App {
     fn open_dom(&mut self, urls: String) {
@@ -104,24 +126,82 @@ impl App {
         if j.state == "preview" {
             d.plan = Some(Ok(j));
         } else {
+            // Remember the scan so the DOM view can browse its snapshots later.
+            self.dom.job_input = j.id.to_string();
             self.dom.dialog = None;
             self.fuzzer_reply(Reply::JobStarted(Box::new(j)));
             self.view = View::Fuzzer;
         }
     }
 
-    /// A failed DOM scan start or preview: shown in the dialog when open.
-    pub(super) fn dom_error(&mut self, op: &'static str, err: &ApiError) -> bool {
-        if op != "StartDomScan" {
-            return false;
+    /// Load a scan's captured structures (and then its pages).
+    fn load_dom_job(&mut self, id: i64) {
+        self.dom.job = Some(id);
+        self.dom.shapes = None;
+        self.dom.sel_shape = None;
+        self.dom.snapshots = None;
+        self.dom.sel_snapshot = None;
+        self.dom.snapshot = None;
+        self.dom.error = None;
+        self.dom.busy = true;
+        self.backend.dom_json(DomKind::Shapes, json!({ "job": id }));
+        self.load_dom_snapshots();
+    }
+
+    /// Load the pages of the current scan, narrowed to the selected structure.
+    fn load_dom_snapshots(&mut self) {
+        let Some(job) = self.dom.job else {
+            return;
+        };
+        let mut req = json!({ "job": job, "limit": 500 });
+        if let Some(shape) = &self.dom.sel_shape {
+            req["shape"] = json!(shape);
         }
-        match &mut self.dom.dialog {
-            Some(d) => {
-                d.busy = false;
-                d.plan = Some(Err(format!("[{}] {}", err.code, err.message)));
+        self.dom.busy = true;
+        self.backend.dom_json(DomKind::Snapshots, req);
+    }
+
+    /// Fetch the selected page snapshot (its tree, and the DOM if asked).
+    fn load_dom_snapshot(&mut self) {
+        let Some(id) = self.dom.sel_snapshot else {
+            return;
+        };
+        self.dom.busy = true;
+        self.backend.dom_json(
+            DomKind::Snapshot,
+            json!({ "id": id, "dom": self.dom.show_dom, "max_dom": DOM_TEXT_CAP }),
+        );
+    }
+
+    /// A DOM-scan read came back.
+    pub(super) fn dom_read_reply(&mut self, kind: DomKind, v: Value) {
+        self.dom.busy = false;
+        self.dom.error = None;
+        match kind {
+            DomKind::Shapes => self.dom.shapes = Some(v),
+            DomKind::Snapshots => self.dom.snapshots = Some(v),
+            DomKind::Snapshot => self.dom.snapshot = Some(v),
+        }
+    }
+
+    /// A failed DOM-scan read or start: shown in the dialog (start) or the
+    /// view (reads).
+    pub(super) fn dom_error(&mut self, op: &'static str, err: &ApiError) -> bool {
+        match op {
+            "StartDomScan" => match &mut self.dom.dialog {
+                Some(d) => {
+                    d.busy = false;
+                    d.plan = Some(Err(format!("[{}] {}", err.code, err.message)));
+                    true
+                }
+                None => false,
+            },
+            "DomShapes" | "DomSnapshots" | "DomSnapshot" => {
+                self.dom.busy = false;
+                self.dom.error = Some(format!("[{}] {}", err.code, err.message));
                 true
             }
-            None => false,
+            _ => false,
         }
     }
 
@@ -275,7 +355,230 @@ impl App {
                 self.open_dom(url);
             }
         });
+        ui.add_space(8.0);
+        ui.separator();
+        self.dom_snapshots_section(ui);
     }
+
+    /// The captured page structures of a scan, grouped "1 structure, N
+    /// pages", with a page list and the selected page's tag-structure tree.
+    fn dom_snapshots_section(&mut self, ui: &mut egui::Ui) {
+        ui.horizontal(|ui| {
+            ui.label(RichText::new("Captured page structures").strong());
+            ui.add(
+                egui::TextEdit::singleline(&mut self.dom.job_input)
+                    .desired_width(crate::panes::z(90.0))
+                    .hint_text("scan #"),
+            );
+            let id = self.dom.job_input.trim().parse::<i64>().ok();
+            if ui
+                .add_enabled(id.is_some(), egui::Button::new("Load"))
+                .on_hover_text("Load this DOM scan's captured page snapshots")
+                .clicked()
+                && let Some(id) = id
+            {
+                self.load_dom_job(id);
+            }
+            if self.dom.busy {
+                ui.spinner();
+            }
+        });
+        if let Some(e) = &self.dom.error {
+            ui.label(RichText::new(e).color(RED));
+        }
+        if self.dom.job.is_none() {
+            ui.label(
+                RichText::new(
+                    "Enter a DOM scan's job id (from the Fuzzer job list) to browse the page \
+                     structures it captured. Pages built from the same template are grouped as \
+                     one structure.",
+                )
+                .weak(),
+            );
+            return;
+        }
+        if let Some(shapes) = self.dom.shapes.clone() {
+            let structures = shapes["structures"].as_u64().unwrap_or(0);
+            let pages = shapes["pages"].as_u64().unwrap_or(0);
+            ui.label(
+                RichText::new(format!("{structures} structure(s) · {pages} page(s)")).strong(),
+            );
+            let empty = Vec::new();
+            let groups = shapes["groups"].as_array().unwrap_or(&empty);
+            ui.horizontal_wrapped(|ui| {
+                let all = self.dom.sel_shape.is_none();
+                if ui
+                    .selectable_label(all, format!("All pages ({pages})"))
+                    .clicked()
+                    && !all
+                {
+                    self.dom.sel_shape = None;
+                    self.load_dom_snapshots();
+                }
+                for g in groups {
+                    let hash = g["shape_hash"].as_str().unwrap_or("");
+                    let n = g["pages"].as_u64().unwrap_or(0);
+                    let nodes = g["nodes"].as_u64().unwrap_or(0);
+                    let sel = self.dom.sel_shape.as_deref() == Some(hash);
+                    let label = format!("{n} page(s) · {nodes} nodes");
+                    if ui
+                        .selectable_label(sel, label)
+                        .on_hover_text(format!(
+                            "{}\nstructure {}",
+                            g["example_url"].as_str().unwrap_or("-"),
+                            &hash[..hash.len().min(12)]
+                        ))
+                        .clicked()
+                        && !sel
+                    {
+                        self.dom.sel_shape = Some(hash.to_string());
+                        self.load_dom_snapshots();
+                    }
+                }
+            });
+        }
+        ui.separator();
+        ui.columns(2, |cols| {
+            self.dom_pages_list(&mut cols[0]);
+            self.dom_snapshot_detail(&mut cols[1]);
+        });
+    }
+
+    /// The pages (snapshots) of the current scan / selected structure.
+    fn dom_pages_list(&mut self, ui: &mut egui::Ui) {
+        ui.label(RichText::new("Pages").strong());
+        let Some(snaps) = self.dom.snapshots.clone() else {
+            return;
+        };
+        let empty = Vec::new();
+        let rows = snaps["snapshots"].as_array().unwrap_or(&empty);
+        if rows.is_empty() {
+            ui.label(RichText::new("no snapshots").weak());
+            return;
+        }
+        egui::ScrollArea::vertical()
+            .max_height(crate::panes::z(360.0))
+            .show(ui, |ui| {
+                for s in rows {
+                    let id = s["id"].as_i64().unwrap_or(0);
+                    let url = s["url"].as_str().unwrap_or("-");
+                    let nodes = s["nodes"].as_u64().unwrap_or(0);
+                    let sel = self.dom.sel_snapshot == Some(id);
+                    if ui
+                        .selectable_label(sel, format!("{} · {nodes} nodes", short_url(url)))
+                        .on_hover_text(url)
+                        .clicked()
+                        && !sel
+                    {
+                        self.dom.sel_snapshot = Some(id);
+                        self.load_dom_snapshot();
+                    }
+                }
+            });
+    }
+
+    /// The selected page's tag-structure tree (and its DOM when asked).
+    fn dom_snapshot_detail(&mut self, ui: &mut egui::Ui) {
+        ui.horizontal(|ui| {
+            ui.label(RichText::new("Structure").strong());
+            if ui.checkbox(&mut self.dom.show_dom, "Show DOM").changed() {
+                self.load_dom_snapshot();
+            }
+        });
+        let Some(snap) = self.dom.snapshot.clone() else {
+            ui.label(RichText::new("select a page").weak());
+            return;
+        };
+        let s = &snap["snapshot"];
+        ui.label(
+            RichText::new(format!(
+                "{} · {} nodes · {} bytes{}",
+                s["url"].as_str().unwrap_or("-"),
+                s["nodes"].as_u64().unwrap_or(0),
+                s["dom_size"].as_u64().unwrap_or(0),
+                if s["truncated"].as_bool().unwrap_or(false) {
+                    " (truncated)"
+                } else {
+                    ""
+                },
+            ))
+            .small()
+            .monospace(),
+        );
+        egui::ScrollArea::vertical()
+            .max_height(crate::panes::z(330.0))
+            .id_salt("dom-tree")
+            .show(ui, |ui| {
+                match snap.get("tree") {
+                    Some(t) if !t.is_null() => draw_tree(ui, t, 0, 0),
+                    _ => {
+                        ui.label(RichText::new("no structure").weak());
+                    }
+                }
+                if let Some(dom) = snap.get("dom").and_then(Value::as_str) {
+                    ui.separator();
+                    ui.label(RichText::new("Serialized DOM").strong());
+                    let mut text = dom.to_string();
+                    ui.add(
+                        egui::TextEdit::multiline(&mut text)
+                            .code_editor()
+                            .desired_rows(10)
+                            .desired_width(f32::INFINITY),
+                    );
+                    if snap["dom_truncated"].as_bool().unwrap_or(false) {
+                        ui.label(RichText::new("… (truncated)").weak());
+                    }
+                }
+            });
+    }
+}
+
+/// A short, right-trimmed URL for a list row (path and query, else the host).
+fn short_url(url: &str) -> String {
+    let rest = url.split_once("://").map(|(_, r)| r).unwrap_or(url);
+    let path = rest.find('/').map(|i| &rest[i..]).unwrap_or("/");
+    if path.chars().count() > 60 {
+        let cut: String = path.chars().take(60).collect();
+        format!("{cut}…")
+    } else {
+        path.to_string()
+    }
+}
+
+/// Draw a tag-structure tree (a `ShapeNode` JSON value) as nested collapsible
+/// headers. A leaf is a plain label; a node with children collapses.
+fn draw_tree(ui: &mut egui::Ui, node: &Value, depth: usize, index: usize) {
+    let tag = node["tag"].as_str().unwrap_or("?");
+    let attrs = node["attrs"]
+        .as_array()
+        .map(|a| {
+            a.iter()
+                .filter_map(Value::as_str)
+                .collect::<Vec<_>>()
+                .join(",")
+        })
+        .unwrap_or_default();
+    let label = if attrs.is_empty() {
+        tag.to_string()
+    } else {
+        format!("{tag} [{attrs}]")
+    };
+    let empty = Vec::new();
+    let children = node["children"].as_array().unwrap_or(&empty);
+    if children.is_empty() {
+        ui.label(RichText::new(format!("• {label}")).monospace());
+        return;
+    }
+    egui::CollapsingHeader::new(
+        RichText::new(format!("{label}  ({})", children.len())).monospace(),
+    )
+    .id_salt(("dom-node", depth, index))
+    .default_open(depth < 2)
+    .show(ui, |ui| {
+        for (i, ch) in children.iter().enumerate() {
+            draw_tree(ui, ch, depth + 1, i);
+        }
+    });
 }
 
 #[cfg(test)]
@@ -305,5 +608,14 @@ mod tests {
         let d = DomDialog::new("   \n\n".into());
         assert!(d.url_list().is_empty());
         assert!(d.request(false).urls.is_empty());
+    }
+
+    #[test]
+    fn short_url_keeps_the_path() {
+        assert_eq!(short_url("https://app.test/a/b?q=1"), "/a/b?q=1");
+        assert_eq!(short_url("http://app.test"), "/");
+        let long = format!("https://app.test/{}", "x".repeat(80));
+        assert!(short_url(&long).ends_with('…'));
+        assert!(short_url(&long).len() <= 64);
     }
 }

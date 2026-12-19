@@ -6,6 +6,7 @@ use std::time::Duration;
 use clap::Subcommand;
 use oxytalon_api::{Client, pb};
 use oxytalon_model::Error;
+use serde_json::{Value, json};
 
 use super::{Output, clip, st};
 
@@ -62,6 +63,32 @@ pub(crate) enum DomCmd {
     },
     /// Cancel a running DOM scan.
     Cancel { id: i64 },
+    /// The page structures a DOM scan captured, grouped "1 structure, N
+    /// pages" (the most pages first).
+    Shapes {
+        /// The DOM scan job id.
+        id: i64,
+    },
+    /// A DOM scan's page snapshots, newest first; one structure when a shape
+    /// fingerprint is given.
+    Pages {
+        /// The DOM scan job id.
+        id: i64,
+        /// A shape fingerprint (a `shapes` row's HASH) to narrow to.
+        #[arg(long)]
+        shape: Option<String>,
+        #[arg(long, default_value_t = 50)]
+        limit: usize,
+    },
+    /// One page snapshot by id: its tag-structure tree, and the serialized
+    /// DOM with `--dom`.
+    Snapshot {
+        /// A snapshot id (from `dom pages`).
+        id: i64,
+        /// Also print the serialized DOM (it can be large).
+        #[arg(long)]
+        dom: bool,
+    },
 }
 
 fn human_job(j: &pb::Job) -> String {
@@ -204,6 +231,145 @@ pub(crate) async fn dom(cmd: DomCmd, c: &mut Client, out: &Output) -> Result<(),
                 .into_inner();
             out.ok(&j, || format!("cancel: scan {} is {}", j.id, j.state));
         }
+        DomCmd::Shapes { id } => {
+            let v = call(c, Op::Shapes, json!({ "job": id })).await?;
+            out.ok(&v, || shapes_text(&v));
+        }
+        DomCmd::Pages { id, shape, limit } => {
+            let mut req = json!({ "job": id, "limit": limit });
+            if let Some(s) = shape {
+                req["shape"] = json!(s);
+            }
+            let v = call(c, Op::Snapshots, req).await?;
+            out.ok(&v, || pages_text(&v));
+        }
+        DomCmd::Snapshot { id, dom } => {
+            let v = call(c, Op::Snapshot, json!({ "id": id, "dom": dom })).await?;
+            out.ok(&v, || snapshot_text(&v));
+        }
     }
     Ok(())
+}
+
+enum Op {
+    Shapes,
+    Snapshots,
+    Snapshot,
+}
+
+async fn call(c: &mut Client, op: Op, req: Value) -> Result<Value, Error> {
+    let r = pb::DomJsonRequest {
+        json: req.to_string(),
+    };
+    let reply = match op {
+        Op::Shapes => c.dom_shapes(r).await,
+        Op::Snapshots => c.dom_snapshots(r).await,
+        Op::Snapshot => c.dom_snapshot(r).await,
+    };
+    serde_json::from_str(&reply.map_err(st)?.into_inner().json)
+        .map_err(|e| Error::internal(format!("bad reply: {e}")))
+}
+
+fn shapes_text(v: &Value) -> String {
+    let groups = v["groups"].as_array().cloned().unwrap_or_default();
+    if groups.is_empty() {
+        return "no DOM snapshots".into();
+    }
+    let mut lines = vec![format!(
+        "{} structure(s), {} page(s)",
+        v["structures"].as_u64().unwrap_or(0),
+        v["pages"].as_u64().unwrap_or(0),
+    )];
+    lines.push(format!(
+        "{:>5} {:>6} {:<18} {}",
+        "PAGES", "NODES", "SHAPE", "EXAMPLE"
+    ));
+    for g in &groups {
+        lines.push(format!(
+            "{:>5} {:>6} {:<18} {}",
+            g["pages"].as_u64().unwrap_or(0),
+            g["nodes"].as_u64().unwrap_or(0),
+            clip(g["shape_hash"].as_str().unwrap_or("-"), 18),
+            clip(g["example_url"].as_str().unwrap_or("-"), 48),
+        ));
+    }
+    lines.join("\n")
+}
+
+fn pages_text(v: &Value) -> String {
+    let snaps = v["snapshots"].as_array().cloned().unwrap_or_default();
+    if snaps.is_empty() {
+        return "no DOM snapshots".into();
+    }
+    let mut lines = vec![format!(
+        "{:>6} {:>6} {:<18} {}",
+        "ID", "NODES", "SHAPE", "URL"
+    )];
+    for s in &snaps {
+        lines.push(format!(
+            "{:>6} {:>6} {:<18} {}",
+            s["id"].as_i64().unwrap_or(0),
+            s["nodes"].as_u64().unwrap_or(0),
+            clip(s["shape_hash"].as_str().unwrap_or("-"), 18),
+            clip(s["url"].as_str().unwrap_or("-"), 48),
+        ));
+    }
+    lines.join("\n")
+}
+
+fn snapshot_text(v: &Value) -> String {
+    let s = &v["snapshot"];
+    let mut lines = vec![
+        format!("snapshot {}", s["id"].as_i64().unwrap_or(0)),
+        format!("url      {}", s["url"].as_str().unwrap_or("-")),
+        format!(
+            "nodes    {}  ({} bytes{})",
+            s["nodes"].as_u64().unwrap_or(0),
+            s["dom_size"].as_u64().unwrap_or(0),
+            if s["truncated"].as_bool().unwrap_or(false) {
+                ", truncated"
+            } else {
+                ""
+            },
+        ),
+    ];
+    if let Some(tree) = v.get("tree")
+        && !tree.is_null()
+    {
+        lines.push(String::new());
+        lines.push("structure".into());
+        tree_text(tree, 0, &mut lines);
+    }
+    if let Some(dom) = v.get("dom").and_then(Value::as_str) {
+        lines.push(String::new());
+        lines.push(dom.to_string());
+        if v["dom_truncated"].as_bool().unwrap_or(false) {
+            lines.push("… (truncated)".into());
+        }
+    }
+    lines.join("\n")
+}
+
+fn tree_text(node: &Value, depth: usize, lines: &mut Vec<String>) {
+    let tag = node["tag"].as_str().unwrap_or("?");
+    let attrs = node["attrs"]
+        .as_array()
+        .map(|a| {
+            a.iter()
+                .filter_map(Value::as_str)
+                .collect::<Vec<_>>()
+                .join(",")
+        })
+        .unwrap_or_default();
+    let label = if attrs.is_empty() {
+        tag.to_string()
+    } else {
+        format!("{tag}[{attrs}]")
+    };
+    lines.push(format!("{}{}", "  ".repeat(depth), label));
+    if let Some(children) = node["children"].as_array() {
+        for ch in children {
+            tree_text(ch, depth + 1, lines);
+        }
+    }
 }

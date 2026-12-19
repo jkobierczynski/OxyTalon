@@ -336,6 +336,15 @@ service OxyTalon {
   // Findings source "dom". The module "dom" requires crawl.browser and is
   // off by default. A Send action; dry_run previews and starts nothing.
   rpc StartDomScan(StartDomScanRequest) returns (Job);
+  // A DOM scan's captured page structures, grouped "1 structure, N pages"
+  // (a read). JSON {"job"}.
+  rpc DomShapes(DomJsonRequest) returns (OrganizerJsonReply);
+  // A DOM scan's page snapshots, newest first; one structure when "shape"
+  // (a shape_hash) is given (a read). JSON {"job", "shape"?, "limit"?}.
+  rpc DomSnapshots(DomJsonRequest) returns (OrganizerJsonReply);
+  // One page snapshot by id, with its tag-structure tree and, when asked,
+  // the serialized DOM as text (a read). JSON {"id", "dom"?, "max_dom"?}.
+  rpc DomSnapshot(DomJsonRequest) returns (OrganizerJsonReply);
   // Content discovery: wordlists, not-found fingerprints, recursion,
   // backups, configuration files, routes and parameters (a Send action).
   rpc StartDiscovery(StartDiscoveryRequest) returns (Job);
@@ -4446,6 +4455,8 @@ message AuthJsonRequest { string json = 1; }
 // Every JS Miner read takes its parameters as one JSON object; the RPC name
 // says which (see crates/core/src/jsminer.rs for each shape).
 message JsJsonRequest { string json = 1; }
+
+message DomJsonRequest { string json = 1; }
 
 message StartJsMapFetchRequest {
   // Script assets by hash or a unique prefix of 8+ hex; empty: every script

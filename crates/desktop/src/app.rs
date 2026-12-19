@@ -1270,6 +1270,7 @@ impl App {
             r @ (Reply::ActiveScan(_) | Reply::ActiveRules(..)) => self.active_reply(r),
             r @ (Reply::SmuggleScan(_) | Reply::SmuggleTechniques(_)) => self.smuggle_reply(r),
             Reply::DomScan(j) => self.dom_reply(*j),
+            Reply::Dom(kind, v) => self.dom_read_reply(kind, *v),
             r @ (Reply::Api(..) | Reply::ApiUndocumented(_)) => self.api_reply(r),
             r @ (Reply::TransformTags(_) | Reply::TransformExpanded(..)) => self.transform_reply(r),
             r @ (Reply::MineScan(_)

@@ -15,6 +15,7 @@ mod access;
 mod apis;
 mod auth;
 mod compare;
+mod dom;
 mod grep;
 mod highlight;
 mod imports;
@@ -130,6 +131,7 @@ pub fn tools() -> Vec<Tool> {
     all.extend(auth::tools());
     all.extend(js::tools());
     all.extend(apis::tools());
+    all.extend(dom::tools());
     all.extend(transform::tools());
     all.extend(grep::tools());
     all.extend(suppress::tools());
@@ -1393,11 +1395,14 @@ pub async fn call(ctx: &Ctx, name: &str, args: &Map<String, Value>) -> R {
                                                                         Some(r) => r,
                                                                         None => match apis::call(ctx, other, &a).await {
                                                                             Some(r) => r,
+                                                                            None => match dom::call(ctx, other, &a).await {
+                                                                            Some(r) => r,
                                                                             None => Err(ToolError::invalid(
                                                                                 format!(
                                                                                     "unknown tool {other}"
                                                                                 ),
                                                                             ))
+                                                                        }
                                                                         }
                                                                     }
                                                                     }
