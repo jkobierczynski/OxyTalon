@@ -1,0 +1,175 @@
+// OxyTalon DOM testing: the in-page instrumentation.
+//
+// Injected before any page script with Page.addScriptToEvaluateOnNewDocument,
+// so it runs first on every document and frame. It plants nothing dangerous:
+// the driver seeds opaque tracers (each carrying the prefix PREFIX) into the
+// page's sources, and this script
+//   1. reads each source and registers the tracer values it finds there, and
+//   2. wraps the dangerous sinks so that, when a registered tracer reaches one,
+//      it reports a record over the native binding, then calls the real API.
+// It only observes; the page behaves exactly as it would unhooked.
+//
+// The confirmation markers that actually test execution are NOT here: the
+// driver plants those from the operator's table (safe defaults) in a later
+// step, so this script carries no break-out strings.
+//
+// It reports by calling window[BINDING](JSON.stringify(signal)); the driver
+// receives it as Runtime.bindingCalled. The signal shapes are Signal in
+// crates/dom/src/record.rs. This PR emits only the {"kind":"sink", ...} signal.
+(() => {
+  var BINDING = '__oxdom';
+  var PREFIX = 'oxsrc';
+  var FIND = /oxsrc[0-9a-z]+/g;
+  var MAX_VALUE = 4096;
+
+  var report = function (sig) {
+    try {
+      var fn = window[BINDING];
+      if (typeof fn === 'function') fn(JSON.stringify(sig));
+    } catch (e) { /* never let reporting break the page */ }
+  };
+
+  var cut = function (s) {
+    s = String(s == null ? '' : s);
+    return s.length > MAX_VALUE ? s.slice(0, MAX_VALUE) : s;
+  };
+
+  var stack = function () {
+    try {
+      return (new Error().stack || '').split('\n').slice(2, 12).map(function (l) {
+        return l.trim();
+      });
+    } catch (e) { return []; }
+  };
+
+  // tracer value -> { source, name }
+  var tracers = new Map();
+  var register = function (val, source, name) {
+    if (typeof val !== 'string' || val.indexOf(PREFIX) < 0) return;
+    FIND.lastIndex = 0;
+    var m;
+    while ((m = FIND.exec(val))) {
+      if (!tracers.has(m[0])) tracers.set(m[0], { source: source, name: name || '' });
+    }
+  };
+
+  // Read every source and register the tracer values the driver seeded there.
+  var scanSources = function () {
+    try { register(location.hash, 'fragment', ''); } catch (e) {}
+    try {
+      var q = new URLSearchParams(location.search);
+      q.forEach(function (v, k) { register(v, 'query', k); });
+    } catch (e) {}
+    try {
+      location.pathname.split('/').forEach(function (seg) { register(seg, 'path', ''); });
+    } catch (e) {}
+    try { register(document.referrer, 'referrer', ''); } catch (e) {}
+    try { register(window.name, 'window_name', ''); } catch (e) {}
+    try { register(document.cookie, 'cookie', ''); } catch (e) {}
+    ['localStorage', 'sessionStorage'].forEach(function (which) {
+      try {
+        var s = window[which];
+        for (var i = 0; i < s.length; i++) {
+          var k = s.key(i);
+          register(k, 'storage', k);
+          register(s.getItem(k), 'storage', k);
+        }
+      } catch (e) {}
+    });
+  };
+
+  // One signal per (sink, sinkName, source, tracer).
+  var seen = new Set();
+  var check = function (sinkName, sinkKind, value) {
+    if (typeof value !== 'string' || value.indexOf(PREFIX) < 0) return;
+    tracers.forEach(function (src, t) {
+      var off = value.indexOf(t);
+      if (off < 0) return;
+      var key = sinkKind + '\u0000' + sinkName + '\u0000' + src.source + '\u0000' + t;
+      if (seen.has(key)) return;
+      seen.add(key);
+      report({
+        kind: 'sink',
+        source: src.source,
+        source_name: src.name,
+        tracer: t,
+        sink: sinkKind,
+        sink_name: sinkName,
+        value: cut(value),
+        offset: off,
+        stack: stack(),
+        url: location.href,
+      });
+    });
+  };
+
+  // --- sink wrappers: observe the argument, then call the real API ---
+
+  var wrapSetter = function (proto, prop, sinkName, sinkKind) {
+    try {
+      var d = Object.getOwnPropertyDescriptor(proto, prop);
+      if (!d || !d.set) return;
+      Object.defineProperty(proto, prop, {
+        configurable: true,
+        enumerable: d.enumerable,
+        get: d.get,
+        set: function (v) {
+          try { check(sinkName, sinkKind, v); } catch (e) {}
+          return d.set.call(this, v);
+        },
+      });
+    } catch (e) {}
+  };
+
+  var wrapMethod = function (obj, name, sinkName, sinkKind, argIndex) {
+    try {
+      var orig = obj[name];
+      if (typeof orig !== 'function') return;
+      obj[name] = function () {
+        try { check(sinkName, sinkKind, arguments[argIndex || 0]); } catch (e) {}
+        return orig.apply(this, arguments);
+      };
+    } catch (e) {}
+  };
+
+  // Markup sinks.
+  wrapSetter(Element.prototype, 'innerHTML', 'Element.innerHTML', 'html');
+  wrapSetter(Element.prototype, 'outerHTML', 'Element.outerHTML', 'html');
+  wrapMethod(Element.prototype, 'insertAdjacentHTML', 'Element.insertAdjacentHTML', 'html', 1);
+  wrapMethod(document, 'write', 'document.write', 'html', 0);
+  wrapMethod(document, 'writeln', 'document.writeln', 'html', 0);
+
+  // Code sinks. (window.eval observes indirect eval; direct eval is a known
+  // gap. The Function constructor is left unwrapped: replacing it safely is
+  // delicate and a later PR adds it.)
+  wrapMethod(window, 'eval', 'eval', 'code', 0);
+  ['setTimeout', 'setInterval'].forEach(function (name) {
+    try {
+      var orig = window[name];
+      if (typeof orig !== 'function') return;
+      window[name] = function (h) {
+        try { if (typeof h === 'string') check(name + '(string)', 'code', h); } catch (e) {}
+        return orig.apply(this, arguments);
+      };
+    } catch (e) {}
+  });
+
+  // Navigation sinks.
+  wrapSetter(HTMLAnchorElement.prototype, 'href', 'a.href', 'navigation');
+  wrapSetter(HTMLScriptElement.prototype, 'src', 'script.src', 'navigation');
+  wrapSetter(HTMLIFrameElement.prototype, 'src', 'iframe.src', 'navigation');
+  ['assign', 'replace'].forEach(function (name) {
+    try {
+      var orig = location[name];
+      if (typeof orig !== 'function') return;
+      location[name] = function (u) {
+        try { check('location.' + name, 'navigation', u); } catch (e) {}
+        return orig.apply(this, arguments);
+      };
+    } catch (e) {}
+  });
+
+  scanSources();
+  try { addEventListener('hashchange', scanSources, true); } catch (e) {}
+  try { addEventListener('popstate', scanSources, true); } catch (e) {}
+})();
