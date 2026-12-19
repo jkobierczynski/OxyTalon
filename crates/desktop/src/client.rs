@@ -270,6 +270,8 @@ pub enum FlowPurpose {
     Auth,
     /// A flow whose URL the GraphQL scan dialog is opened on.
     GraphqlScan,
+    /// A flow whose URL the DOM scan dialog is opened on.
+    DomScan,
 }
 
 /// Which Auth workbench compute a [`Reply::Auth`] answers, so the view can
@@ -733,6 +735,8 @@ pub enum Reply {
     SmuggleScan(Box<pb::Job>),
     /// The request-smuggling detection techniques.
     SmuggleTechniques(Vec<pb::SmuggleTechniqueInfo>),
+    /// A DOM scan's plan (dry run, state "preview") or the started scan.
+    DomScan(Box<pb::Job>),
     /// The transform tag catalogue.
     TransformTags(Vec<pb::TransformTagInfo>),
     /// A transform preview, for the run numbered `seq` (a later run wins).
@@ -2274,6 +2278,14 @@ impl Backend {
         self.call("StartSmuggleScan", move |mut c| async move {
             let j = c.start_smuggle_scan(req).await?.into_inner();
             Ok(Reply::SmuggleScan(Box::new(j)))
+        });
+    }
+
+    /// Start (or preview, with `dry_run`) a DOM security scan.
+    pub fn start_dom_scan(&self, req: pb::StartDomScanRequest) {
+        self.call("StartDomScan", move |mut c| async move {
+            let j = c.start_dom_scan(req).await?.into_inner();
+            Ok(Reply::DomScan(Box::new(j)))
         });
     }
 

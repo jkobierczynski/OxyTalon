@@ -140,6 +140,11 @@ pub const KNOWN_VIEWS: [(&str, &str, &str); 28] = [
         "HTTP request smuggling scans and the detection techniques (intrusive)",
     ),
     (
+        "dom",
+        "DOM",
+        "DOM security scans: DOM XSS and client-side open redirection, run in a headless browser",
+    ),
+    (
         "api",
         "API",
         "API workbench: coverage of imported API models, undocumented routes and schemas",

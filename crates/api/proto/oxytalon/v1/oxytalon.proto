@@ -328,6 +328,14 @@ service OxyTalon {
   // Replace the do-not-click list, or reset it to the defaults. Person-only;
   // audited crawl.browser.do_not_click.set.
   rpc SetBrowserCrawlSettings(SetBrowserCrawlSettingsRequest) returns (BrowserCrawlSettings);
+  // DOM security scan (kind "dom_scan"): load each page in a headless
+  // browser behind a private scope-checked listener, seed a tracer into
+  // every source (fragment, query, path, window.name), and report which
+  // reach a dangerous sink. A reach whose break-out characters survive is
+  // confirmed by a benign marker (DOM XSS) or a host match (open redirect).
+  // Findings source "dom". The module "dom" requires crawl.browser and is
+  // off by default. A Send action; dry_run previews and starts nothing.
+  rpc StartDomScan(StartDomScanRequest) returns (Job);
   // Content discovery: wordlists, not-found fingerprints, recursion,
   // backups, configuration files, routes and parameters (a Send action).
   rpc StartDiscovery(StartDiscoveryRequest) returns (Job);
@@ -1398,6 +1406,26 @@ message BrowserCrawlSettings {
   repeated string do_not_click = 1;
   // The built-in list, for reference.
   repeated string default_do_not_click = 2;
+}
+message StartDomScanRequest {
+  // Absolute http(s) page URLs to scan.
+  repeated string urls = 1;
+  // URLs visited at most (0 uses the default, 50; at most 200).
+  uint64 max_pages = 2;
+  // Follow-up probes per page at most (0 uses the default, 64).
+  uint64 per_page = 3;
+  // Requests the browser may make, all pages together (0 uses the default,
+  // 2000; at most 100000). The agent budget counts it.
+  uint64 max_requests = 4;
+  // Requests per second (0 uses the default, 10).
+  double rate_per_s = 5;
+  // Longest one page load may take (0 uses the default, 15 s).
+  uint64 nav_timeout_ms = 6;
+  // Quiet network after a page load (0 uses the default, 500 ms).
+  uint64 quiet_ms = 7;
+  // Stop after this long (0: no limit).
+  uint64 max_duration_ms = 8;
+  bool dry_run = 9;
 }
 message StartDiscoveryRequest {
   // Absolute http(s) URLs; each one's directory is searched.

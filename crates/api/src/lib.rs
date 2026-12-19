@@ -1903,6 +1903,27 @@ impl OxyTalon for Service {
         }
     }
 
+    async fn start_dom_scan(
+        &self,
+        req: Request<pb::StartDomScanRequest>,
+    ) -> Result<Response<pb::Job>, Status> {
+        let actor = self.actor(&req);
+        let r = req.into_inner();
+        let dry_run = r.dry_run;
+        let spec = convert::dom_scan_spec_from_pb(r);
+        if dry_run {
+            let job = blocking(&self.engine, move |e| e.preview_dom_scan(&actor, &spec)).await?;
+            return Ok(Response::new(convert::job_to_pb(job)));
+        }
+        match self
+            .perform(&actor, Action::DomScanStart(Box::new(spec)))
+            .await?
+        {
+            Outcome::Job(job) => Ok(Response::new(convert::job_to_pb(*job))),
+            o => Err(unexpected(o)),
+        }
+    }
+
     async fn get_browser_crawl_settings(
         &self,
         _req: Request<pb::GetBrowserCrawlSettingsRequest>,

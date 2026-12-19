@@ -2192,6 +2192,53 @@ fn smuggler_through_the_client_layer() {
 }
 
 #[test]
+fn dom_scan_through_the_client_layer() {
+    let dir = tempfile::tempdir().unwrap();
+    // The dom module is off by default; enable every module.
+    let project = oxytalon_core::create_project_with(
+        &dir.path().join("p"),
+        &oxytalon_core::modules::ModuleChoice::All,
+    )
+    .unwrap();
+    let backend = Backend::new(|| {}).unwrap();
+    let one = backend
+        .block_on(oxytalon_api::in_process(
+            &project,
+            SystemScopeSource::Fixed(SystemScope::Absent),
+        ))
+        .unwrap();
+    backend.attach(one.client.clone());
+    let mut h = Harness {
+        backend,
+        history: History::default(),
+        queue: InterceptQueue::default(),
+    };
+    h.wait("connected", |_, m| {
+        matches!(m, Msg::Conn(ConnState::Connected)).then_some(())
+    });
+
+    // Preview a DOM scan: state "preview", id 0, nothing sent, no browser.
+    h.backend.start_dom_scan(pb::StartDomScanRequest {
+        urls: vec!["http://127.0.0.1/page#x".into()],
+        max_pages: 3,
+        dry_run: true,
+        ..Default::default()
+    });
+    let job = h
+        .wait("preview", |_, m| match m {
+            Msg::Reply(Reply::DomScan(j)) => Some(Ok((**j).clone())),
+            Msg::Error { op, err } if op.contains("Dom") => {
+                Some(Err(format!("{op}: {}", err.message)))
+            }
+            _ => None,
+        })
+        .unwrap();
+    assert_eq!(job.state, "preview", "{job:?}");
+    assert_eq!(job.id, 0, "{job:?}");
+    assert_eq!(job.kind, "dom_scan", "{job:?}");
+}
+
+#[test]
 fn transform_through_the_client_layer() {
     let dir = tempfile::tempdir().unwrap();
     let project = oxytalon_core::create_project(&dir.path().join("p")).unwrap();

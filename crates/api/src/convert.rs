@@ -1950,6 +1950,25 @@ pub fn browser_crawl_spec_from_pb(
     }
 }
 
+pub fn dom_scan_spec_from_pb(r: pb::StartDomScanRequest) -> oxytalon_core::dom_scan::DomScanSpec {
+    let d = oxytalon_core::dom_scan::DomScanSpec::default();
+    let or = |v: u64, d: u64| if v == 0 { d } else { v };
+    oxytalon_core::dom_scan::DomScanSpec {
+        urls: r.urls,
+        max_pages: or(r.max_pages, d.max_pages as u64) as usize,
+        per_page: or(r.per_page, d.per_page as u64) as usize,
+        max_requests: or(r.max_requests, d.max_requests),
+        rate: if r.rate_per_s <= 0.0 {
+            d.rate
+        } else {
+            r.rate_per_s
+        },
+        nav_timeout_ms: or(r.nav_timeout_ms, d.nav_timeout_ms),
+        quiet_ms: or(r.quiet_ms, d.quiet_ms),
+        max_duration_ms: r.max_duration_ms,
+    }
+}
+
 pub fn browser_crawl_settings_to_pb(
     list: oxytalon_core::browser_crawl::DoNotClick,
 ) -> pb::BrowserCrawlSettings {

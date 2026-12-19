@@ -28,6 +28,7 @@ mod connection;
 mod crawl;
 mod defaults;
 mod discover;
+mod dom;
 mod ext;
 mod fuzz;
 mod grep;
@@ -296,6 +297,11 @@ enum Command {
     /// cancel.
     #[command(subcommand)]
     Discover(discover::DiscoverCmd),
+    /// DOM security: scan page URLs for DOM XSS and client-side open
+    /// redirection in a headless browser; status, results, cancel. Needs the
+    /// `dom` module (which requires `crawl.browser`), off by default.
+    #[command(subcommand)]
+    Dom(dom::DomCmd),
     /// Param Miner: find the hidden query, form, JSON, header and cookie
     /// inputs of endpoints; status, results, cancel, the inventory of
     /// inputs found and the names learned from traffic.
@@ -2308,6 +2314,7 @@ waiting for the browser to exit..."
         Command::Smuggle(cmd) => smuggle::smuggle(cmd, &mut client().await?, out).await?,
         Command::Crawl(cmd) => crawl::crawl(cmd, &mut client().await?, out).await?,
         Command::Discover(cmd) => discover::discover(cmd, &mut client().await?, out).await?,
+        Command::Dom(cmd) => dom::dom(cmd, &mut client().await?, out).await?,
         Command::Mine(cmd) => mine::mine(cmd, &mut client().await?, out).await?,
         Command::Playbook(cmd) => playbook::playbook(cmd, &mut client().await?, out).await?,
         Command::Sequencer(cmd) => sequencer::sequencer(cmd, &mut client().await?, out).await?,

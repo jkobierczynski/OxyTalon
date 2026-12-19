@@ -33,6 +33,7 @@ mod crawl_browser;
 mod dashboard;
 pub mod decoder;
 mod discover;
+mod dom;
 mod ext_cells;
 pub mod ext_views;
 mod extensions;
@@ -110,6 +111,8 @@ pub enum View {
     JsMiner,
     /// Request smuggling: start scans and read the detection techniques.
     Smuggler,
+    /// DOM security: start DOM XSS and open-redirect scans.
+    Dom,
     /// Transform tags: write tagged input and preview what it expands to.
     Transform,
     /// The API workbench: coverage of stored API models, undocumented
@@ -148,6 +151,7 @@ impl View {
             "auth" => View::Auth,
             "js-miner" | "jsminer" | "js" => View::JsMiner,
             "smuggler" | "smuggle" => View::Smuggler,
+            "dom" => View::Dom,
             "transform" | "tags" => View::Transform,
             "api" | "apis" => View::Api,
             _ => return None,
@@ -535,6 +539,7 @@ pub struct App {
     sitemap: sitemap::SiteMapUi,
     active: active::ActiveUi,
     smuggler: smuggler::SmugglerUi,
+    dom: dom::DomUi,
     apiwb: api::ApiUi,
     transform: transform::TransformUi,
     /// Replay: expand transform tags in the request when sending.
@@ -684,6 +689,7 @@ impl App {
             sitemap: sitemap::SiteMapUi::default(),
             active: active::ActiveUi::default(),
             smuggler: smuggler::SmugglerUi::default(),
+            dom: dom::DomUi::default(),
             apiwb: api::ApiUi::default(),
             transform: transform::TransformUi::default(),
             replay_transform: false,
@@ -1262,6 +1268,7 @@ impl App {
             | Reply::HighlightApplied(..)) => self.highlight_reply(r),
             r @ (Reply::ActiveScan(_) | Reply::ActiveRules(..)) => self.active_reply(r),
             r @ (Reply::SmuggleScan(_) | Reply::SmuggleTechniques(_)) => self.smuggle_reply(r),
+            Reply::DomScan(j) => self.dom_reply(*j),
             r @ (Reply::Api(..) | Reply::ApiUndocumented(_)) => self.api_reply(r),
             r @ (Reply::TransformTags(_) | Reply::TransformExpanded(..)) => self.transform_reply(r),
             r @ (Reply::MineScan(_)
@@ -1327,6 +1334,7 @@ impl App {
             r @ (Reply::Auth(..) | Reply::AuthRedirectScan(_)) => self.auth_reply(r),
             Reply::Flow(FlowPurpose::Auth, f) => self.auth_from_flow(*f),
             Reply::Flow(FlowPurpose::GraphqlScan, f) => self.graphql_scan_from_flow(*f),
+            Reply::Flow(FlowPurpose::DomScan, f) => self.dom_from_flow(*f),
             Reply::GraphqlScan(j) => self.graphql_scan_reply(*j),
             r @ (Reply::Js(..) | Reply::JsMapFetch(_)) => self.jsminer_reply(r),
             Reply::ModuleLoadable(l) => self.modules.loadable = Some(l),
@@ -1418,6 +1426,9 @@ impl App {
             return;
         }
         if self.smuggle_error(op, &err) {
+            return;
+        }
+        if self.dom_error(op, &err) {
             return;
         }
         if self.api_error(op, &err) {
@@ -1819,6 +1830,7 @@ impl App {
             | View::Auth
             | View::JsMiner
             | View::Smuggler
+            | View::Dom
             | View::Transform
             | View::Api
             | View::Extension => {}
@@ -2618,6 +2630,17 @@ impl App {
                 {
                     self.open_smuggle_flow(id);
                 }
+                if self.modules.has_action("dom.scan_flow")
+                    && ui
+                        .button("DOM scan…")
+                        .on_hover_text(
+                            "Scan this page URL for DOM XSS and client-side open redirection \
+                             in a headless browser",
+                        )
+                        .clicked()
+                {
+                    self.open_dom_flow(id);
+                }
                 if self.modules.has_action("mine.flows")
                     && ui
                         .button("Mine params…")
@@ -3096,6 +3119,12 @@ impl App {
                         && ui.button(format!("Smuggle scan #{id}…")).clicked()
                     {
                         self.open_smuggle_flow(id);
+                        ui.close();
+                    }
+                    if self.modules.has_action("dom.scan_flow")
+                        && ui.button(format!("DOM scan #{id}…")).clicked()
+                    {
+                        self.open_dom_flow(id);
                         ui.close();
                     }
                     if self.modules.has_action("mine.flows")
@@ -5062,6 +5091,7 @@ impl App {
             View::Auth => self.auth_view(ui),
             View::JsMiner => self.jsminer_view(ui),
             View::Smuggler => self.smuggler_view(ui),
+            View::Dom => self.dom_view(ui),
             View::Api => self.api_view(ui),
             View::Transform => self.transform_view(ui),
             View::Extension => self.ext_tool_view(ui),
@@ -5075,6 +5105,7 @@ impl App {
         self.verify_dialogs(&ctx);
         self.active_dialog(&ctx);
         self.smuggle_dialog(&ctx);
+        self.dom_dialog(&ctx);
         self.graphql_scan_dialog(&ctx);
         self.mine_dialog(&ctx);
         self.access_dialog(&ctx);
