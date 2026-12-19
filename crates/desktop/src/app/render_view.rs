@@ -246,7 +246,10 @@ impl RenderView {
             // pixels are the screen's.
             let css_w = width as f32 / zoom;
             let scale = ppp * zoom;
-            let max_h = (MAX_DEVICE_HEIGHT / scale)
+            let max_side = ui.ctx().input(|i| i.max_texture_side);
+            // Rounded down: the browser's picture is the viewport times
+            // the scale, and one pixel over the limit is a crash.
+            let max_h = (MAX_DEVICE_HEIGHT.min(max_side as f32) / scale)
                 .min(MAX_DEVICE_PIXELS / (css_w * scale * scale))
                 .min(MAX_CSS_HEIGHT);
             let view_h = ui.available_height().max(100.0) / zoom;
@@ -262,7 +265,7 @@ impl RenderView {
                 options: snapshot::Options {
                     browser: browser.to_path_buf(),
                     width: css_w.round() as u32,
-                    height: max_h.max(view_h).round() as u32,
+                    height: max_h.max(view_h).floor() as u32,
                     scale,
                     scripts: *env.scripts,
                     network: snapshot::Network::Offline,
@@ -271,6 +274,7 @@ impl RenderView {
                 resources: *env.resources,
                 daemon_is_local: env.daemon_is_local,
                 min_rows: (view_h * scale).round() as usize,
+                max_side,
             };
             self.pending = Some((key.clone(), env.backend.render_page(job)));
         } else if !current && !settled {
@@ -319,6 +323,14 @@ impl RenderView {
             return;
         };
         match rx.try_recv() {
+            Ok(Ok(r))
+                if r.size
+                    .iter()
+                    .any(|&s| s > ctx.input(|i| i.max_texture_side)) =>
+            {
+                self.error = Some((key.clone(), "the picture is too large to show".into()));
+                self.pending = None;
+            }
             Ok(Ok(r)) => {
                 let image = egui::ColorImage::from_rgba_unmultiplied(r.size, &r.rgba);
                 let tex = ctx.load_texture("render-page", image, egui::TextureOptions::LINEAR);
