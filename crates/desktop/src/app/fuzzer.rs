@@ -1309,79 +1309,89 @@ impl App {
     /// the insertion-point count, the markers, and Start / Preview.
     fn request_pane(&mut self, ui: &mut egui::Ui) {
         let positions = self.position_summary();
-        let f = self.fuzzer.cur_mut();
-        let mode = f.mode;
+        let mode = self.fuzzer.cur().mode;
         let mut changed = false;
-        ui.horizontal_wrapped(|ui| {
-            ui.strong("Request");
-            if mode == Mode::Fuzz {
-                ui.label("· attack type");
-                egui::ComboBox::from_id_salt("fuzz-attack")
-                    .selected_text(f.form.attack.replace('_', " "))
-                    .show_ui(ui, |ui| {
-                        for a in ATTACKS {
-                            changed |= ui
-                                .selectable_value(
-                                    &mut f.form.attack,
-                                    a.to_string(),
-                                    a.replace('_', " "),
-                                )
-                                .changed();
-                        }
-                    })
-                    .response
-                    .on_hover_text(
-                        "sniper: each point in turn, one set\nbattering ram: the same payload everywhere\npitchfork: sets in step, one per point\ncluster bomb: every combination",
-                    );
-            } else {
-                ui.label("· copies");
-                changed |= ui
-                    .add_enabled(
-                        !f.form.race_variants,
-                        egui::TextEdit::singleline(&mut f.form.race_count)
-                            .desired_width(crate::panes::z(40.0)),
-                    )
-                    .changed();
-            }
-            ui.label(RichText::new(format!("· {positions}")).weak());
-        });
-        if changed {
-            f.preview = None;
-        }
-        if f.editor.show(ui) {
-            f.preview = None;
-        }
-        ui.horizontal(|ui| {
-            let (start, end) = (f.form.marker_start.clone(), f.form.marker_end.clone());
-            if ui
-                .add_enabled(
-                    !start.is_empty() && !end.is_empty() && !(f.form.auto && f.mode == Mode::Fuzz),
-                    egui::Button::new(format!("Mark {start}…{end}")),
-                )
-                .on_hover_text(
-                    "Wrap the selection in insertion-point markers (its bytes become the default)",
-                )
-                .clicked()
-            {
-                f.editor.wrap_selection(start.as_bytes(), end.as_bytes());
-                f.preview = None;
-            }
-            if ui
-                .button("Clear markers")
-                .on_hover_text("Remove every marker from the request")
-                .clicked()
-            {
-                f.editor.remove_all(start.as_bytes());
-                if end != start {
-                    f.editor.remove_all(end.as_bytes());
+
+        // Row 1: request header, attack type, position count and the marker
+        // buttons. Scoped so its `&mut` on the current attack is released
+        // before the Start row (which borrows `self`).
+        {
+            let f = self.fuzzer.cur_mut();
+            ui.horizontal_wrapped(|ui| {
+                ui.strong("Request");
+                if mode == Mode::Fuzz {
+                    ui.label("· attack type");
+                    egui::ComboBox::from_id_salt("fuzz-attack")
+                        .selected_text(f.form.attack.replace('_', " "))
+                        .show_ui(ui, |ui| {
+                            for a in ATTACKS {
+                                changed |= ui
+                                    .selectable_value(
+                                        &mut f.form.attack,
+                                        a.to_string(),
+                                        a.replace('_', " "),
+                                    )
+                                    .changed();
+                            }
+                        })
+                        .response
+                        .on_hover_text(
+                            "sniper: each point in turn, one set\nbattering ram: the same payload everywhere\npitchfork: sets in step, one per point\ncluster bomb: every combination",
+                        );
+                } else {
+                    ui.label("· copies");
+                    changed |= ui
+                        .add_enabled(
+                            !f.form.race_variants,
+                            egui::TextEdit::singleline(&mut f.form.race_count)
+                                .desired_width(crate::panes::z(40.0)),
+                        )
+                        .changed();
                 }
-                f.preview = None;
-            }
-            if f.form.auto && f.mode == Mode::Fuzz {
-                ui.label(RichText::new("automatic points: markers are ignored").weak());
-            }
-        });
-        ui.separator();
+                ui.label(RichText::new(format!("· {positions}")).weak());
+
+                // Marker buttons live on the attack-type line, in reach of the
+                // selection being marked (Jurgen, 2026-12-19).
+                ui.separator();
+                let (start, end) = (f.form.marker_start.clone(), f.form.marker_end.clone());
+                if ui
+                    .add_enabled(
+                        !start.is_empty()
+                            && !end.is_empty()
+                            && !(f.form.auto && mode == Mode::Fuzz),
+                        egui::Button::new(format!("Mark {start}…{end}")),
+                    )
+                    .on_hover_text(
+                        "Wrap the selection in insertion-point markers (its bytes become the default)",
+                    )
+                    .clicked()
+                {
+                    f.editor.wrap_selection(start.as_bytes(), end.as_bytes());
+                    changed = true;
+                }
+                if ui
+                    .button("Clear markers")
+                    .on_hover_text("Remove every marker from the request")
+                    .clicked()
+                {
+                    f.editor.remove_all(start.as_bytes());
+                    if end != start {
+                        f.editor.remove_all(end.as_bytes());
+                    }
+                    changed = true;
+                }
+                if f.form.auto && mode == Mode::Fuzz {
+                    ui.label(RichText::new("· automatic points: markers are ignored").weak());
+                }
+            });
+        }
+        if changed {
+            self.fuzzer.cur_mut().preview = None;
+        }
+
+        // Row 2: Start / Preview. Drawn *above* the request editor so it is
+        // always visible — the editor below fills the rest of the pane, so
+        // anything after it would be pushed off the bottom of the window.
         ui.horizontal(|ui| {
             let busy = self.fuzzer.cur().starting;
             if ui
@@ -1422,6 +1432,13 @@ impl App {
                     ui.label(RichText::new(e).color(RED));
                 }
             }
+        }
+        ui.separator();
+
+        // The request editor fills the remaining height.
+        let f = self.fuzzer.cur_mut();
+        if f.editor.show(ui) {
+            f.preview = None;
         }
     }
 
