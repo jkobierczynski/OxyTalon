@@ -219,6 +219,69 @@ fn findings_today(findings: &[pb::Finding], since_ms: i64) -> (u64, u64) {
     (count, confirmed_high)
 }
 
+/// Severity breakdown order, most severe first.
+const SEVERITY_ORDER: [&str; 5] = ["critical", "high", "medium", "low", "info"];
+
+/// Status breakdown order, each a stored key and its display label.
+const STATUS_ORDER: [(&str, &str); 4] = [
+    ("open", "open"),
+    ("confirmed", "confirmed"),
+    ("false_positive", "false positive"),
+    ("fixed", "fixed"),
+];
+
+/// Count findings by severity in [`SEVERITY_ORDER`] (every row kept, zeros
+/// included, so the panel is stable), with any unknown severity gathered into
+/// a trailing "other" row when it occurs.
+fn severity_counts(findings: &[pb::Finding]) -> Vec<(&'static str, u64)> {
+    let mut counts = [0u64; SEVERITY_ORDER.len()];
+    let mut other = 0u64;
+    for f in findings {
+        match SEVERITY_ORDER.iter().position(|s| *s == f.severity) {
+            Some(i) => counts[i] += 1,
+            None => other += 1,
+        }
+    }
+    let mut out: Vec<(&'static str, u64)> = SEVERITY_ORDER.iter().copied().zip(counts).collect();
+    if other > 0 {
+        out.push(("other", other));
+    }
+    out
+}
+
+/// Count findings by status in [`STATUS_ORDER`] (every row kept), with any
+/// unknown status gathered into a trailing "other" row when it occurs. Labels
+/// are the display labels.
+fn status_counts(findings: &[pb::Finding]) -> Vec<(&'static str, u64)> {
+    let mut counts = [0u64; STATUS_ORDER.len()];
+    let mut other = 0u64;
+    for f in findings {
+        match STATUS_ORDER.iter().position(|(key, _)| *key == f.status) {
+            Some(i) => counts[i] += 1,
+            None => other += 1,
+        }
+    }
+    let mut out: Vec<(&'static str, u64)> = STATUS_ORDER
+        .iter()
+        .map(|(_, label)| *label)
+        .zip(counts)
+        .collect();
+    if other > 0 {
+        out.push(("other", other));
+    }
+    out
+}
+
+/// A dot colour for a status row (unknown statuses fall through to grey).
+fn status_color(label: &str) -> Color32 {
+    match label {
+        "open" => BLUE,
+        "confirmed" => RED,
+        "fixed" => GREEN,
+        _ => Color32::GRAY,
+    }
+}
+
 /// Requests sent by jobs whose run overlapped the last hour (started before
 /// now and not finished before the hour began). A live-dashboard proxy for
 /// "requests last hour".
@@ -266,7 +329,37 @@ impl App {
 
         self.dashboard_cards(ui);
         ui.add_space(crate::panes::z(10.0));
+        self.dashboard_findings_stats(ui);
+        ui.add_space(crate::panes::z(10.0));
         self.dashboard_jobs(ui);
+    }
+
+    /// Two side-by-side panels breaking the findings down by severity and by
+    /// status. Read from the same findings list the cards use.
+    fn dashboard_findings_stats(&self, ui: &mut egui::Ui) {
+        let Some(reply) = self.dashboard.findings.as_ref() else {
+            return;
+        };
+        let findings = &reply.findings;
+        let total = findings.len() as u64;
+        let sev = severity_counts(findings);
+        let stat = status_counts(findings);
+        ui.columns(2, |cols| {
+            breakdown_panel(
+                &mut cols[0],
+                "Findings by severity",
+                total,
+                &sev,
+                super::findings::severity_color,
+            );
+            breakdown_panel(
+                &mut cols[1],
+                "Findings by status",
+                total,
+                &stat,
+                status_color,
+            );
+        });
     }
 
     fn dashboard_cards(&mut self, ui: &mut egui::Ui) {
@@ -531,6 +624,41 @@ fn row_actions(ui: &mut egui::Ui, job: &pb::Job, act: &mut Option<DashAct>) {
     }
 }
 
+/// A breakdown panel: a titled group with one coloured row per category and
+/// its count, the count strong when non-zero.
+fn breakdown_panel(
+    ui: &mut egui::Ui,
+    title: &str,
+    total: u64,
+    rows: &[(&str, u64)],
+    color: impl Fn(&str) -> Color32,
+) {
+    egui::Frame::group(ui.style()).show(ui, |ui| {
+        ui.set_width(ui.available_width());
+        ui.vertical(|ui| {
+            ui.label(RichText::new(format!("{title} ({} total)", sep(total))).weak());
+            if total == 0 {
+                ui.label(RichText::new("No findings yet.").weak());
+                return;
+            }
+            egui::Grid::new(("dash-breakdown", title))
+                .num_columns(2)
+                .spacing([crate::panes::z(12.0), crate::panes::z(4.0)])
+                .show(ui, |ui| {
+                    for (label, n) in rows {
+                        ui.horizontal(|ui| {
+                            ui.label(RichText::new("●").color(color(label)));
+                            ui.label(*label);
+                        });
+                        let t = RichText::new(sep(*n));
+                        ui.label(if *n > 0 { t.strong() } else { t.weak() });
+                        ui.end_row();
+                    }
+                });
+        });
+    });
+}
+
 /// A summary card: a weak title over a big value.
 fn card(ui: &mut egui::Ui, title: &str, value: &str, hover: Option<&str>) {
     card_inner(ui, title, value, None, hover);
@@ -659,6 +787,56 @@ mod tests {
         let (count, high) = findings_today(&list, day);
         assert_eq!(count, 4);
         assert_eq!(high, 2);
+    }
+
+    #[test]
+    fn severity_and_status_breakdowns_group_findings() {
+        let mk = |sev: &str, status: &str| pb::Finding {
+            severity: sev.into(),
+            status: status.into(),
+            ..Default::default()
+        };
+        let list = vec![
+            mk("high", "open"),
+            mk("high", "confirmed"),
+            mk("medium", "open"),
+            mk("low", "fixed"),
+            mk("critical", "false_positive"),
+            mk("bogus", "triaged"), // unknown severity and status
+        ];
+
+        let sev = severity_counts(&list);
+        // Every known severity kept in order, zeros included, then "other".
+        assert_eq!(
+            sev,
+            vec![
+                ("critical", 1),
+                ("high", 2),
+                ("medium", 1),
+                ("low", 1),
+                ("info", 0),
+                ("other", 1),
+            ]
+        );
+
+        let stat = status_counts(&list);
+        assert_eq!(
+            stat,
+            vec![
+                ("open", 2),
+                ("confirmed", 1),
+                ("false positive", 1),
+                ("fixed", 1),
+                ("other", 1),
+            ]
+        );
+
+        // No unknowns: no "other" row, zeros still kept.
+        let clean = vec![mk("high", "open"), mk("high", "open")];
+        let sev = severity_counts(&clean);
+        assert_eq!(sev.len(), SEVERITY_ORDER.len());
+        assert!(sev.iter().all(|(l, _)| *l != "other"));
+        assert_eq!(status_counts(&clean).len(), STATUS_ORDER.len());
     }
 
     #[test]
