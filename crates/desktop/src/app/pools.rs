@@ -101,14 +101,14 @@ impl App {
                 ui.label(RichText::new("note").weak().small());
                 ui.label("");
                 ui.end_row();
+                let row_h = ui.spacing().interact_size.y;
                 for i in 0..self.pools.draft.len() {
                     let p = &mut self.pools.draft[i];
                     let mut changed = false;
                     changed |= ui
-                        .add(
-                            egui::TextEdit::singleline(&mut p.name)
-                                .desired_width(crate::panes::z(200.0))
-                                .hint_text("name"),
+                        .add_sized(
+                            [crate::panes::z(200.0), row_h],
+                            egui::TextEdit::singleline(&mut p.name).hint_text("name"),
                         )
                         .changed();
                     changed |= ui
@@ -122,10 +122,9 @@ impl App {
                         )
                         .changed();
                     changed |= ui
-                        .add(
-                            egui::TextEdit::singleline(&mut p.description)
-                                .desired_width(crate::panes::z(340.0))
-                                .hint_text("note"),
+                        .add_sized(
+                            [crate::panes::z(340.0), row_h],
+                            egui::TextEdit::singleline(&mut p.description).hint_text("note"),
                         )
                         .changed();
                     if ui.button("✖").on_hover_text("Remove this pool").clicked() {
