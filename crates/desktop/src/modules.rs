@@ -19,7 +19,7 @@ pub struct Tab {
 
 /// The views the app has code for, in the order used when the daemon has
 /// not said (id, title, hint).
-pub const KNOWN_VIEWS: [(&str, &str, &str); 28] = [
+pub const KNOWN_VIEWS: &[(&str, &str, &str)] = &[
     ("history", "History", "Every request and response, live"),
     (
         "proxy",

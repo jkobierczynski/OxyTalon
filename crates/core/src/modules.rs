@@ -1166,7 +1166,13 @@ mod tests {
             .iter()
             .flat_map(|m| m.views.iter().map(|v| v.id.as_str()))
             .collect();
-        assert_eq!(views.len(), 28, "{views:?}");
+        // No fixed count: two branches each adding a view would both pass
+        // with their own number and break `main` once merged together.
+        for id in ["attack-surface", "dom", "dashboard", "smuggler", "api"] {
+            assert!(views.contains(&id), "{id} missing from {views:?}");
+        }
+        let unique: std::collections::BTreeSet<&str> = views.iter().copied().collect();
+        assert_eq!(unique.len(), views.len(), "{views:?}");
     }
 
     #[test]
