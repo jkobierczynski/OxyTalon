@@ -198,6 +198,83 @@
     } catch (e) {}
   });
 
+  // --- postMessage (web message) listeners ---
+  //
+  // The driver posts a web message carrying a Source::Message tracer. We wrap
+  // message listeners so that, when one runs, we (1) register any tracer the
+  // message carried as a message source, so a sink the handler then reaches is
+  // attributed to the message, and (2) report whether the handler validated the
+  // message origin. A handler that acts on a message without checking the
+  // origin accepts messages from any page, including an attacker's — a
+  // postMessage-origin weakness. We only observe; the real handler still runs,
+  // and we carry no payload.
+  //
+  // Whether a handler checks the origin is read once, from its source: if it
+  // references `origin` we treat it as validating (and if we cannot read the
+  // source — a native or bound function — we assume it does, to stay quiet).
+  var messageSeen = new Set();
+  var checksOrigin = function (listener) {
+    try {
+      var src = Function.prototype.toString.call(listener);
+      if (src.indexOf('native code') >= 0) return true;
+      return /origin/i.test(src);
+    } catch (e) { return true; }
+  };
+  var wrapMessage = function (listener) {
+    if (typeof listener !== 'function') return listener;
+    var checked = checksOrigin(listener);
+    var wrapped = function (event) {
+      try {
+        var data = event && event.data;
+        var text;
+        if (typeof data === 'string') {
+          text = data;
+        } else {
+          try { text = JSON.stringify(data); } catch (e) { text = String(data); }
+        }
+        register(text, 'message', '');
+        var origin = (event && event.origin) || '';
+        var key = origin + '\u0000' + checked;
+        if (!messageSeen.has(key)) {
+          messageSeen.add(key);
+          report({
+            kind: 'message',
+            direction: 'received',
+            origin: origin,
+            origin_checked: checked,
+            data: cut(text),
+            url: location.href,
+          });
+        }
+      } catch (e) {}
+      return listener.apply(this, arguments);
+    };
+    return wrapped;
+  };
+  try {
+    var origAdd = window.addEventListener;
+    if (typeof origAdd === 'function') {
+      window.addEventListener = function (type, listener, opts) {
+        if (type === 'message') {
+          return origAdd.call(this, type, wrapMessage(listener), opts);
+        }
+        return origAdd.apply(this, arguments);
+      };
+    }
+  } catch (e) {}
+  try {
+    var od = Object.getOwnPropertyDescriptor(window, 'onmessage') ||
+      (window.Window && Object.getOwnPropertyDescriptor(Window.prototype, 'onmessage'));
+    if (od && od.set) {
+      Object.defineProperty(window, 'onmessage', {
+        configurable: true,
+        enumerable: od.enumerable,
+        get: od.get,
+        set: function (fn) { return od.set.call(this, wrapMessage(fn)); },
+      });
+    }
+  } catch (e) {}
+
   // --- confirmation marker observer ---
   //
   // The driver plants a benign custom element in a source (the operator table,

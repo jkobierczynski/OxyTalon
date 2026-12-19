@@ -1,5 +1,5 @@
 use super::*;
-use crate::record::{PollutionHit, ProofHit, SinkHit};
+use crate::record::{MessageHit, PollutionHit, ProofHit, SinkHit};
 
 /// A tiny fake page. Each named source either flows into `Element.innerHTML`
 /// (optionally HTML-escaping the markup characters, as a safe app would) or
@@ -15,6 +15,9 @@ struct Page {
     /// Sources whose pollution payload a gadget merges into `Object.prototype`
     /// (so the poison key appears as a prototype property).
     pollutes: Vec<Source>,
+    /// The page has a `message` listener; the bool is whether its handler
+    /// validates the origin. `None`: no message listener at all.
+    message_listener: Option<bool>,
 }
 
 /// The confirmation-marker host the operator table steers navigation to; it
@@ -27,6 +30,7 @@ impl Page {
             html,
             nav: Vec::new(),
             pollutes: Vec::new(),
+            message_listener: None,
         }
     }
 
@@ -140,6 +144,19 @@ impl Page {
                     }
                     Phase::Survive | Phase::Confirm | Phase::Pollute => {}
                 }
+            }
+            // A web message the driver posted: if the page has a message
+            // listener, report whether it validated the origin.
+            if pl.source == Source::Message
+                && let Some(checked) = self.message_listener
+            {
+                out.push(Signal::Message(MessageHit {
+                    direction: "received".into(),
+                    origin: "https://attacker.test".into(),
+                    origin_checked: checked,
+                    data: pl.value.clone(),
+                    url: "https://app.test/p".into(),
+                }));
             }
             if probe.phase == Phase::Pollute
                 && self.pollutes.contains(&pl.source)
@@ -450,6 +467,81 @@ fn pollution_probes_count_towards_the_plan_and_the_cap() {
     };
     // reach(1) + survive(1 source) + pollute(2 sources x 2 templates = 4).
     assert_eq!(DomScan::planned(&opts), 1 + 1 + 4);
+}
+
+#[test]
+fn a_message_to_a_sink_without_an_origin_check_is_xss_and_a_postmessage_finding() {
+    // The page has a message listener that does not check the origin and feeds
+    // the message straight into innerHTML.
+    let mut page = Page::html(vec![(Source::Message, String::new(), false)]);
+    page.message_listener = Some(false);
+    let mut scan = DomScan::new(
+        "https://app.test/p",
+        Options {
+            sources: vec![source(Source::Message, "", "oxsrcm1")],
+            markers: vec![Marker {
+                class: Class::Xss,
+                value: "<oxy-proof-1>".into(),
+            }],
+            ..Options::default()
+        },
+    );
+    drive(&mut scan, &page);
+    let f = scan.report();
+    let xss = f
+        .iter()
+        .find(|c| c.class == Class::Xss)
+        .expect("a DOM XSS from the message");
+    assert_eq!(xss.source, Source::Message);
+    assert!(xss.confirmed, "the marker posted as a message parsed");
+    let pm = f
+        .iter()
+        .find(|c| c.class == Class::PostMessage)
+        .expect("a postMessage-origin finding");
+    assert!(
+        pm.confirmed,
+        "the unchecked message also reached a sink: confirmed"
+    );
+}
+
+#[test]
+fn a_listener_without_an_origin_check_is_a_postmessage_finding_even_with_no_sink() {
+    // A message listener with no origin check, but the message reaches no sink.
+    let mut page = Page::html(vec![]);
+    page.message_listener = Some(false);
+    let mut scan = DomScan::new(
+        "https://app.test/p",
+        Options {
+            sources: vec![source(Source::Message, "", "oxsrcm1")],
+            ..Options::default()
+        },
+    );
+    drive(&mut scan, &page);
+    let f = scan.report();
+    assert_eq!(f.len(), 1, "only the postMessage-origin finding");
+    assert_eq!(f[0].class, Class::PostMessage);
+    assert!(
+        !f[0].confirmed,
+        "no sink was reached, so it is not confirmed"
+    );
+}
+
+#[test]
+fn a_listener_that_checks_the_origin_raises_no_postmessage_finding() {
+    let mut page = Page::html(vec![]);
+    page.message_listener = Some(true);
+    let mut scan = DomScan::new(
+        "https://app.test/p",
+        Options {
+            sources: vec![source(Source::Message, "", "oxsrcm1")],
+            ..Options::default()
+        },
+    );
+    drive(&mut scan, &page);
+    assert!(
+        scan.report().is_empty(),
+        "a handler that validates the origin is not a finding"
+    );
 }
 
 #[test]

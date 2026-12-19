@@ -40,6 +40,16 @@
 //! gained a property named with the tracer. A hit confirms the source pollutes
 //! the prototype. The payload templates are the engine's operator table; this
 //! crate ships none, and the instrumentation only reads `Object.prototype`.
+//!
+//! **Web messages (postMessage)** are tested by adding [`Source::Message`] to
+//! the seeded sources: the driver posts a web message carrying that source's
+//! tracer, so a handler that feeds the message into a sink is a reach like any
+//! other (DOM XSS or open redirect, source `message`) and runs through the same
+//! survive and confirm phases. Independently, if a `message` listener handled
+//! the posted message without validating the origin (the instrumentation
+//! reports a [`Signal::Message`] with `origin_checked` false), that is a
+//! [`Class::PostMessage`] finding — the page acts on messages from any origin,
+//! including an attacker's.
 
 use std::collections::HashMap;
 
@@ -241,6 +251,9 @@ pub struct DomScan {
     poisons_built: bool,
     jobs: HashMap<u32, Job>,
     probes: usize,
+    /// A message listener handled a posted web message without checking the
+    /// origin (a postMessage-origin weakness). Set from any [`Signal::Message`].
+    msg_unchecked: bool,
 }
 
 impl DomScan {
@@ -256,6 +269,7 @@ impl DomScan {
             poisons_built: false,
             jobs: HashMap::new(),
             probes: 0,
+            msg_unchecked: false,
         }
     }
 
@@ -435,6 +449,15 @@ impl DomScan {
 
     /// Take the signals a probe's page load reported.
     pub fn record(&mut self, id: u32, signals: &[Signal]) {
+        // A message listener that handled the posted web message without
+        // reading the origin is a postMessage-origin weakness, whichever probe
+        // posted the message (the driver posts the Message source's tracer).
+        if signals
+            .iter()
+            .any(|s| matches!(s, Signal::Message(m) if !m.origin_checked))
+        {
+            self.msg_unchecked = true;
+        }
         let Some(job) = self.jobs.get(&id).copied() else {
             return;
         };
@@ -602,6 +625,27 @@ impl DomScan {
                 confirmed: true,
                 survived: String::new(),
                 value: p.template.clone(),
+                offset: 0,
+                stack: Vec::new(),
+                hits: 1,
+            });
+        }
+        // postMessage origin: a message listener handled our posted web message
+        // without validating the origin. It is confirmed when the message's
+        // data also reached a dangerous sink (there is a Message-sourced reach),
+        // which demonstrates the unchecked message flows somewhere it matters.
+        if self.msg_unchecked {
+            let reached = self.cands.iter().any(|c| c.source == Source::Message);
+            out.push(DomFinding {
+                class: Class::PostMessage,
+                source: Source::Message,
+                source_name: String::new(),
+                sink: Sink::Other,
+                sink_name: "message listener".into(),
+                url: self.url.clone(),
+                confirmed: reached,
+                survived: String::new(),
+                value: String::new(),
                 offset: 0,
                 stack: Vec::new(),
                 hits: 1,
