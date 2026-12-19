@@ -27,6 +27,16 @@ use crate::Engine;
 pub(crate) const SETTING: &str = "proxy.pwnfox";
 /// The header PwnFox adds (matched in any case).
 pub const HEADER: &str = "X-PwnFox-Color";
+/// Every name the extension has used: its README and the Burp extension say
+/// `X-PwnFox-Color`, while current Firefox builds of it send
+/// `X-PwnFoxy-Color` (seen on 2026-12-19).
+pub const HEADERS: [&str; 2] = [HEADER, "X-PwnFoxy-Color"];
+
+fn is_ours(name: &[u8]) -> bool {
+    HEADERS
+        .iter()
+        .any(|h| name.eq_ignore_ascii_case(h.as_bytes()))
+}
 /// The stage's name in flow notes.
 pub const STAGE: &str = "pwnfox";
 /// The note's action when the flow takes a colour.
@@ -191,11 +201,7 @@ pub fn strip(head: &[u8]) -> Option<(Vec<u8>, String)> {
             continue;
         }
         let colon = text.iter().position(|b| *b == b':');
-        let is_ours = colon.is_some_and(|i| {
-            text[..i]
-                .trim_ascii()
-                .eq_ignore_ascii_case(HEADER.as_bytes())
-        });
+        let is_ours = colon.is_some_and(|i| is_ours(text[..i].trim_ascii()));
         dropping = is_ours;
         if is_ours {
             if value.is_none() {
@@ -243,9 +249,11 @@ impl PwnFoxStage {
 }
 
 fn has_header(head: &[u8]) -> bool {
-    let needle = HEADER.as_bytes();
-    head.windows(needle.len())
-        .any(|w| w.eq_ignore_ascii_case(needle))
+    HEADERS.iter().any(|h| {
+        let needle = h.as_bytes();
+        head.windows(needle.len())
+            .any(|w| w.eq_ignore_ascii_case(needle))
+    })
 }
 
 impl Stage for PwnFoxStage {
@@ -293,6 +301,15 @@ mod tests {
         let (out, v) = strip(h2).unwrap();
         assert_eq!(v, "purple");
         assert_eq!(out, b":method: GET\r\n:path: /\r\naccept: */*\r\n\r\n");
+    }
+
+    #[test]
+    fn the_newer_pwnfoxy_name_is_handled_too() {
+        let head = b"GET / HTTP/1.1\r\nHost: x\r\nX-PwnFoxy-Color: green\r\nPriority: u=2\r\n\r\n";
+        assert!(has_header(head));
+        let (out, v) = strip(head).unwrap();
+        assert_eq!(out, b"GET / HTTP/1.1\r\nHost: x\r\nPriority: u=2\r\n\r\n");
+        assert_eq!(v, "green");
     }
 
     #[test]

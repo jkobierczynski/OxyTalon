@@ -181,6 +181,15 @@ async fn container_colours_highlight_flows_and_the_header_never_leaves() {
     newest(&e, "path:/purple", 1).await;
     assert_eq!(highlight_of(&e, "/purple").as_deref(), Some("magenta"));
 
+    // The name current Firefox builds of the extension send.
+    let req = get(port, "/green", None);
+    let req = String::from_utf8(req)
+        .unwrap()
+        .replace("Accept:", "X-PwnFoxy-Color: green\r\nAccept:");
+    send(&mut c, &mut buf, req.as_bytes()).await;
+    newest(&e, "path:/green", 1).await;
+    assert_eq!(highlight_of(&e, "/green").as_deref(), Some("green"));
+
     send(&mut c, &mut buf, &get(port, "/odd", Some("chartreuse"))).await;
     newest(&e, "path:/odd", 1).await;
     assert_eq!(highlight_of(&e, "/odd"), None);

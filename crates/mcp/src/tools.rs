@@ -190,7 +190,7 @@ fn base_tools() -> Vec<Tool> {
         ro(
             "proxy_pwnfox_show",
             "Show PwnFox support",
-            "Whether the proxy handles the PwnFox Firefox extension's containers: when on (the default), the X-PwnFox-Color header a container tab adds is removed from proxied requests and the flow is highlighted with the container's colour (turquoise shown as cyan, purple as magenta), so traffic of several browser identities can be told apart in History (filter highlight:blue). Only a person changes this.",
+            "Whether the proxy handles the PwnFox Firefox extension's containers: when on (the default), the X-PwnFox-Color header (X-PwnFoxy-Color in newer builds) a container tab adds is removed from proxied requests and the flow is highlighted with the container's colour (turquoise shown as cyan, purple as magenta), so traffic of several browser identities can be told apart in History (filter highlight:blue). Only a person changes this.",
             obj(json!({}), &[]),
         ),
         ro(

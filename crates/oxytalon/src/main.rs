@@ -1170,7 +1170,7 @@ enum ProxyCmd {
     /// server or the client, and `Connection: close` on either side.
     #[command(subcommand)]
     Connection(connection::ConnectionCmd),
-    /// PwnFox containers: remove the X-PwnFox-Color header the Firefox
+    /// PwnFox containers: remove the X-PwnFox-Color (or X-PwnFoxy-Color) header the Firefox
     /// extension adds and highlight each flow with its container's colour.
     #[command(subcommand, name = "pwnfox")]
     PwnFox(pwnfox::PwnFoxCmd),

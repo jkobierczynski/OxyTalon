@@ -1127,8 +1127,8 @@ impl App {
         ui.heading("PwnFox containers");
         ui.label(
             RichText::new(
-                "The PwnFox Firefox extension adds X-PwnFox-Color to every request a container \
-                 tab sends. When on, the proxy removes the header and History highlights the \
+                "The PwnFox Firefox extension adds X-PwnFox-Color (newer builds: X-PwnFoxy-Color) to every request a \
+                 container tab sends. When on, the proxy removes the header and History highlights the \
                  flow with the container's colour (turquoise as cyan, purple as magenta), so \
                  each account you browse as keeps its colour. A highlight you set wins.",
             )
@@ -1141,7 +1141,7 @@ impl App {
         let mut want = on;
         ui.checkbox(
             &mut want,
-            "Remove X-PwnFox-Color and highlight flows by container colour",
+            "Remove the PwnFox header and highlight flows by container colour",
         );
         if want != on {
             self.backend.set_pwnfox(want);
