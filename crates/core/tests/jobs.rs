@@ -140,6 +140,7 @@ fn spec(source: JobSource, attack: Attack, sets: Vec<PayloadSet>) -> FuzzSpec {
         points: PointSpec::Markers(Markers::default()),
         attack,
         sets,
+        copies: Vec::new(),
         limits: fast(),
         grep: Vec::new(),
         update_content_length: false,
@@ -364,6 +365,58 @@ async fn generated_payloads_and_per_set_processing() {
     assert_eq!(cfg["sets"][0]["sources"][0]["type"], "usernames");
     assert_eq!(cfg["sets"][1]["sources"][0]["type"], "brute_force");
     assert_eq!(cfg["sets"][1]["processors"][0], "prefix:p");
+}
+
+#[tokio::test]
+async fn copy_other_payload_reuses_a_points_bytes() {
+    // Pitchfork: point `a` draws from a set, point `b` copies point `a` and
+    // upper-cases it. Every request carries the same value in both points,
+    // the second processed.
+    let template = "GET /?a=§x§&b=§y§ HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n";
+    let (port, seen) = origin().await;
+    let dir = tempfile::tempdir().unwrap();
+    let engine = engine(dir.path(), port);
+    let copy = PayloadSet {
+        sources: Vec::new(),
+        processors: vec![Processor::parse("upper").unwrap()],
+    };
+    let base = spec(
+        raw(port, template),
+        Attack::Pitchfork,
+        vec![set(&["ab", "cd"]), copy],
+    );
+    let job = engine
+        .start_fuzz(
+            &me(),
+            FuzzSpec {
+                copies: vec![None, Some(0)],
+                ..base
+            },
+        )
+        .unwrap();
+    assert_eq!(job.total, 2);
+    let done = wait_done(&engine, job.id).await;
+    assert_eq!(done.state, "done", "{:?}", done.message);
+    assert_eq!((done.sent, done.refused, done.errors), (2, 0, 0));
+    let got = requests(&seen);
+    assert_eq!(
+        got,
+        [req("ab", "AB"), req("cd", "CD")].into_iter().collect()
+    );
+    // The result rows keep both payloads, the copy processed.
+    let page = engine
+        .job_results(job.id, JobResultQuery::default())
+        .unwrap();
+    assert!(
+        page.results
+            .iter()
+            .any(|r| r.payloads[0].as_deref() == Some("ab")
+                && r.payloads[1].as_deref() == Some("AB"))
+    );
+    // The stored configuration records the copy.
+    let cfg = &engine.get_job(job.id).unwrap().config;
+    assert_eq!(cfg["copies"][0], serde_json::Value::Null);
+    assert_eq!(cfg["copies"][1], 0);
 }
 
 #[tokio::test]

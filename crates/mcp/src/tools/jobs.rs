@@ -92,10 +92,11 @@ fn payload_set_schema() -> Value {
                 "required": ["kind", "base"],
                 "description": "Variants of each base item: every combination of character substitutions, case modes, one flipped bit per variant, or usernames from full names."
             },
+            "copy_point": { "type": "integer", "minimum": 0, "description": "Copy other payload: this set has no source of its own; it places the payload put at this 0-based insertion point and runs its own processors over it. Needs pitchfork or cluster_bomb with one set per point; the copied point must draw from a set." },
             "processors": { "type": "array", "items": { "type": "string" }, "description": "Applied in order to this set's payloads: url, url_all, url_chars:CHARS, url_decode, base64, base64url, base64_decode, hex, html, html_decode, upper, lower, capitalize, first_upper, title, swap_case, reverse, hash:sha256 (sha224, sha384, sha512), prefix:TEXT, suffix:TEXT, replace:/REGEX/REPLACEMENT/, skip:REGEX (a matching payload is not sent)." }
         },
         "additionalProperties": false,
-        "description": "One or more sources (items, numbers, dates, brute_force, null, variants), read in that order."
+        "description": "One or more sources (items, numbers, dates, brute_force, null, variants), read in that order; or copy_point to copy another point's payload."
     })
 }
 
@@ -913,6 +914,18 @@ fn payload_set(v: &Value) -> Result<pb::PayloadSet, ToolError> {
             Some(_) => Err(ToolError::invalid(format!("{what} must be an array"))),
         }
     };
+    // "copy_point": a copy-other-payload set draws from no source; it places
+    // the payload put at that 0-based point and runs its own processors.
+    if let Some(cp) = o.get("copy_point") {
+        let point = cp
+            .as_u64()
+            .ok_or_else(|| ToolError::invalid("copy_point is a 0-based point index"))?;
+        return Ok(pb::PayloadSet {
+            sources: Vec::new(),
+            processors: strings(o.get("processors"), "processors")?,
+            copy_point: Some(point.min(u32::MAX as u64) as u32),
+        });
+    }
     if let Some(d) = o.get("dates") {
         let text = |k: &str| {
             d.get(k)
@@ -1030,6 +1043,7 @@ fn payload_set(v: &Value) -> Result<pb::PayloadSet, ToolError> {
     Ok(pb::PayloadSet {
         sources,
         processors,
+        copy_point: None,
     })
 }
 

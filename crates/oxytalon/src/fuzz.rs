@@ -115,8 +115,10 @@ pub(crate) enum FuzzCmd {
         /// base list (`file:`, `list:` or `-`): `subst[a=4,s=$]:BASE`
         /// (character substitution; no brackets: the usual look-alikes),
         /// `case[upper,lower,...]:BASE`, `flip[0,7]:BASE` (bit flipper),
-        /// `users:BASE` (usernames from full names). Several sources for
-        /// one set: join with `+`.
+        /// `users:BASE` (usernames from full names), or `copy:POINT` (reuse
+        /// the payload placed at the 0-based POINT; pitchfork or cluster
+        /// bomb, one set per point). Several sources for one set: join with
+        /// `+`.
         #[arg(long = "payloads", required = true, value_name = "SPEC")]
         payloads: Vec<String>,
         /// Processors applied to every set's payloads, in order (repeatable
@@ -508,6 +510,20 @@ fn variants(part: &str) -> Result<Option<pb::PayloadVariants>, Error> {
 /// Parse a payload set spec (see `fuzz start --payloads`).
 pub(crate) fn payload_set(spec: &str, process: &[String]) -> Result<pb::PayloadSet, Error> {
     use pb::payload_source::Source as S;
+    // "copy:N": this set places the payload put at insertion point N
+    // (0-based) in the same request; it draws no payloads of its own.
+    if let Some(n) = spec.strip_prefix("copy:") {
+        let point: u32 = n.parse().map_err(|_| {
+            Error::invalid(format!(
+                "bad copy {spec:?}: use copy:POINT (the 0-based point to copy)"
+            ))
+        })?;
+        return Ok(pb::PayloadSet {
+            sources: Vec::new(),
+            processors: processors(process),
+            copy_point: Some(point),
+        });
+    }
     let src = |s: S| pb::PayloadSource { source: Some(s) };
     let mut sources = Vec::new();
     for part in spec.split('+') {
@@ -545,7 +561,7 @@ pub(crate) fn payload_set(spec: &str, process: &[String]) -> Result<pb::PayloadS
             src(S::Variants(v))
         } else {
             return Err(Error::invalid(format!(
-                "bad payload spec {part:?}: use file:PATH, list:a,b,c, -, range:FROM:TO[:STEP[:WIDTH]], hex:FROM:TO, dates:FROM:TO[:STEP], brute:CHARSET:MIN:MAX, null:COUNT, subst:BASE, case:BASE, flip:BASE or users:BASE"
+                "bad payload spec {part:?}: use file:PATH, list:a,b,c, -, range:FROM:TO[:STEP[:WIDTH]], hex:FROM:TO, dates:FROM:TO[:STEP], brute:CHARSET:MIN:MAX, null:COUNT, subst:BASE, case:BASE, flip:BASE, users:BASE or copy:POINT"
             )));
         };
         sources.push(source);
@@ -553,6 +569,7 @@ pub(crate) fn payload_set(spec: &str, process: &[String]) -> Result<pb::PayloadS
     Ok(pb::PayloadSet {
         sources,
         processors: processors(process),
+        copy_point: None,
     })
 }
 
@@ -1179,6 +1196,12 @@ mod tests {
         );
         assert!(payload_set("subst:words.txt", &[]).is_err());
         assert!(payload_set("users[x]:list:a", &[]).is_err());
+        // "copy:N" draws from no source; it keeps its processors.
+        let c = payload_set("copy:0", &["upper".into()]).unwrap();
+        assert!(c.sources.is_empty());
+        assert_eq!(c.copy_point, Some(0));
+        assert_eq!(c.processors, ["upper"]);
+        assert!(payload_set("copy:x", &[]).is_err());
         let mut sets = vec![
             payload_set("list:a", &[]).unwrap(),
             payload_set("list:b", &[]).unwrap(),
