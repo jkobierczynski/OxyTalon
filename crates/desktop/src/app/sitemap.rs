@@ -750,8 +750,8 @@ impl App {
                 ui.close();
             }
             if ui
-                .button("Send to Fuzzer")
-                .on_hover_text("Load the newest request under this node into the Fuzzer")
+                .button("Send to Intruder")
+                .on_hover_text("Load the newest request under this node into Intruder")
                 .clicked()
             {
                 self.fuzz_query(self.node_query(&query));
@@ -972,8 +972,8 @@ impl App {
                     self.view = View::History;
                 }
                 if ui
-                    .button("Send to Fuzzer")
-                    .on_hover_text("Load the newest request under this node into the Fuzzer")
+                    .button("Send to Intruder")
+                    .on_hover_text("Load the newest request under this node into Intruder")
                     .clicked()
                     && let Some(q) = self.sitemap.node(&host, &path).map(|n| n.query.clone())
                 {

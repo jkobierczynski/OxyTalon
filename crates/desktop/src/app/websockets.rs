@@ -504,7 +504,7 @@ impl App {
             }
             if ui
                 .button("Fuzz…")
-                .on_hover_text("Fuzz this connection's last client message, each payload on a new connection (Fuzzer view)")
+                .on_hover_text("Fuzz this connection's last client message, each payload on a new connection (Intruder view)")
                 .clicked()
             {
                 fuzz_ws = true;

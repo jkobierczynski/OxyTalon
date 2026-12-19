@@ -167,7 +167,7 @@ impl MessageAction {
     pub fn label(self) -> &'static str {
         match self {
             MessageAction::Replay => "Send to Replay",
-            MessageAction::Fuzzer => "Send to Fuzzer",
+            MessageAction::Fuzzer => "Send to Intruder",
             MessageAction::ActiveScan => "Active scan…",
             MessageAction::Comparer => "Send to Comparer",
             MessageAction::Organizer => "Save to Organizer…",
