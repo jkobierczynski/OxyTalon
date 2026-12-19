@@ -65,17 +65,27 @@ fn delimiters(sample: &str, start: usize, end: usize, want: usize) -> (String, S
     (prefix.into_iter().collect(), suffix)
 }
 
-/// A `(?s)PREFIX(.*?)SUFFIX` extract regex from the delimiters, or `None` when
-/// there is nothing to anchor on (both delimiters empty).
+/// An extract regex from the delimiters, or `None` when there is nothing to
+/// anchor on (both delimiters empty).
+///
+/// With a closing delimiter the capture is a lazy `(?s)(.*?)SUFFIX`, which
+/// stops at the first suffix (and may cross lines to reach it). Without one a
+/// lazy `(.*?)` would match the empty string, so the capture instead takes the
+/// rest of the line, `([^\r\n]+)` — the delimiters are built within one line,
+/// so the value lives on that line too.
 fn extract_regex(prefix: &str, suffix: &str) -> Option<String> {
     if prefix.is_empty() && suffix.is_empty() {
         return None;
     }
-    Some(format!(
-        "(?s){}(.*?){}",
-        regex::escape(prefix),
-        regex::escape(suffix)
-    ))
+    if suffix.is_empty() {
+        Some(format!(r"{}([^\r\n]+)", regex::escape(prefix)))
+    } else {
+        Some(format!(
+            "(?s){}(.*?){}",
+            regex::escape(prefix),
+            regex::escape(suffix)
+        ))
+    }
 }
 
 /// Run the extract regex against the sample the way a grep rule would: the
@@ -292,8 +302,26 @@ mod tests {
         assert_eq!(rx, r#"(?s)id="(.*?)""#);
         // Something to anchor on is required.
         assert_eq!(extract_regex("", ""), None);
-        // One side empty still builds a usable anchor.
-        assert_eq!(extract_regex("v=", ""), Some("(?s)v=(.*?)".into()));
+        // No closing delimiter: capture the rest of the line, not a lazy
+        // `(.*?)` that would match nothing.
+        assert_eq!(extract_regex("v=", ""), Some(r"v=([^\r\n]+)".into()));
+        // A leading-only anchor (empty prefix) keeps the lazy form.
+        assert_eq!(extract_regex("", "</b>"), Some("(?s)(.*?)</b>".into()));
+    }
+
+    #[test]
+    fn an_extract_with_no_closing_delimiter_still_pulls_the_value() {
+        // A header whose value runs to the end of the line: the selection is
+        // "PHP/5.4.3", so there is no suffix.
+        let sample = "HTTP/1.1 200 OK\r\nX-Powered-By: PHP/5.4.3\r\n\r\nbody";
+        let value = "PHP/5.4.3";
+        let start = sample.find(value).unwrap();
+        let end = start + value.len();
+        let (p, suf) = delimiters(sample, start, end, 12);
+        assert!(suf.is_empty(), "nothing after the value on that line");
+        let rx = extract_regex(&p, &suf).unwrap();
+        // Group 1 is the value, not the empty string.
+        assert_eq!(preview(&rx, sample).unwrap(), Some(value.into()));
     }
 
     #[test]
