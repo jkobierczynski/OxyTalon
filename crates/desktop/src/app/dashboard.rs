@@ -379,22 +379,31 @@ impl App {
                     for v in &views {
                         let Some(cfg) = &v.pool else { continue };
                         ui.vertical(|ui| {
-                            ui.label(RichText::new(&cfg.name).monospace());
+                            ui.add(
+                                egui::Label::new(RichText::new(&cfg.name).monospace())
+                                    .wrap_mode(egui::TextWrapMode::Extend),
+                            );
                             if !cfg.description.is_empty() {
                                 ui.label(RichText::new(&cfg.description).weak().small());
                             }
                         });
-                        ui.label(format!(
-                            "{} concurrent · {:.1}/s",
-                            cfg.max_concurrency, cfg.rate_per_s
-                        ));
+                        ui.add(
+                            egui::Label::new(format!(
+                                "{} concurrent · {:.1}/s",
+                                cfg.max_concurrency, cfg.rate_per_s
+                            ))
+                            .wrap_mode(egui::TextWrapMode::Extend),
+                        );
                         if v.jobs > 0 {
-                            ui.label(
-                                RichText::new(format!(
-                                    "{} job(s) · {} in flight · {:.1}/s at concurrency {}",
-                                    v.jobs, v.in_flight, v.rate_per_s, v.concurrency
-                                ))
-                                .color(GREEN),
+                            ui.add(
+                                egui::Label::new(
+                                    RichText::new(format!(
+                                        "{} job(s) · {} in flight · {:.1}/s at concurrency {}",
+                                        v.jobs, v.in_flight, v.rate_per_s, v.concurrency
+                                    ))
+                                    .color(GREEN),
+                                )
+                                .wrap_mode(egui::TextWrapMode::Extend),
                             );
                         } else {
                             ui.label(RichText::new("idle").weak());
