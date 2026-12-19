@@ -438,10 +438,15 @@ impl App {
             });
         }
         ui.separator();
-        ui.columns(2, |cols| {
-            self.dom_pages_list(&mut cols[0]);
-            self.dom_snapshot_detail(&mut cols[1]);
-        });
+        egui::ScrollArea::vertical()
+            .id_salt("dom-structures")
+            .auto_shrink([false, false])
+            .show(ui, |ui| {
+                ui.columns(2, |cols| {
+                    self.dom_pages_list(&mut cols[0]);
+                    self.dom_snapshot_detail(&mut cols[1]);
+                });
+            });
     }
 
     /// The pages (snapshots) of the current scan / selected structure.
@@ -456,25 +461,21 @@ impl App {
             ui.label(RichText::new("no snapshots").weak());
             return;
         }
-        egui::ScrollArea::vertical()
-            .max_height(crate::panes::z(360.0))
-            .show(ui, |ui| {
-                for s in rows {
-                    let id = s["id"].as_i64().unwrap_or(0);
-                    let url = s["url"].as_str().unwrap_or("-");
-                    let nodes = s["nodes"].as_u64().unwrap_or(0);
-                    let sel = self.dom.sel_snapshot == Some(id);
-                    if ui
-                        .selectable_label(sel, format!("{} · {nodes} nodes", short_url(url)))
-                        .on_hover_text(url)
-                        .clicked()
-                        && !sel
-                    {
-                        self.dom.sel_snapshot = Some(id);
-                        self.load_dom_snapshot();
-                    }
-                }
-            });
+        for s in rows {
+            let id = s["id"].as_i64().unwrap_or(0);
+            let url = s["url"].as_str().unwrap_or("-");
+            let nodes = s["nodes"].as_u64().unwrap_or(0);
+            let sel = self.dom.sel_snapshot == Some(id);
+            if ui
+                .selectable_label(sel, format!("{} · {nodes} nodes", short_url(url)))
+                .on_hover_text(url)
+                .clicked()
+                && !sel
+            {
+                self.dom.sel_snapshot = Some(id);
+                self.load_dom_snapshot();
+            }
+        }
     }
 
     /// The selected page's tag-structure tree (and its DOM when asked).
@@ -505,31 +506,26 @@ impl App {
             .small()
             .monospace(),
         );
-        egui::ScrollArea::vertical()
-            .max_height(crate::panes::z(330.0))
-            .id_salt("dom-tree")
-            .show(ui, |ui| {
-                match snap.get("tree") {
-                    Some(t) if !t.is_null() => draw_tree(ui, t, 0, 0),
-                    _ => {
-                        ui.label(RichText::new("no structure").weak());
-                    }
-                }
-                if let Some(dom) = snap.get("dom").and_then(Value::as_str) {
-                    ui.separator();
-                    ui.label(RichText::new("Serialized DOM").strong());
-                    let mut text = dom.to_string();
-                    ui.add(
-                        egui::TextEdit::multiline(&mut text)
-                            .code_editor()
-                            .desired_rows(10)
-                            .desired_width(f32::INFINITY),
-                    );
-                    if snap["dom_truncated"].as_bool().unwrap_or(false) {
-                        ui.label(RichText::new("… (truncated)").weak());
-                    }
-                }
-            });
+        match snap.get("tree") {
+            Some(t) if !t.is_null() => draw_tree(ui, t, 0, 0),
+            _ => {
+                ui.label(RichText::new("no structure").weak());
+            }
+        }
+        if let Some(dom) = snap.get("dom").and_then(Value::as_str) {
+            ui.separator();
+            ui.label(RichText::new("Serialized DOM").strong());
+            let mut text = dom.to_string();
+            ui.add(
+                egui::TextEdit::multiline(&mut text)
+                    .code_editor()
+                    .desired_rows(10)
+                    .desired_width(f32::INFINITY),
+            );
+            if snap["dom_truncated"].as_bool().unwrap_or(false) {
+                ui.label(RichText::new("… (truncated)").weak());
+            }
+        }
     }
 }
 
