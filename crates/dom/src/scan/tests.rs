@@ -1,5 +1,5 @@
 use super::*;
-use crate::record::{ProofHit, SinkHit};
+use crate::record::{PollutionHit, ProofHit, SinkHit};
 
 /// A tiny fake page. Each named source either flows into `Element.innerHTML`
 /// (optionally HTML-escaping the markup characters, as a safe app would) or
@@ -12,6 +12,9 @@ struct Page {
     /// scheme-relative value steers it off-origin — an open redirect) or only
     /// fills a same-origin path (false: the host stays the app's own).
     nav: Vec<(Source, String, bool)>,
+    /// Sources whose pollution payload a gadget merges into `Object.prototype`
+    /// (so the poison key appears as a prototype property).
+    pollutes: Vec<Source>,
 }
 
 /// The confirmation-marker host the operator table steers navigation to; it
@@ -23,7 +26,19 @@ impl Page {
         Page {
             html,
             nav: Vec::new(),
+            pollutes: Vec::new(),
         }
+    }
+
+    /// The poison key a pollution payload carries: the first tracer-prefixed
+    /// alphanumeric run in the planted value (`__proto__[oxsrcp1]=…` → `oxsrcp1`).
+    fn poison_key(value: &str) -> Option<String> {
+        let start = value.find(crate::TRACER_PREFIX)?;
+        let key: String = value[start..]
+            .chars()
+            .take_while(|c| c.is_ascii_alphanumeric())
+            .collect();
+        Some(key)
     }
 
     fn reaches(&self, p: &Plant) -> Option<bool> {
@@ -87,6 +102,7 @@ impl Page {
                         }));
                     }
                     Phase::Confirm => {}
+                    Phase::Pollute => {}
                 }
             }
             if let Some(direct) = self.navigates(pl) {
@@ -122,8 +138,21 @@ impl Page {
                             url: "https://app.test/p".into(),
                         }));
                     }
-                    Phase::Survive | Phase::Confirm => {}
+                    Phase::Survive | Phase::Confirm | Phase::Pollute => {}
                 }
+            }
+            if probe.phase == Phase::Pollute
+                && self.pollutes.contains(&pl.source)
+                && let Some(key) = Self::poison_key(&pl.value)
+            {
+                // The gadget merged the payload: Object.prototype now carries
+                // a property named with the poison key.
+                out.push(Signal::Pollution(PollutionHit {
+                    property: key,
+                    source: Source::Other,
+                    source_name: String::new(),
+                    url: "https://app.test/p".into(),
+                }));
             }
         }
         out
@@ -355,6 +384,72 @@ fn a_same_origin_redirect_reaches_but_is_not_confirmed() {
         !f[0].confirmed,
         "the destination stayed same-origin: not confirmed"
     );
+}
+
+#[test]
+fn a_source_that_pollutes_the_prototype_is_a_confirmed_finding() {
+    let mut page = Page::html(vec![]);
+    // A gadget merges the query into an object, polluting Object.prototype.
+    page.pollutes = vec![Source::Query];
+    let mut scan = DomScan::new(
+        "https://app.test/p?a=1",
+        Options {
+            sources: vec![source(Source::Query, "a", "oxsrcq1")],
+            pollution: vec![
+                "__proto__[{k}]={v}".into(),
+                "constructor[prototype][{k}]={v}".into(),
+            ],
+            pollution_sources: vec![Source::Query, Source::Fragment],
+            ..Options::default()
+        },
+    );
+    drive(&mut scan, &page);
+    let f = scan.report();
+    let poll: Vec<_> = f
+        .iter()
+        .filter(|x| x.class == Class::PrototypePollution)
+        .collect();
+    assert_eq!(poll.len(), 1, "one confirmed prototype pollution");
+    assert_eq!(poll[0].source, Source::Query);
+    assert_eq!(poll[0].sink_name, "Object.prototype");
+    assert!(poll[0].confirmed);
+}
+
+#[test]
+fn a_page_that_does_not_pollute_raises_no_pollution_finding() {
+    // No source is pollutable, so the payloads change nothing.
+    let page = Page::html(vec![]);
+    let mut scan = DomScan::new(
+        "https://app.test/p",
+        Options {
+            sources: vec![source(Source::Fragment, "", "oxsrcf1")],
+            pollution: vec!["__proto__[{k}]={v}".into()],
+            pollution_sources: vec![Source::Query, Source::Fragment],
+            ..Options::default()
+        },
+    );
+    drive(&mut scan, &page);
+    assert!(
+        scan.report().is_empty(),
+        "a payload that changed nothing is not a finding"
+    );
+}
+
+#[test]
+fn pollution_probes_count_towards_the_plan_and_the_cap() {
+    let opts = Options {
+        sources: vec![source(Source::Query, "a", "oxsrcq1")],
+        markers: Vec::new(),
+        pollution: vec![
+            "__proto__[{k}]={v}".into(),
+            "constructor[prototype][{k}]={v}".into(),
+        ],
+        pollution_sources: vec![Source::Query, Source::Fragment],
+        max_probes: 64,
+        ..Options::default()
+    };
+    // reach(1) + survive(1 source) + pollute(2 sources x 2 templates = 4).
+    assert_eq!(DomScan::planned(&opts), 1 + 1 + 4);
 }
 
 #[test]

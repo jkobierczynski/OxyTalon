@@ -242,7 +242,40 @@
     mo.observe(document, { childList: true, subtree: true });
   } catch (e) {}
 
+  // --- prototype-pollution observer ---
+  //
+  // The driver plants a payload in a source whose poison key and value are a
+  // tracer (the operator table, in the engine, holds the `__proto__`/
+  // `constructor` payload text; this script carries none). If a gadget merges
+  // that source into an object, Object.prototype gains a property named with
+  // the tracer. We only READ Object.prototype — no payload, no assignment — and
+  // report the tracer-named property. A gadget may pollute asynchronously, so
+  // we check after the page settles as well as on load.
+  var pollutionSeen = new Set();
+  var checkPollution = function () {
+    try {
+      var names = Object.getOwnPropertyNames(Object.prototype);
+      for (var i = 0; i < names.length; i++) {
+        var k = names[i];
+        if (k.indexOf(PREFIX) === 0 && !pollutionSeen.has(k)) {
+          pollutionSeen.add(k);
+          report({ kind: 'pollution', property: k, source: 'other', source_name: '', url: location.href });
+        }
+      }
+    } catch (e) {}
+  };
+
   scanSources();
   try { addEventListener('hashchange', scanSources, true); } catch (e) {}
   try { addEventListener('popstate', scanSources, true); } catch (e) {}
+  try { addEventListener('DOMContentLoaded', checkPollution, true); } catch (e) {}
+  try {
+    addEventListener('load', function () {
+      checkPollution();
+      setTimeout(checkPollution, 0);
+      setTimeout(checkPollution, 50);
+      setTimeout(checkPollution, 150);
+    }, true);
+  } catch (e) {}
+  try { setTimeout(checkPollution, 0); } catch (e) {}
 })();

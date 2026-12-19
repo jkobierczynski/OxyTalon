@@ -20,8 +20,16 @@
 //! DOM. That parsing is the demonstration: the context is injectable, and
 //! nothing executed.
 //!
-//! The marker's break-out string is the engine's operator table ([`MARKERS`]);
-//! the `crates/dom` crate carries none, so no weaponised string lives there.
+//! It also tests **prototype pollution**: it plants a payload in the query and
+//! the fragment whose poison key and value are a harmless tracer (the
+//! `__proto__`/`constructor` payload text is the engine's operator table,
+//! [`pollution_payloads`]; the `crates/dom` crate ships none), and the
+//! instrumentation reports when `Object.prototype` gains a tracer-named
+//! property — the proof the source pollutes the prototype.
+//!
+//! The marker's break-out string is the engine's operator table (see
+//! [`markers`]); the `crates/dom` crate carries none, so no weaponised string
+//! lives there.
 //!
 //! A Send-class job (audited `dom_scan.start`, approval for agents with the
 //! request cap as cost). The module `dom` requires `crawl.browser` and is off
@@ -94,6 +102,22 @@ fn markers() -> Vec<Marker> {
             class: Class::OpenRedirect,
             value: "https://oxy-redirect.invalid/".into(),
         },
+    ]
+}
+
+/// The operator table of prototype-pollution payloads (the safe defaults).
+/// Each plants a tracer as both the poison key and value in a different
+/// notation; a gadget that merges the source into an object then leaves that
+/// key on `Object.prototype`, which the instrumentation reads back. `{k}` is
+/// the poison key and `{v}` the value — the scan fills both with one opaque
+/// tracer, so nothing but a harmless tracer-named property is ever set. These
+/// are the only prototype-pollution payload strings; the `crates/dom` crate
+/// ships none, and the instrumentation only reads `Object.prototype`.
+fn pollution_payloads() -> Vec<String> {
+    vec![
+        "__proto__[{k}]={v}".into(),
+        "constructor[prototype][{k}]={v}".into(),
+        "__proto__.{k}={v}".into(),
     ]
 }
 
@@ -593,10 +617,20 @@ fn apply_plants(base: &oxytalon_crawl::Url, plants: &[Plant]) -> (String, String
     let mut path = base.path.clone();
     let mut fragment: Option<String> = None;
     let mut window_name = String::new();
+    // Raw query segments (prototype-pollution payloads), appended as given so
+    // their `[`, `]` and `.` structure survives for the page's gadget.
+    let mut raw_query: Vec<String> = Vec::new();
     for plant in plants {
         match plant.source {
-            Source::Fragment => fragment = Some(pct(&plant.value)),
+            Source::Fragment => {
+                fragment = Some(if plant.raw {
+                    plant.value.clone()
+                } else {
+                    pct(&plant.value)
+                });
+            }
             Source::WindowName => window_name = plant.value.clone(),
+            Source::Query if plant.raw => raw_query.push(plant.value.clone()),
             Source::Query => {
                 let v = pct(&plant.value);
                 match params.iter_mut().find(|(k, _)| *k == plant.name) {
@@ -610,15 +644,12 @@ fn apply_plants(base: &oxytalon_crawl::Url, plants: &[Plant]) -> (String, String
             _ => {}
         }
     }
-    let query = if params.is_empty() {
+    let mut segs: Vec<String> = params.iter().map(|(k, v)| format!("{k}={v}")).collect();
+    segs.extend(raw_query);
+    let query = if segs.is_empty() {
         String::new()
     } else {
-        let joined = params
-            .iter()
-            .map(|(k, v)| format!("{k}={v}"))
-            .collect::<Vec<_>>()
-            .join("&");
-        format!("?{joined}")
+        format!("?{}", segs.join("&"))
     };
     let frag = fragment.map(|f| format!("#{f}")).unwrap_or_default();
     (
@@ -889,6 +920,8 @@ async fn drive(
                 Options {
                     sources,
                     markers: markers(),
+                    pollution: pollution_payloads(),
+                    pollution_sources: vec![Source::Query, Source::Fragment],
                     max_probes: spec.per_page,
                     ..Options::default()
                 },
@@ -957,6 +990,7 @@ fn probe_label(p: &Probe) -> String {
         Phase::Reach => "reach",
         Phase::Survive => "survive",
         Phase::Confirm => "confirm",
+        Phase::Pollute => "pollute",
     };
     format!("dom {phase}: {}", p.note)
 }
@@ -1005,6 +1039,40 @@ struct Grade {
 /// confirmed, since a navigation sink has no markup context.
 fn grade(f: &DomFinding, src: &str) -> Grade {
     let sink = &f.sink_name;
+    if f.class == Class::PrototypePollution {
+        // Only confirmed pollutions are reported (a payload that changed
+        // nothing is not a finding), so this is always a demonstration.
+        return Grade {
+            tier: "confirmed",
+            confidence: Confidence::High,
+            severity: Severity::High,
+            title: format!("Client-side prototype pollution ({src})"),
+            description: format!(
+                "A value from {src} is merged into a JavaScript object by a gadget on the page \
+                 without guarding __proto__/constructor, so an attacker who controls {src} can add \
+                 or change a property on Object.prototype — client-side prototype pollution. That \
+                 polluted property is then seen by every object on the page and can be turned into \
+                 DOM XSS or other attacks through a suitable sink (a \"gadget\"). OxyTalon loaded \
+                 the page in a headless browser, planted a harmless tracer as the polluted \
+                 property's name and value, and read it back on Object.prototype. It only set a \
+                 tracer-named property and observed it; nothing else was changed."
+            ),
+            remediation: "Do not merge untrusted input into objects without blocking the keys \
+                 __proto__, constructor and prototype. Freeze Object.prototype where you can \
+                 (Object.freeze), use Map or a null-prototype object (Object.create(null)) for \
+                 key/value data, and keep merge and clone helpers up to date with prototype-\
+                 pollution fixes."
+                .to_string(),
+            cwe: 1321,
+            wasc: None,
+            reference: "https://portswigger.net/web-security/prototype-pollution",
+            outcome: VerifyOutcome::Confirmed,
+            note: format!(
+                "a tracer planted in {src} appeared as a property on Object.prototype, so the \
+                 source pollutes the prototype"
+            ),
+        };
+    }
     if f.class == Class::OpenRedirect {
         let xss_ref = "https://portswigger.net/web-security/dom-based/open-redirection";
         if f.confirmed {
@@ -1255,11 +1323,13 @@ mod tests {
                 source: Source::Fragment,
                 name: String::new(),
                 value: "<oxy-proof></oxy-proof>".into(),
+                raw: false,
             },
             Plant {
                 source: Source::Query,
                 name: "a".into(),
                 value: "<b>".into(),
+                raw: false,
             },
         ];
         let (url, name) = apply_plants(&base, &plants);
@@ -1269,12 +1339,45 @@ mod tests {
     }
 
     #[test]
+    fn a_raw_plant_keeps_the_payload_structure() {
+        let base = oxytalon_crawl::Url::parse("https://app.test/p?a=1").unwrap();
+        // A prototype-pollution payload is planted raw into the query and the
+        // fragment, so its brackets and dots survive for the page's gadget.
+        let (url, _) = apply_plants(
+            &base,
+            &[
+                Plant {
+                    source: Source::Query,
+                    name: String::new(),
+                    value: "__proto__[oxsrcp1]=oxsrcp1".into(),
+                    raw: true,
+                },
+                Plant {
+                    source: Source::Fragment,
+                    name: String::new(),
+                    value: "constructor[prototype][oxsrcp2]=oxsrcp2".into(),
+                    raw: true,
+                },
+            ],
+        );
+        assert!(
+            url.contains("?a=1&__proto__[oxsrcp1]=oxsrcp1"),
+            "raw query segment appended unencoded: {url}"
+        );
+        assert!(
+            url.ends_with("#constructor[prototype][oxsrcp2]=oxsrcp2"),
+            "raw fragment unencoded: {url}"
+        );
+    }
+
+    #[test]
     fn window_name_plant_is_raw_and_resets() {
         let base = oxytalon_crawl::Url::parse("https://app.test/").unwrap();
         let plants = vec![Plant {
             source: Source::WindowName,
             name: String::new(),
             value: "oxsrc1".into(),
+            raw: false,
         }];
         let (url, name) = apply_plants(&base, &plants);
         assert_eq!(url, "https://app.test/");
