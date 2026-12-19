@@ -69,7 +69,7 @@ const ROW_H_PT: f32 = 20.0;
 pub(crate) fn row_h() -> f32 {
     crate::panes::z(ROW_H_PT)
 }
-const RED: Color32 = Color32::from_rgb(235, 90, 80);
+pub(crate) const RED: Color32 = Color32::from_rgb(235, 90, 80);
 const GREEN: Color32 = Color32::from_rgb(90, 190, 110);
 const AMBER: Color32 = Color32::from_rgb(230, 170, 60);
 const BLUE: Color32 = Color32::from_rgb(110, 160, 230);
@@ -267,52 +267,6 @@ impl RuleDialog {
             update_cl: false,
         }
     }
-}
-
-/// One saved version of a replay request: its own bytes and an edit
-/// history (snapshots, oldest first) with the position in it. Client-side
-/// only: versions live as long as the window does.
-struct ReplayVersion {
-    label: String,
-    bytes: Vec<u8>,
-    history: Vec<Vec<u8>>,
-    pos: usize,
-}
-
-impl ReplayVersion {
-    fn new(label: String, bytes: Vec<u8>) -> Self {
-        Self {
-            label,
-            history: vec![bytes.clone()],
-            bytes,
-            pos: 0,
-        }
-    }
-}
-
-/// The label for a new version: one past the highest number in use, so a
-/// label is never reused after a delete.
-fn next_version_label(versions: &[ReplayVersion]) -> String {
-    let top = versions
-        .iter()
-        .filter_map(|v| v.label.parse::<u32>().ok())
-        .max()
-        .unwrap_or(0);
-    (top + 1).to_string()
-}
-
-/// Remove version `k` (never the last one left). Returns the index of the
-/// active version afterwards, or `None` when nothing was removed.
-fn remove_version(versions: &mut Vec<ReplayVersion>, active: usize, k: usize) -> Option<usize> {
-    if versions.len() < 2 || k >= versions.len() {
-        return None;
-    }
-    versions.remove(k);
-    Some(if k < active || (k == active && active == versions.len()) {
-        active - 1
-    } else {
-        active
-    })
 }
 
 /// The sessions a click on `id` marks: a plain click marks only it,
@@ -540,8 +494,7 @@ pub struct App {
     replay_grpc_for: Option<i64>,
     /// Request versions (Repeater-style tabs) for the selected session,
     /// client-side only.
-    replay_versions: Vec<ReplayVersion>,
-    replay_version: usize,
+    replay_versions: crate::versions::Versions,
     /// Sessions marked in the list (Ctrl/Shift+click) for deleting.
     replay_marked: std::collections::BTreeSet<i64>,
     /// Sessions waiting for the delete confirmation.
@@ -694,8 +647,7 @@ impl App {
                 .with_tags_button(),
             replay_grpc: Default::default(),
             replay_grpc_for: None,
-            replay_versions: Vec::new(),
-            replay_version: 0,
+            replay_versions: Default::default(),
             replay_marked: Default::default(),
             replay_confirm_delete: None,
             replay_defaults: oxytalon_api::convert::replay_settings_to_pb(
@@ -831,7 +783,6 @@ impl App {
         self.detail_key = None;
         self.flow_view = flow_view::FlowView::new("detail-req", "detail-resp");
         self.replay_versions.clear();
-        self.replay_version = 0;
         self.queue = InterceptQueue::default();
         self.rules.clear();
         self.ws_rules.clear();
@@ -1144,11 +1095,7 @@ impl App {
                     && Some(s.id) == self.replay_selected
                 {
                     // Keep unsaved edits when only the send list changed.
-                    if self.replay_versions.is_empty() {
-                        self.replay_versions
-                            .push(ReplayVersion::new("1".into(), s.request.clone()));
-                        self.replay_version = 0;
-                    }
+                    self.replay_versions.ensure(&s.request);
                     if !(same && self.replay_editor.is_modified()) {
                         self.replay_editor.set(s.request.clone());
                     }
@@ -1539,90 +1486,45 @@ impl App {
     /// Snapshot the replay editor's current bytes into the active version's
     /// history (dropping any redo tail), unless nothing changed.
     fn replay_snapshot(&mut self) {
-        if self.replay_versions.is_empty() {
-            return;
-        }
-        let bytes = self.replay_editor.bytes().to_vec();
-        let v = &mut self.replay_versions[self.replay_version];
-        if v.history.last().map(|h| h.as_slice()) == Some(bytes.as_slice()) {
-            return;
-        }
-        v.history.truncate(v.pos + 1);
-        v.history.push(bytes);
-        v.pos = v.history.len() - 1;
+        self.replay_versions.snapshot(self.replay_editor.bytes());
     }
 
     /// Move one snapshot back (undo) or forward (redo) in the active
     /// version's history; a change after navigating drops the redo tail.
     fn replay_navigate(&mut self, back: bool) {
-        if self.replay_versions.is_empty() {
-            return;
+        if let Some(restore) = self
+            .replay_versions
+            .navigate(self.replay_editor.bytes(), back)
+        {
+            self.replay_editor.set(restore);
         }
-        let bytes = self.replay_editor.bytes().to_vec();
-        let v = &mut self.replay_versions[self.replay_version];
-        if back {
-            if v.pos == 0 {
-                return;
-            }
-            if v.history[v.pos].as_slice() != bytes.as_slice() {
-                v.history.truncate(v.pos + 1);
-                v.history.push(bytes);
-                v.pos = v.history.len() - 1;
-            }
-            v.pos -= 1;
-        } else {
-            if v.pos + 1 >= v.history.len() {
-                return;
-            }
-            v.pos += 1;
-        }
-        let restore = v.history[v.pos].clone();
-        self.replay_editor.set(restore);
     }
 
     /// Park the current editor bytes in the active version and switch to
     /// version `k`.
     fn replay_switch_version(&mut self, k: usize) {
-        if k >= self.replay_versions.len() || k == self.replay_version {
-            return;
+        if let Some(restore) = self.replay_versions.switch(self.replay_editor.bytes(), k) {
+            self.replay_editor.set(restore);
         }
-        let bytes = self.replay_editor.bytes().to_vec();
-        let v = &mut self.replay_versions[self.replay_version];
-        v.bytes = bytes.clone();
-        if v.history.last().map(|h| h.as_slice()) != Some(bytes.as_slice()) {
-            v.history.truncate(v.pos + 1);
-            v.history.push(bytes);
-            v.pos = v.history.len() - 1;
-        }
-        self.replay_version = k;
-        let restore = self.replay_versions[k].bytes.clone();
-        self.replay_editor.set(restore);
     }
 
     /// Clone the current request into a new version tab and switch to it.
     fn replay_new_version(&mut self) {
-        let bytes = self.replay_editor.bytes().to_vec();
-        let label = next_version_label(&self.replay_versions);
-        self.replay_versions.push(ReplayVersion::new(label, bytes));
-        self.replay_switch_version(self.replay_versions.len() - 1);
+        if let Some(restore) = self.replay_versions.new_version(self.replay_editor.bytes()) {
+            self.replay_editor.set(restore);
+        }
     }
+
     /// Delete version `k` of the request (in this window only). Deleting the
     /// version being edited drops its unsaved edits and shows a neighbour.
     fn replay_delete_version(&mut self, k: usize) {
-        let label = match self.replay_versions.get(k) {
-            Some(v) => v.label.clone(),
-            None => return,
-        };
-        let was_active = k == self.replay_version;
-        let Some(next) = remove_version(&mut self.replay_versions, self.replay_version, k) else {
-            return;
-        };
-        self.replay_version = next;
-        if was_active {
-            let restore = self.replay_versions[next].bytes.clone();
-            self.replay_editor.set(restore);
+        if let Some(d) = self.replay_versions.delete(k) {
+            if let Some(restore) = d.restore {
+                self.replay_editor.set(restore);
+            }
+            self.log
+                .info(format!("deleted request version {}", d.label));
         }
-        self.log.info(format!("deleted request version {label}"));
     }
 
     /// Ask to delete the marked sessions, or the selected one.
@@ -1736,7 +1638,6 @@ impl App {
             self.replay_note = None;
             self.replay_editor.set(Vec::new());
             self.replay_versions.clear();
-            self.replay_version = 0;
             self.response_shown = None;
             self.response_view.set(Vec::new());
             self.diff_a.clear();
@@ -4639,112 +4540,16 @@ impl App {
                 .weak(),
         );
         // Request versions (Repeater-style tabs) and the edit history.
-        ui.horizontal_wrapped(|ui| {
-            let modified = self.replay_editor.is_modified();
-            let mut switch = None;
-            let mut delete = None;
-            let can_delete = self.replay_versions.len() > 1;
-            for (k, v) in self.replay_versions.iter().enumerate() {
-                let dirty = modified && k == self.replay_version;
-                let label = if dirty {
-                    RichText::new(format!("{}*", v.label)).strong()
-                } else {
-                    RichText::new(v.label.clone())
-                };
-                let hovered = if dirty {
-                    "This version has unsaved edits"
-                } else {
-                    "Switch to this version of the request"
-                };
-                let tab = ui
-                    .selectable_label(k == self.replay_version, label)
-                    .on_hover_text(format!(
-                        "{hovered}. Right-click or middle-click to delete it."
-                    ));
-                if tab.clicked() {
-                    switch = Some(k);
-                }
-                if can_delete && tab.middle_clicked() {
-                    delete = Some(k);
-                }
-                tab.context_menu(|ui| {
-                    if ui
-                        .add_enabled(
-                            can_delete,
-                            egui::Button::new(
-                                RichText::new(format!("Delete version {}", v.label)).color(RED),
-                            ),
-                        )
-                        .on_disabled_hover_text("The only version cannot be deleted")
-                        .clicked()
-                    {
-                        delete = Some(k);
-                        ui.close();
-                    }
-                });
-            }
-            if ui
-                .button("+")
-                .on_hover_text(
-                    "Copy this request into a new version (a new tab). Versions are kept \
-                     in this window only, for the selected session.",
-                )
-                .clicked()
-            {
-                self.replay_new_version();
-            }
-            if ui
-                .add_enabled(can_delete, egui::Button::new("✕"))
-                .on_hover_text("Delete this version (the others stay)")
-                .on_disabled_hover_text("The only version cannot be deleted")
-                .clicked()
-            {
-                delete = Some(self.replay_version);
-            }
-            if let Some(k) = delete {
-                self.replay_delete_version(k);
-            } else if let Some(k) = switch {
-                self.replay_switch_version(k);
-            }
-            ui.separator();
-            let (can_back, can_fwd) = self
-                .replay_versions
-                .get(self.replay_version)
-                .map(|v| (v.pos > 0, v.pos + 1 < v.history.len()))
-                .unwrap_or((false, false));
-            if ui
-                .add_enabled(can_back, egui::Button::new("◀ Back"))
-                .on_hover_text("Go back one change in this version's edit history")
-                .clicked()
-            {
-                self.replay_navigate(true);
-            }
-            if let Some(v) = self.replay_versions.get(self.replay_version) {
-                ui.label(
-                    RichText::new(format!("change {} of {}", v.pos + 1, v.history.len())).weak(),
-                );
-            }
-            if ui
-                .add_enabled(can_fwd, egui::Button::new("Forward ▶"))
-                .on_hover_text("Go forward one change in this version's edit history")
-                .clicked()
-            {
-                self.replay_navigate(false);
-            }
-            if ui
-                .add_enabled(
-                    self.replay_editor.is_modified(),
-                    egui::Button::new("Snapshot"),
-                )
-                .on_hover_text(
-                    "Save the current edit as a named point in this version's history, \
-                     so Back returns here",
-                )
-                .clicked()
-            {
-                self.replay_snapshot();
-            }
-        });
+        let modified = self.replay_editor.is_modified();
+        match self.replay_versions.show(ui, modified, "replay") {
+            crate::versions::Act::None => {}
+            crate::versions::Act::Switch(k) => self.replay_switch_version(k),
+            crate::versions::Act::New => self.replay_new_version(),
+            crate::versions::Act::Delete(k) => self.replay_delete_version(k),
+            crate::versions::Act::Back => self.replay_navigate(true),
+            crate::versions::Act::Forward => self.replay_navigate(false),
+            crate::versions::Act::Snapshot => self.replay_snapshot(),
+        }
         if self.replay_grpc_for != self.replay_selected {
             self.replay_grpc = Default::default();
             self.replay_grpc_for = self.replay_selected;
@@ -5341,26 +5146,6 @@ mod tests {
     }
 
     use super::*;
-
-    #[test]
-    fn replay_versions_delete_and_relabel() {
-        let v = |l: &str| ReplayVersion::new(l.into(), l.as_bytes().to_vec());
-        let mut vs = vec![v("1"), v("2"), v("3")];
-        // Deleting before the active one shifts it; the active stays shown.
-        assert_eq!(remove_version(&mut vs, 2, 0), Some(1));
-        assert_eq!(vs[1].label, "3");
-        // Deleting the active last one moves to its left neighbour.
-        assert_eq!(remove_version(&mut vs, 1, 1), Some(0));
-        assert_eq!(vs.len(), 1);
-        // The only version stays.
-        assert_eq!(remove_version(&mut vs, 0, 0), None);
-        // Deleting the active one in the middle shows the next.
-        let mut vs = vec![v("1"), v("2"), v("3")];
-        assert_eq!(remove_version(&mut vs, 1, 1), Some(1));
-        assert_eq!(vs[1].label, "3");
-        // Labels are never reused.
-        assert_eq!(next_version_label(&vs), "4");
-    }
 
     #[test]
     fn sessions_are_marked_by_click_ctrl_and_shift() {

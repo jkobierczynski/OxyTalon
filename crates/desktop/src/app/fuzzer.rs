@@ -544,6 +544,8 @@ pub struct FuzzerUi {
     tab: Tab,
     pub form: Form,
     pub editor: ByteEditor,
+    /// Repeater-style versions of the base request (client-side, this window).
+    versions: crate::versions::Versions,
     base_label: String,
     session_pick: Option<i64>,
     /// Flow id typed to load.
@@ -624,6 +626,7 @@ impl Default for FuzzerUi {
             editor: ByteEditor::new("fuzz-base", false)
                 .with_section_signs()
                 .with_tags_button(),
+            versions: Default::default(),
             base_label: String::new(),
             session_pick: None,
             flow_input: String::new(),
@@ -924,7 +927,9 @@ impl App {
                 f.form.url = url;
                 f.form.sni = sni.unwrap_or_default();
                 f.form.http_version = http_version;
-                f.editor.set(request);
+                f.editor.set(request.clone());
+                f.versions.clear();
+                f.versions.ensure(&request);
                 f.preview = None;
             }
             Reply::JobStarted(j) => {
@@ -1256,6 +1261,28 @@ impl App {
                 Err(e) => {
                     ui.label(RichText::new(e).color(RED));
                 }
+            }
+        }
+        // Repeater-style request versions (once a base request is loaded).
+        if !f.editor.bytes().is_empty() {
+            f.versions.ensure(f.editor.bytes());
+            let modified = f.editor.is_modified();
+            let cur = f.editor.bytes().to_vec();
+            let mut load = None;
+            match f.versions.show(ui, modified, "fuzz") {
+                crate::versions::Act::None => {}
+                crate::versions::Act::Switch(k) => load = f.versions.switch(&cur, k),
+                crate::versions::Act::New => load = f.versions.new_version(&cur),
+                crate::versions::Act::Delete(k) => {
+                    load = f.versions.delete(k).and_then(|d| d.restore);
+                }
+                crate::versions::Act::Back => load = f.versions.navigate(&cur, true),
+                crate::versions::Act::Forward => load = f.versions.navigate(&cur, false),
+                crate::versions::Act::Snapshot => f.versions.snapshot(&cur),
+            }
+            if let Some(b) = load {
+                f.editor.set(b);
+                f.preview = None;
             }
         }
         if f.editor.show(ui) {
@@ -1751,6 +1778,8 @@ impl App {
             {
                 let f = &mut self.fuzzer;
                 f.editor.set(job.request.clone());
+                f.versions.clear();
+                f.versions.ensure(&job.request);
                 f.base_label = format!("job #{id}");
                 if let Some((scheme_host, version)) = job.target.rsplit_once(' ') {
                     f.form.url = scheme_host.to_string();

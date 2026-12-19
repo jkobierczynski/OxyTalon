@@ -27,3 +27,4 @@ pub mod state;
 pub mod syntax;
 pub mod tags;
 pub mod theme;
+pub mod versions;
