@@ -357,6 +357,7 @@ fn builtin_requires(id: &str) -> &'static [&'static str] {
         "attack-surface" => &["discover"],
         "api" => &["import"],
         "crawl.browser" => &["crawl"],
+        "dom" => &["crawl.browser"],
         _ => &[],
     }
 }
@@ -737,6 +738,14 @@ const BUILTINS: &[Builtin] = &[
             ("smuggle.scan_node", "Smuggle scan…", SiteNode, None),
         ],
     },
+    Builtin {
+        id: "dom",
+        name: "DOM security",
+        kind: B,
+        description: "DOM security testing in a headless browser: DOM XSS and the other client-side classes, confirmed by a benign marker (requires Browser crawler)",
+        views: &[],
+        actions: &[],
+    },
 ];
 
 fn builtin_modules() -> Vec<Box<dyn Module>> {
@@ -757,13 +766,14 @@ fn builtin_modules() -> Vec<Box<dyn Module>> {
 
 /// Built-in modules a new project starts with switched off: a person
 /// enables them during setup or later (decided 2026-12-08).
-pub const DEFAULT_OFF: [&str; 6] = [
+pub const DEFAULT_OFF: [&str; 7] = [
     "scanner.active",
     "oast",
     "discover",
     "attack-surface",
     "smuggler",
     "crawl.browser",
+    "dom",
 ];
 
 const SETTING_ENABLED: &str = "modules.enabled";
@@ -1134,6 +1144,9 @@ mod tests {
         assert_eq!(r.module("api").unwrap().requires, ["import"]);
         assert!(!DEFAULT_OFF.contains(&"api"));
         assert!(DEFAULT_OFF.contains(&"attack-surface"));
+        // DOM security runs pages in the browser crawler, so it needs it.
+        assert_eq!(r.module("dom").unwrap().requires, ["crawl.browser"]);
+        assert!(DEFAULT_OFF.contains(&"dom"));
         // The attack-surface view moved to the new module, so the Mine
         // actions and the view no longer belong to Discovery.
         assert!(r.has_action("mine.flows"));

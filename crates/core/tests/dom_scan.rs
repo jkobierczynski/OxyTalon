@@ -1,0 +1,256 @@
+//! The DOM scan job end to end: a real headless browser in the engine loads a
+//! small page on a local origin through the job's own proxy listener, seeds a
+//! tracer into the URL fragment, watches it reach `innerHTML`, and confirms the
+//! DOM XSS by planting a benign `<oxy-proof>` custom element that parses into
+//! the DOM. A safe twin that uses `textContent` stays quiet. Preview sends
+//! nothing, an agent's scan waits for approval with nothing sent before it, and
+//! the module switch refuses the scan.
+//!
+//! Skips when no browser is found, unless `OXYTALON_REQUIRE_BROWSER` is set
+//! (CI sets it).
+
+use std::path::Path;
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+use oxytalon_core::agent::{Action, Performed, PolicyMode};
+use oxytalon_core::dom_scan::DomScanSpec;
+use oxytalon_core::{Engine, SystemScopeSource};
+use oxytalon_model::scope::SystemScope;
+use oxytalon_model::{ErrorCode, Origin, Scope, Tier};
+use oxytalon_net::Resolver;
+use oxytalon_store::{FindingFilter, JobRecord, Store};
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::net::TcpListener;
+
+fn browser_or_skip() -> bool {
+    if oxytalon_cdp::find(None).is_ok() {
+        return true;
+    }
+    assert!(
+        std::env::var_os("OXYTALON_REQUIRE_BROWSER").is_none(),
+        "OXYTALON_REQUIRE_BROWSER is set but no browser was found"
+    );
+    eprintln!("no Chromium-family browser found; skipping");
+    false
+}
+
+const VULN: &str = r##"<!doctype html><html><head><title>Vuln</title></head><body>
+<div id="view"></div>
+<script>
+  var h = location.hash.slice(1);
+  document.getElementById('view').innerHTML = decodeURIComponent(h);
+</script></body></html>"##;
+
+const SAFE: &str = r##"<!doctype html><html><head><title>Safe</title></head><body>
+<div id="view"></div>
+<script>
+  var h = location.hash.slice(1);
+  document.getElementById('view').textContent = decodeURIComponent(h);
+</script></body></html>"##;
+
+/// A lab serving the vulnerable `/vuln` page and the safe `/safe` twin.
+async fn origin() -> u16 {
+    let l = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = l.local_addr().unwrap().port();
+    tokio::spawn(async move {
+        while let Ok((mut c, _)) = l.accept().await {
+            tokio::spawn(async move {
+                loop {
+                    let mut buf = Vec::new();
+                    let mut chunk = [0u8; 4096];
+                    loop {
+                        let Ok(n) = c.read(&mut chunk).await else {
+                            return;
+                        };
+                        if n == 0 {
+                            return;
+                        }
+                        buf.extend_from_slice(&chunk[..n]);
+                        if buf.windows(4).any(|w| w == b"\r\n\r\n") {
+                            break;
+                        }
+                    }
+                    let head = String::from_utf8_lossy(&buf).into_owned();
+                    let target = head.split(' ').nth(1).unwrap_or("/").to_string();
+                    let path = target.split(['?', '#']).next().unwrap_or("/");
+                    // Prefix routing: the scan seeds a path segment too, so
+                    // `/vuln/<tracer>` must still serve the vulnerable page and
+                    // every other path (including path-seeded `/safe/...`) the
+                    // safe one, never the vulnerable page by accident.
+                    let body = if path.starts_with("/vuln") {
+                        VULN
+                    } else {
+                        SAFE
+                    };
+                    let resp = format!(
+                        "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: {}\r\n\r\n{body}",
+                        body.len()
+                    );
+                    if c.write_all(resp.as_bytes()).await.is_err() {
+                        return;
+                    }
+                }
+            });
+        }
+    });
+    port
+}
+
+fn engine(dir: &Path, port: u16) -> Arc<Engine> {
+    drop(Store::create(dir).unwrap());
+    let e = Engine::open(
+        dir,
+        SystemScopeSource::Fixed(SystemScope::Absent),
+        Resolver::Static(Default::default()),
+        "test",
+    )
+    .unwrap();
+    let scope: Scope = serde_json::from_str(&format!(
+        r#"{{"allow":[{{"cidr":"127.0.0.1/32","ports":["{port}"]}}]}}"#
+    ))
+    .unwrap();
+    e.new_engagement(&me(), "lab", scope).unwrap();
+    e
+}
+
+fn me() -> Origin {
+    Origin::User("tester".into())
+}
+
+fn spec(port: u16, path: &str) -> DomScanSpec {
+    DomScanSpec {
+        urls: vec![format!("http://127.0.0.1:{port}{path}")],
+        quiet_ms: 300,
+        rate: 100.0,
+        ..Default::default()
+    }
+}
+
+async fn wait_done(engine: &Engine, id: i64) -> JobRecord {
+    let start = Instant::now();
+    loop {
+        let j = engine.get_job(id).unwrap();
+        if !oxytalon_store::job_state_live(&j.state) {
+            return j;
+        }
+        assert!(
+            start.elapsed() < Duration::from_secs(120),
+            "job {id} still {}",
+            j.state
+        );
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+}
+
+fn dom_findings(engine: &Engine) -> Vec<oxytalon_store::Finding> {
+    engine
+        .findings(&FindingFilter {
+            source: Some(oxytalon_store::SOURCE_DOM.into()),
+            ..Default::default()
+        })
+        .unwrap()
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_fragment_to_inner_html_dom_xss_is_confirmed() {
+    if !browser_or_skip() {
+        return;
+    }
+    let port = origin().await;
+    let dir = tempfile::tempdir().unwrap();
+    let e = engine(dir.path(), port);
+
+    let job = e.start_dom_scan(&me(), spec(port, "/vuln")).unwrap();
+    assert_eq!(job.kind, "dom_scan");
+    let j = wait_done(&e, job.id).await;
+    assert_eq!(j.state, "done", "{j:?}");
+    let s = j.summary.clone().unwrap();
+    assert!(s["confirmed"].as_u64().unwrap_or(0) >= 1, "{s}");
+
+    let f = dom_findings(&e);
+    let xss = f
+        .iter()
+        .find(|f| f.check_id == "dom/xss" && f.path == "/vuln")
+        .unwrap_or_else(|| panic!("no confirmed dom/xss on /vuln: {f:?}"));
+    assert_eq!(xss.tier, Tier::Confirmed, "{xss:?}");
+    assert!(
+        xss.param
+            .as_deref()
+            .unwrap_or("")
+            .to_ascii_lowercase()
+            .contains("fragment"),
+        "{xss:?}"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn the_safe_twin_stays_quiet() {
+    if !browser_or_skip() {
+        return;
+    }
+    let port = origin().await;
+    let dir = tempfile::tempdir().unwrap();
+    let e = engine(dir.path(), port);
+
+    let job = e.start_dom_scan(&me(), spec(port, "/safe")).unwrap();
+    let j = wait_done(&e, job.id).await;
+    assert_eq!(j.state, "done", "{j:?}");
+
+    let f = dom_findings(&e);
+    assert!(
+        !f.iter().any(|f| f.path == "/safe"),
+        "the textContent twin raised a finding: {f:?}"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn agents_need_approval_and_the_module_is_guarded() {
+    let port = origin().await;
+    let dir = tempfile::tempdir().unwrap();
+    let e = engine(dir.path(), port);
+
+    // Preview sends nothing.
+    let p = e.preview_dom_scan(&me(), &spec(port, "/vuln")).unwrap();
+    assert_eq!((p.id, p.state.as_str()), (0, "preview"));
+
+    // Bad spec.
+    let bad = DomScanSpec {
+        urls: vec!["ftp://x/".into()],
+        ..Default::default()
+    };
+    assert_eq!(
+        e.preview_dom_scan(&me(), &bad).unwrap_err().code,
+        ErrorCode::InvalidArgument
+    );
+
+    // An agent's scan waits, costing its request cap.
+    let agent = Origin::Agent("claude".into());
+    e.set_agent_policy(&me(), Some(PolicyMode::Ask), Some(100_000))
+        .unwrap();
+    let held = match e
+        .perform(
+            &agent,
+            Action::DomScanStart(Box::new(DomScanSpec {
+                max_requests: 50,
+                ..spec(port, "/vuln")
+            })),
+        )
+        .await
+        .unwrap()
+    {
+        Performed::Pending(a) => a,
+        Performed::Done(o) => panic!("ran without approval: {o:?}"),
+    };
+    assert_eq!(held.action, "dom_scan.start");
+    assert_eq!(held.cost, 50);
+
+    // The module switch.
+    e.set_module_enabled(&me(), "dom", false).unwrap();
+    assert_eq!(
+        e.preview_dom_scan(&me(), &spec(port, "/vuln"))
+            .unwrap_err()
+            .code,
+        ErrorCode::PermissionDenied
+    );
+}

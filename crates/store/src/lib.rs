@@ -45,7 +45,7 @@ pub use blob::BlobStore;
 pub use findings::{
     Finding, FindingCounts, FindingDetail, FindingDiff, FindingFilter, FindingFlow, LastRetest,
     NewVerification, Occurrence, Recorded, SOURCE_ACCESS, SOURCE_ACTIVE, SOURCE_API, SOURCE_AUTH,
-    SOURCE_EXTENSION, SOURCE_HIGHLIGHT, SOURCE_JSMINER, SOURCE_MINER, SOURCE_PASSIVE,
+    SOURCE_DOM, SOURCE_EXTENSION, SOURCE_HIGHLIGHT, SOURCE_JSMINER, SOURCE_MINER, SOURCE_PASSIVE,
     SOURCE_SEQUENCER, SOURCE_SMUGGLE, SOURCE_TEMPLATE, SOURCE_WORKFLOW, VERIFICATIONS_SHOWN,
     Verification, VerifyOutcome, VerifyTrigger, initial_tier,
 };

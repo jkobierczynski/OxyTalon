@@ -15,6 +15,7 @@ oxytalon-fuzz.workspace = true
 oxytalon-http.workspace = true
 oxytalon-cdp.workspace = true
 oxytalon-crawl.workspace = true
+oxytalon-dom.workspace = true
 oxytalon-discover.workspace = true
 oxytalon-miner.workspace = true
 oxytalon-apimodel.workspace = true

@@ -31,6 +31,7 @@ pub mod connection;
 pub mod crawl;
 pub mod defaults;
 pub mod discover;
+pub mod dom_scan;
 pub mod ext_hooks;
 pub mod ext_rules;
 pub mod ext_views;
