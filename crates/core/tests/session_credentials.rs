@@ -296,6 +296,7 @@ async fn one_token_serves_concurrent_sends_and_its_request_is_masked() {
         points: PointSpec::Markers(Markers::default()),
         attack: Attack::Sniper,
         copies: Vec::new(),
+        recursive: None,
         sets: vec![PayloadSet::list(
             (0..20).map(|i| format!("{i}").into_bytes()),
         )],

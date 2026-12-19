@@ -1331,10 +1331,24 @@ pub fn fuzz_spec_from_pb(r: pb::StartFuzzRequest) -> Result<FuzzSpec, Error> {
     } else {
         Vec::new()
     };
+    let recursive = r
+        .recursive_grep
+        .map(|g| oxytalon_core::jobs::RecursiveGrep {
+            grep: Grep {
+                kind: if g.regex {
+                    GrepKind::Regex
+                } else {
+                    GrepKind::Literal
+                },
+                pattern: g.pattern,
+            },
+            seed: r.recursive_seed,
+        });
     Ok(FuzzSpec {
         transform: r.transform,
         flag_reflected: r.flag_reflected,
         follow_redirects,
+        recursive,
         redirect_cookies: r.redirect_cookies,
         source: job_source_from_pb(r.source)?,
         points,

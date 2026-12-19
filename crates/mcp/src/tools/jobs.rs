@@ -129,6 +129,8 @@ pub(super) fn tools() -> Vec<Tool> {
                             "ws": { "type": "object", "properties": { "settle_ms": { "type": "integer", "minimum": 1, "maximum": 30000, "description": "Quiet time to wait for the server's replies after the payload message (default 1000)." }, "message": { "type": "string", "description": "Send this message instead of the connection's last client message; mark the insertion points in it (utf8)." } }, "additionalProperties": false, "description": "Fuzz a WebSocket message instead of an HTTP request: from_flow is a captured WebSocket handshake flow, the insertion points are marked in its last client message (or ws.message), and every payload goes out on a new connection after the client's earlier messages. Results count the server's replies." },
                             "grep": { "type": "array", "items": { "type": "object", "properties": { "pattern": { "type": "string" }, "regex": { "type": "boolean" } }, "required": ["pattern"], "additionalProperties": false }, "description": "Look for text (case-insensitive) or a regex (first group extracted) in each response." },
                             "grep_payloads": { "type": "boolean", "description": "Flag a result \"reflected\" (an anomaly) when the request's payload (3+ bytes) is found in the response." },
+                            "recursive_grep": { "type": "object", "properties": { "pattern": { "type": "string" }, "regex": { "type": "boolean" } }, "required": ["pattern"], "additionalProperties": false, "description": "Recursive grep (payload chaining): run one request at a time, the first with recursive_seed, each next with this rule's extract (regex first group, or a case-insensitive literal's matched text) from the previous response. Ends when the extract is empty, unchanged, or max_requests is reached. Needs exactly one insertion point and no sets. HTTP only." },
+                            "recursive_seed": { "type": "string", "description": "The first request's payload for recursive_grep (utf8; default empty)." },
                             "baseline": { "type": "boolean", "description": "Send the unmodified request first; results then flag status and length that differ from it." },
                             "payload_workflow": { "type": "string", "description": "A saved workflow (workflows_list) that every payload goes through after the set's processors: its `payload` variable is the payload, its `output` is what is sent. It must not send." },
                             "update_content_length": { "type": "boolean" },
@@ -140,7 +142,7 @@ pub(super) fn tools() -> Vec<Tool> {
                     ),
                     wait.clone(),
                 ),
-                &["payload_sets"],
+                &[],
             ),
             read_only: false,
             destructive: true,
@@ -1181,8 +1183,10 @@ pub(super) fn job_id_of(v: &Value) -> Option<i64> {
 
 async fn fuzz_start(ctx: &Ctx, a: &Args<'_>) -> R {
     let (marker_start, marker_end) = markers(a)?;
+    let recursive = a.0.get("recursive_grep").is_some();
     let sets = match a.0.get("payload_sets") {
         Some(Value::Array(sets)) => sets.iter().map(payload_set).collect::<Result<_, _>>()?,
+        None | Some(Value::Null) if recursive => Vec::new(),
         _ => {
             return Err(ToolError::invalid(
                 "payload_sets must be an array of payload sets",
@@ -1253,6 +1257,23 @@ async fn fuzz_start(ctx: &Ctx, a: &Args<'_>) -> R {
             })
         }
     };
+    let recursive_grep = match a.0.get("recursive_grep") {
+        None | Some(Value::Null) => None,
+        Some(v) => {
+            let o = v
+                .as_object()
+                .ok_or_else(|| ToolError::invalid("recursive_grep must be an object"))?;
+            Some(pb::GrepRule {
+                pattern: o
+                    .get("pattern")
+                    .and_then(Value::as_str)
+                    .ok_or_else(|| ToolError::invalid("recursive_grep needs a pattern"))?
+                    .to_string(),
+                regex: o.get("regex").and_then(Value::as_bool).unwrap_or(false),
+            })
+        }
+    };
+    let recursive_seed = a.str("recursive_seed")?.unwrap_or_default().into_bytes();
     let req = pb::StartFuzzRequest {
         source: Some(source(a)?),
         marker_start,
@@ -1278,6 +1299,8 @@ async fn fuzz_start(ctx: &Ctx, a: &Args<'_>) -> R {
         }),
         grep,
         flag_reflected: a.flag("grep_payloads")?,
+        recursive_grep,
+        recursive_seed,
         follow_redirects: a.str("follow_redirects")?.unwrap_or_default(),
         redirect_cookies: a.flag("redirect_cookies")?,
         update_content_length: a.flag("update_content_length")?,

@@ -118,6 +118,15 @@ pub struct Form {
     pub grep_regex: bool,
     /// Flag a result "reflected" when the payload shows up in the response.
     pub grep_payloads: bool,
+    /// Recursive grep (payload chaining): chain the extract of each response
+    /// into the next request's one insertion point.
+    pub recursive: bool,
+    /// The recursive-grep rule's pattern.
+    pub recursive_grep: String,
+    /// The recursive-grep rule is a regex (else a case-insensitive literal).
+    pub recursive_regex: bool,
+    /// The recursive chain's first payload.
+    pub recursive_seed: String,
     /// Follow redirects: "never", "on_site" or "in_scope".
     pub follow_redirects: String,
     /// While following redirects, send the cookies each response sets.
@@ -168,6 +177,10 @@ impl Default for Form {
             grep: String::new(),
             grep_regex: false,
             grep_payloads: false,
+            recursive: false,
+            recursive_grep: String::new(),
+            recursive_regex: true,
+            recursive_seed: String::new(),
             follow_redirects: "never".into(),
             redirect_cookies: false,
             update_cl: false,
@@ -318,9 +331,16 @@ impl Form {
             .filter(|s| !s.is_empty())
             .map(|s| s.parse().map_err(|_| format!("stop on status: {s:?}")))
             .collect::<Result<Vec<u32>, _>>()?;
+        let recursive_grep =
+            (self.recursive && !self.recursive_grep.trim().is_empty()).then(|| pb::GrepRule {
+                pattern: self.recursive_grep.clone(),
+                regex: self.recursive_regex,
+            });
         Ok(pb::StartFuzzRequest {
             transform: self.transform,
             flag_reflected: self.grep_payloads,
+            recursive_grep,
+            recursive_seed: self.recursive_seed.clone().into_bytes(),
             follow_redirects: self.follow_redirects.clone(),
             redirect_cookies: self.redirect_cookies,
             source: Some(self.source(request.clone())?),
@@ -1749,6 +1769,44 @@ impl App {
             {
                 open_extract = true;
             }
+            changed |= ui
+                .checkbox(&mut form.recursive, "Recursive grep (payload chaining)")
+                .on_hover_text(
+                    "Run one request at a time: the first uses the seed, each next uses the \
+                     extract of the previous response. Needs exactly one insertion point and no \
+                     payload sets; max requests caps the chain.",
+                )
+                .changed();
+            if form.recursive {
+                ui.indent("recursive-grep", |ui| {
+                    changed |= ui
+                        .add(
+                            egui::TextEdit::singleline(&mut form.recursive_grep)
+                                .desired_width(f32::INFINITY)
+                                .hint_text(r#"next=([^"&]+)"#),
+                        )
+                        .on_hover_text("The rule whose extract feeds the next request")
+                        .changed();
+                    ui.horizontal(|ui| {
+                        changed |= ui
+                            .radio_value(&mut form.recursive_regex, true, "Regex (group 1)")
+                            .changed();
+                        changed |= ui
+                            .radio_value(&mut form.recursive_regex, false, "Literal")
+                            .changed();
+                    });
+                    ui.horizontal(|ui| {
+                        ui.label("Seed");
+                        changed |= ui
+                            .add(
+                                egui::TextEdit::singleline(&mut form.recursive_seed)
+                                    .desired_width(f32::INFINITY)
+                                    .hint_text("first request's payload"),
+                            )
+                            .changed();
+                    });
+                });
+            }
             ui.horizontal(|ui| {
                 ui.label("Follow redirects");
                 for (value, label) in [
@@ -2866,6 +2924,28 @@ mod tests {
             )
             .is_err()
         );
+    }
+
+    #[test]
+    fn recursive_grep_rides_the_request() {
+        let mut f = form();
+        // Off: no rule travels even with a pattern typed.
+        f.recursive_grep = "next=([0-9]+)".into();
+        f.recursive_seed = "0".into();
+        let off = f
+            .fuzz_request(b"GET /?p=\xc2\xa7x\xc2\xa7".to_vec(), false, &no_files)
+            .unwrap();
+        assert!(off.recursive_grep.is_none());
+        // On: the rule and seed ride along.
+        f.recursive = true;
+        f.recursive_regex = true;
+        let on = f
+            .fuzz_request(b"GET /?p=\xc2\xa7x\xc2\xa7".to_vec(), false, &no_files)
+            .unwrap();
+        let rg = on.recursive_grep.unwrap();
+        assert_eq!(rg.pattern, "next=([0-9]+)");
+        assert!(rg.regex);
+        assert_eq!(on.recursive_seed, b"0");
     }
 
     #[test]

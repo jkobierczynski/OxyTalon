@@ -995,6 +995,14 @@ async fn an_agent_fuzzes_and_races_under_supervision() {
             );
             assert_eq!(copy["job"]["total"], 2, "{copy}");
             assert_eq!(copy["job"]["config"]["copies"][1], 0, "{copy}");
+            // Recursive grep chains one point; the cap is max_requests, nothing
+            // is sent in a dry run.
+            let rec = m.ok(
+                "fuzz_start",
+                json!({ "url": url, "request": request, "recursive_grep": { "pattern": "next=([0-9]+)", "regex": true }, "recursive_seed": "0", "max_requests": 5, "dry_run": true }),
+            );
+            assert_eq!(rec["job"]["total"], 5, "{rec}");
+            assert_eq!(rec["job"]["config"]["recursive"]["pattern"], "next=([0-9]+)", "{rec}");
             // The real start is held for approval.
             let id = m.request(
                 "tools/call",

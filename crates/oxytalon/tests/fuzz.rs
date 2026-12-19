@@ -388,6 +388,37 @@ async fn fuzz_and_race_from_the_cli() {
         "{v}"
     );
 
+    // Recursive grep: a preview, nothing sent; its cap is the request budget.
+    received.lock().unwrap().clear();
+    let (code, v) = blocking({
+        let (pp, req, u) = (pp.clone(), req.clone(), u.clone());
+        move || {
+            oxy(
+                &pp,
+                &[
+                    "fuzz",
+                    "start",
+                    "--target",
+                    &u,
+                    "--raw",
+                    &req,
+                    "--recursive-grep",
+                    "next=([0-9]+)",
+                    "--recursive-seed",
+                    "0",
+                    "--max-requests",
+                    "5",
+                    "--dry-run",
+                ],
+            )
+        }
+    })
+    .await;
+    assert_eq!(code, 0, "{v}");
+    assert_eq!(v["data"]["state"], "preview", "{v}");
+    assert_eq!(v["data"]["total"], 5, "{v}");
+    assert!(received.lock().unwrap().is_empty(), "{v}");
+
     engine.shutting_down(&Origin::System);
     server.abort();
     engine.verify_audit().unwrap();

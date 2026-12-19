@@ -1208,6 +1208,17 @@ message StartFuzzRequest {
   // While following redirects, send the cookies each response sets on the
   // later hops they apply to.
   bool redirect_cookies = 19;
+  // Recursive grep ("payload chaining"): run one request at a time, the first
+  // with `recursive_seed`, each next with this rule's extract (its first
+  // capture group, or the whole match) from the previous response. The chain
+  // ends when the extract is empty, unchanged from the value just used, or
+  // the request cap (limits.max_requests) is reached. Needs exactly one
+  // insertion point and no payload sets. HTTP only (no WebSocket, race,
+  // redirects, payload workflow or transform tags). Unset means an ordinary
+  // (concurrent) fuzz.
+  optional GrepRule recursive_grep = 20;
+  // The recursive chain's first payload (with recursive_grep).
+  bytes recursive_seed = 21;
 }
 message WsFuzz {
   // Quiet time to wait for the server's replies after the payload message;

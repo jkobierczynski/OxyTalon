@@ -26,6 +26,20 @@ pub struct Grep {
     pub pattern: String,
 }
 
+/// Recursive grep ("payload chaining"): the first request uses `seed`, and
+/// each next request's payload is the grep extract of the previous response.
+/// The chain runs one request at a time (each depends on the one before) and
+/// ends when the extract is empty, unchanged from the value just used, or the
+/// request cap is reached.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RecursiveGrep {
+    /// The rule whose extract becomes the next request's payload.
+    pub grep: Grep,
+    /// The first request's payload.
+    #[serde(default)]
+    pub seed: Vec<u8>,
+}
+
 /// A compiled rule.
 #[derive(Debug, Clone)]
 pub struct Matcher {
@@ -137,6 +151,25 @@ mod tests {
             }
             .compile()
             .is_err()
+        );
+    }
+
+    #[test]
+    fn recursive_grep_round_trips() {
+        let r = RecursiveGrep {
+            grep: Grep {
+                kind: GrepKind::Regex,
+                pattern: r#"next=([^"&]+)"#.into(),
+            },
+            seed: b"start".to_vec(),
+        };
+        let json = serde_json::to_string(&r).unwrap();
+        assert_eq!(serde_json::from_str::<RecursiveGrep>(&json).unwrap(), r);
+        // The rule compiles and its extract is what the chain would reuse.
+        let m = r.grep.compile().unwrap();
+        assert_eq!(
+            m.find(b"<a href=\"?next=page2&x=1\">"),
+            Some("page2".into())
         );
     }
 

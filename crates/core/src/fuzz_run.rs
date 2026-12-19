@@ -464,6 +464,8 @@ pub(crate) struct ResumeDoc {
     follow_redirects: FollowRedirects,
     #[serde(default)]
     redirect_cookies: bool,
+    #[serde(default)]
+    recursive: Option<oxytalon_fuzz::RecursiveGrep>,
 }
 
 impl ResumeDoc {
@@ -543,6 +545,7 @@ impl ResumeDoc {
             flag_reflected: spec.flag_reflected,
             follow_redirects: spec.follow_redirects,
             redirect_cookies: spec.redirect_cookies,
+            recursive: spec.recursive.clone(),
         })
     }
 
@@ -614,6 +617,7 @@ impl ResumeDoc {
             flag_reflected: self.flag_reflected,
             follow_redirects: self.follow_redirects,
             redirect_cookies: self.redirect_cookies,
+            recursive: self.recursive.clone(),
         })
     }
 }
@@ -672,6 +676,11 @@ impl Engine {
         let doc: ResumeDoc = serde_json::from_str(&doc)
             .map_err(|e| Error::internal(format!("job {id}: stored spec: {e}")))?;
         let spec = doc.spec()?;
+        if spec.recursive.is_some() {
+            return Err(Error::invalid(format!(
+                "job {id} is a recursive-grep chain; its requests depend on each other and cannot be continued. Start it again"
+            )));
+        }
         let prep = self.prepare_fuzz(&spec)?;
         if prep.planned != job.total {
             return Err(Error::new(

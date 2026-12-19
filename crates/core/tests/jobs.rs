@@ -10,7 +10,8 @@ use std::time::{Duration, Instant};
 use oxytalon_core::agent::{Action, Outcome, Performed, PolicyMode};
 use oxytalon_core::jobs::{
     Attack, AutoKind, FuzzSpec, Grep, GrepKind, JobLimits, JobOp, JobResultQuery, JobSource,
-    Markers, PayloadSet, PointSpec, Processor, RaceSpec, Source, StopOn, VariantKind,
+    Markers, PayloadSet, PointSpec, Processor, RaceSpec, RecursiveGrep, Source, StopOn,
+    VariantKind,
 };
 use oxytalon_core::{Engine, EventKind, SystemScopeSource};
 use oxytalon_model::scope::SystemScope;
@@ -148,6 +149,7 @@ fn spec(source: JobSource, attack: Attack, sets: Vec<PayloadSet>) -> FuzzSpec {
         session: None,
         payload_workflow: None,
         ws: None,
+        recursive: None,
     }
 }
 
@@ -390,6 +392,7 @@ async fn copy_other_payload_reuses_a_points_bytes() {
             &me(),
             FuzzSpec {
                 copies: vec![None, Some(0)],
+                recursive: None,
                 ..base
             },
         )
@@ -491,6 +494,107 @@ async fn redirects_are_followed_and_the_final_response_is_graded() {
         .unwrap();
     assert_eq!(page.results[0].status, Some(302));
     assert!(page.results[0].extra.is_none());
+}
+
+#[tokio::test]
+async fn recursive_grep_chains_the_extract_into_the_next_request() {
+    // `/page?cursor=N` answers a body with `next=N+1` until N reaches 3,
+    // then a body with no `next=`: the chain ends there.
+    let l = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = l.local_addr().unwrap().port();
+    tokio::spawn(async move {
+        while let Ok((mut c, _)) = l.accept().await {
+            tokio::spawn(async move {
+                let mut buf = Vec::new();
+                let mut chunk = [0u8; 1024];
+                loop {
+                    let n = c.read(&mut chunk).await.unwrap_or(0);
+                    if n == 0 {
+                        return;
+                    }
+                    buf.extend_from_slice(&chunk[..n]);
+                    if buf.windows(4).any(|w| w == b"\r\n\r\n") {
+                        break;
+                    }
+                }
+                let line = String::from_utf8_lossy(buf.split(|b| *b == b'\r').next().unwrap())
+                    .into_owned();
+                let target = line.split(' ').nth(1).unwrap_or("/").to_string();
+                let cursor: u32 = target
+                    .split_once("cursor=")
+                    .and_then(|(_, s)| s.split(['&', ' ']).next())
+                    .and_then(|s| s.parse().ok())
+                    .unwrap_or(0);
+                let body = if cursor < 3 {
+                    format!("cursor={cursor}\nnext={}\n", cursor + 1)
+                } else {
+                    format!("cursor={cursor}\nlast page\n")
+                };
+                let resp = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+                let _ = c.write_all(resp.as_bytes()).await;
+            });
+        }
+    });
+    let dir = tempfile::tempdir().unwrap();
+    let engine = engine(dir.path(), port);
+    let template = "GET /page?cursor=§x§ HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n";
+
+    let mut s = spec(raw(port, template), Attack::Sniper, Vec::new());
+    s.recursive = Some(RecursiveGrep {
+        grep: Grep {
+            kind: GrepKind::Regex,
+            pattern: r"next=([0-9]+)".into(),
+        },
+        seed: b"0".to_vec(),
+    });
+    let job = engine.start_fuzz(&me(), s).unwrap();
+    let done = wait_done(&engine, job.id).await;
+    assert_eq!(done.state, "done", "{:?}", done.message);
+    let page = engine
+        .job_results(job.id, JobResultQuery::default())
+        .unwrap();
+    // Seed 0, then 1, 2, 3 extracted in turn; request 3's page has no next,
+    // so the chain ends with four requests, each chained from the one before.
+    let mut results = page.results;
+    results.sort_by_key(|r| r.seq);
+    let payloads: Vec<&str> = results
+        .iter()
+        .map(|r| r.payloads[0].as_deref().unwrap_or(""))
+        .collect();
+    assert_eq!(payloads, ["0", "1", "2", "3"], "payloads chained in order");
+    assert!(results.iter().all(|r| r.status == Some(200)));
+    let note = done.summary.as_ref().unwrap()["recursive_note"]
+        .as_str()
+        .unwrap_or("");
+    assert!(note.contains("no extract"), "chain ends dry: {note:?}");
+}
+
+#[tokio::test]
+async fn recursive_grep_needs_one_point_and_no_sets() {
+    let dir = tempfile::tempdir().unwrap();
+    let engine = engine(dir.path(), 9);
+    let rg = RecursiveGrep {
+        grep: Grep {
+            kind: GrepKind::Literal,
+            pattern: "x".into(),
+        },
+        seed: Vec::new(),
+    };
+    // Two insertion points: refused.
+    let two = "GET /?a=§x§&b=§y§ HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n";
+    let mut s = spec(raw(9, two), Attack::Sniper, Vec::new());
+    s.recursive = Some(rg.clone());
+    let e = engine.prepare_fuzz(&s).unwrap_err();
+    assert!(e.message.contains("one insertion point"), "{}", e.message);
+    // A payload set alongside recursive: refused.
+    let one = "GET /?a=§x§ HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n";
+    let mut s = spec(raw(9, one), Attack::Sniper, vec![set(&["p"])]);
+    s.recursive = Some(rg);
+    let e = engine.prepare_fuzz(&s).unwrap_err();
+    assert!(e.message.contains("no payload sets"), "{}", e.message);
 }
 
 #[tokio::test]
