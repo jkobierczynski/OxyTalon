@@ -15,6 +15,7 @@ use sha2::{Digest, Sha256};
 
 pub mod apis;
 pub mod blob;
+pub mod dom;
 pub mod extensions;
 pub mod findings;
 mod flows;
@@ -184,6 +185,7 @@ BEGIN SELECT RAISE(ABORT, 'the audit log is append-only'); END;
     findings::TIER_MIGRATION,
     suppress::MIGRATION,
     jobs::OUTCOME_MIGRATION,
+    dom::MIGRATION,
 ];
 
 const GENESIS: &str = "0000000000000000000000000000000000000000000000000000000000000000";

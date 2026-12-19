@@ -16,6 +16,7 @@
 
 mod record;
 pub mod scan;
+mod snapshot;
 
 pub use record::{
     Candidate, Class, MessageHit, PollutionHit, ProofHit, Signal, Sink, SinkHit, Source, interpret,
@@ -25,6 +26,7 @@ pub use scan::{
     DEFAULT_DELIMITERS, DomFinding, DomScan, Marker, Options, Phase, Plant, Probe, SeedSource,
     Step, breaks_out,
 };
+pub use snapshot::{SNAPSHOT_JS, ShapeNode, parse_shape};
 
 /// The instrumentation script, injected before any page script with
 /// `Page.addScriptToEvaluateOnNewDocument`, so it runs first on every document
