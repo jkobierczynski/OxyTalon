@@ -360,6 +360,17 @@ pub enum JsKind {
     Analyze,
 }
 
+/// Which DOM-scan read a [`Reply::Dom`] answers.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DomKind {
+    /// `DomShapes` — the scan's page structures, grouped.
+    Shapes,
+    /// `DomSnapshots` — page snapshots, newest first (one structure when asked).
+    Snapshots,
+    /// `DomSnapshot` — one snapshot with its tag-structure tree.
+    Snapshot,
+}
+
 /// What to put on the clipboard for flows (`Backend::flow_copy`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CopyAs {
@@ -737,6 +748,8 @@ pub enum Reply {
     SmuggleTechniques(Vec<pb::SmuggleTechniqueInfo>),
     /// A DOM scan's plan (dry run, state "preview") or the started scan.
     DomScan(Box<pb::Job>),
+    /// A DOM-scan read (shapes, snapshots or one snapshot).
+    Dom(DomKind, Box<serde_json::Value>),
     /// The transform tag catalogue.
     TransformTags(Vec<pb::TransformTagInfo>),
     /// A transform preview, for the run numbered `seq` (a later run wins).
@@ -3548,6 +3561,26 @@ impl Backend {
                 JsKind::Analyze => c.analyze_js(r).await,
             }?;
             Ok(Reply::Js(kind, Box::new(json_of(reply.into_inner(), op)?)))
+        });
+    }
+
+    /// A DOM-scan read (module `dom`): `req` is the JSON request.
+    pub fn dom_json(&self, kind: DomKind, req: serde_json::Value) {
+        let op = match kind {
+            DomKind::Shapes => "DomShapes",
+            DomKind::Snapshots => "DomSnapshots",
+            DomKind::Snapshot => "DomSnapshot",
+        };
+        self.call(op, move |mut c| async move {
+            let r = pb::DomJsonRequest {
+                json: req.to_string(),
+            };
+            let reply = match kind {
+                DomKind::Shapes => c.dom_shapes(r).await,
+                DomKind::Snapshots => c.dom_snapshots(r).await,
+                DomKind::Snapshot => c.dom_snapshot(r).await,
+            }?;
+            Ok(Reply::Dom(kind, Box::new(json_of(reply.into_inner(), op)?)))
         });
     }
 

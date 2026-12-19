@@ -11,7 +11,7 @@
 //! content. The shape carries no values and no payloads; the script only reads
 //! the DOM and changes nothing.
 
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
 /// Serializes a loaded page's DOM and its tag-structure shape. Evaluated with
 /// `Runtime.evaluate` (`returnByValue`), it returns a JSON string
@@ -26,7 +26,7 @@ const MAX_DEPTH: usize = 512;
 /// One element in a page's tag structure: its tag name, its attribute names
 /// (sorted, with values stripped) and its element children. Text nodes are
 /// dropped.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ShapeNode {
     pub tag: String,
     pub attrs: Vec<String>,

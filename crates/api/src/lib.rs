@@ -2996,6 +2996,36 @@ impl OxyTalon for Service {
         ))
     }
 
+    async fn dom_shapes(
+        &self,
+        req: Request<pb::DomJsonRequest>,
+    ) -> Result<Response<pb::OrganizerJsonReply>, Status> {
+        let r = from_json(&req.into_inner().json, "DOM shapes request")?;
+        Ok(json_reply(
+            &blocking(&self.engine, move |e| e.dom_shapes_json(r)).await?,
+        ))
+    }
+
+    async fn dom_snapshots(
+        &self,
+        req: Request<pb::DomJsonRequest>,
+    ) -> Result<Response<pb::OrganizerJsonReply>, Status> {
+        let r = from_json(&req.into_inner().json, "DOM snapshots request")?;
+        Ok(json_reply(
+            &blocking(&self.engine, move |e| e.dom_snapshots_json(r)).await?,
+        ))
+    }
+
+    async fn dom_snapshot(
+        &self,
+        req: Request<pb::DomJsonRequest>,
+    ) -> Result<Response<pb::OrganizerJsonReply>, Status> {
+        let r = from_json(&req.into_inner().json, "DOM snapshot request")?;
+        Ok(json_reply(
+            &blocking(&self.engine, move |e| e.dom_snapshot_json(r)).await?,
+        ))
+    }
+
     async fn list_apis(
         &self,
         _req: Request<pb::ApiJsonRequest>,

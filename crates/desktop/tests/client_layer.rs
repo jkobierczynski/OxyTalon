@@ -12,7 +12,7 @@ use std::time::{Duration, Instant};
 use oxytalon_api::pb;
 use oxytalon_core::SystemScopeSource;
 use oxytalon_desktop::bytes::ByteBuffer;
-use oxytalon_desktop::client::{Backend, ConnState, FlowPurpose, Msg, Reply};
+use oxytalon_desktop::client::{Backend, ConnState, DomKind, FlowPurpose, Msg, Reply};
 use oxytalon_desktop::state::{History, InterceptQueue};
 use oxytalon_model::scope::SystemScope;
 
@@ -2236,6 +2236,39 @@ fn dom_scan_through_the_client_layer() {
     assert_eq!(job.state, "preview", "{job:?}");
     assert_eq!(job.id, 0, "{job:?}");
     assert_eq!(job.kind, "dom_scan", "{job:?}");
+
+    // The snapshot reads: a scan that captured nothing reads back as an empty
+    // set of structures (no browser needed — this exercises the read wiring;
+    // a real-browser consolidation test lives in crates/core).
+    h.backend
+        .dom_json(DomKind::Shapes, serde_json::json!({ "job": 1 }));
+    let shapes = h
+        .wait("shapes", |_, m| match m {
+            Msg::Reply(Reply::Dom(DomKind::Shapes, v)) => Some(Ok((**v).clone())),
+            Msg::Error { op, err } if op.contains("Dom") => {
+                Some(Err(format!("{op}: {}", err.message)))
+            }
+            _ => None,
+        })
+        .unwrap();
+    assert_eq!(shapes["structures"].as_u64(), Some(0), "{shapes:?}");
+    assert_eq!(shapes["pages"].as_u64(), Some(0), "{shapes:?}");
+    assert!(
+        shapes["groups"].as_array().is_some_and(|g| g.is_empty()),
+        "{shapes:?}"
+    );
+
+    // A missing snapshot id is a not-found error, not a crash.
+    h.backend
+        .dom_json(DomKind::Snapshot, serde_json::json!({ "id": 999 }));
+    let err = h
+        .wait("missing error", |_, m| match m {
+            Msg::Reply(Reply::Dom(DomKind::Snapshot, v)) => Some(Err(format!("got {v:?}"))),
+            Msg::Error { op, err } if *op == "DomSnapshot" => Some(Ok(err.message.clone())),
+            _ => None,
+        })
+        .unwrap();
+    assert!(err.contains("999"), "{err}");
 }
 
 #[test]
