@@ -33,6 +33,13 @@
 //! [`markers`]); the `crates/dom` crate carries none, so no weaponised string
 //! lives there.
 //!
+//! For each page it also stores a **DOM snapshot** once the reach load has
+//! settled ([`capture_snapshot`]): the serialized markup and a fingerprint of
+//! the tag structure (text and attribute values stripped). Pages built from
+//! the same template share one structure, so the snapshots group as "1
+//! structure, N pages" (`Store::dom_shape_groups`). The snapshot JS only reads
+//! the DOM.
+//!
 //! A Send-class job (audited `dom_scan.start`, approval for agents with the
 //! request cap as cost). The module `dom` requires `crawl.browser` and is off
 //! by default.
@@ -299,6 +306,35 @@ impl Engine {
             run(engine, id, spec, urls, browser, live, rx).await;
         });
         Ok(job)
+    }
+
+    /// A DOM scan's shape groups — "1 structure, N pages" — most pages first.
+    pub fn dom_scan_shapes(
+        &self,
+        job_id: i64,
+    ) -> Result<Vec<oxytalon_store::dom::DomShapeGroup>, Error> {
+        self.require_module(MODULE)?;
+        self.store().dom_shape_groups(job_id)
+    }
+
+    /// A DOM scan's page snapshots, newest first; one shape when given.
+    pub fn dom_scan_snapshots(
+        &self,
+        job_id: i64,
+        shape: Option<&str>,
+        limit: usize,
+    ) -> Result<Vec<oxytalon_store::dom::DomSnapshot>, Error> {
+        self.require_module(MODULE)?;
+        self.store().dom_snapshots(job_id, shape, limit)
+    }
+
+    /// One page snapshot by id, with its serialized DOM and shape string.
+    pub fn dom_snapshot(
+        &self,
+        id: i64,
+    ) -> Result<Option<oxytalon_store::dom::DomSnapshotFull>, Error> {
+        self.require_module(MODULE)?;
+        self.store().dom_snapshot(id)
     }
 }
 
@@ -762,12 +798,28 @@ async fn run(
         Ok(c) => (c, None),
         Err(e) => (false, Some(e)),
     };
+    let snapshots = engine
+        .store()
+        .dom_snapshots(id, None, MAX_PAGES)
+        .map(|v| v.len() as u64)
+        .unwrap_or(0);
+    let structures = engine
+        .store()
+        .dom_shape_groups(id)
+        .map(|v| v.len() as u64)
+        .unwrap_or(0);
     {
         let mut p = t.lock();
         p.sent = shared.used.load(Ordering::SeqCst);
         p.refused = shared.refused.load(Ordering::SeqCst);
         p.errors = shared.errors.load(Ordering::SeqCst);
-        p.summary = Some(summary(&shared, &browser.name, &done));
+        p.summary = Some(summary(
+            &shared,
+            &browser.name,
+            &done,
+            snapshots,
+            structures,
+        ));
     }
     t.finish(&live, was_cancelled, failure);
 }
@@ -783,7 +835,7 @@ struct Tally {
     findings: Vec<Value>,
 }
 
-fn summary(sh: &Shared, browser: &str, t: &Tally) -> Value {
+fn summary(sh: &Shared, browser: &str, t: &Tally, snapshots: u64, structures: u64) -> Value {
     json!({
         "browser": browser,
         "pages": t.pages,
@@ -796,6 +848,8 @@ fn summary(sh: &Shared, browser: &str, t: &Tally) -> Value {
         "likely": t.likely,
         "tentative": t.tentative,
         "findings_recorded": t.recorded,
+        "snapshots": snapshots,
+        "structures": structures,
         "findings": t.findings.iter().take(SUMMARY_FINDINGS).collect::<Vec<_>>(),
     })
 }
@@ -935,6 +989,8 @@ async fn drive(
                     ..Options::default()
                 },
             );
+            // One DOM snapshot per URL, taken once the reach load has settled.
+            let mut snapped = false;
             loop {
                 if shared.used.load(Ordering::SeqCst) >= shared.budget
                     || shared.over.load(Ordering::SeqCst) > 0
@@ -962,6 +1018,11 @@ async fn drive(
                 let signals =
                     std::mem::take(&mut net.lock().unwrap_or_else(|p| p.into_inner()).signals);
                 dom.record(probe.id, &signals);
+                // Capture the page's DOM once, after the first (reach) load.
+                if !snapped && ran.is_ok() && matches!(probe.phase, Phase::Reach) {
+                    capture_snapshot(engine, &page, shared.job, url, &base.host).await;
+                    snapped = true;
+                }
                 {
                     let mut p = t.lock();
                     p.sent = shared.used.load(Ordering::SeqCst);
@@ -1060,6 +1121,52 @@ async fn post_message(page: &Page, data: &str) -> Result<(), String> {
     .await
     .map(|_| ())
     .map_err(|e| e.to_string())
+}
+
+/// Capture the loaded page's DOM once and store it (one snapshot per URL). The
+/// snapshot JS only reads the DOM: it returns the serialized markup and a
+/// fingerprint of the tag structure (text and attribute values stripped), so
+/// pages built from the same template share one structure. The write is
+/// awaited so the end-of-scan counts are accurate.
+async fn capture_snapshot(engine: &Arc<Engine>, page: &Page, job: i64, url: &str, host: &str) {
+    let value = match page.evaluate(oxytalon_dom::SNAPSHOT_JS).await {
+        Ok(v) => v,
+        Err(e) => {
+            tracing::debug!(job, error = %e, "DOM snapshot not captured");
+            return;
+        }
+    };
+    let Value::String(text) = value else {
+        return;
+    };
+    let Ok(snap) = serde_json::from_str::<Value>(&text) else {
+        return;
+    };
+    let html = snap["html"].as_str().unwrap_or("").to_string();
+    let shape = snap["shape"].as_str().unwrap_or("").to_string();
+    if html.is_empty() || shape.is_empty() {
+        return;
+    }
+    let nodes = snap["nodes"].as_i64().unwrap_or(0);
+    let truncated = snap["truncated"].as_bool().unwrap_or(false);
+    let engine = engine.clone();
+    let url = url.to_string();
+    let host = host.to_string();
+    let _ = tokio::task::spawn_blocking(move || {
+        let rec = oxytalon_store::dom::NewDomSnapshot {
+            job_id: job,
+            url: &url,
+            host: &host,
+            dom: html.as_bytes(),
+            shape: shape.as_bytes(),
+            nodes,
+            truncated,
+        };
+        if let Err(e) = engine.store().record_dom_snapshot(&rec) {
+            tracing::warn!(job, error = %e.message, "DOM snapshot not stored");
+        }
+    })
+    .await;
 }
 
 /// How confident, how severe and how to describe one finding, per class.

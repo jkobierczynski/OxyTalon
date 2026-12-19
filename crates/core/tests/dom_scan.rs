@@ -11,7 +11,10 @@
 //! stays quiet. A `message` listener that writes a posted web message into
 //! `innerHTML` without checking `event.origin` is a confirmed DOM XSS (source
 //! `message`) and a confirmed `dom/postmessage-origin` finding; an
-//! origin-checked twin using `textContent` stays quiet. Preview sends nothing,
+//! origin-checked twin using `textContent` stays quiet. Each page's DOM is
+//! snapshotted once and pages with the same tag structure are consolidated as
+//! "1 structure, N pages", with a structurally different page kept apart.
+//! Preview sends nothing,
 //! an agent's scan waits for approval with nothing sent before it, and the
 //! module switch refuses the scan.
 //!
@@ -509,4 +512,58 @@ async fn agents_need_approval_and_the_module_is_guarded() {
             .code,
         ErrorCode::PermissionDenied
     );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn same_structure_pages_consolidate_and_a_different_one_stands_apart() {
+    if !browser_or_skip() {
+        return;
+    }
+    let port = origin().await;
+    let dir = tempfile::tempdir().unwrap();
+    let e = engine(dir.path(), port);
+
+    // `/safe` and `/vuln` have the same tag structure (a `<div id=view>` with a
+    // script) but different text/attributes; `/openredir` differs structurally
+    // (an `<a href id>` in place of the div). So the scan should group the
+    // snapshots as two structures, one shared by two pages.
+    let spec = DomScanSpec {
+        urls: vec![
+            format!("http://127.0.0.1:{port}/safe"),
+            format!("http://127.0.0.1:{port}/vuln"),
+            format!("http://127.0.0.1:{port}/openredir"),
+        ],
+        quiet_ms: 300,
+        rate: 100.0,
+        ..Default::default()
+    };
+    let job = e.start_dom_scan(&me(), spec).unwrap();
+    let j = wait_done(&e, job.id).await;
+    assert_eq!(j.state, "done", "{j:?}");
+
+    let snaps = e.dom_scan_snapshots(job.id, None, 100).unwrap();
+    assert_eq!(snaps.len(), 3, "one snapshot per page: {snaps:?}");
+
+    let groups = e.dom_scan_shapes(job.id).unwrap();
+    assert_eq!(groups.len(), 2, "two distinct structures: {groups:?}");
+    assert_eq!(
+        groups[0].pages, 2,
+        "the shared template groups two pages: {groups:?}"
+    );
+    assert_eq!(groups[1].pages, 1, "the odd page stands apart: {groups:?}");
+
+    // The summary reports the counts.
+    let summary = j.summary.expect("summary");
+    assert_eq!(summary["snapshots"], 3);
+    assert_eq!(summary["structures"], 2);
+
+    // The representative's stored DOM is real and its shape string parses into
+    // a tree (the pure parser over real captured output).
+    let full = e.dom_snapshot(groups[0].example_id).unwrap().unwrap();
+    assert!(!full.dom.is_empty(), "the serialized DOM was stored");
+    assert!(full.snapshot.dom_size > 0);
+    let shape_str = String::from_utf8_lossy(&full.shape);
+    let tree = oxytalon_dom::parse_shape(&shape_str).expect("shape parses");
+    assert_eq!(tree.tag, "html");
+    assert!(tree.count() > 1, "the structure has elements: {shape_str}");
 }
