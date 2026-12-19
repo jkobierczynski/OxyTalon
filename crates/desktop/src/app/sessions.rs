@@ -205,8 +205,8 @@ impl App {
                 if self.replay_profile == name {
                     self.replay_profile.clear();
                 }
-                if self.fuzzer.form.session_profile == name {
-                    self.fuzzer.form.session_profile.clear();
+                if self.fuzzer.cur().form.session_profile == name {
+                    self.fuzzer.cur_mut().form.session_profile.clear();
                 }
             }
             Reply::MacroRun(r) => {
