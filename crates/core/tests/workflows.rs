@@ -519,6 +519,7 @@ async fn a_workflow_processes_fuzzer_payloads() {
         },
         points: PointSpec::Markers(Markers::default()),
         attack: Attack::Sniper,
+        copies: Vec::new(),
         sets: vec![PayloadSet::list([b"hi".to_vec(), b"skip".to_vec()])],
         limits: JobLimits {
             rate_per_s: 1000.0,

@@ -663,9 +663,15 @@ impl PayloadSet {
     /// Payload `i`, processed, or why a processor left it out. Panics when
     /// `i >= len()`.
     pub fn get(&self, i: u64) -> Result<Vec<u8>, String> {
-        self.processors
-            .iter()
-            .try_fold(self.raw(i), |p, f| f.apply(p))
+        self.process(self.raw(i))
+    }
+
+    /// Run this set's processors over already-rendered bytes. Used by a
+    /// "copy other payload" set, whose bytes come from another point rather
+    /// than from a source of its own. `Err` names the processor that left it
+    /// out (`skip:` or a failing step).
+    pub fn process(&self, bytes: Vec<u8>) -> Result<Vec<u8>, String> {
+        self.processors.iter().try_fold(bytes, |p, f| f.apply(p))
     }
 }
 

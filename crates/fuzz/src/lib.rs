@@ -31,7 +31,7 @@ pub mod rate;
 pub mod template;
 pub mod throttle;
 
-pub use attack::{Attack, Plan};
+pub use attack::{Attack, Plan, Slot};
 pub use generate::{CaseMode, DateUnit, VariantKind};
 pub use grep::{Grep, GrepKind, count_lines, count_words};
 pub use payload::{HashAlg, PayloadSet, Processor, Source};

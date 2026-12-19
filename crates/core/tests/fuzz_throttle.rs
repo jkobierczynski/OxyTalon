@@ -109,6 +109,7 @@ fn spec(port: u16, items: &[&str], limits: JobLimits) -> FuzzSpec {
         },
         points: PointSpec::Markers(Markers::default()),
         attack: Attack::Sniper,
+        copies: Vec::new(),
         sets: vec![PayloadSet::list(
             items.iter().map(|s| s.as_bytes().to_vec()),
         )],

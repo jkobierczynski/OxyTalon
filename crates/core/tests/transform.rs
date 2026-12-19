@@ -247,6 +247,7 @@ async fn fuzz_payloads_go_inside_the_tags() {
         ),
         points: PointSpec::Markers(Markers::default()),
         attack: Attack::BatteringRam,
+        copies: Vec::new(),
         sets: vec![PayloadSet::list(
             ["a>b", "<script>"].iter().map(|s| s.as_bytes().to_vec()),
         )],
@@ -301,6 +302,7 @@ async fn a_payload_that_breaks_the_tags_is_not_sent() {
         ),
         points: PointSpec::Markers(Markers::default()),
         attack: Attack::Sniper,
+        copies: Vec::new(),
         sets: vec![PayloadSet::list(
             ["ok", "</@base64>"].iter().map(|s| s.as_bytes().to_vec()),
         )],

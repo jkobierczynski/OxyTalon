@@ -987,6 +987,14 @@ async fn an_agent_fuzzes_and_races_under_supervision() {
             );
             assert_eq!(dry["job"]["total"], 3, "{dry}");
             assert_eq!(dry["job"]["config"]["points"][0]["default"], "1");
+            // Copy other payload: the second point copies the first, so it
+            // adds no dimension (a pitchfork of a 2-payload set stays 2).
+            let copy = m.ok(
+                "fuzz_start",
+                json!({ "url": url, "request": "GET /item?id=§1§&t=§2§ HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n", "attack": "pitchfork", "payload_sets": [{ "items": ["a", "b"] }, { "copy_point": 0 }], "dry_run": true }),
+            );
+            assert_eq!(copy["job"]["total"], 2, "{copy}");
+            assert_eq!(copy["job"]["config"]["copies"][1], 0, "{copy}");
             // The real start is held for approval.
             let id = m.request(
                 "tools/call",

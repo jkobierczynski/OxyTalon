@@ -38,6 +38,8 @@ pub enum SetKind {
     List,
     Range,
     File,
+    /// Copy the payload placed at another insertion point.
+    Copy,
 }
 
 /// One payload set as typed.
@@ -53,6 +55,8 @@ pub struct SetForm {
     pub hex: bool,
     /// A file read here, one payload per line.
     pub file: String,
+    /// The 0-based point this set copies (SetKind::Copy).
+    pub copy_point: String,
     /// Comma-separated: url, url_all, base64, hex, upper, lower, prefix:X, suffix:X.
     pub processors: String,
 }
@@ -68,6 +72,7 @@ impl Default for SetForm {
             width: "0".into(),
             hex: false,
             file: String::new(),
+            copy_point: "0".into(),
             processors: String::new(),
         }
     }
@@ -206,6 +211,22 @@ impl SetForm {
         &self,
         read: &dyn Fn(&str) -> std::io::Result<Vec<u8>>,
     ) -> Result<pb::PayloadSet, String> {
+        let processors = self
+            .processors
+            .split(',')
+            .map(str::trim)
+            .filter(|p| !p.is_empty())
+            .map(String::from)
+            .collect();
+        if self.kind == SetKind::Copy {
+            return Ok(pb::PayloadSet {
+                sources: Vec::new(),
+                processors,
+                copy_point: Some(
+                    num(&self.copy_point, "copied point")?.ok_or("give the point to copy")?,
+                ),
+            });
+        }
         let list = |items| pb::payload_source::Source::List(pb::PayloadList { items });
         let source = match self.kind {
             SetKind::List => list(lines(self.list.as_bytes())),
@@ -224,18 +245,14 @@ impl SetForm {
                 width: num(&self.width, "width")?.unwrap_or(0),
                 hex: self.hex,
             }),
+            SetKind::Copy => unreachable!("copy handled above"),
         };
         Ok(pb::PayloadSet {
             sources: vec![pb::PayloadSource {
                 source: Some(source),
             }],
-            processors: self
-                .processors
-                .split(',')
-                .map(str::trim)
-                .filter(|p| !p.is_empty())
-                .map(String::from)
-                .collect(),
+            processors,
+            copy_point: None,
         })
     }
 }
@@ -2600,6 +2617,10 @@ fn set_editor(
             .radio_value(&mut s.kind, SetKind::Range, "Numbers")
             .changed();
         changed |= ui.radio_value(&mut s.kind, SetKind::File, "File").changed();
+        changed |= ui
+            .radio_value(&mut s.kind, SetKind::Copy, "Copy")
+            .on_hover_text("Reuse the payload placed at another insertion point")
+            .changed();
         if n > 1 && ui.small_button("Remove").clicked() {
             *remove = Some(i);
         }
@@ -2645,6 +2666,21 @@ fn set_editor(
                         ),
                 )
                 .changed();
+        }
+        SetKind::Copy => {
+            ui.horizontal(|ui| {
+                ui.label("Copy point");
+                changed |= ui
+                    .add(
+                        egui::TextEdit::singleline(&mut s.copy_point)
+                            .desired_width(crate::panes::z(56.0)),
+                    )
+                    .changed();
+                ui.label(
+                    RichText::new("0-based; needs pitchfork or cluster bomb, one set per point")
+                        .weak(),
+                );
+            });
         }
     }
     ui.horizontal(|ui| {
@@ -2797,6 +2833,39 @@ mod tests {
         assert!(r.grep.iter().all(|g| g.regex));
         // Content-Length updates are opt-in, as in the CLI.
         assert!(r.dry_run && r.baseline && !r.update_content_length);
+    }
+
+    #[test]
+    fn a_copy_set_becomes_a_copy_point() {
+        let mut f = form();
+        f.attack = "pitchfork".into();
+        f.sets[0].list = "a\nb".into();
+        f.sets.push(SetForm {
+            kind: SetKind::Copy,
+            copy_point: "0".into(),
+            processors: "upper".into(),
+            ..SetForm::default()
+        });
+        let r = f
+            .fuzz_request(
+                b"GET /?a=\xc2\xa7a\xc2\xa7&b=\xc2\xa7b\xc2\xa7".to_vec(),
+                false,
+                &no_files,
+            )
+            .unwrap();
+        assert!(r.sets[1].sources.is_empty());
+        assert_eq!(r.sets[1].copy_point, Some(0));
+        assert_eq!(r.sets[1].processors, ["upper"]);
+        // A copy set without a point is rejected.
+        f.sets[1].copy_point = " ".into();
+        assert!(
+            f.fuzz_request(
+                b"GET /?a=\xc2\xa7a\xc2\xa7&b=\xc2\xa7b\xc2\xa7".to_vec(),
+                false,
+                &no_files
+            )
+            .is_err()
+        );
     }
 
     #[test]

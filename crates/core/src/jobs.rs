@@ -231,6 +231,10 @@ pub struct FuzzSpec {
     pub points: PointSpec,
     pub attack: Attack,
     pub sets: Vec<PayloadSet>,
+    /// Per insertion point, `Some(q)` makes the point copy the payload
+    /// placed at point `q` ("copy other payload"); empty or all-`None`
+    /// means no copies. Pitchfork or cluster bomb, one set per point.
+    pub copies: Vec<Option<usize>>,
     pub limits: JobLimits,
     pub grep: Vec<Grep>,
     /// Rewrite `Content-Length` values to the body length in each request.
@@ -443,6 +447,7 @@ impl PreparedFuzz {
             "attack": self.plan.attack.as_str(),
             "points": self.template.points,
             "sets": self.plan.sets.iter().map(set_json).collect::<Vec<_>>(),
+            "copies": self.plan.copies,
             "attack_requests": self.attack_count,
             "planned": self.planned,
             "capped": self.attack_count.saturating_add(u64::from(spec.baseline)) > self.planned,
@@ -633,7 +638,12 @@ impl Engine {
                 ));
             }
         };
-        let plan = Plan::new(spec.attack, template.points.len(), spec.sets.clone())?;
+        let plan = Plan::with_copies(
+            spec.attack,
+            template.points.len(),
+            spec.sets.clone(),
+            spec.copies.clone(),
+        )?;
         let attack_count = plan.count();
         if attack_count == 0 {
             return Err(Error::invalid(
@@ -2001,12 +2011,18 @@ async fn run_fuzz(
                 let payloads = match payloads {
                     Ok(p) => p,
                     Err(why) => {
-                        let texts = prep
-                            .plan
-                            .assignment(seq - u64::from(spec.baseline))
-                            .into_iter()
-                            .map(|a| a.map(|(set, i)| payload_text(&prep.plan.sets[set].raw(i))))
-                            .collect();
+                        let texts =
+                            prep.plan
+                                .assignment(seq - u64::from(spec.baseline))
+                                .into_iter()
+                                .map(|a| match a {
+                                    oxytalon_fuzz::Slot::Set { set, index } => {
+                                        Some(payload_text(&prep.plan.sets[set].raw(index)))
+                                    }
+                                    oxytalon_fuzz::Slot::Default
+                                    | oxytalon_fuzz::Slot::Copy { .. } => None,
+                                })
+                                .collect();
                         return not_sent(empty_result(id, seq, texts), why, false).await;
                     }
                 };

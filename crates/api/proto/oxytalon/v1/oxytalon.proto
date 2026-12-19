@@ -1120,6 +1120,12 @@ message PayloadSet {
   // group), "skip:REGEX" (a matching payload is not sent; its result says
   // so).
   repeated string processors = 2;
+  // "Copy other payload": this set draws no payloads of its own; its point
+  // places the payload put at insertion point `copy_point` (0-based) in the
+  // same request. The point it copies must draw from a set (no chains).
+  // Needs one set per point (pitchfork or cluster bomb). Unset means the
+  // set is an ordinary payload set.
+  optional uint32 copy_point = 3;
 }
 message GrepRule {
   string pattern = 1;

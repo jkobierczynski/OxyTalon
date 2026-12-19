@@ -1321,6 +1321,16 @@ pub fn fuzz_spec_from_pb(r: pb::StartFuzzRequest) -> Result<FuzzSpec, Error> {
         oxytalon_model::FollowRedirects::parse(&r.follow_redirects).ok_or_else(|| {
             Error::invalid(format!("unknown follow_redirects {:?}", r.follow_redirects))
         })?;
+    let copies: Vec<Option<usize>> = r
+        .sets
+        .iter()
+        .map(|s| s.copy_point.map(|p| p as usize))
+        .collect();
+    let copies = if copies.iter().any(Option::is_some) {
+        copies
+    } else {
+        Vec::new()
+    };
     Ok(FuzzSpec {
         transform: r.transform,
         flag_reflected: r.flag_reflected,
@@ -1338,6 +1348,7 @@ pub fn fuzz_spec_from_pb(r: pb::StartFuzzRequest) -> Result<FuzzSpec, Error> {
             .into_iter()
             .map(payload_set_from_pb)
             .collect::<Result<_, _>>()?,
+        copies,
         limits,
         grep: r
             .grep

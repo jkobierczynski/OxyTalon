@@ -816,6 +816,7 @@ async fn a_websocket_fuzz_sends_each_payload_on_a_new_connection() {
         source: JobSource::Flow(captured),
         points: PointSpec::Markers(Markers::default()),
         attack: Attack::Sniper,
+        copies: Vec::new(),
         sets: vec![PayloadSet::list(vec![b"hello".to_vec(), b"exit".to_vec()])],
         limits: JobLimits::default(),
         grep: vec![Grep {
@@ -891,6 +892,7 @@ async fn a_websocket_fuzz_sends_each_payload_on_a_new_connection() {
             source: JobSource::Flow(captured),
             points: PointSpec::Markers(Markers::default()),
             attack: Attack::Sniper,
+            copies: Vec::new(),
             sets: vec![PayloadSet::list(vec![b"x".to_vec()])],
             limits: JobLimits::default(),
             grep: Vec::new(),
