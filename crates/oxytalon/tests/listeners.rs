@@ -1,7 +1,8 @@
 //! `oxytalon proxy listeners` against a live daemon: a saved listener
 //! starts with the daemon; add, edit, start, stop and remove rows. Also
 //! `oxytalon proxy logging` (what History records) and
-//! `oxytalon proxy response-mods` and `oxytalon proxy connection`.
+//! `oxytalon proxy response-mods`, `oxytalon proxy connection` and
+//! `oxytalon proxy pwnfox`.
 
 use std::path::Path;
 use std::process::Command;
@@ -274,4 +275,16 @@ async fn proxy_listeners_from_the_cli() {
     let (code, out) = run(&["proxy", "connection", "reset"]).await;
     assert_eq!(code, 0, "{out}");
     assert_eq!(out["data"]["settings"]["http10_requests"], false, "{out}");
+    // PwnFox: on by default, off, on again.
+    let (code, out) = run(&["proxy", "pwnfox", "show"]).await;
+    assert_eq!(code, 0, "{out}");
+    assert_eq!(out["data"]["is_default"], true, "{out}");
+    assert_eq!(out["data"]["settings"]["enabled"], true, "{out}");
+    let (code, out) = run(&["proxy", "pwnfox", "off"]).await;
+    assert_eq!(code, 0, "{out}");
+    assert_eq!(out["data"]["settings"]["enabled"], false, "{out}");
+    assert_eq!(out["data"]["is_default"], false, "{out}");
+    let (code, out) = run(&["proxy", "pwnfox", "on"]).await;
+    assert_eq!(code, 0, "{out}");
+    assert_eq!(out["data"]["settings"]["enabled"], true, "{out}");
 }

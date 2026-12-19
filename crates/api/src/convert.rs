@@ -3706,6 +3706,21 @@ pub fn proxy_connection_to_pb(v: oxytalon_core::connection::ConnectionView) -> p
     }
 }
 
+pub fn pwnfox_from_pb(s: pb::PwnFoxSettings) -> oxytalon_core::pwnfox::PwnFoxSettings {
+    oxytalon_core::pwnfox::PwnFoxSettings {
+        enabled: s.enabled.unwrap_or(true),
+    }
+}
+
+pub fn pwnfox_to_pb(v: oxytalon_core::pwnfox::PwnFoxView) -> pb::PwnFox {
+    pb::PwnFox {
+        settings: Some(pb::PwnFoxSettings {
+            enabled: Some(v.settings.enabled),
+        }),
+        is_default: v.is_default,
+    }
+}
+
 pub fn response_mods_to_pb(v: oxytalon_core::response_mods::ResponseModsView) -> pb::ResponseMods {
     pb::ResponseMods {
         mods: v

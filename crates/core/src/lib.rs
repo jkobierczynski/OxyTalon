@@ -62,6 +62,7 @@ pub mod organizer;
 pub mod playbook;
 pub mod presets;
 pub mod proxy;
+pub mod pwnfox;
 pub mod replay;
 pub mod reproduce;
 mod resign;
@@ -502,6 +503,8 @@ pub struct Engine {
     response_mods: response_mods::ModsState,
     /// HTTP version and connection forcing, live.
     connection: connection::ConnectionState,
+    /// PwnFox container colours, live.
+    pwnfox: pwnfox::PwnFoxState,
     /// Session profiles in use: live state and tracked hosts.
     sessions: Mutex<session::Sessions>,
     /// Connections replay sessions keep open for reuse.
@@ -680,6 +683,7 @@ impl Engine {
             logging: logging::LoggingState::default(),
             response_mods: response_mods::ModsState::default(),
             connection: connection::ConnectionState::default(),
+            pwnfox: pwnfox::PwnFoxState::default(),
             registry: modules::Registry::builtin(),
             module_state: Mutex::new(module_state),
             extensions: Mutex::new(extensions::ExtRuntime::default()),
@@ -697,6 +701,7 @@ impl Engine {
         engine.load_logging()?;
         engine.load_response_mods()?;
         engine.load_connection()?;
+        engine.load_pwnfox()?;
         engine.sync_extensions();
         scan::start(&engine)?;
         engine.load_miner_auto()?;
@@ -854,6 +859,7 @@ impl Engine {
         {
             tracing::warn!(flow = id.0, error = %e.message, "flow not tagged");
         }
+        self.pwnfox_highlight(id.0, &flow.hooks);
         self.after_hooks(Some(id.0), &flow);
         self.track_session_cookies(&flow);
         // After storage, off this thread: never slows the producer.

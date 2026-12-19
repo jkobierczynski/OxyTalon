@@ -1755,6 +1755,18 @@ fn network_settings_through_the_client_layer() {
         Reply::ProxyConnection(c) if c.settings.is_some_and(|s| s.http10_requests) => Some(()),
         _ => None,
     });
+    // PwnFox: on by default, switched off.
+    h.backend.pwnfox();
+    let pf = h.reply("pwnfox read", |r| match r {
+        Reply::PwnFox(p) => Some(*p),
+        _ => None,
+    });
+    assert!(pf.is_default && pf.settings.and_then(|s| s.enabled) == Some(true));
+    h.backend.set_pwnfox(false);
+    h.reply("pwnfox switched off", |r| match r {
+        Reply::PwnFox(p) if p.settings.and_then(|s| s.enabled) == Some(false) => Some(()),
+        _ => None,
+    });
     // Defaults for new projects: a read (the file is the user's own, so
     // nothing is saved here), and an unknown section refused.
     h.backend.project_defaults();

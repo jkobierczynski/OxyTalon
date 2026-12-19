@@ -113,6 +113,7 @@ pub(crate) struct ProxySettingsUi {
     logging: LoggingUi,
     mods: ModsUi,
     connection: ConnectionUi,
+    pwnfox: PwnFoxUi,
     user_defaults: DefaultsUi,
 }
 
@@ -144,6 +145,21 @@ impl ConnectionUi {
         }
         self.saved = s;
         self.reply = Some(r);
+    }
+}
+
+/// PwnFox support: the daemon's answer (the switch saves at once).
+#[derive(Default)]
+pub(crate) struct PwnFoxUi {
+    reply: Option<pb::PwnFox>,
+}
+
+impl PwnFoxUi {
+    /// Whether it is on (unset means on).
+    pub(crate) fn enabled(&self) -> Option<bool> {
+        self.reply
+            .as_ref()
+            .map(|r| r.settings.and_then(|s| s.enabled).unwrap_or(true))
     }
 }
 
@@ -549,6 +565,10 @@ impl App {
             self.proxy_settings.connection.take(c);
             return;
         }
+        if let Reply::PwnFox(p) = r {
+            self.proxy_settings.pwnfox.reply = Some(p);
+            return;
+        }
         if let Reply::ProjectDefaults(d) = r {
             let u = &mut self.proxy_settings.user_defaults;
             u.reply = Some(d);
@@ -614,6 +634,7 @@ impl App {
             self.backend.proxy_listeners();
             self.backend.response_mods();
             self.backend.proxy_connection();
+            self.backend.pwnfox();
             self.backend.project_defaults();
         }
         let dirty = self.proxy_settings.dirty();
@@ -711,6 +732,8 @@ impl App {
                 self.mods_section(ui);
                 ui.add_space(crate::panes::z(14.0));
                 self.connection_section(ui);
+                ui.add_space(crate::panes::z(14.0));
+                self.pwnfox_section(ui);
                 ui.add_space(crate::panes::z(14.0));
                 self.listeners_section(ui);
                 ui.add_space(crate::panes::z(14.0));
@@ -1097,6 +1120,31 @@ impl App {
         if save {
             let draft = c.draft;
             self.backend.set_proxy_connection(draft);
+        }
+    }
+
+    fn pwnfox_section(&mut self, ui: &mut egui::Ui) {
+        ui.heading("PwnFox containers");
+        ui.label(
+            RichText::new(
+                "The PwnFox Firefox extension adds X-PwnFox-Color to every request a container \
+                 tab sends. When on, the proxy removes the header and History highlights the \
+                 flow with the container's colour (turquoise as cyan, purple as magenta), so \
+                 each account you browse as keeps its colour. A highlight you set wins.",
+            )
+            .weak(),
+        );
+        let Some(on) = self.proxy_settings.pwnfox.enabled() else {
+            ui.label(RichText::new("loading…").weak());
+            return;
+        };
+        let mut want = on;
+        ui.checkbox(
+            &mut want,
+            "Remove X-PwnFox-Color and highlight flows by container colour",
+        );
+        if want != on {
+            self.backend.set_pwnfox(want);
         }
     }
 

@@ -496,6 +496,11 @@ async fn an_agent_works_under_supervision() {
         let pc = m.ok("proxy_connection_show", json!({}));
         assert_eq!(pc["is_default"], true, "{pc}");
         assert_eq!(pc["http10_requests"], false, "{pc}");
+        // PwnFox: read-only, on by default.
+        assert_eq!(ann("proxy_pwnfox_show")["readOnlyHint"], true);
+        let pf = m.ok("proxy_pwnfox_show", json!({}));
+        assert_eq!(pf["enabled"], true, "{pf}");
+        assert_eq!(pf["is_default"], true, "{pf}");
         // Defaults for new projects: read-only.
         assert_eq!(ann("project_defaults_show")["readOnlyHint"], true);
         let pd = m.ok("project_defaults_show", json!({}));

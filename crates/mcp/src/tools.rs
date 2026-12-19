@@ -188,6 +188,12 @@ fn base_tools() -> Vec<Tool> {
             obj(json!({}), &[]),
         ),
         ro(
+            "proxy_pwnfox_show",
+            "Show PwnFox support",
+            "Whether the proxy handles the PwnFox Firefox extension's containers: when on (the default), the X-PwnFox-Color header a container tab adds is removed from proxied requests and the flow is highlighted with the container's colour (turquoise shown as cyan, purple as magenta), so traffic of several browser identities can be told apart in History (filter highlight:blue). Only a person changes this.",
+            obj(json!({}), &[]),
+        ),
+        ro(
             "project_defaults_show",
             "Show the defaults for new projects",
             "The user's defaults for new projects: where the file is on the daemon's host, which proxy settings sections it holds (interception, match_replace, ws_match_replace, listeners, logging, response_mods, connection) and their content. `oxytalon init` copies them into each new project. Only a person saves or clears them.",
@@ -1289,6 +1295,7 @@ pub async fn call(ctx: &Ctx, name: &str, args: &Map<String, Value>) -> R {
         "proxy_logging_show" => proxy_logging_show(ctx).await,
         "response_mods_show" => response_mods_show(ctx).await,
         "proxy_connection_show" => proxy_connection_show(ctx).await,
+        "proxy_pwnfox_show" => proxy_pwnfox_show(ctx).await,
         "project_defaults_show" => project_defaults_show(ctx).await,
         "wordlists_show" => wordlists_show(ctx).await,
         "scope_check" => scope_check(ctx, &a).await,
@@ -1468,6 +1475,19 @@ async fn proxy_connection_show(ctx: &Ctx) -> R {
         "http10_responses": s.http10_responses,
         "close_requests": s.close_requests,
         "close_responses": s.close_responses,
+        "is_default": r.is_default,
+    }))
+}
+
+async fn proxy_pwnfox_show(ctx: &Ctx) -> R {
+    let r = ctx
+        .client()
+        .get_pwn_fox(ctx.req(pb::GetPwnFoxRequest {}))
+        .await?
+        .into_inner();
+    Ok(json!({
+        "enabled": r.settings.and_then(|s| s.enabled).unwrap_or(true),
+        "header": "X-PwnFox-Color",
         "is_default": r.is_default,
     }))
 }
@@ -3075,6 +3095,7 @@ mod tests {
             "proxy_logging_show",
             "response_mods_show",
             "proxy_connection_show",
+            "proxy_pwnfox_show",
             "project_defaults_show",
             "wordlists_show",
             "miner_inputs_list",

@@ -92,6 +92,12 @@ service OxyTalon {
   // Replace the HTTP version and connection settings. Person-only, audited
   // proxy.connection.set.
   rpc SetProxyConnection(ProxyConnectionSettings) returns (ProxyConnection);
+  // PwnFox support (setting proxy.pwnfox): the X-PwnFox-Color header the
+  // PwnFox Firefox extension adds per container is removed from proxied
+  // requests and the flow is highlighted with its colour. A read.
+  rpc GetPwnFox(GetPwnFoxRequest) returns (PwnFox);
+  // Replace the PwnFox settings. Person-only, audited proxy.pwnfox.set.
+  rpc SetPwnFox(PwnFoxSettings) returns (PwnFox);
   // The user's defaults for new projects (a file outside every project, on
   // the daemon's host): which sections it holds and their content. A read.
   rpc GetProjectDefaults(GetProjectDefaultsRequest) returns (ProjectDefaults);
@@ -2809,6 +2815,17 @@ message ProxyConnectionSettings {
 message ProxyConnection {
   ProxyConnectionSettings settings = 1;
   // No setting is stored: everything is off.
+  bool is_default = 2;
+}
+message GetPwnFoxRequest {}
+message PwnFoxSettings {
+  // Remove X-PwnFox-Color and highlight the flow with the container's
+  // colour (turquoise shown as cyan, purple as magenta). Unset = on.
+  optional bool enabled = 1;
+}
+message PwnFox {
+  PwnFoxSettings settings = 1;
+  // No setting is stored: the default (on) applies.
   bool is_default = 2;
 }
 message GetProjectDefaultsRequest {}

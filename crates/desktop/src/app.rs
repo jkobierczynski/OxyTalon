@@ -1301,6 +1301,7 @@ impl App {
             | Reply::ProxyLogging(_)
             | Reply::ResponseMods(_)
             | Reply::ProxyConnection(_)
+            | Reply::PwnFox(_)
             | Reply::ProjectDefaults(_)) => self.proxy_settings_reply(r),
             r @ (Reply::HighlightRules(_)
             | Reply::HighlightTest(_)

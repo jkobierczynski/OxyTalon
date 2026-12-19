@@ -1249,6 +1249,8 @@ impl Engine {
     /// The stages the proxy runs, in order.
     pub(crate) fn stages(self: &Arc<Self>) -> oxytalon_proxy::Pipeline {
         oxytalon_proxy::Pipeline::new(vec![
+            // First, so no other stage (and no queue) sees PwnFox's header.
+            Arc::new(crate::pwnfox::PwnFoxStage(Arc::downgrade(self))),
             Arc::new(MatchReplaceStage(Arc::downgrade(self))),
             Arc::new(crate::response_mods::ResponseModStage(Arc::downgrade(self))),
             Arc::new(crate::ext_hooks::ExtHookStage(Arc::downgrade(self))),
