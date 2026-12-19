@@ -172,6 +172,12 @@ fn base_tools() -> Vec<Tool> {
             obj(json!({}), &[]),
         ),
         ro(
+            "resource_pools_list",
+            "List resource pools",
+            "The project's resource pools: each pool's name, its shared concurrency ceiling and rate, and — for a pool with jobs running on it — a live read (jobs on it, requests in flight, the pace and concurrency it is sending at now). A job draws from a pool when it names one (fuzz_start pool=...); only a person creates or changes pools.",
+            obj(json!({}), &[]),
+        ),
+        ro(
             "proxy_logging_show",
             "Show what the proxy records",
             "What the proxy records into History: whether recording is paused, whether out-of-scope (refused) requests are stored, whether clients hide them by default, how static assets are handled (record, heads without bodies, or skip) and by which extensions, the capture limit per body, and how many proxied flows were not recorded since the daemon started. Only a person changes these.",
@@ -1294,6 +1300,7 @@ pub async fn call(ctx: &Ctx, name: &str, args: &Map<String, Value>) -> R {
         "network_settings" => network_settings(ctx).await,
         "ca_info" => ca_info(ctx).await,
         "proxy_listeners_list" => proxy_listeners_list(ctx).await,
+        "resource_pools_list" => resource_pools_list(ctx).await,
         "proxy_logging_show" => proxy_logging_show(ctx).await,
         "response_mods_show" => response_mods_show(ctx).await,
         "proxy_connection_show" => proxy_connection_show(ctx).await,
@@ -1442,6 +1449,29 @@ async fn proxy_listeners_list(ctx: &Ctx) -> R {
             "running": opt(&l.running),
         })).collect::<Vec<_>>(),
         "adhoc_listen": opt(&r.adhoc_listen),
+    }))
+}
+
+async fn resource_pools_list(ctx: &Ctx) -> R {
+    let r = ctx
+        .client()
+        .get_resource_pools(ctx.req(pb::GetResourcePoolsRequest {}))
+        .await?
+        .into_inner();
+    Ok(json!({
+        "pools": r.pools.iter().map(|v| {
+            let p = v.pool.clone().unwrap_or_default();
+            json!({
+                "name": p.name,
+                "max_concurrency": p.max_concurrency,
+                "rate_per_s": p.rate_per_s,
+                "description": p.description,
+                "jobs": v.jobs,
+                "in_flight": v.in_flight,
+                "concurrency": v.concurrency,
+                "current_rate_per_s": v.rate_per_s,
+            })
+        }).collect::<Vec<_>>(),
     }))
 }
 
@@ -3097,6 +3127,7 @@ mod tests {
             "network_settings",
             "ca_info",
             "proxy_listeners_list",
+            "resource_pools_list",
             "proxy_logging_show",
             "response_mods_show",
             "proxy_connection_show",

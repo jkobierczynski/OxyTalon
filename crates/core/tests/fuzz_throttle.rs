@@ -111,6 +111,7 @@ fn spec(port: u16, items: &[&str], limits: JobLimits) -> FuzzSpec {
         attack: Attack::Sniper,
         copies: Vec::new(),
         recursive: None,
+        pool: None,
         sets: vec![PayloadSet::list(
             items.iter().map(|s| s.as_bytes().to_vec()),
         )],

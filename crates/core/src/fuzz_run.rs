@@ -99,6 +99,12 @@ impl Gate {
         self.state.lock().unwrap_or_else(|p| p.into_inner()).1 = limit.max(1);
         self.notify.notify_waiters();
     }
+
+    /// Requests in flight now and the current ceiling.
+    pub(crate) fn snapshot(&self) -> (u32, u32) {
+        let s = self.state.lock().unwrap_or_else(|p| p.into_inner());
+        (s.0, s.1)
+    }
 }
 
 /// Counters a fuzz job reports in its summary.
@@ -188,14 +194,87 @@ pub(crate) fn endpoint_key(raw: &[u8]) -> String {
     )
 }
 
-/// A fuzz job's throttling state, shared by its tasks.
-pub(crate) struct Reliability {
-    pub(crate) engine: Arc<Engine>,
-    pub(crate) host_key: String,
+/// A concurrency and rate budget: how many requests are in flight at once
+/// (the [`Gate`]), the pace to the host and per endpoint (the [`Pacer`]) and
+/// the adaptive control that halves and grows them under throttling. A fuzz
+/// job that names no resource pool owns one of these privately (a pool of
+/// one); jobs assigned to a pool share the pool's, so they draw from one
+/// budget (see [`crate::pools`]).
+pub(crate) struct PoolBudget {
+    pub(crate) gate: Arc<Gate>,
     pub(crate) pacer: Mutex<Pacer>,
     pub(crate) adaptive: Mutex<Adaptive>,
     pub(crate) adaptive_on: bool,
-    pub(crate) gate: Arc<Gate>,
+}
+
+impl PoolBudget {
+    pub(crate) fn new(
+        concurrency: u32,
+        rate_per_s: f64,
+        endpoint_rate: Option<f64>,
+        adaptive: bool,
+    ) -> Arc<Self> {
+        Arc::new(Self {
+            gate: Gate::new(concurrency),
+            pacer: Mutex::new(Pacer::new(rate_per_s, endpoint_rate)),
+            adaptive: Mutex::new(Adaptive::new(concurrency, rate_per_s)),
+            adaptive_on: adaptive,
+        })
+    }
+
+    /// A private budget sized from a job's own limits.
+    pub(crate) fn from_limits(limits: &JobLimits) -> Arc<Self> {
+        Self::new(
+            limits.concurrency,
+            limits.rate_per_s,
+            limits.endpoint_rate,
+            limits.adaptive,
+        )
+    }
+
+    /// Reset the shared ceilings when a pool's configuration changes. The
+    /// adaptive controller is told the new ceiling too, so a slowed pool can
+    /// grow back up to it.
+    pub(crate) fn retune(&self, concurrency: u32, rate_per_s: f64) {
+        self.gate.set_limit(concurrency);
+        self.pacer
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .set_rate(rate_per_s);
+        self.adaptive
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .retune(concurrency, rate_per_s);
+    }
+
+    /// Requests in flight and the current adaptive concurrency and rate.
+    pub(crate) fn snapshot(&self) -> BudgetSnapshot {
+        let (in_flight, _limit) = self.gate.snapshot();
+        let a = self.adaptive.lock().unwrap_or_else(|p| p.into_inner());
+        BudgetSnapshot {
+            in_flight,
+            concurrency: a.concurrency(),
+            rate_per_s: a.rate(),
+        }
+    }
+}
+
+/// A read of a live pool budget's current state.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct BudgetSnapshot {
+    pub(crate) in_flight: u32,
+    pub(crate) concurrency: u32,
+    pub(crate) rate_per_s: f64,
+}
+
+/// A fuzz job's throttling state, shared by its tasks. The concurrency and
+/// rate budget ([`PoolBudget`]) is either the job's own or a resource pool's,
+/// shared with every other job on that pool; the rest (the retry count, the
+/// stop-on-throttling counter, the summary counters) is per job.
+pub(crate) struct Reliability {
+    pub(crate) engine: Arc<Engine>,
+    pub(crate) host_key: String,
+    pub(crate) budget: Arc<PoolBudget>,
     pub(crate) stats: Mutex<Stats>,
     pub(crate) max_retries: u32,
     pub(crate) stop_throttled: u64,
@@ -204,13 +283,22 @@ pub(crate) struct Reliability {
 
 impl Reliability {
     pub(crate) fn new(engine: Arc<Engine>, host_key: String, limits: &JobLimits) -> Arc<Self> {
+        Self::with_budget(engine, host_key, limits, PoolBudget::from_limits(limits))
+    }
+
+    /// Build a job's reliability state over a given budget (a resource pool's
+    /// shared one). The budget's concurrency and rate are the pool's, not the
+    /// job's `limits`; the retry and stop settings stay the job's.
+    pub(crate) fn with_budget(
+        engine: Arc<Engine>,
+        host_key: String,
+        limits: &JobLimits,
+        budget: Arc<PoolBudget>,
+    ) -> Arc<Self> {
         Arc::new(Self {
             engine,
             host_key,
-            pacer: Mutex::new(Pacer::new(limits.rate_per_s, limits.endpoint_rate)),
-            adaptive: Mutex::new(Adaptive::new(limits.concurrency, limits.rate_per_s)),
-            adaptive_on: limits.adaptive,
-            gate: Gate::new(limits.concurrency),
+            budget,
             stats: Mutex::new(Stats::default()),
             max_retries: limits.max_retries,
             stop_throttled: limits.stop.throttled.unwrap_or(DEFAULT_STOP_THROTTLED),
@@ -237,7 +325,7 @@ impl Reliability {
                 p.get(&self.host_key).copied()
             };
             let ready = {
-                let mut pacer = self.pacer.lock().unwrap_or_else(|p| p.into_inner());
+                let mut pacer = self.budget.pacer.lock().unwrap_or_else(|p| p.into_inner());
                 if let Some(u) = shared {
                     pacer.pause_host_until(u);
                 }
@@ -280,6 +368,7 @@ impl Reliability {
                 stats.waf = t.waf;
             }
             let scope = self
+                .budget
                 .pacer
                 .lock()
                 .unwrap_or_else(|p| p.into_inner())
@@ -301,14 +390,19 @@ impl Reliability {
                 }
             }
             drop(stats);
-            if self.adaptive_on {
+            if self.budget.adaptive_on {
                 let (c, rate) = {
-                    let mut a = self.adaptive.lock().unwrap_or_else(|p| p.into_inner());
+                    let mut a = self
+                        .budget
+                        .adaptive
+                        .lock()
+                        .unwrap_or_else(|p| p.into_inner());
                     a.throttled();
                     (a.concurrency(), a.rate())
                 };
-                self.gate.set_limit(c);
-                self.pacer
+                self.budget.gate.set_limit(c);
+                self.budget
+                    .pacer
                     .lock()
                     .unwrap_or_else(|p| p.into_inner())
                     .set_rate(rate);
@@ -327,14 +421,19 @@ impl Reliability {
                 s.server_errors += 1;
             }
         }
-        if outcome == Outcome::Tested && self.adaptive_on {
+        if outcome == Outcome::Tested && self.budget.adaptive_on {
             let grown = {
-                let mut a = self.adaptive.lock().unwrap_or_else(|p| p.into_inner());
+                let mut a = self
+                    .budget
+                    .adaptive
+                    .lock()
+                    .unwrap_or_else(|p| p.into_inner());
                 a.answered().then(|| (a.concurrency(), a.rate()))
             };
             if let Some((c, rate)) = grown {
-                self.gate.set_limit(c);
-                self.pacer
+                self.budget.gate.set_limit(c);
+                self.budget
+                    .pacer
                     .lock()
                     .unwrap_or_else(|p| p.into_inner())
                     .set_rate(rate);
@@ -362,7 +461,11 @@ impl Reliability {
     pub(crate) fn summary(&self) -> serde_json::Value {
         let s = self.stats();
         let (c, rate) = {
-            let a = self.adaptive.lock().unwrap_or_else(|p| p.into_inner());
+            let a = self
+                .budget
+                .adaptive
+                .lock()
+                .unwrap_or_else(|p| p.into_inner());
             (a.concurrency(), a.rate())
         };
         let untested: u64 = s
@@ -384,7 +487,7 @@ impl Reliability {
             "last_throttle": s.last_throttle,
             "concurrency": c,
             "rate_per_s": rate,
-            "slowdowns": self.adaptive.lock().unwrap_or_else(|p| p.into_inner()).slowdowns,
+            "slowdowns": self.budget.adaptive.lock().unwrap_or_else(|p| p.into_inner()).slowdowns,
             "continued": s.continued,
         })
     }
@@ -466,6 +569,8 @@ pub(crate) struct ResumeDoc {
     redirect_cookies: bool,
     #[serde(default)]
     recursive: Option<oxytalon_fuzz::RecursiveGrep>,
+    #[serde(default)]
+    pool: Option<String>,
 }
 
 impl ResumeDoc {
@@ -546,6 +651,7 @@ impl ResumeDoc {
             follow_redirects: spec.follow_redirects,
             redirect_cookies: spec.redirect_cookies,
             recursive: spec.recursive.clone(),
+            pool: spec.pool.clone(),
         })
     }
 
@@ -618,6 +724,7 @@ impl ResumeDoc {
             follow_redirects: self.follow_redirects,
             redirect_cookies: self.redirect_cookies,
             recursive: self.recursive.clone(),
+            pool: self.pool.clone(),
         })
     }
 }

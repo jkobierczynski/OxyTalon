@@ -829,6 +829,7 @@ pub enum Reply {
     CaInfo(Box<pb::CaInfo>, bool),
     /// The proxy listener table and what runs.
     ProxyListeners(pb::ProxyListeners),
+    ResourcePools(pb::ResourcePools),
     /// History logging settings (read or just saved).
     ProxyLogging(Box<pb::ProxyLogging>),
     /// Response modification settings (read or just saved).
@@ -1350,6 +1351,28 @@ impl Backend {
         self.call("SetProxyListeners", |mut c| async move {
             Ok(Reply::ProxyListeners(
                 c.set_proxy_listeners(pb::SetProxyListenersRequest { listeners })
+                    .await?
+                    .into_inner(),
+            ))
+        });
+    }
+
+    /// The resource pools with their live budgets.
+    pub fn resource_pools(&self) {
+        self.call("GetResourcePools", |mut c| async move {
+            Ok(Reply::ResourcePools(
+                c.get_resource_pools(pb::GetResourcePoolsRequest {})
+                    .await?
+                    .into_inner(),
+            ))
+        });
+    }
+
+    /// Replace the resource pool table.
+    pub fn set_resource_pools(&self, pools: Vec<pb::ResourcePool>) {
+        self.call("SetResourcePools", |mut c| async move {
+            Ok(Reply::ResourcePools(
+                c.set_resource_pools(pb::SetResourcePoolsRequest { pools })
                     .await?
                     .into_inner(),
             ))

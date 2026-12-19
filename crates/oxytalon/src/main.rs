@@ -46,6 +46,7 @@ mod network;
 mod oast;
 mod organizer;
 mod playbook;
+mod pools;
 mod proof;
 mod pwnfox;
 mod response_mods;
@@ -279,6 +280,10 @@ enum Command {
     /// together (HTTP/1.x last-byte sync, HTTP/2 single packet) and print
     /// the timing.
     Race(fuzz::RaceArgs),
+    /// Resource pools: a shared concurrency and rate budget that jobs draw
+    /// from when they name it (`fuzz start --pool`).
+    #[command(subcommand)]
+    Pools(pools::PoolsCmd),
     /// Active scans: run the attack rules over flows, a site-map subtree or a
     /// raw request; status, results, cancel, rules and policy.
     #[command(subcommand)]
@@ -2310,6 +2315,7 @@ waiting for the browser to exit..."
         Command::Replay(cmd) => replay(cmd, &mut client().await?, out).await?,
         Command::Fuzz(cmd) => fuzz::fuzz(cmd, &mut client().await?, out).await?,
         Command::Race(args) => fuzz::race(args, &mut client().await?, out).await?,
+        Command::Pools(cmd) => pools::pools(cmd, &mut client().await?, out).await?,
         Command::Active(cmd) => active::active(cmd, &mut client().await?, out).await?,
         Command::Smuggle(cmd) => smuggle::smuggle(cmd, &mut client().await?, out).await?,
         Command::Crawl(cmd) => crawl::crawl(cmd, &mut client().await?, out).await?,

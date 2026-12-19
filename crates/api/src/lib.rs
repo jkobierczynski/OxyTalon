@@ -554,6 +554,29 @@ impl OxyTalon for Service {
         Ok(Response::new(convert::proxy_listeners_to_pb(l)))
     }
 
+    async fn get_resource_pools(
+        &self,
+        _req: Request<pb::GetResourcePoolsRequest>,
+    ) -> Result<Response<pb::ResourcePools>, Status> {
+        let p = blocking(&self.engine, |e| e.resource_pools()).await?;
+        Ok(Response::new(convert::resource_pools_to_pb(p)))
+    }
+
+    async fn set_resource_pools(
+        &self,
+        req: Request<pb::SetResourcePoolsRequest>,
+    ) -> Result<Response<pb::ResourcePools>, Status> {
+        let actor = self.actor(&req);
+        let list: Vec<_> = req
+            .into_inner()
+            .pools
+            .into_iter()
+            .map(convert::resource_pool_from_pb)
+            .collect();
+        let p = blocking(&self.engine, move |e| e.set_resource_pools(&actor, list)).await?;
+        Ok(Response::new(convert::resource_pools_to_pb(p)))
+    }
+
     async fn start_proxy_listener(
         &self,
         req: Request<pb::ProxyListenerName>,

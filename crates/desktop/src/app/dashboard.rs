@@ -30,6 +30,12 @@ pub struct DashboardUi {
     actor: usize,
     /// The "Remove finished" button is awaiting a confirming second click.
     confirm_remove_all: bool,
+    /// The resource pools with their live budgets, as last loaded.
+    pools: Option<pb::ResourcePools>,
+    /// An editable copy of the pool table (the daemon checks it on save).
+    pool_draft: Vec<pb::ResourcePool>,
+    /// The draft differs from what is saved.
+    pools_dirty: bool,
     /// When the summaries were last refreshed.
     last_load: Option<Instant>,
 }
@@ -37,6 +43,14 @@ pub struct DashboardUi {
 impl DashboardUi {
     pub fn on_findings(&mut self, r: &pb::ListFindingsReply) {
         self.findings = Some(r.clone());
+    }
+
+    /// Take a fresh pool read; reseed the draft unless it has unsaved edits.
+    pub fn on_pools(&mut self, r: &pb::ResourcePools) {
+        if !self.pools_dirty {
+            self.pool_draft = r.pools.iter().filter_map(|v| v.pool.clone()).collect();
+        }
+        self.pools = Some(r.clone());
     }
 }
 
@@ -324,6 +338,7 @@ impl App {
             self.backend.list_jobs();
             self.backend.dashboard_findings();
             self.backend.list_approvals();
+            self.backend.resource_pools();
             ui.ctx().request_repaint_after(REFRESH);
         }
 
@@ -331,7 +346,136 @@ impl App {
         ui.add_space(crate::panes::z(10.0));
         self.dashboard_findings_stats(ui);
         ui.add_space(crate::panes::z(10.0));
+        self.dashboard_pools(ui);
+        ui.add_space(crate::panes::z(10.0));
         self.dashboard_jobs(ui);
+    }
+
+    /// The resource pools: a shared concurrency and rate budget jobs draw
+    /// from. Edited as a draft and saved as a table (the daemon checks it);
+    /// pools in use show their live budget.
+    fn dashboard_pools(&mut self, ui: &mut egui::Ui) {
+        let live = |name: &str| {
+            self.dashboard
+                .pools
+                .as_ref()
+                .and_then(|p| {
+                    p.pools
+                        .iter()
+                        .find(|v| v.pool.as_ref().is_some_and(|p| p.name == name))
+                })
+                .cloned()
+        };
+        egui::Frame::group(ui.style()).show(ui, |ui| {
+            ui.horizontal(|ui| {
+                ui.heading("Resource pools");
+                ui.label(
+                    RichText::new("shared concurrency and rate budgets")
+                        .weak()
+                        .small(),
+                );
+            });
+            ui.label(
+                RichText::new(
+                    "A job draws from a pool when it names one (the Intruder form's \
+                     Resource pool field); every job on a pool shares its budget.",
+                )
+                .weak()
+                .small(),
+            );
+            ui.add_space(crate::panes::z(4.0));
+            let mut remove: Option<usize> = None;
+            for i in 0..self.dashboard.pool_draft.len() {
+                let name = self.dashboard.pool_draft[i].name.clone();
+                ui.horizontal(|ui| {
+                    let p = &mut self.dashboard.pool_draft[i];
+                    if ui
+                        .add(
+                            egui::TextEdit::singleline(&mut p.name)
+                                .desired_width(crate::panes::z(120.0))
+                                .hint_text("name"),
+                        )
+                        .changed()
+                    {
+                        self.dashboard.pools_dirty = true;
+                    }
+                    ui.label("concurrency");
+                    if ui
+                        .add(egui::DragValue::new(&mut p.max_concurrency).range(1..=64))
+                        .changed()
+                    {
+                        self.dashboard.pools_dirty = true;
+                    }
+                    ui.label("rate/s");
+                    if ui
+                        .add(
+                            egui::DragValue::new(&mut p.rate_per_s)
+                                .range(0.1..=1000.0)
+                                .speed(0.5),
+                        )
+                        .changed()
+                    {
+                        self.dashboard.pools_dirty = true;
+                    }
+                    if ui
+                        .add(
+                            egui::TextEdit::singleline(&mut p.description)
+                                .desired_width(crate::panes::z(160.0))
+                                .hint_text("note"),
+                        )
+                        .changed()
+                    {
+                        self.dashboard.pools_dirty = true;
+                    }
+                    if ui.button("✖").on_hover_text("Remove this pool").clicked() {
+                        remove = Some(i);
+                    }
+                });
+                if let Some(v) = live(&name) {
+                    let text = if v.jobs > 0 {
+                        format!(
+                            "   in use: {} job(s), {} in flight, {:.1}/s at concurrency {}",
+                            v.jobs, v.in_flight, v.rate_per_s, v.concurrency
+                        )
+                    } else {
+                        "   idle".to_string()
+                    };
+                    ui.label(RichText::new(text).weak().small());
+                }
+            }
+            if let Some(i) = remove {
+                self.dashboard.pool_draft.remove(i);
+                self.dashboard.pools_dirty = true;
+            }
+            ui.add_space(crate::panes::z(4.0));
+            ui.horizontal(|ui| {
+                if ui.button("➕ Add pool").clicked() {
+                    self.dashboard.pool_draft.push(pb::ResourcePool {
+                        name: format!("pool-{}", self.dashboard.pool_draft.len() + 1),
+                        max_concurrency: 4,
+                        rate_per_s: 10.0,
+                        description: String::new(),
+                    });
+                    self.dashboard.pools_dirty = true;
+                }
+                ui.add_enabled_ui(self.dashboard.pools_dirty, |ui| {
+                    if ui.button("Save pools").clicked() {
+                        self.backend
+                            .set_resource_pools(self.dashboard.pool_draft.clone());
+                        self.dashboard.pools_dirty = false;
+                    }
+                    if ui.button("Revert").clicked() {
+                        if let Some(p) = &self.dashboard.pools {
+                            self.dashboard.pool_draft =
+                                p.pools.iter().filter_map(|v| v.pool.clone()).collect();
+                        } else {
+                            self.dashboard.pool_draft.clear();
+                        }
+                        self.dashboard.pools_dirty = false;
+                    }
+                });
+            });
+        });
     }
 
     /// Two side-by-side panels breaking the findings down by severity and by
