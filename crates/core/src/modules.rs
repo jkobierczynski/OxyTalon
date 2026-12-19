@@ -427,13 +427,16 @@ const BUILTINS: &[Builtin] = &[
         id: "fuzzer",
         name: "Fuzzer and race",
         kind: C,
-        description: "Payload attacks and race-condition sends, and the job list",
-        views: &[(
-            "fuzzer",
-            "Fuzzer",
-            70,
-            "Payload attacks, races and running jobs",
-        )],
+        description: "Payload attacks and race-condition sends, and the jobs dashboard",
+        views: &[
+            ("fuzzer", "Fuzzer", 70, "Payload attacks and races"),
+            (
+                "dashboard",
+                "Dashboard",
+                75,
+                "Running jobs across every tool, with summary cards",
+            ),
+        ],
         actions: &[],
     },
     Builtin {
@@ -1155,7 +1158,7 @@ mod tests {
             .iter()
             .flat_map(|m| m.views.iter().map(|v| v.id.as_str()))
             .collect();
-        assert_eq!(views.len(), 27, "{views:?}");
+        assert_eq!(views.len(), 28, "{views:?}");
     }
 
     #[test]

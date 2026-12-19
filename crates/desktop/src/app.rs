@@ -30,6 +30,7 @@ mod collaborator;
 mod compare;
 mod crawl;
 mod crawl_browser;
+mod dashboard;
 pub mod decoder;
 mod discover;
 mod ext_cells;
@@ -83,6 +84,8 @@ pub enum View {
     Agent,
     Findings,
     Fuzzer,
+    /// The jobs Dashboard: running jobs across every tool, with summary cards.
+    Dashboard,
     SiteMap,
     Decoder,
     Sessions,
@@ -126,6 +129,7 @@ impl View {
             "agent" => View::Agent,
             "findings" => View::Findings,
             "fuzzer" | "intruder" => View::Fuzzer,
+            "dashboard" | "jobs" => View::Dashboard,
             "sitemap" | "site-map" => View::SiteMap,
             "decoder" => View::Decoder,
             "sessions" => View::Sessions,
@@ -526,6 +530,7 @@ pub struct App {
     /// The session profile Replay sends with (empty: none).
     replay_profile: String,
     fuzzer: fuzzer::FuzzerUi,
+    dashboard: dashboard::DashboardUi,
     scope: scope::ScopeUi,
     sitemap: sitemap::SiteMapUi,
     active: active::ActiveUi,
@@ -674,6 +679,7 @@ impl App {
             profiles: sessions::SessionsUi::default(),
             replay_profile: String::new(),
             fuzzer: fuzzer::FuzzerUi::default(),
+            dashboard: dashboard::DashboardUi::default(),
             scope: scope::ScopeUi::default(),
             sitemap: sitemap::SiteMapUi::default(),
             active: active::ActiveUi::default(),
@@ -1274,6 +1280,7 @@ impl App {
             | Reply::FindingUpdated(_)
             | Reply::FindingsDiff(_)
             | Reply::PassiveStatus(_)) => self.findings_reply(r),
+            Reply::DashFindings(r) => self.dashboard.on_findings(&r),
             r @ (Reply::FuzzBase(_)
             | Reply::JobStarted(_)
             | Reply::Jobs(_)
@@ -1793,6 +1800,7 @@ impl App {
             View::Agent => self.agent_shortcuts(ctx),
             View::Findings => self.findings_shortcuts(ctx),
             View::Fuzzer
+            | View::Dashboard
             | View::SiteMap
             | View::Decoder
             | View::Sessions
@@ -5035,6 +5043,7 @@ impl App {
             View::Agent => self.agent_view(ui),
             View::Findings => self.findings_view(ui),
             View::Fuzzer => self.fuzzer_view(ui),
+            View::Dashboard => self.dashboard_view(ui),
             View::SiteMap => self.sitemap_view(ui),
             View::Decoder => self.decoder_view(ui),
             View::Sessions => self.sessions_view(ui),
