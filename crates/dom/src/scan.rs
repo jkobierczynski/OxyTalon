@@ -1,0 +1,476 @@
+//! Driving a DOM XSS scan of one page as a sequence of browser probes.
+//!
+//! [`DomScan`] is a stepper, like the ones in `crates/smuggle`,
+//! `crates/miner` and the Backslash scanner: it decides what to plant and
+//! where, hands the driver a [`Probe`] (one page load), takes the
+//! instrumentation's [`Signal`]s back, and after enough rounds reports the
+//! [`DomFinding`]s. It is pure — no browser, no I/O, nothing sent — so the
+//! engine (`crates/core`) owns the browser and this logic is unit-tested
+//! with a fake one.
+//!
+//! The scan runs in three phases per page:
+//!   1. **Reach** — seed a distinct opaque tracer into every source and load
+//!      the page once; a tracer that arrives at a sink is a *reach* (the
+//!      source flows into that sink, unescaped enough to carry the tracer).
+//!   2. **Survive** — for each reach, plant the tracer followed by a run of
+//!      the characters a break-out would need and read back which of them
+//!      reached the sink intact ([`surviving`]). The surviving set is what
+//!      the sink's context would allow; it is raw characters, never a
+//!      payload.
+//!   3. **Confirm** — plant a confirmation marker (supplied by the caller's
+//!      operator table — this crate hard-codes none) and watch for a
+//!      [`Signal::Proof`]. A marker's only effect is to be observed, so a
+//!      confirmed finding is a demonstration, not a guess.
+//!
+//! The markers are passed in through [`Options::markers`]; with none, the
+//! scan does reach and survive only (the default until the engine supplies
+//! its safe-default table).
+
+use std::collections::HashMap;
+
+use serde::Serialize;
+
+use crate::record::{Class, Signal, Sink, Source, interpret, surviving};
+
+/// A value the driver should seed into a page source before loading it. The
+/// driver turns a plant into something the page reads: a value in the URL
+/// (the fragment, a query parameter, a path segment) or `window.name`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Plant {
+    pub source: Source,
+    /// The source instance (a query parameter name, …); empty where the
+    /// source has no name (the fragment, `window.name`).
+    pub name: String,
+    /// The bytes to seed there.
+    pub value: String,
+}
+
+/// A source to seed, with the distinct tracer that names it. The driver
+/// (which knows the target URL) builds this list; each tracer must carry
+/// [`crate::TRACER_PREFIX`] and be unique, so a sink hit names its source.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SeedSource {
+    pub source: Source,
+    pub name: String,
+    pub tracer: String,
+}
+
+/// A confirmation marker, supplied by the caller's operator table. Its value
+/// is planted in the confirm phase; a [`Signal::Proof`] whose marker matches
+/// confirms the candidate. The value is benign — its only effect is to be
+/// observed by the instrumentation — and this crate ships none of its own.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Marker {
+    /// The sink class this marker can confirm.
+    pub class: Class,
+    /// The benign value to plant.
+    pub value: String,
+}
+
+/// Which phase a [`Probe`] belongs to.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Phase {
+    /// Seed a tracer into every source; see which reach a sink.
+    Reach,
+    /// Plant a delimiter run; read back which characters survive.
+    Survive,
+    /// Plant a confirmation marker; watch for a proof.
+    Confirm,
+}
+
+/// One page load for the driver: plant each [`Plant`], load the page with the
+/// instrumentation, and feed the reported signals back with [`DomScan::record`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Probe {
+    pub id: u32,
+    pub phase: Phase,
+    pub plants: Vec<Plant>,
+    /// A short human note for the job result.
+    pub note: String,
+}
+
+/// What [`DomScan::step`] hands back.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Step {
+    /// Load this page and call [`DomScan::record`] with the signals.
+    Probe(Probe),
+    /// No more probes; read [`DomScan::report`].
+    Done,
+}
+
+/// How a scan is set up.
+#[derive(Debug, Clone)]
+pub struct Options {
+    /// The sources to seed, each with its distinct tracer.
+    pub sources: Vec<SeedSource>,
+    /// The characters the survive phase plants after the tracer (raw
+    /// characters a break-out needs, never a payload).
+    pub delimiters: String,
+    /// Confirmation markers from the operator table (empty: no confirm phase).
+    pub markers: Vec<Marker>,
+    /// Probes a scan of one page makes at most (after the reach probe).
+    pub max_probes: usize,
+}
+
+impl Default for Options {
+    fn default() -> Self {
+        Options {
+            sources: Vec::new(),
+            delimiters: DEFAULT_DELIMITERS.to_string(),
+            markers: Vec::new(),
+            max_probes: 64,
+        }
+    }
+}
+
+/// The characters a DOM XSS break-out would need: the markup delimiters, the
+/// quote and comment characters a reflected-in-script or attribute context
+/// needs. Raw characters planted as data — the scan only observes which
+/// arrive, it never sends a working payload.
+pub const DEFAULT_DELIMITERS: &str = "<>\"'`(); =/";
+
+/// An alphanumeric sentinel planted right after the delimiter run, so the
+/// survive phase reads back only the characters it planted and not the
+/// template markup the app may wrap around them. It survives any escaping
+/// (it has no special characters) and is not a tracer.
+const SENTINEL: &str = "oxdomend";
+
+/// A DOM XSS finding from a page: a source that reached a sink, with how far
+/// the scan got (which break-out characters survive, whether a marker fired).
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct DomFinding {
+    pub class: Class,
+    pub source: Source,
+    pub source_name: String,
+    pub sink: Sink,
+    pub sink_name: String,
+    pub url: String,
+    /// A confirmation marker executed for this source → sink.
+    pub confirmed: bool,
+    /// The break-out characters that survived to the sink (empty when the
+    /// survive phase did not run or none did).
+    pub survived: String,
+    /// The sink argument from the first reaching hit.
+    pub value: String,
+    pub offset: u32,
+    pub stack: Vec<String>,
+    /// Sink hits that backed the reach.
+    pub hits: u32,
+}
+
+/// A candidate the reach phase found, tracked through the survive and confirm
+/// phases.
+#[derive(Debug, Clone)]
+struct Cand {
+    source: Source,
+    source_name: String,
+    tracer: String,
+    sink: Sink,
+    sink_name: String,
+    url: String,
+    value: String,
+    offset: u32,
+    stack: Vec<String>,
+    hits: u32,
+    survived: Option<String>,
+    confirmed: bool,
+    survive_sent: bool,
+    confirm_sent: bool,
+}
+
+/// What a probe id was for, so [`DomScan::record`] knows how to read it.
+#[derive(Debug, Clone, Copy)]
+enum Job {
+    Reach,
+    Survive(usize),
+    Confirm(usize),
+}
+
+/// A DOM XSS scan of one page.
+pub struct DomScan {
+    url: String,
+    opts: Options,
+    next_id: u32,
+    reach_sent: bool,
+    cands: Vec<Cand>,
+    jobs: HashMap<u32, Job>,
+    probes: usize,
+}
+
+impl DomScan {
+    /// A scan of the page at `url` with `opts`.
+    pub fn new(url: impl Into<String>, opts: Options) -> Self {
+        DomScan {
+            url: url.into(),
+            opts,
+            next_id: 1,
+            reach_sent: false,
+            cands: Vec::new(),
+            jobs: HashMap::new(),
+            probes: 0,
+        }
+    }
+
+    /// The most probes a scan with these options could make (for budgets and
+    /// approval costs): the reach probe plus one survive and one confirm per
+    /// source, capped at `max_probes`.
+    pub fn planned(opts: &Options) -> usize {
+        let per = if opts.markers.is_empty() { 1 } else { 2 };
+        1 + (opts.sources.len() * per).min(opts.max_probes)
+    }
+
+    fn id(&mut self) -> u32 {
+        let id = self.next_id;
+        self.next_id += 1;
+        id
+    }
+
+    /// The next thing to do.
+    pub fn step(&mut self) -> Step {
+        // 1. Reach: one load that seeds every source.
+        if !self.reach_sent {
+            self.reach_sent = true;
+            if self.opts.sources.is_empty() {
+                return Step::Done;
+            }
+            let id = self.id();
+            self.jobs.insert(id, Job::Reach);
+            let plants = self
+                .opts
+                .sources
+                .iter()
+                .map(|s| Plant {
+                    source: s.source,
+                    name: s.name.clone(),
+                    value: s.tracer.clone(),
+                })
+                .collect();
+            return Step::Probe(Probe {
+                id,
+                phase: Phase::Reach,
+                plants,
+                note: format!("reach, {} source(s)", self.opts.sources.len()),
+            });
+        }
+        // 2. Survive: one load per reached candidate.
+        if self.probes < self.opts.max_probes
+            && let Some(i) = self.cands.iter().position(|c| !c.survive_sent)
+        {
+            self.cands[i].survive_sent = true;
+            self.probes += 1;
+            let id = self.id();
+            self.jobs.insert(id, Job::Survive(i));
+            let c = &self.cands[i];
+            let value = format!("{}{}{}", c.tracer, self.opts.delimiters, SENTINEL);
+            return Step::Probe(Probe {
+                id,
+                phase: Phase::Survive,
+                plants: vec![Plant {
+                    source: c.source,
+                    name: c.source_name.clone(),
+                    value,
+                }],
+                note: format!(
+                    "survive, {} -> {}",
+                    source_label(c.source, &c.source_name),
+                    c.sink_name
+                ),
+            });
+        }
+        // 3. Confirm: one load per candidate a marker can confirm.
+        if !self.opts.markers.is_empty()
+            && self.probes < self.opts.max_probes
+            && let Some(i) = self.cands.iter().position(|c| self.wants_confirm(c))
+        {
+            self.cands[i].confirm_sent = true;
+            self.probes += 1;
+            let id = self.id();
+            self.jobs.insert(id, Job::Confirm(i));
+            let c = &self.cands[i];
+            let marker = self.marker_for(c.sink.class()).unwrap().clone();
+            return Step::Probe(Probe {
+                id,
+                phase: Phase::Confirm,
+                plants: vec![Plant {
+                    source: c.source,
+                    name: c.source_name.clone(),
+                    value: marker.value,
+                }],
+                note: format!(
+                    "confirm, {} -> {}",
+                    source_label(c.source, &c.source_name),
+                    c.sink_name
+                ),
+            });
+        }
+        Step::Done
+    }
+
+    /// Whether candidate `c` should get a confirm probe: a marker exists for
+    /// its class, it is not confirmed, it has not been tried, and its
+    /// break-out characters survived.
+    fn wants_confirm(&self, c: &Cand) -> bool {
+        !c.confirmed
+            && !c.confirm_sent
+            && c.survived.as_deref().is_some_and(breaks_out)
+            && self.marker_for(c.sink.class()).is_some()
+    }
+
+    fn marker_for(&self, class: Class) -> Option<&Marker> {
+        self.opts.markers.iter().find(|m| m.class == class)
+    }
+
+    /// Take the signals a probe's page load reported.
+    pub fn record(&mut self, id: u32, signals: &[Signal]) {
+        let Some(job) = self.jobs.get(&id).copied() else {
+            return;
+        };
+        match job {
+            Job::Reach => self.record_reach(signals),
+            Job::Survive(i) => self.record_survive(i, signals),
+            Job::Confirm(i) => self.record_confirm(i, signals),
+        }
+    }
+
+    fn record_reach(&mut self, signals: &[Signal]) {
+        for cand in interpret(signals) {
+            // DOM XSS only in this phase; navigation (open redirect) is a
+            // later rule.
+            if cand.class != Class::Xss {
+                continue;
+            }
+            // The tracer that reached names the source; match it to a seed so
+            // the survive and confirm phases can plant in the same place.
+            let tracer = self
+                .tracer_at(&cand.value, cand.offset)
+                .or_else(|| self.tracer_of(cand.source, &cand.source_name))
+                .unwrap_or_default();
+            if self.cands.iter().any(|c| {
+                c.source == cand.source && c.source_name == cand.source_name && c.sink == cand.sink
+            }) {
+                continue;
+            }
+            self.cands.push(Cand {
+                source: cand.source,
+                source_name: cand.source_name,
+                tracer,
+                sink: cand.sink,
+                sink_name: cand.sink_name,
+                url: cand.url,
+                value: cand.value,
+                offset: cand.offset,
+                stack: cand.stack,
+                hits: cand.hits,
+                survived: None,
+                confirmed: false,
+                survive_sent: false,
+                confirm_sent: false,
+            });
+        }
+    }
+
+    /// The seeded tracer at `offset` in `value`, if the value carries one.
+    fn tracer_at(&self, value: &str, offset: u32) -> Option<String> {
+        let rest = value.get(offset as usize..)?;
+        self.opts
+            .sources
+            .iter()
+            .find(|s| rest.starts_with(&s.tracer))
+            .map(|s| s.tracer.clone())
+    }
+
+    fn tracer_of(&self, source: Source, name: &str) -> Option<String> {
+        self.opts
+            .sources
+            .iter()
+            .find(|s| s.source == source && s.name == name)
+            .map(|s| s.tracer.clone())
+    }
+
+    fn record_survive(&mut self, i: usize, signals: &[Signal]) {
+        let Some(c) = self.cands.get_mut(i) else {
+            return;
+        };
+        let mut survived = String::new();
+        for sig in signals {
+            // Read only the region the probe planted — between the tracer and
+            // the sentinel — so the app's own template markup around the
+            // reflected value is never counted.
+            if let Signal::Sink(h) = sig
+                && h.sink == c.sink
+                && let Some(pos) = h.value.find(&c.tracer)
+            {
+                let after = &h.value[pos + c.tracer.len()..];
+                let region = match after.find(SENTINEL) {
+                    Some(end) => &after[..end],
+                    None => continue,
+                };
+                let got = surviving(&self.opts.delimiters, region);
+                for ch in got.chars() {
+                    if !survived.contains(ch) {
+                        survived.push(ch);
+                    }
+                }
+            }
+        }
+        c.survived = Some(survived);
+    }
+
+    fn record_confirm(&mut self, i: usize, signals: &[Signal]) {
+        let Some(c) = self.cands.get_mut(i) else {
+            return;
+        };
+        let confirmed = signals.iter().any(|sig| {
+            matches!(sig, Signal::Proof(p)
+                if p.sink.class() == c.sink.class()
+                    && (p.source == c.source || p.source == Source::Other))
+        });
+        if confirmed {
+            c.confirmed = true;
+        }
+    }
+
+    /// The findings so far: one per reached source → sink.
+    pub fn report(&self) -> Vec<DomFinding> {
+        self.cands
+            .iter()
+            .map(|c| DomFinding {
+                class: c.sink.class(),
+                source: c.source,
+                source_name: c.source_name.clone(),
+                sink: c.sink,
+                sink_name: c.sink_name.clone(),
+                url: c.url.clone(),
+                confirmed: c.confirmed,
+                survived: c.survived.clone().unwrap_or_default(),
+                value: c.value.clone(),
+                offset: c.offset,
+                stack: c.stack.clone(),
+                hits: c.hits,
+            })
+            .collect()
+    }
+
+    /// The page being scanned.
+    pub fn url(&self) -> &str {
+        &self.url
+    }
+}
+
+/// Whether the surviving characters are enough to introduce new markup: both
+/// angle brackets reached the sink unescaped. The clearest DOM XSS signal,
+/// used to decide whether a confirm probe is worth a page load.
+pub fn breaks_out(survived: &str) -> bool {
+    survived.contains('<') && survived.contains('>')
+}
+
+fn source_label(source: Source, name: &str) -> String {
+    if name.is_empty() {
+        format!("{source:?}")
+    } else {
+        format!("{source:?}:{name}")
+    }
+}
+
+#[cfg(test)]
+mod tests;
