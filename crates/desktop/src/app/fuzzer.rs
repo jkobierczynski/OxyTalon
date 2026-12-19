@@ -1344,18 +1344,14 @@ impl App {
                     .changed();
             }
             ui.label(RichText::new(format!("· {positions}")).weak());
-        });
-        if changed {
-            f.preview = None;
-        }
-        if f.editor.show(ui) {
-            f.preview = None;
-        }
-        ui.horizontal(|ui| {
+
+            // Marker buttons live on the attack-type line, in reach of the
+            // selection being marked (Jurgen, 2026-12-19).
+            ui.separator();
             let (start, end) = (f.form.marker_start.clone(), f.form.marker_end.clone());
             if ui
                 .add_enabled(
-                    !start.is_empty() && !end.is_empty() && !(f.form.auto && f.mode == Mode::Fuzz),
+                    !start.is_empty() && !end.is_empty() && !(f.form.auto && mode == Mode::Fuzz),
                     egui::Button::new(format!("Mark {start}…{end}")),
                 )
                 .on_hover_text(
@@ -1364,7 +1360,7 @@ impl App {
                 .clicked()
             {
                 f.editor.wrap_selection(start.as_bytes(), end.as_bytes());
-                f.preview = None;
+                changed = true;
             }
             if ui
                 .button("Clear markers")
@@ -1375,12 +1371,18 @@ impl App {
                 if end != start {
                     f.editor.remove_all(end.as_bytes());
                 }
-                f.preview = None;
+                changed = true;
             }
-            if f.form.auto && f.mode == Mode::Fuzz {
-                ui.label(RichText::new("automatic points: markers are ignored").weak());
+            if f.form.auto && mode == Mode::Fuzz {
+                ui.label(RichText::new("· automatic points: markers are ignored").weak());
             }
         });
+        if changed {
+            f.preview = None;
+        }
+        if f.editor.show(ui) {
+            f.preview = None;
+        }
         ui.separator();
         ui.horizontal(|ui| {
             let busy = self.fuzzer.cur().starting;
