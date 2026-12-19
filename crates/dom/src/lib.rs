@@ -15,10 +15,15 @@
 //! table in a later step, so this crate carries no weaponised strings.
 
 mod record;
+pub mod scan;
 
 pub use record::{
     Candidate, Class, MessageHit, PollutionHit, ProofHit, Signal, Sink, SinkHit, Source, interpret,
     surviving,
+};
+pub use scan::{
+    DEFAULT_DELIMITERS, DomFinding, DomScan, Marker, Options, Phase, Plant, Probe, SeedSource,
+    Step, breaks_out,
 };
 
 /// The instrumentation script, injected before any page script with
