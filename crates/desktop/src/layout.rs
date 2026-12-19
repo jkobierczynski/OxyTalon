@@ -162,6 +162,7 @@ pub fn icon(view_id: &str) -> &'static str {
         "highlighter" => "🖊",
         "workflows" => "⚙",
         "smuggler" => "🚢",
+        "dom" => "🌐",
         "logger" => "📋",
         _ if view_id.starts_with("ext:") => "🔩",
         _ => "▪",
