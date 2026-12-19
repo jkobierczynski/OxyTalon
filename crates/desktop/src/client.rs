@@ -711,6 +711,9 @@ pub enum Reply {
     AgentFeed(Vec<pb::FlowSummary>, Vec<pb::AuditEntry>),
     /// Findings matching the view's filter, and the project's counts.
     Findings(pb::ListFindingsReply),
+    /// Every finding, for the Dashboard's "new findings today" card (kept
+    /// apart from the Findings view's filtered list).
+    DashFindings(Box<pb::ListFindingsReply>),
     /// One finding with its occurrences.
     Finding(Box<pb::GetFindingReply>),
     /// A status change succeeded.
@@ -4052,6 +4055,21 @@ impl Backend {
                 })
                 .await?;
             Ok(Reply::Findings(r.into_inner()))
+        });
+    }
+
+    /// Every finding (default filter), for the Dashboard summary card. The
+    /// reply routes to the Dashboard, not the Findings view.
+    pub fn dashboard_findings(&self) {
+        self.call("ListFindings", move |mut c| async move {
+            let r = c
+                .list_findings(pb::ListFindingsRequest {
+                    filter: Some(pb::FindingFilter::default()),
+                    limit: 0,
+                    offset: 0,
+                })
+                .await?;
+            Ok(Reply::DashFindings(Box::new(r.into_inner())))
         });
     }
 

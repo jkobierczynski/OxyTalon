@@ -884,7 +884,7 @@ impl App {
         self.backend.list_job_results(at, req);
     }
 
-    fn select_job(&mut self, id: i64) {
+    pub(super) fn select_job(&mut self, id: i64) {
         let f = &mut self.fuzzer;
         if f.selected_job != Some(id) {
             f.selected_job = Some(id);

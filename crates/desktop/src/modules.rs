@@ -19,7 +19,7 @@ pub struct Tab {
 
 /// The views the app has code for, in the order used when the daemon has
 /// not said (id, title, hint).
-pub const KNOWN_VIEWS: [(&str, &str, &str); 27] = [
+pub const KNOWN_VIEWS: [(&str, &str, &str); 28] = [
     ("history", "History", "Every request and response, live"),
     (
         "proxy",
@@ -39,6 +39,11 @@ pub const KNOWN_VIEWS: [(&str, &str, &str); 27] = [
     ),
     ("findings", "Findings", "Findings and triage (Ctrl+6)"),
     ("fuzzer", "Intruder", "Fuzz and race attacks (Ctrl+7)"),
+    (
+        "dashboard",
+        "Dashboard",
+        "Running jobs across every tool, with summary cards",
+    ),
     (
         "sitemap",
         "Site map",

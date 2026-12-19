@@ -142,6 +142,7 @@ pub fn icon(view_id: &str) -> &'static str {
         "history" => "🕘",
         "replay" => "🔁",
         "fuzzer" => "💥",
+        "dashboard" => "📊",
         "agent" => "👾",
         "findings" => "⚠",
         "transform" => "🏷",
