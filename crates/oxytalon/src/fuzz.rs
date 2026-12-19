@@ -108,15 +108,30 @@ pub(crate) enum FuzzCmd {
         attack: String,
         /// A payload set (repeat for one set per insertion point):
         /// `file:PATH` (one payload per line), `list:a,b,c`,
-        /// `range:FROM:TO[:STEP[:WIDTH]]`, `hex:FROM:TO[:STEP[:WIDTH]]`, or `-`
-        /// (lines from stdin). Several sources for one set: join with `+`.
+        /// `range:FROM:TO[:STEP[:WIDTH]]`, `hex:FROM:TO[:STEP[:WIDTH]]`, `-`
+        /// (lines from stdin), `dates:FROM:TO[:STEP[d|w|m|y]][:FORMAT]`
+        /// (YYYY-MM-DD; format %Y %y %m %d %-m %-d %b %B %a %A %j),
+        /// `brute:CHARSET:MIN:MAX`, `null:COUNT[:VALUE]`, or variants of a
+        /// base list (`file:`, `list:` or `-`): `subst[a=4,s=$]:BASE`
+        /// (character substitution; no brackets: the usual look-alikes),
+        /// `case[upper,lower,...]:BASE`, `flip[0,7]:BASE` (bit flipper),
+        /// `users:BASE` (usernames from full names). Several sources for
+        /// one set: join with `+`.
         #[arg(long = "payloads", required = true, value_name = "SPEC")]
         payloads: Vec<String>,
-        /// Processors applied to every payload, in order (repeatable or
-        /// comma-separated): url, url_all, base64, hex, upper, lower,
-        /// prefix:TEXT, suffix:TEXT.
+        /// Processors applied to every set's payloads, in order (repeatable
+        /// or comma-separated): url, url_all, url_chars:CHARS, url_decode,
+        /// base64, base64url, base64_decode, hex, html, html_decode, upper,
+        /// lower, capitalize, first_upper, title, swap_case, reverse,
+        /// hash:sha256 (sha224, sha384, sha512), prefix:TEXT, suffix:TEXT,
+        /// replace:/REGEX/REPLACEMENT/, skip:REGEX (that payload is not
+        /// sent).
         #[arg(long = "process", value_name = "PROC")]
         process: Vec<String>,
+        /// Processors for one set only, after the --process ones: `N:PROC`
+        /// (N counts the --payloads sets from 1; repeatable).
+        #[arg(long = "set-process", value_name = "N:PROC")]
+        set_process: Vec<String>,
         /// Requests in flight at once.
         #[arg(long, default_value_t = 4)]
         concurrency: u32,
@@ -365,48 +380,205 @@ fn range(spec: &str, hex: bool) -> Result<pb::PayloadSource, Error> {
     })
 }
 
+/// The items of a base list: `file:PATH`, `list:a,b,c` or `-`.
+fn base_items(spec: &str) -> Result<Option<Vec<Vec<u8>>>, Error> {
+    Ok(Some(if spec == "-" {
+        lines(&read_raw(std::path::Path::new("-"))?)
+    } else if let Some(p) = spec.strip_prefix("file:") {
+        let bytes =
+            std::fs::read(p).map_err(|e| Error::invalid(format!("payload file {p}: {e}")))?;
+        lines(&bytes)
+    } else if let Some(l) = spec.strip_prefix("list:") {
+        l.split(',').map(|s| s.as_bytes().to_vec()).collect()
+    } else {
+        return Ok(None);
+    }))
+}
+
+fn dates(spec: &str) -> Result<pb::DateRange, Error> {
+    let bad = || {
+        Error::invalid(format!(
+            "bad dates {spec:?}: use dates:FROM:TO[:STEP[d|w|m|y]][:FORMAT] with YYYY-MM-DD"
+        ))
+    };
+    let parts: Vec<&str> = spec.splitn(4, ':').collect();
+    if parts.len() < 2 {
+        return Err(bad());
+    }
+    let (step, unit) = match parts.get(2).copied().filter(|s| !s.is_empty()) {
+        None => (1, String::new()),
+        Some(st) => {
+            let digits = st.trim_end_matches(|c: char| c.is_ascii_alphabetic());
+            let unit = &st[digits.len()..];
+            let step = if digits.is_empty() {
+                1
+            } else {
+                digits.parse().map_err(|_| bad())?
+            };
+            (step, unit.to_string())
+        }
+    };
+    Ok(pb::DateRange {
+        from: parts[0].into(),
+        to: parts[1].into(),
+        step,
+        unit,
+        format: parts.get(3).copied().unwrap_or_default().into(),
+    })
+}
+
+/// A variant spec: `KIND[OPTIONS]:BASE`, or `None` when `part` is not one.
+fn variants(part: &str) -> Result<Option<pb::PayloadVariants>, Error> {
+    let Some((head, base)) = part.split_once(':') else {
+        return Ok(None);
+    };
+    let (name, opts) = match head.split_once('[') {
+        Some((n, rest)) => (
+            n,
+            Some(rest.strip_suffix(']').ok_or_else(|| {
+                Error::invalid(format!(
+                    "bad payload spec {part:?}: close the options with ]"
+                ))
+            })?),
+        ),
+        None => (head, None),
+    };
+    let kind = match name {
+        "subst" => "char_substitution",
+        "case" => "case",
+        "flip" => "bit_flip",
+        "users" => "usernames",
+        _ => return Ok(None),
+    };
+    let base = base_items(base)?.ok_or_else(|| {
+        Error::invalid(format!(
+            "bad payload spec {part:?}: {name} takes a base list: file:PATH, list:a,b,c or -"
+        ))
+    })?;
+    let opts: Vec<&str> = opts
+        .map(|o| o.split(',').filter(|s| !s.is_empty()).collect())
+        .unwrap_or_default();
+    let mut v = pb::PayloadVariants {
+        kind: kind.into(),
+        base,
+        ..Default::default()
+    };
+    match kind {
+        "char_substitution" => {
+            for o in opts {
+                let (from, to) = o.split_once('=').ok_or_else(|| {
+                    Error::invalid(format!("bad substitution {o:?}: use FROM=TO"))
+                })?;
+                v.substitutions.push(pb::Substitution {
+                    from: from.as_bytes().to_vec(),
+                    to: to.as_bytes().to_vec(),
+                });
+            }
+        }
+        "case" => v.case_modes = opts.into_iter().map(str::to_string).collect(),
+        "bit_flip" => {
+            v.bits = opts
+                .into_iter()
+                .map(|b| {
+                    b.parse()
+                        .map_err(|_| Error::invalid(format!("bad bit {b:?}: use 0 to 7")))
+                })
+                .collect::<Result<_, _>>()?;
+        }
+        _ if !opts.is_empty() => {
+            return Err(Error::invalid(format!("{name} takes no options")));
+        }
+        _ => {}
+    }
+    Ok(Some(v))
+}
+
 /// Parse a payload set spec (see `fuzz start --payloads`).
 pub(crate) fn payload_set(spec: &str, process: &[String]) -> Result<pb::PayloadSet, Error> {
-    let list = |items: Vec<Vec<u8>>| pb::PayloadSource {
-        source: Some(pb::payload_source::Source::List(pb::PayloadList { items })),
-    };
+    use pb::payload_source::Source as S;
+    let src = |s: S| pb::PayloadSource { source: Some(s) };
     let mut sources = Vec::new();
     for part in spec.split('+') {
-        let src = if part == "-" {
-            list(lines(&read_raw(std::path::Path::new("-"))?))
-        } else if let Some(p) = part.strip_prefix("file:") {
-            let bytes =
-                std::fs::read(p).map_err(|e| Error::invalid(format!("payload file {p}: {e}")))?;
-            list(lines(&bytes))
-        } else if let Some(l) = part.strip_prefix("list:") {
-            list(l.split(',').map(|s| s.as_bytes().to_vec()).collect())
+        let source = if let Some(items) = base_items(part)? {
+            src(S::List(pb::PayloadList { items }))
         } else if let Some(r) = part.strip_prefix("range:") {
             range(r, false)?
         } else if let Some(r) = part.strip_prefix("hex:") {
             range(r, true)?
+        } else if let Some(d) = part.strip_prefix("dates:") {
+            src(S::Dates(dates(d)?))
+        } else if let Some(b) = part.strip_prefix("brute:") {
+            // The character set may hold `:`; the lengths are the last two.
+            let mut it = b.rsplitn(3, ':');
+            let bad = || Error::invalid(format!("bad brute {b:?}: use brute:CHARSET:MIN:MAX"));
+            let (max, min, charset) = (
+                it.next().ok_or_else(bad)?,
+                it.next().ok_or_else(bad)?,
+                it.next().ok_or_else(bad)?,
+            );
+            src(S::BruteForce(pb::BruteForce {
+                charset: charset.as_bytes().to_vec(),
+                min_len: min.parse().map_err(|_| bad())?,
+                max_len: max.parse().map_err(|_| bad())?,
+            }))
+        } else if let Some(n) = part.strip_prefix("null:") {
+            let (count, value) = n.split_once(':').unwrap_or((n, ""));
+            src(S::Null(pb::NullPayloads {
+                count: count.parse().map_err(|_| {
+                    Error::invalid(format!("bad null {n:?}: use null:COUNT[:VALUE]"))
+                })?,
+                value: value.as_bytes().to_vec(),
+            }))
+        } else if let Some(v) = variants(part)? {
+            src(S::Variants(v))
         } else {
             return Err(Error::invalid(format!(
-                "bad payload spec {part:?}: use file:PATH, list:a,b,c, range:FROM:TO[:STEP[:WIDTH]], hex:FROM:TO or -"
+                "bad payload spec {part:?}: use file:PATH, list:a,b,c, -, range:FROM:TO[:STEP[:WIDTH]], hex:FROM:TO, dates:FROM:TO[:STEP], brute:CHARSET:MIN:MAX, null:COUNT, subst:BASE, case:BASE, flip:BASE or users:BASE"
             )));
         };
-        sources.push(src);
+        sources.push(source);
     }
-    let processors = process
+    Ok(pb::PayloadSet {
+        sources,
+        processors: processors(process),
+    })
+}
+
+/// Processor arguments split on commas, except the ones whose text may
+/// hold commas.
+fn processors(process: &[String]) -> Vec<String> {
+    const WHOLE: [&str; 5] = ["prefix:", "suffix:", "replace:", "skip:", "url_chars:"];
+    process
         .iter()
         .flat_map(|p| {
-            // `prefix:` and `suffix:` keep their commas.
-            if p.starts_with("prefix:") || p.starts_with("suffix:") {
+            if WHOLE.iter().any(|w| p.starts_with(w)) {
                 vec![p.clone()]
             } else {
                 p.split(',').map(str::to_string).collect()
             }
         })
         .filter(|p| !p.is_empty())
-        .collect();
-    Ok(pb::PayloadSet {
-        sources,
-        processors,
-    })
+        .collect()
+}
+
+/// `--set-process N:PROC`: processors for set N (from 1) only.
+fn add_set_processors(sets: &mut [pb::PayloadSet], specs: &[String]) -> Result<(), Error> {
+    for spec in specs {
+        let bad = || Error::invalid(format!("bad --set-process {spec:?}: use N:PROC"));
+        let (n, proc_) = spec.split_once(':').ok_or_else(bad)?;
+        let n: usize = n.parse().map_err(|_| bad())?;
+        let n_sets = sets.len();
+        let set = n
+            .checked_sub(1)
+            .and_then(|i| sets.get_mut(i))
+            .ok_or_else(|| {
+                Error::invalid(format!(
+                    "--set-process {n}: there are {n_sets} payload sets"
+                ))
+            })?;
+        set.processors.extend(processors(&[proc_.to_string()]));
+    }
+    Ok(())
 }
 
 fn timeout_ms(seconds: f64) -> Result<u32, Error> {
@@ -641,6 +813,7 @@ pub(crate) async fn fuzz(cmd: FuzzCmd, c: &mut Client, out: &Output) -> Result<(
             attack,
             payloads,
             process,
+            set_process,
             concurrency,
             rate,
             max_requests,
@@ -665,10 +838,11 @@ pub(crate) async fn fuzz(cmd: FuzzCmd, c: &mut Client, out: &Output) -> Result<(
             wait: wait_for,
         } => {
             let (marker_start, marker_end) = markers.pair();
-            let sets = payloads
+            let mut sets = payloads
                 .iter()
                 .map(|p| payload_set(p, &process))
                 .collect::<Result<Vec<_>, _>>()?;
+            add_set_processors(&mut sets, &set_process)?;
             let grep = grep
                 .into_iter()
                 .map(|pattern| pb::GrepRule {
@@ -958,6 +1132,43 @@ mod tests {
         }
         assert!(payload_set("words.txt", &[]).is_err());
         assert!(payload_set("range:1", &[]).is_err());
+        use pb::payload_source::Source as S;
+        let s = payload_set(
+            "dates:2024-01-01:2024-03-01:2w:%d/%m+brute:a:b:1:3+null:5:x+subst[a=@,s=$]:list:pass+case[upper]:list:a+flip[0,7]:list:z+users:list:John Smith",
+            &["replace:/a,b/c/".into(), "skip:x,y".into()],
+        )
+        .unwrap();
+        assert_eq!(s.processors, ["replace:/a,b/c/", "skip:x,y"]);
+        let kinds: Vec<_> = s
+            .sources
+            .iter()
+            .map(|s| s.source.clone().unwrap())
+            .collect();
+        assert!(
+            matches!(&kinds[0], S::Dates(d) if d.step == 2 && d.unit == "w" && d.format == "%d/%m")
+        );
+        assert!(
+            matches!(&kinds[1], S::BruteForce(b) if b.charset == b"a:b" && (b.min_len, b.max_len) == (1, 3))
+        );
+        assert!(matches!(&kinds[2], S::Null(n) if n.count == 5 && n.value == b"x"));
+        assert!(
+            matches!(&kinds[3], S::Variants(v) if v.kind == "char_substitution" && v.substitutions.len() == 2)
+        );
+        assert!(matches!(&kinds[4], S::Variants(v) if v.case_modes == ["upper"]));
+        assert!(matches!(&kinds[5], S::Variants(v) if v.bits == [0, 7]));
+        assert!(
+            matches!(&kinds[6], S::Variants(v) if v.kind == "usernames" && v.base == [b"John Smith".to_vec()])
+        );
+        assert!(payload_set("subst:words.txt", &[]).is_err());
+        assert!(payload_set("users[x]:list:a", &[]).is_err());
+        let mut sets = vec![
+            payload_set("list:a", &[]).unwrap(),
+            payload_set("list:b", &[]).unwrap(),
+        ];
+        add_set_processors(&mut sets, &["2:prefix:x,y".into(), "1:upper,hex".into()]).unwrap();
+        assert_eq!(sets[0].processors, ["upper", "hex"]);
+        assert_eq!(sets[1].processors, ["prefix:x,y"]);
+        assert!(add_set_processors(&mut sets, &["3:url".into()]).is_err());
         assert_eq!(
             lines(b"a\r\nb\n\nc\n"),
             [b"a".to_vec(), b"b".to_vec(), vec![], b"c".to_vec()]

@@ -112,7 +112,8 @@ impl Block {
         let Some(plan) = &self.plan else {
             return Vec::new();
         };
-        let values = plan.payloads(k);
+        // Template payload sets have no processors, so nothing is skipped.
+        let values = plan.payloads(k).unwrap_or_default();
         self.payload_names
             .iter()
             .enumerate()

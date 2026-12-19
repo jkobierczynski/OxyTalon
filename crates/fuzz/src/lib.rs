@@ -8,8 +8,11 @@
 //! - [`template`]: insertion points, marked in the raw request with a marker
 //!   pair (`§value§` by default) or found automatically (query parameters,
 //!   form fields, JSON values, cookies, header values).
-//! - [`payload`]: payload sources (inline lists, number ranges) and
-//!   processors (URL-encode, base64, hex, prefix, suffix, case).
+//! - [`payload`]: payload sources (inline lists, number ranges, dates,
+//!   brute force, null payloads) and processors (encodings, case, hashes,
+//!   match and replace, skip).
+//! - [`generate`]: the generated sources, and variants of base items
+//!   (character substitution, case, bit flips, usernames).
 //! - [`attack`]: sniper, battering ram, pitchfork and cluster bomb, as random
 //!   access over the request index, so the total is known up front and any
 //!   request can be rebuilt from its index.
@@ -21,6 +24,7 @@
 //!   word and line counts shown per result.
 
 pub mod attack;
+pub mod generate;
 pub mod grep;
 pub mod payload;
 pub mod rate;
@@ -28,8 +32,9 @@ pub mod template;
 pub mod throttle;
 
 pub use attack::{Attack, Plan};
+pub use generate::{CaseMode, DateUnit, VariantKind};
 pub use grep::{Grep, GrepKind, count_lines, count_words};
-pub use payload::{PayloadSet, Processor, Source};
+pub use payload::{HashAlg, PayloadSet, Processor, Source};
 pub use rate::RateLimiter;
 pub use template::{AutoKind, Markers, Point, Template};
 pub use throttle::{Adaptive, Outcome, Pacer, Throttle};

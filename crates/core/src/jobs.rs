@@ -48,7 +48,10 @@ use crate::session::{SessionSel, SessionUse};
 pub use crate::ws::WsStep;
 use crate::ws::{DEFAULT_SETTLE, MAX_STEPS, WsQuery};
 use crate::{Engine, EventKind};
-pub use oxytalon_fuzz::{Attack, AutoKind, Grep, GrepKind, Markers, PayloadSet, Processor, Source};
+pub use oxytalon_fuzz::{
+    Attack, AutoKind, CaseMode, DateUnit, Grep, GrepKind, Markers, PayloadSet, Processor, Source,
+    VariantKind,
+};
 pub use oxytalon_replay::race::MAX_RACE as MAX_RACE_REQUESTS;
 pub use oxytalon_store::ws::{MAX_WS_LIMIT, WsMessage};
 pub use oxytalon_store::{
@@ -405,7 +408,13 @@ fn set_json(s: &PayloadSet) -> serde_json::Value {
         "len": s.len(),
         "sources": s.sources.iter().map(|src| match src {
             oxytalon_fuzz::Source::List { items } => serde_json::json!({ "type": "list", "len": items.len() }),
-            n @ oxytalon_fuzz::Source::Numbers { .. } => serde_json::to_value(n).unwrap_or_default(),
+            oxytalon_fuzz::Source::Variants { variant, base, .. } => serde_json::json!({
+                "type": variant.name(),
+                "variant": variant,
+                "base_len": base.len(),
+                "len": src.len(),
+            }),
+            other => serde_json::to_value(other).unwrap_or_default(),
         }).collect::<Vec<_>>(),
         "processors": s.processors.iter().map(|p| p.label()).collect::<Vec<_>>(),
     })
@@ -750,11 +759,15 @@ impl Engine {
                 }
                 (0..n)
                     .map(|i| {
-                        let p = set.get(i);
+                        // Every copy of a race is sent: a payload a processor
+                        // would leave out is refused up front.
+                        let p = set.get(i).map_err(|why| {
+                            Error::invalid(format!("race payload {}: {why}", i + 1))
+                        })?;
                         let values = vec![Some(p.as_slice()); template.points.len()];
-                        template.render(&values)
+                        Ok(template.render(&values))
                     })
-                    .collect()
+                    .collect::<Result<_, Error>>()?
             }
             None => {
                 let n = spec.count as usize;
@@ -1804,7 +1817,7 @@ async fn run_fuzz(
         }
         let is_baseline = spec.baseline && seq == 0;
         let payloads = if is_baseline {
-            vec![None; prep.template.points.len()]
+            Ok(vec![None; prep.template.points.len()])
         } else {
             prep.plan.payloads(seq - u64::from(spec.baseline))
         };
@@ -1844,6 +1857,19 @@ async fn run_fuzz(
                         rel.settle(o, None);
                         account(&t, &result, &stop);
                         Ok::<(), Error>(())
+                    }
+                };
+                // A processor left a payload out (skip:REGEX): not sent.
+                let payloads = match payloads {
+                    Ok(p) => p,
+                    Err(why) => {
+                        let texts = prep
+                            .plan
+                            .assignment(seq - u64::from(spec.baseline))
+                            .into_iter()
+                            .map(|a| a.map(|(set, i)| payload_text(&prep.plan.sets[set].raw(i))))
+                            .collect();
+                        return not_sent(empty_result(id, seq, texts), why, false).await;
                     }
                 };
                 let payloads = match &prep.payload_workflow {
@@ -2151,7 +2177,7 @@ async fn run_race(
     let mut failure = None;
     let mut offsets = Vec::new();
     for (i, item) in report.items.into_iter().enumerate() {
-        let payloads = vec![variants.map(|s| payload_text(&s.get(i as u64)))];
+        let payloads = vec![variants.map(|s| payload_text(&s.get(i as u64).unwrap_or_default()))];
         let mut r = empty_result(id, i as u64, payloads);
         r.extra = serde_json::to_value(&item.timing).ok();
         if let Some(o) = item.timing.release_offset_us {

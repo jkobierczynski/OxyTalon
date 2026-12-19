@@ -1179,8 +1179,66 @@ pub fn payload_set_from_pb(s: pb::PayloadSet) -> Result<PayloadSet, Error> {
                 width: n.width as usize,
                 hex: n.hex,
             }),
+            Some(S::Dates(d)) => Ok(oxytalon_core::jobs::Source::Dates {
+                from: d.from,
+                to: d.to,
+                step: d.step.max(1),
+                unit: if d.unit.is_empty() {
+                    oxytalon_core::jobs::DateUnit::Day
+                } else {
+                    oxytalon_core::jobs::DateUnit::parse(&d.unit)?
+                },
+                format: d.format,
+            }),
+            Some(S::BruteForce(b)) => Ok(oxytalon_core::jobs::Source::BruteForce {
+                charset: b.charset,
+                min_len: b.min_len,
+                max_len: b.max_len,
+            }),
+            Some(S::Null(n)) => Ok(oxytalon_core::jobs::Source::Null {
+                count: n.count,
+                value: n.value,
+            }),
+            Some(S::Variants(v)) => {
+                use oxytalon_core::jobs::{CaseMode, VariantKind};
+                let variant = match v.kind.as_str() {
+                    "char_substitution" | "substitution" => VariantKind::CharSubstitution {
+                        rules: v.substitutions.into_iter().map(|r| (r.from, r.to)).collect(),
+                    },
+                    "case" => VariantKind::Case {
+                        modes: v
+                            .case_modes
+                            .iter()
+                            .map(|m| CaseMode::parse(m))
+                            .collect::<Result<_, _>>()?,
+                    },
+                    "bit_flip" => VariantKind::BitFlip {
+                        bits: v
+                            .bits
+                            .iter()
+                            .map(|b| {
+                                u8::try_from(*b)
+                                    .ok()
+                                    .filter(|b| *b < 8)
+                                    .ok_or_else(|| Error::invalid("bits to flip are 0 to 7"))
+                            })
+                            .collect::<Result<_, _>>()?,
+                    },
+                    "usernames" => VariantKind::Usernames,
+                    other => {
+                        return Err(Error::invalid(format!(
+                            "unknown payload variants {other:?}; use char_substitution, case, bit_flip or usernames"
+                        )));
+                    }
+                };
+                Ok(oxytalon_core::jobs::Source::Variants {
+                    variant,
+                    base: v.base,
+                    index: Default::default(),
+                })
+            }
             None => Err(Error::invalid(
-                "a payload source needs a list or a number range",
+                "a payload source needs a list, numbers, dates, brute_force, null or variants",
             )),
         })
         .collect::<Result<Vec<_>, _>>()?;
