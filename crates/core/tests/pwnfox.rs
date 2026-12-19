@@ -147,13 +147,25 @@ fn get(port: u16, path: &str, color: Option<&str>) -> Vec<u8> {
     .into_bytes()
 }
 
-fn highlight_of(e: &Engine, path: &str) -> Option<String> {
-    let flows = e
-        .query_flows(&format!("path:{path}"), 10, None, false)
-        .unwrap()
-        .flows;
-    assert_eq!(flows.len(), 1, "{path}");
-    flows[0].highlight.clone()
+/// The highlight of the one flow to `path`. The colour is set just after
+/// the flow is stored (before `FlowRecorded` is published), so a reader
+/// polling the store can see the flow a moment before its colour: wait a
+/// little for one to appear.
+async fn highlight_of(e: &Engine, path: &str) -> Option<String> {
+    let mut last = None;
+    for _ in 0..50 {
+        let flows = e
+            .query_flows(&format!("path:{path}"), 10, None, false)
+            .unwrap()
+            .flows;
+        assert_eq!(flows.len(), 1, "{path}");
+        last = flows[0].highlight.clone();
+        if last.is_some() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    last
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -170,7 +182,7 @@ async fn container_colours_highlight_flows_and_the_header_never_leaves() {
     assert!(head.starts_with("HTTP/1.1 200 OK"), "{head}");
     assert_eq!(body, "hello world");
     let f = newest(&e, "path:/blue", 1).await;
-    assert_eq!(highlight_of(&e, "/blue").as_deref(), Some("blue"));
+    assert_eq!(highlight_of(&e, "/blue").await.as_deref(), Some("blue"));
     let sent = String::from_utf8_lossy(&f.request.head.data).into_owned();
     assert!(!sent.to_ascii_lowercase().contains("pwnfox"), "{sent}");
     assert!(sent.contains("Accept: */*\r\n"), "{sent}");
@@ -179,7 +191,10 @@ async fn container_colours_highlight_flows_and_the_header_never_leaves() {
 
     send(&mut c, &mut buf, &get(port, "/purple", Some("purple"))).await;
     newest(&e, "path:/purple", 1).await;
-    assert_eq!(highlight_of(&e, "/purple").as_deref(), Some("magenta"));
+    assert_eq!(
+        highlight_of(&e, "/purple").await.as_deref(),
+        Some("magenta")
+    );
 
     // The name current Firefox builds of the extension send.
     let req = get(port, "/green", None);
@@ -188,15 +203,15 @@ async fn container_colours_highlight_flows_and_the_header_never_leaves() {
         .replace("Accept:", "X-PwnFoxy-Color: green\r\nAccept:");
     send(&mut c, &mut buf, req.as_bytes()).await;
     newest(&e, "path:/green", 1).await;
-    assert_eq!(highlight_of(&e, "/green").as_deref(), Some("green"));
+    assert_eq!(highlight_of(&e, "/green").await.as_deref(), Some("green"));
 
     send(&mut c, &mut buf, &get(port, "/odd", Some("chartreuse"))).await;
     newest(&e, "path:/odd", 1).await;
-    assert_eq!(highlight_of(&e, "/odd"), None);
+    assert_eq!(highlight_of(&e, "/odd").await, None);
 
     send(&mut c, &mut buf, &get(port, "/plain", None)).await;
     let f = newest(&e, "path:/plain", 1).await;
-    assert_eq!(highlight_of(&e, "/plain"), None);
+    assert_eq!(highlight_of(&e, "/plain").await, None);
     assert!(f.original_request.is_none());
 
     // What reached the origin: never the header.
@@ -209,7 +224,7 @@ async fn container_colours_highlight_flows_and_the_header_never_leaves() {
         .unwrap();
     send(&mut c, &mut buf, &get(port, "/off", Some("red"))).await;
     newest(&e, "path:/off", 1).await;
-    assert_eq!(highlight_of(&e, "/off"), None);
+    assert_eq!(highlight_of(&e, "/off").await, None);
     let last = seen.requests.lock().unwrap().last().unwrap().0.clone();
     assert!(last.contains("X-PwnFox-Color: red\r\n"), "{last}");
 }
