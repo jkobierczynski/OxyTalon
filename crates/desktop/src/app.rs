@@ -2320,44 +2320,28 @@ impl App {
             ui.separator();
             ui.heading("Proxy");
             ui.horizontal(|ui| {
-                let running = self.proxy.as_ref().is_some_and(|p| p.running);
-                if running {
-                    ui.label(RichText::new(format!("● listening on {}", self.proxy.as_ref().map(listening).unwrap_or_default())).color(GREEN));
-                    if ui.button("Stop proxy").clicked() {
-                        self.backend.stop_proxy();
+                match self.proxy.as_ref().filter(|p| p.running) {
+                    Some(p) => {
+                        ui.label(RichText::new(format!("● listening on {}", listening(p))).color(GREEN));
                     }
-                } else {
-                    ui.label(RichText::new("● stopped").weak());
-                    ui.label("Listen");
-                    ui.add(
-                        egui::TextEdit::singleline(&mut self.listen_input)
-                            .desired_width(crate::panes::z(180.0))
-                            .hint_text("daemon default"),
+                    None => {
+                        ui.label(RichText::new("● stopped").weak());
+                    }
+                }
+                if ui
+                    .button("Proxy settings…")
+                    .on_hover_text(
+                        "Start and stop the proxy, its listeners, the CA certificate, \
+                         History logging and the Network settings (resolution overrides, \
+                         upstream proxies, TLS pass-through, client certificates) are in \
+                         Proxy > Settings",
                     )
-                    .on_hover_text("Address on the daemon's machine; empty uses the daemon's default");
-                    if ui.button("Start proxy").clicked() {
-                        self.backend.start_proxy(self.listen_input.trim().to_string());
-                    }
+                    .clicked()
+                {
+                    self.view = View::Proxy;
+                    self.proxy_pane = ProxyPane::Settings;
                 }
             });
-            ui.horizontal(|ui| {
-                ui.label("Export CA certificate to");
-                ui.add(egui::TextEdit::singleline(&mut self.ca_path_input).desired_width(crate::panes::z(420.0)));
-                if ui.button("Save PEM").clicked() && !self.ca_path_input.trim().is_empty() {
-                    self.backend.export_ca(PathBuf::from(self.ca_path_input.trim()));
-                }
-            });
-            ui.horizontal(|ui| {
-                if ui.button("Reindex decoded bodies").clicked() {
-                    self.backend.reindex_flows();
-                }
-                ui.label(
-                    RichText::new("Decode the bodies of flows recorded before decoded search (gzip, br, chunked), so body search finds words in them.")
-                        .weak(),
-                );
-            });
-            ui.separator();
-            self.network_section(ui);
             ui.separator();
             self.browser_section(ui);
             ui.separator();
@@ -2913,7 +2897,7 @@ impl App {
                 } else if self.history.filter_error.is_some() {
                     "Fix the filter and press Enter."
                 } else {
-                    "No flows yet. Start the proxy (Project view) and send traffic through it."
+                    "No flows yet. Start the proxy (Proxy > Settings) and send traffic through it."
                 })
                 .weak(),
             );

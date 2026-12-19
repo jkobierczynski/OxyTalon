@@ -1,4 +1,4 @@
-//! The Network section of the Project view: the project's network settings
+//! The Network section of Proxy > Settings: the project's network settings
 //! (Burp's "Network > Connections"). Hostname resolution overrides are
 //! edited as text, one host per line, like a hosts file but name first.
 //! The daemon checks and normalizes them; nothing here widens scope.
