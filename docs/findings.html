@@ -20,7 +20,7 @@
 <a href="proxy.html#intercept">7. Intercept &amp; rules</a>
 <a href="proxy.html#decoder">8. Decoder</a>
 <a href="replay.html">9. Replay &amp; Diff</a>
-<a href="replay.html#fuzz">10. Fuzzer</a>
+<a href="replay.html#fuzz">10. Intruder (Fuzzer)</a>
 <a href="replay.html#race">11. Races</a>
 <a href="scanning.html">12. Active scanner</a>
 <a href="scanning.html#passive">13. Passive checks</a>
@@ -39,51 +39,92 @@
 <a href="tools.html">26. Transform tags</a>
 <a href="tools.html#auth">27. Auth workbench</a>
 <a href="smuggling.html">28. Request smuggling</a>
-<a href="intel.html">29. JS Miner</a>
-<a href="intel.html#highlighter">30. Highlighter &amp; Extractor</a>
-<a href="api.html">31. API workbench</a>
+<a href="dom.html">29. DOM security</a>
+<a href="intel.html">30. JS Miner</a>
+<a href="intel.html#highlighter">31. Highlighter &amp; Extractor</a>
+<a href="api.html">32. API workbench</a>
 <div class="grp">Extend</div>
-<a href="extend.html">32. Modules</a>
-<a href="extend.html#workflows">33. Workflows</a>
-<a href="extend.html#playbooks">34. Playbooks</a>
-<a href="extend.html#extensions">35. Extensions</a>
+<a href="extend.html">33. Modules</a>
+<a href="extend.html#workflows">34. Workflows</a>
+<a href="extend.html#playbooks">35. Playbooks</a>
+<a href="extend.html#extensions">36. Extensions</a>
 <div class="grp">Automate</div>
-<a href="agents.html">36. MCP &amp; AI agents</a>
-<a href="agents.html#remote">37. Remote daemon</a>
+<a href="agents.html">37. MCP &amp; AI agents</a>
+<a href="agents.html#remote">38. Remote daemon</a>
 <div class="grp">Reference</div>
-<a href="reference.html">38. CLI reference</a>
-<a href="reference.html#query">39. Query language</a>
-<a href="reference.html#limits">40. Limits &amp; gaps</a>
+<a href="reference.html">39. CLI reference</a>
+<a href="reference.html#query">40. Query language</a>
+<a href="reference.html#limits">41. Limits &amp; gaps</a>
 </nav>
 <main>
 
 <h1>21–22. Findings, reports, imports</h1>
 
 <h2 id="findings">21. Findings &amp; reports</h2>
-<p>Every tool that finds something writes to one <strong>findings store</strong>: the passive checks, the active scanner, template scans, the access checks and the Sequencer. A finding is de-duplicated (one per check, host, path and insertion point); seeing it again adds an <em>occurrence</em>, not a new finding.</p>
+<p>Every tool that finds something writes to one <strong>findings store</strong>: the passive checks, the active scanner, template scans, the DOM scanner, the smuggler, Param Miner, the access checks, the API and Auth workbenches, JS Miner, the Highlighter, workflows, extensions and the Sequencer. A finding is de-duplicated (one per check, host, path and insertion point); seeing it again adds an <em>occurrence</em>, not a new finding.</p>
 
 <h3>21.1 What a finding holds</h3>
 <ul>
 <li>check or rule id, title, severity (info, low, medium, high, critical) and confidence;</li>
-<li>the source: <code>passive</code>, <code>active</code>, <code>template</code>, <code>access</code> or <code>sequencer</code>;</li>
+<li>its <strong>verification tier</strong> (§21.2) and the history of how it got there;</li>
+<li>the source: <code>passive</code>, <code>active</code>, <code>template</code>, <code>dom</code>, <code>smuggle</code>, <code>miner</code>, <code>access</code>, <code>api</code>, <code>auth</code>, <code>jsminer</code>, <code>highlight</code>, <code>workflow</code>, <code>extension</code> or <code>sequencer</code>;</li>
 <li>description, remediation and references, with CWE and WASC (and ZAP's alert id for ported rules; template id, tags and CVE/CVSS for templates);</li>
 <li>the parameter or insertion point (<code>query:id</code>) and, for active findings, the payload;</li>
-<li>evidence: the location, an excerpt and the flows that showed it. Secrets in evidence and payloads are redacted;</li>
-<li>its triage status and note.</li>
+<li>evidence: the location, an excerpt and the flows that showed it, and for verified findings the <strong>proof</strong> (how to reproduce it). Secrets in evidence and payloads are redacted;</li>
+<li>its triage status and note, and the last retest.</li>
 </ul>
 
-<h3>21.2 List, show, triage</h3>
+<h3 id="tiers">21.2 Verification tiers</h3>
+<p>Severity says how bad a bug would be; the <strong>tier</strong> says how sure OxyTalon is that it is there. It is the machine's evidence, kept apart from your triage status.</p>
+<table>
+<tr><th>Tier</th><th>Meaning</th></tr>
+<tr><td><code>confirmed</code></td><td>re-tested with fresh values and controls and reproduced: a fresh canary came back unescaped, a delay scaled with the payload while the control stayed fast, a marker appeared, an out-of-band callback arrived for this payload's own id</td></tr>
+<tr><td><code>likely</code></td><td>strong evidence not re-tested, or an observation (passive checks, templates); the default floor for reports</td></tr>
+<tr><td><code>tentative</code></td><td>a weak or single signal: a low-confidence hit, a payload the target blocked (a WAF page), a timing-only smuggling candidate, a finding capped by a suppression rule</td></tr>
+<tr><td><code>refuted</code></td><td>a verifier showed the payload did not cause it (a catch-all page, an error every input gets), or a suppression rule hides it. Kept and listed, greyed out</td></tr>
+</table>
+<p>How each source sets it:</p>
+<ul>
+<li><strong>Active scanner.</strong> Before a finding is recorded, the rule's proof is run again with fresh values (<code>--verify off|standard|thorough</code>; <code>standard</code>, the default, re-tests findings of Medium and above and sets aside a fifth of the request budget for it; <code>thorough</code> re-tests all with more rounds and half the budget). Reflections get fresh canaries, errors a benign value of the same length as control, boolean injection repeated true/false rounds, timing scaled delays with a control after each, exposed files random sibling names, the rest a plain resend.</li>
+<li><strong>Templates</strong> run a match again and against a made-up path under the target: matching only the real one confirms, matching the made-up one too refutes (a catch-all). <code>templates run --verify</code>.</li>
+<li><strong>Param Miner</strong> confirms a reflected canary; with cache analysis it repeats the whole cache test for each unkeyed input alone. <code>mine start --verify</code>.</li>
+<li><strong>Smuggler:</strong> confirmed only when the attack was accepted and every round's follow-up answered differently; a target that merely rejects or hangs on a malformed request gives a tentative candidate.</li>
+<li><strong>DOM scanner, OAST callbacks, access checks and the authorization matrix</strong> record why: a marker seen, a callback for the payload's own id, <code>--expect-denied</code> given or not, a saved policy or not.</li>
+</ul>
+<p>Every change of tier is a row in the finding's verification history (time, trigger <code>scan</code>, <code>retest</code>, <code>suppress</code> or <code>manual</code>, verifier, outcome, tier before and after, and the flows it sent). Verification requests are stored as flows of component <code>verify</code>. <a href="https://github.com/jkobierczynski/OxyTalon/blob/main/docs/SCANNER_QUALITY.md"><code>docs/SCANNER_QUALITY.md</code></a> measures the active rules against vulnerable endpoints and lookalikes built to fool scanners, and CI fails when a change loses a true positive or adds a false one.</p>
+
+<h3>21.3 List, show, triage</h3>
 <pre>oxytalon findings list                                   <span class="c"># most severe first</span>
 oxytalon findings list --min-severity medium --status open
+oxytalon findings list --tier confirmed,likely           <span class="c"># or --hide-refuted</span>
 oxytalon findings list --source active --host 192.168.56.101
 oxytalon findings list --check active/sql-injection
-oxytalon findings show 12                                <span class="c"># description, remediation, evidence, flows</span>
+oxytalon findings show 12                                <span class="c"># description, remediation, evidence, flows, verification history</span>
 oxytalon findings set-status 12 confirmed --note "dumped users table"
 oxytalon findings set-status 14 false_positive --note "static demo page"
 oxytalon findings set-status 12 fixed</pre>
-<p>Statuses are <code>open</code>, <code>confirmed</code>, <code>false_positive</code> and <code>fixed</code>. Every change is audited with its note. Filters (<code>--severity</code>, <code>--min-severity</code>, <code>--status</code>, <code>--host</code>, <code>--check</code>, <code>--source</code>) work the same for <code>list</code>, <code>diff</code> and <code>report</code>.</p>
+<p>Statuses are <code>open</code>, <code>confirmed</code>, <code>false_positive</code> and <code>fixed</code>. Every change is audited with its note. Filters (<code>--severity</code>, <code>--min-severity</code>, <code>--status</code>, <code>--tier</code>, <code>--hide-refuted</code>, <code>--host</code>, <code>--check</code>, <code>--source</code>) work the same for <code>list</code>, <code>diff</code>, <code>retest</code> and <code>report</code>. Refuted findings are listed by default, so you can see what verification threw out.</p>
 
-<h3>21.3 Scan-to-scan diff</h3>
+<h3 id="suppress">21.4 Suppression rules</h3>
+<p>When a check keeps raising the same false positive (a tracking parameter, a static path, a known banner), write a rule instead of triaging each one. A rule matches on <code>*</code> globs over the check, host, path, parameter and source, and optionally a regex over the evidence. Its action is <code>hide</code> (the finding becomes refuted, still listed greyed out) or <code>downgrade</code> (at most tentative). The first enabled rule that matches wins; rules apply to stored findings when saved and to every new finding from any source.</p>
+<pre>oxytalon findings suppress similar 14                    <span class="c"># a rule from a finding: its check and host, its parameter on any path; shows what it matches</span>
+oxytalon findings suppress similar 14 --save
+oxytalon findings suppress add utm --check 'zap/*' --param 'query:utm_*' --action hide --note "tracking parameters" --dry-run
+oxytalon findings suppress list
+oxytalon findings suppress test                          <span class="c"># what each saved rule matches; saves nothing</span>
+oxytalon findings suppress disable utm                   <span class="c"># enable, edit, rm too</span>
+oxytalon findings suppress export --out rules.json       <span class="c"># import FILE [--replace] in the next engagement</span></pre>
+<p>A suppressed finding remembers the tier it would have, and later verifications keep counting there: when no rule matches any more (a rule removed, disabled or changed) it gets that tier back. A "storm" (one check on more than 20 paths of a host, most with the same evidence) is downgraded to tentative automatically. Saving rules is audited; agents need approval. Rules travel with the project defaults (section <code>suppress</code>).</p>
+
+<h3 id="retest">21.5 Retest</h3>
+<p>A retest looks again at stored findings, as a job: it runs the stored proof again with fresh canaries and controls, or sends the request again and runs the passive check on the answer, or looks for the evidence in a fresh response. Each finding comes out <strong>still present</strong>, <strong>not reproduced</strong> or <strong>inconclusive</strong>.</p>
+<pre>oxytalon findings retest 12 14 --dry-run                 <span class="c"># the plan: mode per finding, what is skipped and why</span>
+oxytalon findings retest --source active --min-severity high
+oxytalon findings retest --all --mark-fixed              <span class="c"># mark findings that no longer reproduce fixed</span>
+oxytalon findings retest 12 --thorough --session-profile admin</pre>
+<p>A <code>fixed</code> finding still present is always reopened. With <code>--mark-fixed</code>, one not reproduced is marked fixed (both audited); without it, statuses do not change, because absence is not proof a finding was false. Requests that are not GET, HEAD or OPTIONS are resent only with <code>--allow-unsafe</code>. Smuggling, access, mining, auth and sequencer findings are skipped with the reason (re-run their own jobs). Defaults: 5 requests/s, 1000 requests. Every request is a flow of component <code>verify</code>; the finding keeps its last retest. Agents need one approval (<code>retest_start</code>), which says so when it marks findings fixed.</p>
+
+<h3>21.6 Scan-to-scan diff</h3>
 <p>After a fix, scan again and compare the two scan jobs:</p>
 <pre>oxytalon findings diff --was 5 --now 9
 oxytalon findings diff --was 5 --now 9 --min-severity high</pre>
@@ -91,21 +132,26 @@ oxytalon findings diff --was 5 --now 9 --min-severity high</pre>
 <tr><th>Group</th><th>Meaning</th></tr>
 <tr><td>still</td><td>seen by both scans</td></tr>
 <tr><td>new</td><td>seen by the later scan only</td></tr>
-<tr><td>not seen</td><td>seen by the earlier scan only. Not a sign it was fixed: the later scan may not have reached it, so it stays open until you retest. (Called <code>fixed</code> before 0.6.0; the MCP key is now <code>not_seen</code>.)</td></tr>
+<tr><td>not seen</td><td>seen by the earlier scan only. Not a sign it was fixed: the later scan may not have reached it, so retest it (§21.5). (Called <code>fixed</code> before 0.6.0; the MCP key is now <code>not_seen</code>.)</td></tr>
 <tr><td>reopened</td><td>marked fixed, but the later scan saw it again</td></tr>
 </table>
-<p>In the desktop Findings view, <strong>Diff two scans</strong> does the same.</p>
+<p>Rows show each finding's last retest. In the desktop Findings view, <strong>Diff two scans</strong> does the same.</p>
 
-<h3>21.4 Reports</h3>
+<h3 id="reports">21.7 Proofs and reports</h3>
+<p><code>findings proof</code> says how to reproduce a finding by hand: the request that showed it, what the response must show, the control (what a safe answer looks like), and the last verification. Nothing is sent.</p>
+<pre>oxytalon findings proof 12                               <span class="c"># all of it</span>
+oxytalon findings proof 12 --format curl --redact        <span class="c"># a bash curl command, cookies and Authorization hidden</span>
+oxytalon findings proof 12 --format raw > req.txt        <span class="c"># the request only</span></pre>
 <pre>oxytalon report --format html     --out report.html     <span class="c"># one self-contained file</span>
 oxytalon report --format markdown --out report.md
 oxytalon report --format sarif    --out report.sarif    <span class="c"># SARIF 2.1.0, for CI and code-scanning tools</span>
 oxytalon report --format json     --out -               <span class="c"># to stdout</span>
-oxytalon report --format html --out confirmed.html --status confirmed --min-severity medium</pre>
-<p>Reports include the evidence and payloads, redacted like the findings. SARIF carries CWEs as <code>external/cwe/cwe-N</code> tags.</p>
+oxytalon report --format html --out confirmed.html --min-tier confirmed --min-severity medium
+oxytalon report --format html --out everything.html --min-tier all</pre>
+<p><code>--min-tier</code> (default <code>likely</code>) sets the lowest tier in the report's body: those findings get a <strong>How to reproduce</strong> block (credentials always redacted), the rest are listed in an <strong>appendix</strong> (SARIF leaves them out and counts them). SARIF levels follow the tier: tentative findings are at most <code>note</code>. Reports include the evidence and payloads, redacted like the findings; SARIF carries CWEs as <code>external/cwe/cwe-N</code> tags.</p>
 
-<h3>21.5 In the desktop app</h3>
-<p>The <strong>Findings</strong> view (<kbd>Ctrl</kbd>+<kbd>6</kbd>) lists findings by severity and status with filters; select one with <kbd>Up</kbd>/<kbd>Down</kbd> to see its description, references, evidence, payload and remediation, set its status, or open its evidence flow in History.</p>
+<h3>21.8 In the desktop app</h3>
+<p>The <strong>Findings</strong> view (<kbd>Ctrl</kbd>+<kbd>6</kbd>) lists findings by severity, status and tier, with filters: <strong>Verified</strong> ticks for confirmed, likely and tentative, and <strong>Show refuted</strong> (refuted rows grey and italic). Select one with <kbd>Up</kbd>/<kbd>Down</kbd> to see its description, references, evidence, payload and remediation, set its status, or open its evidence flow in History. Its <strong>Verification</strong> section shows the tier, the rule that suppresses it, the last retest and the history (each row's flows link to History); <strong>How to reproduce</strong> shows the proof with Copy request, Copy as curl, Send to Replay and <strong>Hide credentials</strong>; <strong>Retest…</strong> and <strong>Suppress similar…</strong> act on it. <strong>Retest listed…</strong> retests what the filter selects, and <strong>Suppression rules…</strong> edits the project's rules as drafts, with Test before Save.</p>
 <figure>
 <img src="screenshots/findings-list.png" alt="Findings list" style="max-width:100%;border:1px solid #2a3550;border-radius:8px">
 <figcaption>The Findings list with severity, check and source.</figcaption>
@@ -118,7 +164,7 @@ oxytalon report --format html --out confirmed.html --status confirmed --min-seve
 <img src="screenshots/findings-open-flow.png" alt="A finding's evidence flow opened in History" style="max-width:100%;border:1px solid #2a3550;border-radius:8px">
 <figcaption>The evidence flow, one click away in History.</figcaption>
 </figure>
-<p><strong>Lab use.</strong> After the earlier chapters the store holds passive header and version findings, the active scanner's SQL injection and XSS on DVWA and Mutillidae, and any access findings. Triage them (<code>confirmed</code> or <code>false_positive</code>, with notes), then <code>report --format html --status confirmed</code> gives a report of only what you verified.</p>
+<p><strong>Lab use.</strong> After the earlier chapters the store holds passive header and version findings, the active scanner's SQL injection and XSS on DVWA and Mutillidae (most of them confirmed by verification), and any access findings. Look at the refuted ones first: each says which control showed it was not real. Suppress the noise you do not want to see again, triage the rest (<code>confirmed</code> or <code>false_positive</code>, with notes), then <code>report --format html --min-tier confirmed</code> gives a report of only what was proven, each with the curl command to show it.</p>
 
 <h2 id="import">22. Imports (APIs, captures &amp; GraphQL)</h2>
 <p><code>oxytalon import add FILE</code> turns an API description or a capture into <strong>seed flows</strong>: stored requests that were never sent. They appear in History and the Site map, and Replay, the fuzzer, active scans, template scans and access checks start from them by flow id, so you can test an API before any browser traffic exists. Importing sends nothing, needs no approval, and is audited as <code>import.create</code>. The file's kind is recognised from its content.</p>
@@ -144,7 +190,7 @@ oxytalon active scan --from-flow 41 --from-flow 42</pre>
 <li><strong>Base URL.</strong> <code>--base-url</code> replaces the file's scheme, host and port; a path in it replaces the API's base path. It is needed when the file names no server or a relative one, and always for GraphQL (<code>/graphql</code> when the URL has no path).</li>
 <li><strong>Scope.</strong> Hosts outside scope are listed. Their requests are still recorded, but sending them is refused.</li>
 <li><strong>Limits.</strong> At most 32&nbsp;MiB of input and 10&nbsp;000 operations per import.</li>
-<li><strong>API models.</strong> OpenAPI, Swagger, GraphQL and gRPC imports also store the description as an API model, used for coverage, undocumented-endpoint probes, the authorization matrix and GraphQL and gRPC testing: see the <a href="api.html">API workbench</a> (chapter 31). With no description at all, <code>oxytalon api infer</code> builds a model from captured traffic.</li>
+<li><strong>API models.</strong> OpenAPI, Swagger, GraphQL and gRPC imports also store the description as an API model, used for coverage, undocumented-endpoint probes, the authorization matrix and GraphQL and gRPC testing: see the <a href="api.html">API workbench</a> (chapter 32). With no description at all, <code>oxytalon api infer</code> builds a model from captured traffic.</li>
 </ul>
 <p><strong>Desktop.</strong> The <strong>Imports</strong> view takes a file path (or a file dropped on the window), an optional name, base URL and Postman environment, and <em>include unsafe</em>, with <strong>Preview</strong> and <strong>Import</strong>. The file is read on your machine, so it works with a remote daemon too. Each import lists its requests (click one to open it in History); <strong>Show in History</strong> filters History to them and <strong>Active scan…</strong> plans a scan over all of them. Agents use MCP <code>api_import</code> (the file as <code>path</code> or <code>content</code>), <code>imports_list</code> and <code>import_get</code>.</p>
 <figure>

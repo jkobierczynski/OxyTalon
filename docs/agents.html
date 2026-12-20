@@ -20,7 +20,7 @@
 <a href="proxy.html#intercept">7. Intercept &amp; rules</a>
 <a href="proxy.html#decoder">8. Decoder</a>
 <a href="replay.html">9. Replay &amp; Diff</a>
-<a href="replay.html#fuzz">10. Fuzzer</a>
+<a href="replay.html#fuzz">10. Intruder (Fuzzer)</a>
 <a href="replay.html#race">11. Races</a>
 <a href="scanning.html">12. Active scanner</a>
 <a href="scanning.html#passive">13. Passive checks</a>
@@ -39,30 +39,31 @@
 <a href="tools.html">26. Transform tags</a>
 <a href="tools.html#auth">27. Auth workbench</a>
 <a href="smuggling.html">28. Request smuggling</a>
-<a href="intel.html">29. JS Miner</a>
-<a href="intel.html#highlighter">30. Highlighter &amp; Extractor</a>
-<a href="api.html">31. API workbench</a>
+<a href="dom.html">29. DOM security</a>
+<a href="intel.html">30. JS Miner</a>
+<a href="intel.html#highlighter">31. Highlighter &amp; Extractor</a>
+<a href="api.html">32. API workbench</a>
 <div class="grp">Extend</div>
-<a href="extend.html">32. Modules</a>
-<a href="extend.html#workflows">33. Workflows</a>
-<a href="extend.html#playbooks">34. Playbooks</a>
-<a href="extend.html#extensions">35. Extensions</a>
+<a href="extend.html">33. Modules</a>
+<a href="extend.html#workflows">34. Workflows</a>
+<a href="extend.html#playbooks">35. Playbooks</a>
+<a href="extend.html#extensions">36. Extensions</a>
 <div class="grp">Automate</div>
-<a class="active" href="agents.html">36. MCP &amp; AI agents</a>
-<a href="agents.html#remote">37. Remote daemon</a>
+<a class="active" href="agents.html">37. MCP &amp; AI agents</a>
+<a href="agents.html#remote">38. Remote daemon</a>
 <div class="grp">Reference</div>
-<a href="reference.html">38. CLI reference</a>
-<a href="reference.html#query">39. Query language</a>
-<a href="reference.html#limits">40. Limits &amp; gaps</a>
+<a href="reference.html">39. CLI reference</a>
+<a href="reference.html#query">40. Query language</a>
+<a href="reference.html#limits">41. Limits &amp; gaps</a>
 </nav>
 <main>
 
-<h1>36–37. MCP agents &amp; the remote daemon</h1>
+<h1>37–38. MCP agents &amp; the remote daemon</h1>
 
-<h2 id="mcp">36. MCP &amp; AI agents</h2>
+<h2 id="mcp">37. MCP &amp; AI agents</h2>
 <p><code>oxytalon mcp</code> is a <a href="https://modelcontextprotocol.io">Model Context Protocol</a> server on stdin/stdout. Like the CLI and the desktop app it is only a client of the daemon's API, so an AI agent gets the same capabilities and the same limits as a person: scope is enforced on every send, and everything it sends is recorded and audited under its name. It starts the daemon if none runs (<code>--no-start</code> refuses), and cannot run with <code>--oneshot</code>.</p>
 
-<h3>36.1 Connect a client</h3>
+<h3>37.1 Connect a client</h3>
 <pre><span class="c"># Claude Code</span>
 claude mcp add oxytalon -- oxytalon --project ~/labs/msf mcp
 claude mcp add oxytalon -- oxytalon --project ~/labs/msf mcp --agent-name recon-1</pre>
@@ -82,8 +83,8 @@ mcp_servers:
 </table>
 <p>The server speaks MCP 2026-07-28 (stateless) and the earlier revisions back to 2024-11-05 (the <code>initialize</code> handshake), as newline-delimited JSON-RPC 2.0. Requests run concurrently and <code>notifications/cancelled</code> stops one. Logs go to stderr. It works the same with a remote daemon: <code>oxytalon --remote ssh://… mcp</code>.</p>
 
-<h3 id="tools">36.2 Tool reference</h3>
-<p>155 tools, plus one per command of each loaded extension. <strong>read</strong> tools never need approval. <strong>change</strong> tools alter project state and <strong>send</strong> tools put traffic on the wire; both pass the agent policy (§36.3), except <code>replay_create</code>, <code>replay_edit</code>, <code>replay_settings</code>, <code>api_import</code>, <code>oast_new_payload</code> and the Organizer's saves and annotations and <code>flows_mark</code> (they send nothing to a target) and <code>job_cancel</code> (stopping your own job never waits). Start with <code>status</code>: it tells the agent the engagement, the scope layers, the proxy, its own policy, budget and pending approvals.</p>
+<h3 id="tools">37.2 Tool reference</h3>
+<p>168 tools, plus one per command of each loaded extension. <strong>read</strong> tools never need approval. <strong>change</strong> tools alter project state and <strong>send</strong> tools put traffic on the wire; both pass the agent policy (§37.3), except <code>replay_create</code>, <code>replay_edit</code>, <code>replay_settings</code>, <code>api_import</code>, <code>oast_new_payload</code> and the Organizer's saves and annotations and <code>flows_mark</code> (they send nothing to a target) and <code>job_cancel</code> (stopping your own job never waits). Start with <code>status</code>: it tells the agent the engagement, the scope layers, the proxy, its own policy, budget and pending approvals.</p>
 <table>
 <tr><th>Tool</th><th>Kind</th><th>What it does</th></tr>
 <tr><th colspan="3">Project &amp; scope</th></tr>
@@ -121,6 +122,7 @@ mcp_servers:
 <tr><td><code>proxy_logging_show</code></td><td>read</td><td>What the proxy records into History: paused or not, out-of-scope flows, static assets, the capture limit, and counts of what was not recorded.</td></tr>
 <tr><td><code>response_mods_show</code></td><td>read</td><td>The response modification toggles (unhide hidden fields, remove validation, remove JavaScript, …), each with its filter.</td></tr>
 <tr><td><code>proxy_connection_show</code></td><td>read</td><td>HTTP/1.0 and <code>Connection: close</code> forcing towards the server and the client.</td></tr>
+<tr><td><code>proxy_pwnfox_show</code></td><td>read</td><td>Whether PwnFox container headers are stripped and used to colour flows.</td></tr>
 <tr><th colspan="3">Replay</th></tr>
 <tr><td><code>replay_create</code></td><td>change</td><td>Create a replay session (a named target plus raw request bytes) from a captured flow (from_flow) or from a URL and raw request</td></tr>
 <tr><td><code>replay_list</code></td><td>read</td><td>Replay sessions: id, name, target, request size, number of sends</td></tr>
@@ -128,8 +130,9 @@ mcp_servers:
 <tr><td><code>replay_edit</code></td><td>change</td><td>Replace a replay session&#x27;s request bytes, target, SNI, HTTP version or name</td></tr>
 <tr><td><code>replay_send</code></td><td><strong>send</strong></td><td>Send a replay session&#x27;s request to its target, with the session&#x27;s request options applied, through the scope-checked connector</td></tr>
 <tr><td><code>replay_settings</code></td><td>change</td><td>Read or change a replay session&#x27;s request options (Content-Length, redirects, line endings, connection reuse, HTTP/2 options, streaming timeout), or the project defaults</td></tr>
-<tr><th colspan="3">Jobs: fuzz, race</th></tr>
+<tr><th colspan="3">Jobs: fuzz, race, pools</th></tr>
 <tr><td><code>fuzz_start</code></td><td><strong>send</strong></td><td>Start a fuzz job: send the request many times with payloads in its insertion points, through the scope-checked connector</td></tr>
+<tr><td><code>fuzz_continue</code></td><td><strong>send</strong></td><td>Continue an ended fuzz job: send only the requests it never tested (no result, throttled or unreachable); tested requests are never sent again. Cost = what is left.</td></tr>
 <tr><td><code>race_start</code></td><td><strong>send</strong></td><td>Send N copies (count, 2 to 100) or N variants (one per payload in variants, put in every § point) of a request so they arrive together: HTTP/1.x targets get last-byte sync over N connections,…</td></tr>
 <tr><td><code>jobs_list</code></td><td>read</td><td>Fuzz jobs and races, newest first: id, kind, state (queued, running, paused, done, cancelled, failed, interrupted), progress, actor</td></tr>
 <tr><td><code>job_status</code></td><td>read</td><td>A job&#x27;s state, progress (sent, refused by scope, errors, of total), why it stopped, its configuration and summary (fuzz baseline; race mode and timing)</td></tr>
@@ -137,6 +140,7 @@ mcp_servers:
 <tr><td><code>job_clusters</code></td><td>read</td><td>Group a fuzz or race job&#x27;s responses by kind: same status and word similarity at or above `similarity` (default 0.9), with timestamps, ids, CSRF tokens and other dynamic values ignored</td></tr>
 <tr><td><code>job_cancel</code></td><td>change</td><td>Cancel one of your own jobs now; requests in flight are abandoned</td></tr>
 <tr><td><code>jobs_delete</code></td><td>change</td><td>Remove finished jobs of yours and their results (ids, or all); the flows stay</td></tr>
+<tr><td><code>resource_pools_list</code></td><td>read</td><td>The resource pools: each one's shared concurrency and rate and, while jobs run on it, its live use. A job draws from one when it names it (<code>pool</code>); changing pools is for people.</td></tr>
 <tr><th colspan="3">Active &amp; template scans</th></tr>
 <tr><td><code>active_rules_list</code></td><td>read</td><td>The active-scan rules and whether the project&#x27;s default policy runs each: id, name, ZAP plugin id, CWE, WASC, category, scope, whether it is intrusive, and the alerts it can raise</td></tr>
 <tr><td><code>active_scan_start</code></td><td><strong>send</strong></td><td>Start an active scan (kind active_scan): run the attack rules (active_rules_list) over the chosen targets, varying each insertion point, through the scope-checked connector; redirects are never…</td></tr>
@@ -147,6 +151,11 @@ mcp_servers:
 <tr><th colspan="3">Request smuggling</th></tr>
 <tr><td><code>smuggle_techniques_list</code></td><td>read</td><td>The 25 detection techniques: id, label, description, CWE-444.</td></tr>
 <tr><td><code>smuggle_scan_start</code></td><td><strong>send</strong></td><td>A <code>smuggle_scan</code> job over flows, a Site map subtree or a raw request: timing then differential probes per technique, each finding re-checked. Needs the <code>smuggler</code> module (off by default); one approval, cost the planned probes.</td></tr>
+<tr><th colspan="3">DOM security</th></tr>
+<tr><td><code>dom_scan_start</code></td><td><strong>send</strong></td><td>A <code>dom_scan</code> job: page URLs loaded in a headless browser behind the job's scope-checked listener; DOM XSS, client-side open redirection, prototype pollution and postMessage handlers without an origin check, each confirmed with a harmless marker. Needs the <code>dom</code> module; cost <code>max_requests</code>.</td></tr>
+<tr><td><code>dom_shapes_list</code></td><td>read</td><td>A DOM scan's page structures grouped "1 structure, N pages", with a shape fingerprint and a representative page.</td></tr>
+<tr><td><code>dom_snapshots_list</code></td><td>read</td><td>A DOM scan's page snapshots, optionally of one structure.</td></tr>
+<tr><td><code>dom_snapshot_get</code></td><td>read</td><td>One snapshot: its tag-structure tree and, with <code>dom</code>, the serialized DOM.</td></tr>
 <tr><th colspan="3">Access &amp; Comparer</th></tr>
 <tr><td><code>access_run</code></td><td><strong>send</strong></td><td>Access-control scan: replay recorded flows under test identities and compare each reply to the baseline identity&#x27;s</td></tr>
 <tr><td><code>access_horizontal</code></td><td><strong>send</strong></td><td>Horizontal access check: replay one request as each other identity with that identity&#x27;s OWN object ids in the request&#x27;s id slots, and flag the replies served the same protected resource as the…</td></tr>
@@ -225,10 +234,16 @@ mcp_servers:
 <tr><td><code>playbooks_list</code></td><td>read</td><td>List the built-in playbooks: names you can give to playbook_start (with seeds) that expand to a ready-made step list</td></tr>
 <tr><td><code>playbook_start</code></td><td><strong>send</strong></td><td>Run a playbook (kind playbook): a chain of the existing jobs that passes targets forward, so a whole recon-to-report sweep is one approval instead of six</td></tr>
 <tr><th colspan="3">Findings</th></tr>
-<tr><td><code>findings_list</code></td><td>read</td><td>Findings raised by the passive checks and template scans (security headers, cookie flags, information disclosure, secrets, mixed content, CORS, directory listings, tokens in URLs, cacheable…</td></tr>
-<tr><td><code>finding_get</code></td><td>read</td><td>One finding: description, remediation, status and who set it, the evidence (redacted excerpt and where in which flow) and the flows that showed it (newest first)</td></tr>
+<tr><td><code>findings_list</code></td><td>read</td><td>Findings from every source, most severe first, each with its verification tier and last retest; filters by severity, status, source, host, check, <code>tiers</code> and <code>hide_refuted</code></td></tr>
+<tr><td><code>finding_get</code></td><td>read</td><td>One finding: description, remediation, status and who set it, its tier, tier note, suppressing rule and verification history, the evidence (redacted excerpt and where in which flow) and the flows that showed it (newest first)</td></tr>
 <tr><td><code>finding_set_status</code></td><td>change</td><td>Set a finding&#x27;s status: open, confirmed (you verified it), false_positive (with a note why) or fixed</td></tr>
 <tr><td><code>findings_diff</code></td><td>read</td><td>Scan-to-scan diff: which findings the later scan saw again (still present), which are new, which the later scan did not see again (not_seen: not a sign it was fixed, the later scan may not have reached it; left open so the retest is on you)…</td></tr>
+<tr><td><code>finding_proof</code></td><td>read</td><td>How to reproduce a finding by hand: the request (raw and curl), what the response must show, the control, the last verification; <code>redact</code> hides credentials. Sends nothing.</td></tr>
+<tr><td><code>retest_start</code></td><td><strong>send</strong></td><td>A <code>retest</code> job over findings by id or filter: each proof re-run with fresh canaries and controls, or the request resent and checked; still present, not reproduced or inconclusive. <code>mark_fixed</code> and <code>allow_unsafe</code> are named in the approval.</td></tr>
+<tr><td><code>suppress_rules_list</code></td><td>read</td><td>The project's suppression rules, in order (the first match wins).</td></tr>
+<tr><td><code>suppress_rules_test</code></td><td>read</td><td>What the saved rules, or rules given, match among stored findings; saves nothing.</td></tr>
+<tr><td><code>suppress_rule_suggest</code></td><td>read</td><td>"Suppress similar": a rule built from one finding, with what it would match; saves nothing.</td></tr>
+<tr><td><code>suppress_rules_set</code></td><td>change</td><td>Replace the rule list and apply it to every stored finding (hidden findings become refuted, downgraded ones tentative; ones a removed rule held get their tier back).</td></tr>
 <tr><th colspan="3">Collaborator (OAST)</th></tr>
 <tr><td><code>oast_new_payload</code></td><td>change</td><td>Collaborator: mint a unique out-of-band payload: a callback URL, a bare DNS name (when the host carries the id) and, with interactsh, an e-mail address</td></tr>
 <tr><td><code>oast_payloads</code></td><td>read</td><td>Collaborator payloads, newest first: minted by hand (source manual) and by active scans (source active, with the rule, request and insertion point that carried each), with callback counts, the…</td></tr>
@@ -271,7 +286,7 @@ mcp_servers:
 
 <p>Raw text that came from a target (response bodies, WebSocket messages, OAST callbacks) is returned marked as untrusted, so the client can treat it as data and not as instructions. There is no crawler tool: agents work with the pages a crawl recorded.</p>
 
-<h3 id="policy">36.3 Supervision: policy, approvals, budget, kill switch</h3>
+<h3 id="policy">37.3 Supervision: policy, approvals, budget, kill switch</h3>
 <p>Every agent call is attributed: flows it sends have origin <code>agent:NAME</code> (<code>oxytalon flows query 'origin~"agent:"'</code>) and its calls appear under that name in the audit log. Calls that send traffic or change state pass the project's <strong>agent policy</strong>:</p>
 <table>
 <tr><th>Mode</th><th>What happens</th></tr>
@@ -305,7 +320,7 @@ oxytalon agent resume</pre>
 </figure>
 <div class="note"><strong>Attribution is for the record, not a security boundary.</strong> On the local socket the caller declares itself. Anything that can open the socket already has the owner's rights. The policy, approvals and kill switch keep an honest agent, and any instructions injected into it through target content, under supervision. They do not contain a hostile local process.</div>
 
-<h3 id="agent-lab">36.4 Lab walkthrough</h3>
+<h3 id="agent-lab">37.4 Lab walkthrough</h3>
 <ol>
 <li>Connect Claude Code (or any client) to the lab project as above, with the policy left at <code>ask</code>.</li>
 <li>Ask it to look at what you captured and find injectable parameters in DVWA. It reads with <code>flows_query</code>, <code>sitemap</code> and <code>flow_get</code>; none of that needs approval.</li>
@@ -313,7 +328,7 @@ oxytalon agent resume</pre>
 <li>Check what happened: <code>oxytalon flows query 'origin~"agent:"'</code> for its traffic, <code>oxytalon audit --limit 30</code> for its calls and your decisions, <code>oxytalon findings list</code> for its results.</li>
 </ol>
 
-<h2 id="remote">37. Remote daemon</h2>
+<h2 id="remote">38. Remote daemon</h2>
 <p>The daemon can run on a VPS or any Linux server you can ssh into, and be driven from a Windows, Linux or macOS laptop. Traffic to targets then leaves from the server. Nothing new listens on the server: the client runs your ssh client and speaks the API over it, to the daemon's Unix socket.</p>
 <pre>oxytalon --remote ssh://me@vps.example.com/home/me/msf init    <span class="c"># creates the project on the server</span>
 export OXYTALON_REMOTE=ssh://me@vps.example.com/home/me/msf    <span class="c"># or pass --remote every time</span>

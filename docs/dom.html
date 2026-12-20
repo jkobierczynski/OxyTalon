@@ -1,0 +1,128 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>DOM security — OxyTalon docs</title>
+<link rel="stylesheet" href="docs.css">
+</head>
+<body>
+<div class="wrap">
+<nav>
+<h1>OxyTalon</h1><div class="sub">Docs — Metasploitable 2 lab</div>
+<div class="grp">Start</div>
+<a href="index.html">1. Introduction</a>
+<a href="index.html#arch">2. Architecture &amp; safety</a>
+<a href="index.html#lab">3. The Metasploitable lab</a>
+<a href="index.html#start">4. Project, proxy, CA</a>
+<div class="grp">Work</div>
+<a href="proxy.html">5. Browser &amp; proxy workflow</a>
+<a href="proxy.html#history">6. History &amp; Site map</a>
+<a href="proxy.html#intercept">7. Intercept &amp; rules</a>
+<a href="proxy.html#decoder">8. Decoder</a>
+<a href="replay.html">9. Replay &amp; Diff</a>
+<a href="replay.html#fuzz">10. Intruder (Fuzzer)</a>
+<a href="replay.html#race">11. Races</a>
+<a href="scanning.html">12. Active scanner</a>
+<a href="scanning.html#passive">13. Passive checks</a>
+<a href="scanning.html#templates">14. Template scans</a>
+<a href="scanning.html#crawl">15. Crawler &amp; discovery</a>
+<a href="oast.html">16. Collaborator (OAST)</a>
+<a href="sequencer.html">17. Sequencer</a>
+<a href="comparer.html">18. Comparer</a>
+<a href="websockets.html">19. WebSockets</a>
+<a href="access.html">20. Access control</a>
+<a href="findings.html">21. Findings &amp; reports</a>
+<a href="findings.html#import">22. Imports &amp; GraphQL</a>
+<a href="organizer.html">23. Organizer</a>
+<a href="logger.html">24. Logger</a>
+<a href="settings.html">25. Proxy settings</a>
+<a href="tools.html">26. Transform tags</a>
+<a href="tools.html#auth">27. Auth workbench</a>
+<a href="smuggling.html">28. Request smuggling</a>
+<a class="active" href="dom.html">29. DOM security</a>
+<a href="intel.html">30. JS Miner</a>
+<a href="intel.html#highlighter">31. Highlighter &amp; Extractor</a>
+<a href="api.html">32. API workbench</a>
+<div class="grp">Extend</div>
+<a href="extend.html">33. Modules</a>
+<a href="extend.html#workflows">34. Workflows</a>
+<a href="extend.html#playbooks">35. Playbooks</a>
+<a href="extend.html#extensions">36. Extensions</a>
+<div class="grp">Automate</div>
+<a href="agents.html">37. MCP &amp; AI agents</a>
+<a href="agents.html#remote">38. Remote daemon</a>
+<div class="grp">Reference</div>
+<a href="reference.html">39. CLI reference</a>
+<a href="reference.html#query">40. Query language</a>
+<a href="reference.html#limits">41. Limits &amp; gaps</a>
+</nav>
+<main>
+
+<h1>28. Request smuggling</h1>
+
+<h1>29. DOM security</h1>
+<p>Some bugs live entirely in the page's own JavaScript: a script reads the URL fragment and writes it into <code>innerHTML</code>, sets <code>location</code> from a query parameter, merges a query string into an object without guarding <code>__proto__</code>, or accepts <code>postMessage</code> data from any window. The server never sees the dangerous part, so the active scanner cannot find these. The <strong>DOM scanner</strong> (Burp's DOM Invader, automated) loads each page in a headless Chromium-family browser, follows values from where the page reads them (<em>sources</em>) to where it uses them dangerously (<em>sinks</em>), and confirms what it finds with a harmless marker.</p>
+<p>The module is <code>dom</code>. It runs pages, so it is off by default and needs the browser crawler's module (<a href="scanning.html#browser-crawl">§15</a>), which it switches on with it:</p>
+<pre>oxytalon modules enable dom</pre>
+<p>The browser runs on the daemon's machine (Chrome, Chromium, Edge or Brave, found as for the managed browser).</p>
+
+<h2 id="dom-finds">29.1 What it finds</h2>
+<table>
+<tr><th>Check</th><th>What it means</th><th>Confirmed by</th><th>CWE</th></tr>
+<tr><td><code>dom/xss</code></td><td>a source reaches a markup sink (<code>innerHTML</code>, <code>outerHTML</code>, <code>insertAdjacentHTML</code>, <code>document.write</code>) or a code sink (<code>eval</code>, string <code>setTimeout</code>/<code>setInterval</code>)</td><td>a custom element that never runs (<code>&lt;oxy-proof&gt;</code>) appearing in the page's DOM</td><td>79</td></tr>
+<tr><td><code>dom/open-redirect</code></td><td>a source reaches a navigation sink (<code>location.assign</code>/<code>replace</code>, a link's, script's or frame's <code>href</code>/<code>src</code>)</td><td>the sink being given the unregistrable host <code>oxy-redirect.invalid</code>; the navigation is refused by scope, so nothing is contacted</td><td>601</td></tr>
+<tr><td><code>dom/prototype-pollution</code></td><td>a query or fragment like <code>__proto__[x]=y</code> adds a property to <code>Object.prototype</code></td><td>the planted property, with a fresh name, readable on <code>Object.prototype</code></td><td>1321</td></tr>
+<tr><td><code>dom/postmessage-origin</code></td><td>a <code>message</code> handler that never looks at <code>event.origin</code></td><td>a message posted by the page to itself reaching a sink (otherwise reported as likely)</td><td>346</td></tr>
+</table>
+<p>Sources: the URL fragment, each query parameter, a path segment, <code>window.name</code>, web messages, and (observed) the referrer, web storage and cookies.</p>
+
+<h2 id="dom-how">29.2 How a scan decides</h2>
+<ol>
+<li><strong>Reach.</strong> One load plants a distinct, meaningless tracer in every source at once. A small script injected before the page's own watches the sinks and reports which tracer reached which sink, and from where.</li>
+<li><strong>Survive.</strong> For each source that reached a markup sink, one load plants the tracer followed by the characters a break-out needs (<code>&lt; &gt; " ' ` ( ) ; = /</code>) and reads which of them arrived unescaped.</li>
+<li><strong>Confirm.</strong> Where the angle brackets survived (or for a navigation sink), one load plants the marker. The finding is confirmed when the marker shows up.</li>
+<li><strong>Pollute</strong> and <strong>postMessage</strong> run after that: a few pollution forms in the query and fragment, and messages posted to the page once it has loaded.</li>
+</ol>
+<p>Tiers (<a href="findings.html#tiers">§21.2</a>) follow the evidence: a confirmed marker is <strong>confirmed</strong>, High confidence; a source that reached the sink with its break-out characters intact is <strong>likely</strong>; a source that only reached a sink is <strong>tentative</strong>. Open redirection has no middle tier.</p>
+<div class="note">The scanner carries no exploit payloads. Its markers do not execute, its redirect host cannot resolve, and every request the browser makes goes through a private scope-checked listener of the scan's own: a load outside scope is refused, never sent. Images, fonts and other loads count against <code>--max-requests</code>.</div>
+
+<h2 id="dom-run">29.3 Run a scan</h2>
+<pre>oxytalon dom scan http://192.168.56.101/mutillidae/index.php?page=home.php --dry-run   <span class="c"># the plan and the browser found; nothing sent</span>
+oxytalon dom scan http://192.168.56.101/mutillidae/index.php?page=home.php \
+                  http://192.168.56.101/dvwa/vulnerabilities/xss_d/?default=English --rate 5
+oxytalon dom status 12 --wait
+oxytalon dom results 12           <span class="c"># or without an id: every DOM finding</span>
+oxytalon dom cancel 12</pre>
+<table>
+<tr><th>Option</th><th>Default</th><th>Meaning</th></tr>
+<tr><td><code>--max-pages</code></td><td>50</td><td>pages visited (at most 200)</td></tr>
+<tr><td><code>--per-page</code></td><td>64</td><td>follow-up probe loads per page</td></tr>
+<tr><td><code>--max-requests</code></td><td>2000</td><td>every request the browser makes, page resources included (at most 100&nbsp;000)</td></tr>
+<tr><td><code>--rate</code></td><td>10/s</td><td>browser requests per second</td></tr>
+<tr><td><code>--nav-timeout</code>, <code>--quiet</code></td><td>15000, 500 ms</td><td>longest page load; how long the network must be quiet before the page counts as loaded</td></tr>
+<tr><td><code>--max-duration</code></td><td>none</td><td>stop after this long (ms)</td></tr>
+</table>
+<p>Every request the browser made is a flow (component <code>dom</code>); findings have source <code>dom</code> and point at the page's document flow, with the source, the sink, the value that arrived and the script's stack.</p>
+
+<h2 id="dom-snapshots">29.4 Page structures</h2>
+<p>A scan also keeps each page's DOM as the browser built it, and groups pages built from the same template ("1 structure, 12 pages"), so you can see at a glance how many distinct screens an application really has. Identical DOMs and identical structures are stored once.</p>
+<pre>oxytalon dom shapes 12                 <span class="c"># structures, most pages first</span>
+oxytalon dom pages 12 --shape 3f9a…    <span class="c"># the pages of one structure</span>
+oxytalon dom snapshot 40 --dom         <span class="c"># the tag tree, and the serialized DOM</span></pre>
+
+<h2 id="dom-desktop">29.5 Desktop and agents</h2>
+<p><strong>DOM scan…</strong> on History flows and Site map nodes opens a dialog with the URLs (one per line) and the limits, with Preview and Start; the <strong>DOM</strong> view takes a URL too and browses a scan's captured structures: pick a structure, then a page, and its tag tree opens as collapsible nodes (<strong>Show DOM</strong> for the markup). The job shows on the Dashboard, findings in Findings. Agents use <code>dom_scan_start</code> (one approval; the cost is <code>max_requests</code>) and the read-only <code>dom_shapes_list</code>, <code>dom_snapshots_list</code> and <code>dom_snapshot_get</code>.</p>
+
+<h2 id="dom-lab">29.6 Lab walkthrough</h2>
+<ol>
+<li>Enable the module and make sure a Chromium-family browser is on the daemon's machine (a <code>--dry-run</code> names the browser it found).</li>
+<li>Scan a handful of Mutillidae and DVWA pages that build content in JavaScript, at <code>--rate 5</code>. Metasploitable's apps are mostly server-rendered, so expect few or no DOM findings; the captured structures still show how many distinct page templates each app has.</li>
+<li>Open any finding: its proof names the source and sink, and <code>oxytalon findings proof ID</code> gives the URL to load by hand.</li>
+</ol>
+<p class="tag">For positives, stand up a small page in your lab that writes <code>location.hash</code> into <code>innerHTML</code>, add it to the engagement and scan it.</p>
+
+<div class="pager"><a href="smuggling.html">← Request smuggling</a><a href="intel.html">Next: JS Miner &amp; Highlighter →</a></div>
+</main>
+</div>
+</body>
+</html>
