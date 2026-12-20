@@ -7,9 +7,7 @@ use std::path::PathBuf;
 use egui::{Align2, Color32, Key, KeyboardShortcut, Modifiers, Rect, RichText, Sense, Vec2};
 use oxytalon_api::pb;
 
-use crate::client::{
-    AccessReport, ApiError, Backend, ConnState, Endpoint, FlowPurpose, Msg, Reply,
-};
+use crate::client::{ApiError, Backend, ConnState, Endpoint, FlowPurpose, Msg, Reply};
 use crate::config::{self, Config};
 use crate::diff::{self, DiffRow, Kind};
 use crate::editor::{ByteEditor, MessageAction};
@@ -51,6 +49,7 @@ mod logger;
 mod mine;
 mod network;
 mod organizer;
+mod playbooks;
 mod pools;
 mod proxy_settings;
 mod render_view;
@@ -102,6 +101,10 @@ pub enum View {
     Logger,
     Organizer,
     Workflows,
+    /// Playbooks: start a chain of jobs and follow its runs.
+    Playbooks,
+    /// Access control: identity, IDOR and vertical checks, and their results.
+    Access,
     /// The attack-surface inventory: hidden inputs Param Miner found, and
     /// the auto-mine queue.
     AttackSurface,
@@ -148,6 +151,8 @@ impl View {
             "logger" | "log" => View::Logger,
             "organizer" | "org" => View::Organizer,
             "workflows" | "workflow" => View::Workflows,
+            "playbooks" | "playbook" => View::Playbooks,
+            "access" | "access-control" => View::Access,
             "attack-surface" | "attack_surface" => View::AttackSurface,
             "highlighter" | "highlight" => View::Highlighter,
             "auth" => View::Auth,
@@ -549,8 +554,7 @@ pub struct App {
     replay_transform: bool,
     mine: mine::MineUi,
     access: access::AccessUi,
-    /// The last access scan's matrix, shown in the Access dialog.
-    access_matrix: Option<AccessReport>,
+    playbooks: playbooks::PlaybooksUi,
     decoder: decoder::DecoderUi,
     ws: websockets::WsUi,
     imports: imports::ImportsUi,
@@ -699,7 +703,7 @@ impl App {
             replay_transform: false,
             mine: mine::MineUi::default(),
             access: access::AccessUi::default(),
-            access_matrix: None,
+            playbooks: playbooks::PlaybooksUi::default(),
             decoder: decoder::DecoderUi::default(),
             ws: websockets::WsUi::default(),
             imports: imports::ImportsUi::default(),
@@ -1836,6 +1840,8 @@ impl App {
             | View::Logger
             | View::Organizer
             | View::Workflows
+            | View::Playbooks
+            | View::Access
             | View::AttackSurface
             | View::Highlighter
             | View::Auth
@@ -2693,9 +2699,9 @@ impl App {
                 if ui
                     .button("Access check…")
                     .on_hover_text(
-                        "Replay this request under other identities: broken access control, \
-                         horizontal IDOR and vertical privilege checks, with the verdicts \
-                         in a matrix",
+                        "Open the Access control view with this request: broken access \
+                         control, horizontal IDOR and vertical privilege checks, with the \
+                         verdicts in a matrix",
                     )
                     .clicked()
                 {
@@ -5083,6 +5089,8 @@ impl App {
             View::Logger => self.logger_view(ui),
             View::Organizer => self.organizer_view(ui),
             View::Workflows => self.workflows_view(ui),
+            View::Playbooks => self.playbooks_view(ui),
+            View::Access => self.access_view(ui),
             View::AttackSurface => self.attack_surface_view(ui),
             View::Highlighter => self.highlighter_view(ui),
             View::Auth => self.auth_view(ui),
@@ -5105,7 +5113,6 @@ impl App {
         self.dom_dialog(&ctx);
         self.graphql_scan_dialog(&ctx);
         self.mine_dialog(&ctx);
-        self.access_dialog(&ctx);
         self.rule_dialog(&ctx);
         self.engagement_dialog(&ctx);
         self.replay_delete_dialog(&ctx);

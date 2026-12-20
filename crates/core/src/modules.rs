@@ -452,12 +452,20 @@ const BUILTINS: &[Builtin] = &[
         name: "Session handling",
         kind: C,
         description: "Session profiles: cookie jars, macros and token injection",
-        views: &[(
-            "sessions",
-            "Sessions",
-            100,
-            "Session profiles, macros and cookie jars",
-        )],
+        views: &[
+            (
+                "sessions",
+                "Sessions",
+                100,
+                "Session profiles, macros and cookie jars",
+            ),
+            (
+                "access",
+                "Access control",
+                105,
+                "Identity replay, IDOR and vertical privilege checks, and their findings",
+            ),
+        ],
         actions: &[],
     },
     Builtin {
@@ -483,12 +491,20 @@ const BUILTINS: &[Builtin] = &[
         name: "Workflows",
         kind: C,
         description: "No-code step graphs: run on demand, as passive hooks or payload processors",
-        views: &[(
-            "workflows",
-            "Workflows",
-            210,
-            "Workflows: read, transform, send, raise findings",
-        )],
+        views: &[
+            (
+                "workflows",
+                "Workflows",
+                210,
+                "Workflows: read, transform, send, raise findings",
+            ),
+            (
+                "playbooks",
+                "Playbooks",
+                215,
+                "Chains of jobs (sweeps, API assessment, roles) and their runs",
+            ),
+        ],
         actions: &[],
     },
     Builtin {

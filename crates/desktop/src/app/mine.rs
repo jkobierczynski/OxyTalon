@@ -10,10 +10,15 @@
 //!
 //! The Attack surface view lists the inventory (`ListMinerInputs`) and the
 //! automatic miner's endpoint queue (`ListMinerQueue`), with the auto
-//! settings' on/off switch and a Clear for the queue.
+//! settings' on/off switch and a Clear for the queue, and the mining runs:
+//! each `param_mine` job with what it found (its job results: endpoint,
+//! location, name, value, signal, and whether the signal was weak).
+
+use std::sync::mpsc::Receiver;
 
 use egui::RichText;
 use oxytalon_api::pb;
+use serde_json::Value;
 
 use super::{AMBER, App, RED, View};
 use crate::client::{ApiError, Reply};
@@ -155,6 +160,49 @@ pub struct MineUi {
     loc_filter: usize,
     /// Whether the view has asked for data at least once.
     loaded: bool,
+    /// The mining run whose finds are shown.
+    run: Option<i64>,
+    /// Its finds, once loaded (`Err`: why not).
+    run_finds: Option<Result<Vec<RunFind>, String>>,
+    run_rx: Option<Receiver<Result<pb::ListJobResultsReply, String>>>,
+}
+
+/// One input a mining run found, from its job result.
+#[derive(Debug, Clone, PartialEq)]
+pub(super) struct RunFind {
+    pub endpoint: String,
+    pub location: String,
+    pub name: String,
+    pub value: String,
+    pub signal: String,
+    pub reason: String,
+    /// Weak signal (likely noise), or a cache-key finding.
+    pub weak: bool,
+    pub cache: bool,
+    pub flow: Option<i64>,
+}
+
+/// The finds of a mining job, from its results.
+pub(super) fn run_finds(r: &pb::ListJobResultsReply) -> Vec<RunFind> {
+    r.results
+        .iter()
+        .filter_map(|res| {
+            let x: Value = serde_json::from_str(res.extra_json.as_deref()?).ok()?;
+            let s = |k: &str| x[k].as_str().unwrap_or("").to_string();
+            Some(RunFind {
+                endpoint: s("endpoint"),
+                location: s("location"),
+                name: s("name"),
+                value: s("value"),
+                signal: s("signal"),
+                reason: s("reason"),
+                weak: x["weak"].as_str().is_some_and(|w| !w.is_empty())
+                    || x["weak"].as_bool() == Some(true),
+                cache: x["kind"].as_str() == Some("cache"),
+                flow: res.flow_id,
+            })
+        })
+        .collect()
 }
 
 impl MineUi {
@@ -201,6 +249,153 @@ impl App {
         self.mine.loaded = true;
         self.backend.miner_inputs(self.mine.inputs_request());
         self.backend.miner_queue();
+        self.backend.list_jobs();
+        if let Some(id) = self.mine.run {
+            self.load_mining_run(id);
+        }
+    }
+
+    /// Show mining job `id` and its finds in the Attack surface view.
+    pub(super) fn open_mining_run(&mut self, id: i64) {
+        self.view = View::AttackSurface;
+        self.load_mining_run(id);
+    }
+
+    fn load_mining_run(&mut self, id: i64) {
+        self.mine.run = Some(id);
+        self.mine.run_finds = None;
+        self.mine.run_rx = Some(self.backend.job_results_polled(id, 1000));
+    }
+
+    /// The mining runs (param_mine jobs) and the selected run's finds.
+    fn mining_runs(&mut self, ui: &mut egui::Ui) {
+        if let Some(rx) = &self.mine.run_rx {
+            match rx.try_recv() {
+                Ok(r) => {
+                    self.mine.run_rx = None;
+                    self.mine.run_finds = Some(r.map(|r| run_finds(&r)));
+                }
+                Err(_) => ui
+                    .ctx()
+                    .request_repaint_after(std::time::Duration::from_millis(100)),
+            }
+        }
+        ui.label(RichText::new("Mining runs").strong());
+        let runs: Vec<pb::Job> = self
+            .fuzzer
+            .jobs
+            .iter()
+            .filter(|j| j.kind == "param_mine")
+            .cloned()
+            .collect();
+        if runs.is_empty() {
+            ui.label(
+                RichText::new(
+                    "No mining run yet. Start one with \"Mine params…\" on a History flow or \
+                     a Site map node.",
+                )
+                .weak(),
+            );
+            return;
+        }
+        let mut pick = None;
+        ui.horizontal_wrapped(|ui| {
+            for j in &runs {
+                let s: Value = j
+                    .summary_json
+                    .as_deref()
+                    .and_then(|s| serde_json::from_str(s).ok())
+                    .unwrap_or(Value::Null);
+                let found = s["found"].as_u64().unwrap_or(0);
+                let text = format!("#{} · {} · {} found", j.id, j.state, found);
+                if ui
+                    .selectable_label(self.mine.run == Some(j.id), text)
+                    .on_hover_text(format!("{}\n{} requests sent", j.target, j.sent))
+                    .clicked()
+                {
+                    pick = Some(j.id);
+                }
+            }
+        });
+        if let Some(id) = pick {
+            self.load_mining_run(id);
+        }
+        let Some(run) = self.mine.run else {
+            ui.label(RichText::new("Pick a run to see what it found.").weak());
+            return;
+        };
+        if let Some(job) = runs.iter().find(|j| j.id == run)
+            && let Some(m) = &job.message
+        {
+            ui.label(RichText::new(m).weak());
+        }
+        let finds = match &self.mine.run_finds {
+            None => {
+                ui.spinner();
+                return;
+            }
+            Some(Err(e)) => {
+                ui.label(RichText::new(e).color(RED));
+                return;
+            }
+            Some(Ok(f)) => f.clone(),
+        };
+        if finds.is_empty() {
+            ui.label(RichText::new(format!("Run #{run} found nothing.")).weak());
+            return;
+        }
+        let mut open = None;
+        egui::ScrollArea::vertical()
+            .id_salt("mining-run-finds")
+            .max_height(crate::panes::z(320.0))
+            .show(ui, |ui| {
+                egui::Grid::new("mining-run-grid")
+                    .num_columns(7)
+                    .striped(true)
+                    .spacing([crate::panes::z(12.0), crate::panes::z(2.0)])
+                    .show(ui, |ui| {
+                        for h in [
+                            "Endpoint", "Location", "Name", "Value", "Signal", "Weight", "Flow",
+                        ] {
+                            ui.label(RichText::new(h).strong().small());
+                        }
+                        ui.end_row();
+                        for f in &finds {
+                            ui.label(RichText::new(&f.endpoint).monospace().small());
+                            ui.label(RichText::new(&f.location).small());
+                            ui.label(RichText::new(&f.name).monospace().small())
+                                .on_hover_text(&f.reason);
+                            ui.label(RichText::new(&f.value).monospace().small());
+                            ui.label(RichText::new(&f.signal).small());
+                            if f.cache {
+                                ui.label(RichText::new("unkeyed (cache)").color(RED).small());
+                            } else if f.weak {
+                                ui.label(RichText::new("weak").color(AMBER).small())
+                                    .on_hover_text(&f.reason);
+                            } else {
+                                ui.label(RichText::new("strong").small());
+                            }
+                            match f.flow {
+                                Some(id) => {
+                                    if ui
+                                        .small_button(format!("#{id}"))
+                                        .on_hover_text("Show the probe in History")
+                                        .clicked()
+                                    {
+                                        open = Some(id);
+                                    }
+                                }
+                                None => {
+                                    ui.label("");
+                                }
+                            }
+                            ui.end_row();
+                        }
+                    });
+            });
+        if let Some(id) = open {
+            self.open_in_history(id);
+        }
     }
 
     pub(super) fn mine_reply(&mut self, r: Reply) {
@@ -427,13 +622,16 @@ impl App {
         });
         ui.label(
             RichText::new(
-                "The hidden parameters, headers and cookies Param Miner has found, and the \
-                 automatic miner's endpoint queue.",
+                "The hidden parameters, headers and cookies Param Miner has found: per mining \
+                 run, and as an inventory over every run; and the automatic miner's queue.",
             )
             .weak(),
         );
         self.auto_panel(ui);
         ui.separator();
+        self.mining_runs(ui);
+        ui.separator();
+        ui.label(RichText::new("Inventory (every run)").strong());
         self.inventory_table(ui);
         ui.separator();
         self.queue_panel(ui);
@@ -609,6 +807,56 @@ mod tests {
             }
             _ => panic!("not a subtree"),
         }
+    }
+
+    #[test]
+    fn mining_finds_come_from_the_job_results() {
+        let r = pb::ListJobResultsReply {
+            results: vec![
+                pb::JobResult {
+                    seq: 1,
+                    flow_id: Some(9),
+                    extra_json: Some(
+                        serde_json::json!({
+                            "endpoint": "GET http://a.test:80/x", "location": "query",
+                            "name": "debug", "value": "1", "signal": "body",
+                            "reason": "r", "weak": null,
+                        })
+                        .to_string(),
+                    ),
+                    ..Default::default()
+                },
+                pb::JobResult {
+                    seq: 2,
+                    extra_json: Some(
+                        serde_json::json!({
+                            "endpoint": "GET http://a.test:80/x", "kind": "cache",
+                            "location": "header", "name": "x-forwarded-host",
+                            "signal": "reflected", "reason": "r",
+                        })
+                        .to_string(),
+                    ),
+                    ..Default::default()
+                },
+                pb::JobResult {
+                    seq: 3,
+                    extra_json: Some(
+                        serde_json::json!({"name": "a", "weak": "flaky place"}).to_string(),
+                    ),
+                    ..Default::default()
+                },
+                pb::JobResult::default(),
+            ],
+            ..Default::default()
+        };
+        let f = run_finds(&r);
+        assert_eq!(f.len(), 3);
+        assert_eq!(
+            (f[0].name.as_str(), f[0].flow, f[0].weak),
+            ("debug", Some(9), false)
+        );
+        assert!(f[1].cache && !f[1].weak);
+        assert!(f[2].weak);
     }
 
     #[test]

@@ -65,6 +65,11 @@ pub const KNOWN_VIEWS: &[(&str, &str, &str)] = &[
         "Session profiles: cookie jar, CSRF tokens, macros (Ctrl+0)",
     ),
     (
+        "access",
+        "Access control",
+        "Identity replay, horizontal IDOR and vertical privilege checks, with their matrix and findings",
+    ),
+    (
         "websockets",
         "WebSockets",
         "WebSocket connections and their messages",
@@ -113,6 +118,11 @@ pub const KNOWN_VIEWS: &[(&str, &str, &str)] = &[
         "workflows",
         "Workflows",
         "Workflows: read, transform, send and raise findings; on demand, as passive hooks or payload processors",
+    ),
+    (
+        "playbooks",
+        "Playbooks",
+        "Start a chain of jobs (new-target sweep, API assessment, multi-role access, infrastructure sweep) and follow each step",
     ),
     (
         "logger",

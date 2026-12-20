@@ -11,7 +11,7 @@ use egui::{Color32, RichText};
 use oxytalon_api::pb;
 
 use super::fuzzer::is_live;
-use super::{AMBER, App, BLUE, GREEN, RED, View};
+use super::{AMBER, App, BLUE, GREEN, RED};
 
 /// How often the summary cards and lists refresh while the Dashboard is on
 /// screen (the running-jobs card and table also update live from job events).
@@ -63,7 +63,7 @@ const ACTOR_FILTERS: &[Filter] = &[
 /// What a clicked job button asks for; applied after the row loop so the
 /// loop can borrow the job list immutably.
 enum DashAct {
-    /// Show a job's requests and results in the Intruder view (any kind).
+    /// Open a job in the view that shows its results ([`App::open_job`]).
     Open(i64),
     /// Show the Findings view narrowed to the findings this job found.
     Findings(i64),
@@ -635,10 +635,7 @@ impl App {
             });
 
         match act {
-            Some(DashAct::Open(id)) => {
-                self.view = View::Fuzzer;
-                self.select_job(id);
-            }
+            Some(DashAct::Open(id)) => self.open_job(id),
             Some(DashAct::Findings(id)) => self.findings_of_job(id),
             Some(DashAct::Older(before)) => {
                 self.fuzzer.older_loading = true;
@@ -673,6 +670,16 @@ fn row_actions(ui: &mut egui::Ui, job: &pb::Job, act: &mut Option<DashAct>) {
         (
             "Open in Intruder",
             "Show this attack's results in the Intruder view",
+        )
+    } else if job.kind == "playbook" {
+        (
+            "Open run",
+            "Show this playbook's steps in the Playbooks view",
+        )
+    } else if job.kind == "param_mine" {
+        (
+            "Open finds",
+            "Show what this mining run found in the Attack surface view",
         )
     } else {
         (

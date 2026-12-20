@@ -162,6 +162,8 @@ pub fn icon(view_id: &str) -> &'static str {
         "organizer" => "📁",
         "highlighter" => "🖊",
         "workflows" => "⚙",
+        "playbooks" => "📖",
+        "access" => "🔒",
         "smuggler" => "🚢",
         "dom" => "🌐",
         "logger" => "📋",
