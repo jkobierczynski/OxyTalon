@@ -2,7 +2,7 @@
 <html lang="en">
 <head>
 <meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Replay, Fuzzer, Races — OxyTalon docs</title>
+<title>Replay, Intruder, Races — OxyTalon docs</title>
 <link rel="stylesheet" href="docs.css">
 </head>
 <body>
@@ -20,7 +20,7 @@
 <a href="proxy.html#intercept">7. Intercept &amp; rules</a>
 <a href="proxy.html#decoder">8. Decoder</a>
 <a class="active" href="replay.html">9. Replay &amp; Diff</a>
-<a href="replay.html#fuzz">10. Fuzzer</a>
+<a href="replay.html#fuzz">10. Intruder (Fuzzer)</a>
 <a href="replay.html#race">11. Races</a>
 <a href="scanning.html">12. Active scanner</a>
 <a href="scanning.html#passive">13. Passive checks</a>
@@ -39,26 +39,27 @@
 <a href="tools.html">26. Transform tags</a>
 <a href="tools.html#auth">27. Auth workbench</a>
 <a href="smuggling.html">28. Request smuggling</a>
-<a href="intel.html">29. JS Miner</a>
-<a href="intel.html#highlighter">30. Highlighter &amp; Extractor</a>
-<a href="api.html">31. API workbench</a>
+<a href="dom.html">29. DOM security</a>
+<a href="intel.html">30. JS Miner</a>
+<a href="intel.html#highlighter">31. Highlighter &amp; Extractor</a>
+<a href="api.html">32. API workbench</a>
 <div class="grp">Extend</div>
-<a href="extend.html">32. Modules</a>
-<a href="extend.html#workflows">33. Workflows</a>
-<a href="extend.html#playbooks">34. Playbooks</a>
-<a href="extend.html#extensions">35. Extensions</a>
+<a href="extend.html">33. Modules</a>
+<a href="extend.html#workflows">34. Workflows</a>
+<a href="extend.html#playbooks">35. Playbooks</a>
+<a href="extend.html#extensions">36. Extensions</a>
 <div class="grp">Automate</div>
-<a href="agents.html">36. MCP &amp; AI agents</a>
-<a href="agents.html#remote">37. Remote daemon</a>
+<a href="agents.html">37. MCP &amp; AI agents</a>
+<a href="agents.html#remote">38. Remote daemon</a>
 <div class="grp">Reference</div>
-<a href="reference.html">38. CLI reference</a>
-<a href="reference.html#query">39. Query language</a>
-<a href="reference.html#limits">40. Limits &amp; gaps</a>
+<a href="reference.html">39. CLI reference</a>
+<a href="reference.html#query">40. Query language</a>
+<a href="reference.html#limits">41. Limits &amp; gaps</a>
 </nav>
 <main>
 
-<h1>9–11. Replay, Fuzzer, Races</h1>
-<p>Three ways to send a request again and again: Replay to resend and edit one request by hand (Burp's Repeater), the Fuzzer to send many variants over payload sets (Intruder), and Race to send many copies so they arrive together. All three go through the same scope-checked connector, record every send as a flow and are audited.</p>
+<h1>9–11. Replay, Intruder, Races</h1>
+<p>Three ways to send a request again and again: Replay to resend and edit one request by hand (Burp's Repeater), Intruder (the Fuzzer, <code>oxytalon fuzz</code>) to send many variants over payload sets, and Race to send many copies so they arrive together. All three go through the same scope-checked connector, record every send as a flow and are audited.</p>
 
 <h2 id="replay">9. Replay &amp; Diff</h2>
 <h3>9.1 Sessions and sends</h3>
@@ -85,7 +86,7 @@ oxytalon replay list</pre>
 <p><strong>Lab use.</strong> <code>replay new --from-flow</code> the DVWA SQL-injection request, edit <code>id=1</code> to <code>id=1' OR '1'='1</code>, send, and read the extra rows in the response. Keep editing and sending: the send history lets you step back through every attempt.</p>
 
 <h3>9.2 Version tabs (Repeater-style)</h3>
-<p>In the desktop Replay view the request editor has <strong>version tabs</strong>. <strong>+</strong> copies the current request into a new tab; each tab keeps its own bytes and its own edit history, so you can keep several candidate requests side by side. <strong>◀ Back</strong> / <strong>Forward ▶</strong> walk one version's history ("change N of M"); <strong>Snapshot</strong> saves the current edit as a point to return to; editing after going back drops the redo tail. Versions live in the window only, for the selected session; the daemon-side session keeps the saved request. Keys: <kbd>Ctrl</kbd>+<kbd>Enter</kbd> send, <kbd>Ctrl</kbd>+<kbd>S</kbd> save.</p>
+<p>In the desktop Replay view the request editor has <strong>version tabs</strong>. <strong>+</strong> copies the current request into a new tab; each tab keeps its own bytes and its own edit history, so you can keep several candidate requests side by side. <strong>◀ Back</strong> / <strong>Forward ▶</strong> walk one version's history ("change N of M"); <strong>Snapshot</strong> saves the current edit as a point to return to; editing after going back drops the redo tail. Double-click a tab (or right-click, <strong>Rename</strong>) to give a version a name; new tabs keep counting. The same version bar is on every Intruder attack tab. Versions live in the window only, for the selected session; the daemon-side session keeps the saved request. Keys: <kbd>Ctrl</kbd>+<kbd>Enter</kbd> send, <kbd>Ctrl</kbd>+<kbd>S</kbd> save.</p>
 <p><strong>Deleting.</strong> A version goes with <strong>✕</strong> after <strong>+</strong> (the active one), <strong>Delete version N</strong> in its right-click menu, or a middle-click on its tab. The last version cannot be deleted, and a new version takes the next free number, so labels never repeat. Sessions are deleted from the list on the left: click one, or mark several with <kbd>Ctrl</kbd>+click and a range with <kbd>Shift</kbd>+click, then press <strong>Delete (N)</strong> above the list, <kbd>Del</kbd>, or right-click and choose <strong>Delete</strong>. A confirmation lists what goes; the flows the sessions sent stay in History. <strong>Delete session</strong> above the editor asks the same way.</p>
 <figure>
 <img src="screenshots/replay-versions.png" alt="Version tabs, Back/Forward and Snapshot in the Replay editor" style="max-width:100%;border:1px solid #2a3550;border-radius:8px">
@@ -137,7 +138,8 @@ oxytalon diff 101 107 --raw           <span class="c"># captured bytes, no decod
 
 <p><strong>Lab use.</strong> Send <code>/dvwa/vulnerabilities/sqli/?id=1</code> and <code>?id=1'</code> and diff the replies: the MySQL syntax error appears as added lines, the rest unchanged. For a wider, automated differential across many identities, see the Comparer (<a href="comparer.html">chapter&nbsp;18</a>), which ignores dynamic values, and the access checks (<a href="access.html">chapter&nbsp;20</a>).</p>
 
-<h2 id="fuzz">10. Fuzzer (Intruder)</h2>
+<h2 id="fuzz">10. Intruder (Fuzzer)</h2>
+<p>The desktop calls it <strong>Intruder</strong>; the command line and the API call it the fuzzer (<code>oxytalon fuzz</code>, <code>fuzz_start</code>). Both are the same jobs.</p>
 <h3>10.1 Insertion points</h3>
 <p>Mark each point with <strong>§</strong> around the value (<code>username=§admin§</code>), or change the marker with <code>--marker</code> (one marker, or two comma-separated for different open/close, e.g. <code>--marker '{{,}}'</code>). Instead of markers, <code>--auto</code> finds points for you: pass kinds comma-separated (<code>query,form,json,cookie,header</code>; the default is all but <code>header</code>). Four attack types, as in Burp Intruder:</p>
 <table>
@@ -157,8 +159,16 @@ oxytalon diff 101 107 --raw           <span class="c"># captured bytes, no decod
 <tr><td><code>range:FROM:TO[:STEP[:WIDTH]]</code></td><td>numbers, optionally zero-padded to WIDTH</td></tr>
 <tr><td><code>hex:FROM:TO[:STEP[:WIDTH]]</code></td><td>the same in hexadecimal</td></tr>
 <tr><td><code>-</code></td><td>lines from stdin</td></tr>
+<tr><td><code>dates:FROM:TO[:STEP[d|w|m|y]][:FORMAT]</code></td><td>dates from YYYY-MM-DD to YYYY-MM-DD, in a strftime-like format (<code>%Y %y %m %d %-m %-d %b %B %a %A %j</code>)</td></tr>
+<tr><td><code>brute:CHARSET:MIN:MAX</code></td><td>every string of the characters, shortest first (brute forcer)</td></tr>
+<tr><td><code>null:COUNT[:VALUE]</code></td><td>the same value (empty by default) COUNT times: resend the base request</td></tr>
+<tr><td><code>subst[a=4,s=$]:BASE</code></td><td>character substitution over a base list (no brackets: the usual look-alikes)</td></tr>
+<tr><td><code>case[upper,lower,…]:BASE</code></td><td>case variants of a base list</td></tr>
+<tr><td><code>flip[0,7]:BASE</code></td><td>bit flipper: each payload with one bit flipped</td></tr>
+<tr><td><code>users:BASE</code></td><td>usernames built from a list of full names</td></tr>
+<tr><td><code>copy:POINT</code></td><td>copy the payload placed at another (0-based) point, then run this set's own processors over it (pitchfork or cluster bomb, one set per point)</td></tr>
 </table>
-<p>Join several sources for one set with <code>+</code> (<code>list:admin,root+file:names.txt</code>). <code>--process</code> transforms every payload, in order: <code>url</code>, <code>url_all</code>, <code>base64</code>, <code>hex</code>, <code>upper</code>, <code>lower</code>, <code>prefix:TEXT</code>, <code>suffix:TEXT</code>.</p>
+<p>A base list is <code>file:</code>, <code>list:</code> or <code>-</code>. Join several sources for one set with <code>+</code> (<code>list:admin,root+file:names.txt</code>). <code>--process</code> transforms every set's payloads, in order; <code>--set-process N:PROC</code> adds processors to set N only (counted from 1). Processors: <code>url</code>, <code>url_all</code>, <code>url_chars:CHARS</code>, <code>url_decode</code>, <code>base64</code>, <code>base64url</code>, <code>base64_decode</code>, <code>hex</code>, <code>html</code>, <code>html_decode</code>, <code>upper</code>, <code>lower</code>, <code>capitalize</code>, <code>first_upper</code>, <code>title</code>, <code>swap_case</code>, <code>reverse</code>, <code>hash:sha256</code> (also sha224, sha384, sha512), <code>prefix:TEXT</code>, <code>suffix:TEXT</code>, <code>replace:/REGEX/REPLACEMENT/</code> and <code>skip:REGEX</code> (that payload is not sent; its result says why). <code>--payload-workflow NAME</code> runs each payload through a saved workflow after the processors.</p>
 
 <h3>10.3 Running a job</h3>
 <pre><span class="c"># DVWA credential sweep (cluster bomb: two sets, every combination)</span>
@@ -173,12 +183,30 @@ oxytalon fuzz status 3
 oxytalon fuzz results 3
 oxytalon fuzz pause 3              <span class="c"># resume / cancel too</span></pre>
 <p>Defaults: concurrency 4, rate 10&nbsp;req/s, at most 10&nbsp;000 requests, 15&nbsp;s per request. Narrow or widen with <code>--concurrency</code>, <code>--rate</code>, <code>--max-requests</code>, <code>--timeout</code>; <code>--dry-run</code> prints the points and the exact request count before anything is sent; <code>--baseline</code> sends the unmodified request first and flags results whose status or length differ from it. <code>--grep</code> looks for case-insensitive text (repeatable); <code>--grep-regex</code> for a regex and extracts its first group. Stop conditions end a job early: <code>--stop-on-status 200,302</code>, <code>--stop-error-rate 0.5</code> (after 20 requests), <code>--stop-time-ms 5000</code>. Every request goes through the scope-checked connector; a payload that pushes a request out of scope (a Host-header injection, say) is refused and counted.</p>
+<p><strong>Grep and chaining.</strong> <code>--grep-payloads</code> flags a result <em>reflected</em> when its payload (3 bytes or more) shows up in the response. <code>--follow-redirects on-site|in-scope</code> follows each response's redirects (every hop a scope-checked send of its own, recorded) and grades the final answer; <code>--redirect-cookies</code> carries the cookies set on the way. Two ways to make one payload depend on another:</p>
+<ul>
+<li><strong>Copy other payload</strong>: <code>--payloads copy:0</code> places the bytes another point received, after this set's own processors (a username in a second field, a value and its hash).</li>
+<li><strong>Recursive grep</strong>: <code>--recursive-grep REGEX</code> (or <code>--recursive-literal TEXT</code>) extracts a value from each response (the first capture group) and sends it as the next request's payload, starting from <code>--recursive-seed</code>. One insertion point, no <code>--payloads</code>, one request at a time; the chain ends when nothing is extracted or the value repeats. For pagination cursors, one-time tokens and walking linked ids.</li>
+</ul>
+<pre>oxytalon fuzz start --from-flow 42 --recursive-grep 'next=(\d+)' --recursive-seed 0 --max-requests 50</pre>
+<p><strong>Rate limits.</strong> A throttled answer is never counted as a result: a 429, a 503 with <code>Retry-After</code> or rate-limit words, a WAF's rate-limit page. The job waits (<code>Retry-After</code>, else exponential backoff with jitter) and sends the request again, up to <code>--retries</code> times (default 4); by default it also halves its concurrency and rate when throttled and grows them back while answers are good (<code>--no-adaptive</code> keeps them fixed). <code>--endpoint-rate</code> caps one endpoint's rate below the host's; <code>--stop-throttled N</code> (default 50) ends a job after N throttled answers in a row. Plain 500, 502 and 503 answers and WAF payload blocks <em>are</em> results. Every result has an <strong>outcome</strong>: <code>tested</code>, <code>failed</code> (sent, no answer), <code>throttled</code>, <code>unreachable</code>, <code>not_sent</code> or <code>refused</code>.</p>
+<pre>oxytalon fuzz results 3 --untested                 <span class="c"># what was never tested</span>
+oxytalon fuzz continue 3 --wait                    <span class="c"># send only those, with the job's own settings</span></pre>
+<p><code>fuzz continue</code> resumes a job that ended (interrupted, cancelled, stopped on throttling) without sending a tested request twice.</p>
+
+<p><strong>In the desktop (Intruder, <kbd>Ctrl</kbd>+<kbd>7</kbd>).</strong> Each attack is a tab of its own (<strong>+</strong> adds one, double-click renames, <strong>×</strong> closes); <strong>Send to Intruder</strong> from History, the Site map, the Organizer or a message editor opens the request in the current tab. Each attack has the Replay-style version bar and four sub-tabs:</p>
+<ul>
+<li><strong>Positions</strong>: the request, the attack type and the position count on one line, <strong>Mark §…§</strong> around a selection and <strong>Clear markers</strong>, Preview and <strong>Start attack</strong>; or automatic insertion points.</li>
+<li><strong>Payloads</strong>: one set per point, each a source (list, file, numbers, dates, brute force, null, variants, copy) with its own processors.</li>
+<li><strong>Settings</strong>: limits, retries and adaptive throttling, a resource pool, grep strings and regexes, <strong>Define extract…</strong> (select a value in a sample response and it builds the regex, with a live preview), grep payloads, recursive grep, follow redirects, transform tags, a session profile.</li>
+<li><strong>Results</strong>: a live, sortable table with status, length, time, outcome and grep columns, an <strong>untested</strong> filter, the flow below, <strong>Group by kind</strong>, and <strong>Continue</strong> on an ended job.</li>
+</ul>
 <figure>
 <img src="screenshots/fuzzer.png" alt="The Fuzzer view with a job's results" style="max-width:100%;border:1px solid #2a3550;border-radius:8px">
 <figcaption>The Fuzzer: a job with its state, progress and per-payload results.</figcaption>
 </figure>
 
-<p>In the desktop Fuzzer (<kbd>Ctrl</kbd>+<kbd>7</kbd>): mark points with <strong>§</strong> in the request, add <strong>Payloads</strong> sets and processors, set the limits and start. Results stream into a sortable table with status, length, time and your grep columns.</p>
+
 <p><strong>Lab walkthroughs (keep concurrency 2–4; Metasploitable is slow):</strong></p>
 <ul>
 <li><strong>DVWA SQLi (sniper)</strong> — point on <code>id=§1§</code>, put the payloads in a file (<code>1</code>, <code>1'</code>, <code>1' OR '1'='1</code>, <code>1' UNION SELECT user,password FROM users-- -</code> one per line) and use <code>--payloads file:sqli.txt --grep Surname</code>.</li>
@@ -194,10 +222,23 @@ oxytalon fuzz clusters 3 --similarity 0.8        <span class="c"># merge pages t
 oxytalon fuzz clusters 3 --reference 0           <span class="c"># compare kinds against result 0 (default: baseline, else the biggest kind)</span>
 oxytalon fuzz clusters 3 --ignore-key csrf_token --ignore-header Set-Cookie
 oxytalon fuzz clusters 3 --strict                <span class="c"># ignore nothing built in</span></pre>
-<p>By default it ignores built-in dynamic values and volatile headers (<code>Date</code>, <code>X-Request-Id</code>, …); <code>--ignore</code> (a regex, its first group if any), <code>--ignore-key</code> (a JSON/XML/form field name or a path like <code>$.meta.version</code>) and <code>--ignore-header</code> add your own; <code>--strict</code> turns the built-ins off. In the desktop Fuzzer, <strong>Group by kind</strong> does the same over the selected job: one row per kind with a sample and a count, the odd kinds — the small ones, the slow ones — at the top. That is where a single successful login or an error-leaking payload stands out.</p>
+<p>By default it ignores built-in dynamic values and volatile headers (<code>Date</code>, <code>X-Request-Id</code>, …); <code>--ignore</code> (a regex, its first group if any), <code>--ignore-key</code> (a JSON/XML/form field name or a path like <code>$.meta.version</code>) and <code>--ignore-header</code> add your own; <code>--strict</code> turns the built-ins off. In the desktop Intruder's Results tab, <strong>Group by kind</strong> does the same over the selected job: one row per kind with a sample and a count, the odd kinds — the small ones, the slow ones — at the top. That is where a single successful login or an error-leaking payload stands out.</p>
 
 <h3>10.5 WebSocket fuzzing</h3>
 <p><code>fuzz start --ws --from-flow ID</code> fuzzes a captured WebSocket message. <code>--from-flow</code> is a captured handshake flow; the template is its last client message (mark the points in it), or supply another with <code>--ws-message FILE</code>. Each payload goes out on a <em>new</em> connection that recreates the handshake (through <code>--session-profile</code> if given) and replays the client's earlier messages first; the result counts the server's replies within a quiet window (<code>--ws-settle</code>, default 1&nbsp;s, max 30). <span class="tag">not in Metasploitable — needs a WebSocket target</span></p>
+
+<h3 id="dashboard">10.6 The Dashboard</h3>
+<p>The desktop's <strong>Dashboard</strong> view is where every tool's jobs are listed, not only Intruder's: fuzz and race jobs, active, template, DOM and smuggling scans, crawls, discovery, mining, retests and playbooks. Summary cards show running jobs, requests in the last hour, findings new today (with how many are confirmed High) and agent approvals waiting; below them, findings broken down by severity and by status, and the resource pools in use. The jobs table filters by kind, state and who started it, and each row has <strong>Open in Intruder</strong> (fuzz and race), <strong>Findings</strong>, Pause, Resume, Cancel, <strong>Continue</strong> (an ended fuzz job) and Remove; <strong>Remove finished</strong> clears the list. From the CLI, <code>oxytalon fuzz list</code> lists the same jobs.</p>
+
+<h3 id="pools">10.7 Resource pools</h3>
+<p>A resource pool is a named budget of concurrent requests and requests per second that several jobs share, so three scans and an attack against one fragile target together never exceed what it can take. Fuzz jobs, active scans, template scans, mining and smuggling scans draw from a pool when they name one; without a pool a job keeps its own limits.</p>
+<pre>oxytalon pools add msf --concurrency 2 --rate 5 --description "Metasploitable is slow"
+oxytalon pools list                                  <span class="c"># live use: jobs, requests in flight, current rate</span>
+oxytalon pools edit msf --rate 3                     <span class="c"># a pool in use is retuned at once</span>
+oxytalon fuzz start --from-flow 42 --payloads file:sqli.txt --pool msf
+oxytalon active scan --subtree 192.168.56.101/dvwa --pool msf --no-wait
+oxytalon pools rm msf</pre>
+<p>Names are <code>[a-z0-9-]</code>, at most 32 pools, concurrency 1 to 64, rate up to 1000/s. Changing pools is person-only and audited; agents can read them (<code>resource_pools_list</code>) and name one in a job. A job whose pool is removed while it runs carries on with a budget of its own. In the desktop, pools are edited in the <strong>Project</strong> view; the Dashboard shows their live use, and every job dialog has a pool picker.</p>
 
 <h2 id="race">11. Race conditions</h2>
 <p>Send N copies, or N variants, of one request so they land together: HTTP/1.x targets get last-byte synchronisation over N connections; HTTP/2 targets get every stream's final frame in a single TCP write. Races are jobs, so they share <code>fuzz list</code>, pause and cancel.</p>

@@ -20,7 +20,7 @@
 <a href="proxy.html#intercept">7. Intercept &amp; rules</a>
 <a href="proxy.html#decoder">8. Decoder</a>
 <a href="replay.html">9. Replay &amp; Diff</a>
-<a href="replay.html#fuzz">10. Fuzzer</a>
+<a href="replay.html#fuzz">10. Intruder (Fuzzer)</a>
 <a href="replay.html#race">11. Races</a>
 <a href="scanning.html">12. Active scanner</a>
 <a href="scanning.html#passive">13. Passive checks</a>
@@ -39,21 +39,22 @@
 <a href="tools.html">26. Transform tags</a>
 <a href="tools.html#auth">27. Auth workbench</a>
 <a href="smuggling.html">28. Request smuggling</a>
-<a href="intel.html">29. JS Miner</a>
-<a href="intel.html#highlighter">30. Highlighter &amp; Extractor</a>
-<a href="api.html">31. API workbench</a>
+<a href="dom.html">29. DOM security</a>
+<a href="intel.html">30. JS Miner</a>
+<a href="intel.html#highlighter">31. Highlighter &amp; Extractor</a>
+<a href="api.html">32. API workbench</a>
 <div class="grp">Extend</div>
-<a href="extend.html">32. Modules</a>
-<a href="extend.html#workflows">33. Workflows</a>
-<a href="extend.html#playbooks">34. Playbooks</a>
-<a href="extend.html#extensions">35. Extensions</a>
+<a href="extend.html">33. Modules</a>
+<a href="extend.html#workflows">34. Workflows</a>
+<a href="extend.html#playbooks">35. Playbooks</a>
+<a href="extend.html#extensions">36. Extensions</a>
 <div class="grp">Automate</div>
-<a href="agents.html">36. MCP &amp; AI agents</a>
-<a href="agents.html#remote">37. Remote daemon</a>
+<a href="agents.html">37. MCP &amp; AI agents</a>
+<a href="agents.html#remote">38. Remote daemon</a>
 <div class="grp">Reference</div>
-<a href="reference.html">38. CLI reference</a>
-<a href="reference.html#query">39. Query language</a>
-<a href="reference.html#limits">40. Limits &amp; gaps</a>
+<a href="reference.html">39. CLI reference</a>
+<a href="reference.html#query">40. Query language</a>
+<a href="reference.html#limits">41. Limits &amp; gaps</a>
 </nav>
 <main>
 
@@ -156,7 +157,7 @@ oxytalon access run --flow 42 --profile dvwa-gordon --similarity 0.95     <span 
 <tr><td><span class="good">enforced</span></td><td>a deny or a login redirect (401, 403, 3xx)</td><td>none</td></tr>
 <tr><td>different</td><td>same status, different content (each identity's own data)</td><td>none</td></tr>
 </table>
-<p>A match alone cannot tell a page the identity must not see from one every identity may see (a shared page, or users of the same role). So say what you expect: with <code>--expect-denied</code> (the test identities should be denied: lower privilege or anonymous) a match is <strong>High</strong>; without it, <strong>Low</strong> and titled <em>(unconfirmed)</em>. Running again with <code>--expect-denied</code> raises the stored finding to High. The API authorization matrix (<a href="api.html#authz">§31.4</a>) follows the same rule without a saved policy.</p>
+<p>A match alone cannot tell a page the identity must not see from one every identity may see (a shared page, or users of the same role). So say what you expect: with <code>--expect-denied</code> (the test identities should be denied: lower privilege or anonymous) a match is <strong>High</strong>; without it, <strong>Low</strong> and titled <em>(unconfirmed)</em>. Running again with <code>--expect-denied</code> raises the stored finding to High. The API authorization matrix (<a href="api.html#authz">§32.4</a>) follows the same rule without a saved policy.</p>
 <pre>oxytalon access run --flow 42 --profile dvwa-gordon --profile unauthenticated --expect-denied</pre>
 <p>Findings are recorded under the <code>access</code> source (<code>oxytalon findings list --source access</code>) with the numbers for a person to confirm. The scan is one audited action (<code>access.scan</code>); its replays go through the scope-checked connector.</p>
 

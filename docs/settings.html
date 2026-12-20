@@ -20,7 +20,7 @@
 <a href="proxy.html#intercept">7. Intercept &amp; rules</a>
 <a href="proxy.html#decoder">8. Decoder</a>
 <a href="replay.html">9. Replay &amp; Diff</a>
-<a href="replay.html#fuzz">10. Fuzzer</a>
+<a href="replay.html#fuzz">10. Intruder (Fuzzer)</a>
 <a href="replay.html#race">11. Races</a>
 <a href="scanning.html">12. Active scanner</a>
 <a href="scanning.html#passive">13. Passive checks</a>
@@ -39,21 +39,22 @@
 <a href="tools.html">26. Transform tags</a>
 <a href="tools.html#auth">27. Auth workbench</a>
 <a href="smuggling.html">28. Request smuggling</a>
-<a href="intel.html">29. JS Miner</a>
-<a href="intel.html#highlighter">30. Highlighter &amp; Extractor</a>
-<a href="api.html">31. API workbench</a>
+<a href="dom.html">29. DOM security</a>
+<a href="intel.html">30. JS Miner</a>
+<a href="intel.html#highlighter">31. Highlighter &amp; Extractor</a>
+<a href="api.html">32. API workbench</a>
 <div class="grp">Extend</div>
-<a href="extend.html">32. Modules</a>
-<a href="extend.html#workflows">33. Workflows</a>
-<a href="extend.html#playbooks">34. Playbooks</a>
-<a href="extend.html#extensions">35. Extensions</a>
+<a href="extend.html">33. Modules</a>
+<a href="extend.html#workflows">34. Workflows</a>
+<a href="extend.html#playbooks">35. Playbooks</a>
+<a href="extend.html#extensions">36. Extensions</a>
 <div class="grp">Automate</div>
-<a href="agents.html">36. MCP &amp; AI agents</a>
-<a href="agents.html#remote">37. Remote daemon</a>
+<a href="agents.html">37. MCP &amp; AI agents</a>
+<a href="agents.html#remote">38. Remote daemon</a>
 <div class="grp">Reference</div>
-<a href="reference.html">38. CLI reference</a>
-<a href="reference.html#query">39. Query language</a>
-<a href="reference.html#limits">40. Limits &amp; gaps</a>
+<a href="reference.html">39. CLI reference</a>
+<a href="reference.html#query">40. Query language</a>
+<a href="reference.html#limits">41. Limits &amp; gaps</a>
 </nav>
 <main>
 
@@ -154,19 +155,26 @@ oxytalon rules add --name guest --part param-value --regex --match '^guest$' --r
 <p><code>param-name</code> and <code>param-value</code> apply to requests only: every query parameter and, for <code>application/x-www-form-urlencoded</code> bodies, every form parameter. The pattern sees the decoded text; a changed value is encoded again and <code>Content-Length</code> follows. A name replaced by nothing removes the parameter.</p>
 
 <h2 id="network">25.8 Network</h2>
-<p>How targets are reached: hostname overrides, upstream HTTP and SOCKS5 proxies, TLS pass-through (matched on the tunnel's destination or the ClientHello's server name) and client certificates. They are described with examples in <a href="proxy.html#network">§5.3</a>. None of them widens scope; in the desktop app they are in the Project view's <strong>Network</strong> section.</p>
+<p>How targets are reached: hostname overrides, upstream HTTP and SOCKS5 proxies, TLS pass-through (matched on the tunnel's destination or the ClientHello's server name) and client certificates. They are described with examples in <a href="proxy.html#network">§5.3</a>. None of them widens scope; in the desktop app they are in the <strong>Network</strong> section of Proxy &gt; Settings (moved there from the Project view in 0.7.0).</p>
 
-<h2 id="defaults">25.9 Defaults for new projects</h2>
+<h2 id="pwnfox">25.9 PwnFox containers</h2>
+<p><a href="https://github.com/yeswehack/PwnFox">PwnFox</a> is a Firefox extension that gives each container tab a colour and adds an <code>X-PwnFox-Color</code> header (<code>X-PwnFoxy-Color</code> in newer builds) to its requests, so you can browse as several accounts side by side. OxyTalon understands it: the proxy removes the header before the request reaches the target and colours the flow in History by its container (turquoise shows as cyan, purple as magenta). A flow you have highlighted yourself keeps your colour. The request as the browser sent it stays in the flow's original.</p>
+<pre>oxytalon proxy pwnfox show
+oxytalon proxy pwnfox off            <span class="c"># the header then reaches the target and nothing is coloured</span>
+oxytalon proxy pwnfox on             <span class="c"># the default</span></pre>
+<p>Then filter History by colour (<code>highlight:red</code>) to see one account's traffic. Changing it is person-only and audited.</p>
+
+<h2 id="defaults">25.10 Defaults for new projects</h2>
 <p>Settings you want in every engagement can be saved once and copied into each new project by <code>oxytalon init</code>:</p>
 <pre>oxytalon proxy defaults save                          <span class="c"># all sections, or --section interception --section listeners …</span>
 oxytalon proxy defaults show
 oxytalon --project ~/engagements/next init            <span class="c"># gets them; --no-defaults to skip</span>
 oxytalon proxy defaults clear --section response_mods</pre>
-<p>Sections: <code>interception</code>, <code>match_replace</code>, <code>ws_match_replace</code>, <code>listeners</code>, <code>logging</code>, <code>response_mods</code>, <code>connection</code>. The file lives outside every project (<code>project-defaults.json</code> in the user's configuration directory on the daemon's machine, or <code>$OXYTALON_DEFAULTS</code>). Risky response toggles are saved off and a paused recording is saved as recording. A section a new project cannot use is skipped and reported, never fatal; changing the file later changes no existing project.</p>
+<p>Sections: <code>interception</code>, <code>match_replace</code>, <code>ws_match_replace</code>, <code>listeners</code>, <code>logging</code>, <code>response_mods</code>, <code>connection</code>, <code>suppress</code> (finding suppression rules). The file lives outside every project (<code>project-defaults.json</code> in the user's configuration directory on the daemon's machine, or <code>$OXYTALON_DEFAULTS</code>). Risky response toggles are saved off and a paused recording is saved as recording. A section a new project cannot use is skipped and reported, never fatal; changing the file later changes no existing project.</p>
 
-<h2 id="settings-desktop">25.10 Desktop and agents</h2>
-<p><strong>Proxy &gt; Settings</strong> has a section for each of the above: interception rules (also <strong>Rules…</strong> on the Intercept toolbar), edited messages in the queue, the CA certificate (export with key, import from files, regenerate with a second click), proxy listeners (edit as a draft, save, start and stop per row), history logging, response modification (risky rows in amber, confirmed on save), HTTP version and connections, and defaults for new projects. TLS pass-through and the other network settings are in the Project view's <strong>Network</strong> section.</p>
-<p>Agents can read every setting (<code>intercept_rules_list</code>, <code>ca_info</code>, <code>proxy_listeners_list</code>, <code>proxy_logging_show</code>, <code>response_mods_show</code>, <code>proxy_connection_show</code>, <code>project_defaults_show</code>, <code>network_settings</code>, <code>rule_presets_list</code>) and change interception rules with approval (<code>intercept_rules_set</code>); everything else here is for people only.</p>
+<h2 id="settings-desktop">25.11 Desktop and agents</h2>
+<p><strong>Proxy &gt; Settings</strong> has a section for each of the above: interception rules (also <strong>Rules…</strong> on the Intercept toolbar), edited messages in the queue, the CA certificate (export with key, import from files, regenerate with a second click), proxy listeners (edit as a draft, save, start and stop per row), history logging, response modification (risky rows in amber, confirmed on save), HTTP version and connections, PwnFox containers, network settings (hostname overrides, upstream proxies, TLS pass-through, client certificates) and defaults for new projects. Above them, <strong>Start proxy</strong> / <strong>Stop proxy</strong>.</p>
+<p>Agents can read every setting (<code>intercept_rules_list</code>, <code>ca_info</code>, <code>proxy_listeners_list</code>, <code>proxy_logging_show</code>, <code>response_mods_show</code>, <code>proxy_connection_show</code>, <code>project_defaults_show</code>, <code>network_settings</code>, <code>rule_presets_list</code>, <code>proxy_pwnfox_show</code>) and change interception rules with approval (<code>intercept_rules_set</code>); everything else here is for people only.</p>
 
 <div class="pager"><a href="logger.html">← Logger</a><a href="tools.html">Next: Transform tags &amp; Auth workbench →</a></div>
 </main>

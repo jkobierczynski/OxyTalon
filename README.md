@@ -97,7 +97,7 @@ Each module links to its section in **[docs/FEATURES.md](docs/FEATURES.md)**, wh
 | [**Proxy & History**](docs/FEATURES.md#flows) | HTTP proxy, CONNECT with TLS interception and SOCKS5 on one port; HTTP/1.1 and HTTP/2; every exchange stored byte-exact and searchable with a query language. |
 | [**Intercept**](docs/FEATURES.md#intercept) | Hold, edit, forward or drop requests, responses and WebSocket messages, with rule tables deciding what is held. |
 | [**Match & replace**](docs/FEATURES.md#match-and-replace) | Rewrite rules on heads, headers, bodies and parameters, with presets; decoded bodies handled. |
-| [**Proxy settings**](docs/FEATURES.md#proxy-settings) | Named listeners, CA import/export, logging filters, response modification, HTTP version forcing, upstream proxies, TLS pass-through, client certificates. |
+| [**Proxy settings**](docs/FEATURES.md#proxy-settings) | Named listeners, CA import/export, logging filters, response modification, HTTP version forcing, upstream proxies, TLS pass-through, client certificates, PwnFox container colours. |
 | [**WebSockets**](docs/FEATURES.md#websockets) | Captured, intercepted, rewritten, resent and fuzzed. |
 | [**Site map**](docs/FEATURES.md#site-map) | Hosts and paths built from traffic, coloured by scope. |
 | [**Managed browser**](docs/FEATURES.md#managed-browser) | A throwaway Chromium profile wired to the proxy, trusting only the project's leaf key. |
@@ -118,10 +118,12 @@ Each module links to its section in **[docs/FEATURES.md](docs/FEATURES.md)**, wh
 
 | Module | What it does |
 | --- | --- |
-| [**Fuzzer & race**](docs/FEATURES.md#fuzzer-and-race-mode) | Sniper, battering ram, pitchfork, cluster bomb; response clustering; last-byte and HTTP/2 single-packet races. |
-| [**Active scanner**](docs/FEATURES.md#active-scanning) | 68 rules (SQLi, XSS, SSTI, XXE, SSRF, command injection, JWT, CORS, …) with policies and intrusive opt-in. |
+| [**Intruder (fuzzer) & race**](docs/FEATURES.md#fuzzer-and-race-mode) | Sniper, battering ram, pitchfork, cluster bomb in attack tabs; generated payloads, per-set processors, grep payloads, recursive grep, redirects; rate-limit retries and `fuzz continue`; response clustering; last-byte and HTTP/2 single-packet races. |
+| [**Dashboard & resource pools**](docs/FEATURES.md#fuzzer-and-race-mode) | Every tool's jobs in one place, findings at a glance, and named concurrency and rate budgets shared between jobs. |
+| [**Active scanner**](docs/FEATURES.md#active-scanning) | 69 rules (SQLi, XSS, SSTI, XXE, SSRF, command injection, JWT, CORS, a payload-free backslash differential rule, …) with policies, intrusive opt-in and verification of every finding. |
 | [**Templates**](docs/FEATURES.md#templates-nuclei-format) | Nuclei-format HTTP templates from directories you choose. |
 | [**Request smuggling**](docs/FEATURES.md#request-smuggling) | 25 techniques: CL.TE, TE.CL, TE.TE obfuscations, CL.0, 0.CL, client-side desync, HTTP/2 downgrade. |
+| [**DOM security**](docs/FEATURES.md#dom-security) | DOM XSS, client-side open redirect, prototype pollution and postMessage handlers, confirmed in a headless browser with harmless markers. |
 | [**Access control**](docs/FEATURES.md#access-control-comparison) | Replay as other identities: horizontal IDOR and vertical escalation, with a verdict matrix. |
 | [**Collaborator (OAST)**](docs/FEATURES.md#out-of-band-testing-oast) | interactsh or self-hosted callbacks tied to the request that caused them. |
 
@@ -141,6 +143,7 @@ Each module links to its section in **[docs/FEATURES.md](docs/FEATURES.md)**, wh
 | Module | What it does |
 | --- | --- |
 | [**Passive checks & reports**](docs/FEATURES.md#passive-checks-findings-and-reports) | 70 passive checks (ZAP ports and OxyTalon's own), deduplicated findings, scan-to-scan diff, HTML, Markdown, JSON and SARIF reports. |
+| [**Verification & retest**](docs/FEATURES.md#verification-suppression-and-retest) | Every finding tiered confirmed, likely, tentative or refuted; suppression rules; retest jobs; proofs to reproduce by hand; reports by tier. |
 | [**Highlighter & Extractor**](docs/FEATURES.md#highlighter--extractor) | Regex rules colour History and keep the values they match. |
 | [**Organizer**](docs/FEATURES.md#organizer-structured-investigation) | Collections, tags, notes and links for evidence; export to Markdown or JSON. |
 | [**Logger**](docs/FEATURES.md#logger-traffic-observability) | One timeline of everything the daemon did, with a trace from request to finding. |
@@ -149,7 +152,7 @@ Each module links to its section in **[docs/FEATURES.md](docs/FEATURES.md)**, wh
 
 | Module | What it does |
 | --- | --- |
-| [**MCP server**](docs/FEATURES.md#ai-agents-mcp) | 155 tools for Claude Code, Codex, Cursor or any MCP client, with bounded results. |
+| [**MCP server**](docs/FEATURES.md#ai-agents-mcp) | 168 tools for Claude Code, Codex, Cursor or any MCP client, with bounded results. |
 | [**Agent policy**](docs/FEATURES.md#approvals-and-agent-policy) | Ask or auto mode, approval queue with exact bytes, hourly budgets, kill switch; every action attributed and audited. |
 
 ### 🧩 Modules and extensibility

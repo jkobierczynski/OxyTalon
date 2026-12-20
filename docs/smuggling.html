@@ -20,7 +20,7 @@
 <a href="proxy.html#intercept">7. Intercept &amp; rules</a>
 <a href="proxy.html#decoder">8. Decoder</a>
 <a href="replay.html">9. Replay &amp; Diff</a>
-<a href="replay.html#fuzz">10. Fuzzer</a>
+<a href="replay.html#fuzz">10. Intruder (Fuzzer)</a>
 <a href="replay.html#race">11. Races</a>
 <a href="scanning.html">12. Active scanner</a>
 <a href="scanning.html#passive">13. Passive checks</a>
@@ -39,21 +39,22 @@
 <a href="tools.html">26. Transform tags</a>
 <a href="tools.html#auth">27. Auth workbench</a>
 <a class="active" href="smuggling.html">28. Request smuggling</a>
-<a href="intel.html">29. JS Miner</a>
-<a href="intel.html#highlighter">30. Highlighter &amp; Extractor</a>
-<a href="api.html">31. API workbench</a>
+<a href="dom.html">29. DOM security</a>
+<a href="intel.html">30. JS Miner</a>
+<a href="intel.html#highlighter">31. Highlighter &amp; Extractor</a>
+<a href="api.html">32. API workbench</a>
 <div class="grp">Extend</div>
-<a href="extend.html">32. Modules</a>
-<a href="extend.html#workflows">33. Workflows</a>
-<a href="extend.html#playbooks">34. Playbooks</a>
-<a href="extend.html#extensions">35. Extensions</a>
+<a href="extend.html">33. Modules</a>
+<a href="extend.html#workflows">34. Workflows</a>
+<a href="extend.html#playbooks">35. Playbooks</a>
+<a href="extend.html#extensions">36. Extensions</a>
 <div class="grp">Automate</div>
-<a href="agents.html">36. MCP &amp; AI agents</a>
-<a href="agents.html#remote">37. Remote daemon</a>
+<a href="agents.html">37. MCP &amp; AI agents</a>
+<a href="agents.html#remote">38. Remote daemon</a>
 <div class="grp">Reference</div>
-<a href="reference.html">38. CLI reference</a>
-<a href="reference.html#query">39. Query language</a>
-<a href="reference.html#limits">40. Limits &amp; gaps</a>
+<a href="reference.html">39. CLI reference</a>
+<a href="reference.html#query">40. Query language</a>
+<a href="reference.html#limits">41. Limits &amp; gaps</a>
 </nav>
 <main>
 
@@ -80,7 +81,7 @@
 <li>A clean <strong>baseline</strong> request on its own connection.</li>
 <li>A <strong>timing probe</strong>: a request shaped so that a vulnerable pair of servers waits for bytes that never come. It stalls only the scanner's own connection. A hang, or a response much slower than the baseline, is a first signal.</li>
 <li><strong>Differential rounds</strong>: an attack request that smuggles a harmless prefix, followed on the same connection by the scanner's own ordinary request. If that follow-up is answered differently from the baseline (compared with dynamic values masked), the prefix was taken as part of the next request.</li>
-<li>Each positive is <strong>re-checked</strong> (<code>--verify-rounds</code>, default 2). All rounds reproduce: High, confirmed. Some: Medium. Timing alone: Low.</li>
+<li>Each positive is <strong>re-checked</strong> (<code>--verify-rounds</code>, default 2). A desync is <em>confirmed</em> (High) only when the attack request was accepted and every round's follow-up was answered differently. Some rounds: a <em>possible</em> desync, Medium, tentative. Timing alone, or a target that merely rejects or hangs on a malformed request: a <em>candidate</em>, Low, tentative. The job summary counts confirmed, possible and candidate results and gives each endpoint's verdict.</li>
 </ol>
 <div class="note">The scan never relies on poisoning someone else's request and never smuggles a state-changing request: the smuggled prefix is a benign <code>GET</code> read back on the scanner's own connection. Even so, desync tests can disturb a shared front-end; run them at a low rate and only where you are allowed to.</div>
 
@@ -105,12 +106,12 @@ oxytalon smuggle cancel 9</pre>
 <p>Every probe is stored as a flow (component <code>smuggle</code>, test = the probe) so you can replay it. A finding (source <code>smuggle</code>, check <code>smuggle/&lt;technique&gt;</code>) carries the proof request bytes as its payload.</p>
 
 <h2 id="smuggle-desktop">28.4 Desktop and agents</h2>
-<p><strong>Smuggle scan…</strong> on History flows and Site map nodes opens a dialog with the target, a checkbox per technique and the limits, with Preview and Start; the <strong>Smuggler</strong> view lists the techniques and takes a raw request. The job shows in the Fuzzer's job list, findings in Findings. Agents use <code>smuggle_techniques_list</code> and <code>smuggle_scan_start</code>, one approval whose cost is the planned probes.</p>
+<p><strong>Smuggle scan…</strong> on History flows and Site map nodes opens a dialog with the target, a checkbox per technique and the limits, with Preview and Start; the <strong>Smuggler</strong> view lists the techniques and takes a raw request. The job shows on the Dashboard, findings in Findings. The dialog takes a resource pool (<code>--pool</code> on the CLI). Agents use <code>smuggle_techniques_list</code> and <code>smuggle_scan_start</code>, one approval whose cost is the planned probes.</p>
 
 <h2 id="smuggle-lab">28.5 Lab walkthrough</h2>
 <p>Metasploitable&nbsp;2 is one Apache server with no front-end in front of it, so a scan of it should come back clean, which is the expected result: run <code>oxytalon smuggle scan --subtree 192.168.56.101/dvwa --rate 2</code> and check that no finding appears and the probes are in History. To see positives, put a deliberately mismatched front-end/back-end pair in your lab (for example an old HAProxy or a hand-written proxy in front of a server that prefers chunked), add it to the engagement and scan it.</p>
 
-<div class="pager"><a href="tools.html">← Transform &amp; Auth</a><a href="intel.html">Next: JS Miner &amp; Highlighter →</a></div>
+<div class="pager"><a href="tools.html">← Transform &amp; Auth</a><a href="dom.html">Next: DOM security →</a></div>
 </main>
 </div>
 </body>

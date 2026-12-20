@@ -20,7 +20,7 @@
 <a href="proxy.html#intercept">7. Intercept &amp; rules</a>
 <a href="proxy.html#decoder">8. Decoder</a>
 <a href="replay.html">9. Replay &amp; Diff</a>
-<a href="replay.html#fuzz">10. Fuzzer</a>
+<a href="replay.html#fuzz">10. Intruder (Fuzzer)</a>
 <a href="replay.html#race">11. Races</a>
 <a href="scanning.html">12. Active scanner</a>
 <a href="scanning.html#passive">13. Passive checks</a>
@@ -39,21 +39,22 @@
 <a class="active" href="tools.html">26. Transform tags</a>
 <a href="tools.html#auth">27. Auth workbench</a>
 <a href="smuggling.html">28. Request smuggling</a>
-<a href="intel.html">29. JS Miner</a>
-<a href="intel.html#highlighter">30. Highlighter &amp; Extractor</a>
-<a href="api.html">31. API workbench</a>
+<a href="dom.html">29. DOM security</a>
+<a href="intel.html">30. JS Miner</a>
+<a href="intel.html#highlighter">31. Highlighter &amp; Extractor</a>
+<a href="api.html">32. API workbench</a>
 <div class="grp">Extend</div>
-<a href="extend.html">32. Modules</a>
-<a href="extend.html#workflows">33. Workflows</a>
-<a href="extend.html#playbooks">34. Playbooks</a>
-<a href="extend.html#extensions">35. Extensions</a>
+<a href="extend.html">33. Modules</a>
+<a href="extend.html#workflows">34. Workflows</a>
+<a href="extend.html#playbooks">35. Playbooks</a>
+<a href="extend.html#extensions">36. Extensions</a>
 <div class="grp">Automate</div>
-<a href="agents.html">36. MCP &amp; AI agents</a>
-<a href="agents.html#remote">37. Remote daemon</a>
+<a href="agents.html">37. MCP &amp; AI agents</a>
+<a href="agents.html#remote">38. Remote daemon</a>
 <div class="grp">Reference</div>
-<a href="reference.html">38. CLI reference</a>
-<a href="reference.html#query">39. Query language</a>
-<a href="reference.html#limits">40. Limits &amp; gaps</a>
+<a href="reference.html">39. CLI reference</a>
+<a href="reference.html#query">40. Query language</a>
+<a href="reference.html#limits">41. Limits &amp; gaps</a>
 </nav>
 <main>
 
@@ -75,7 +76,7 @@ data=&lt;@urlencode>&lt;@base64>{"user":"&lt;@d_hex>61646d696e&lt;/@d_hex>","n":
 <h3>26.1 The tags</h3>
 <table>
 <tr><th>Category</th><th>Examples</th></tr>
-<tr><td>encode (18)</td><td><code>base64</code>, <code>base64url</code>, <code>urlencode</code>, <code>urlencode_plus</code>, <code>urlencode_all</code>, <code>urlencode_unicode</code>, <code>hex(sep)</code>, <code>hex_escape</code>, <code>octal_escape</code>, <code>unicode_escape</code>, <code>js_string</code>, <code>html_entities</code>, <code>html_hex_entities</code>, <code>html_dec_entities</code>, <code>css_escape</code>, <code>binary(sep)</code>, <code>protobuf(type)</code>, <code>grpc(type)</code> (JSON to a message of a stored gRPC schema, see <a href="api.html#grpc">§31.6</a>)</td></tr>
+<tr><td>encode (18)</td><td><code>base64</code>, <code>base64url</code>, <code>urlencode</code>, <code>urlencode_plus</code>, <code>urlencode_all</code>, <code>urlencode_unicode</code>, <code>hex(sep)</code>, <code>hex_escape</code>, <code>octal_escape</code>, <code>unicode_escape</code>, <code>js_string</code>, <code>html_entities</code>, <code>html_hex_entities</code>, <code>html_dec_entities</code>, <code>css_escape</code>, <code>binary(sep)</code>, <code>protobuf(type)</code>, <code>grpc(type)</code> (JSON to a message of a stored gRPC schema, see <a href="api.html#grpc">§32.6</a>)</td></tr>
 <tr><td>decode (11)</td><td><code>d_base64</code>, <code>d_base64url</code>, <code>d_url</code>, <code>d_url_plus</code>, <code>d_hex</code>, <code>d_js</code>, <code>d_octal_escape</code>, <code>d_html</code>, <code>d_css_escape</code>, <code>d_binary</code>, <code>auto_decode(max_steps)</code></td></tr>
 <tr><td>convert (11)</td><td><code>uppercase</code>, <code>lowercase</code>, <code>random_case</code>, <code>reverse</code>, <code>length</code>, <code>dec2hex</code>, <code>hex2dec</code>, <code>to_charcodes</code>, <code>from_charcodes</code>, <code>fromcharcode</code>, <code>sql_char(dialect)</code></td></tr>
 <tr><td>string (5)</td><td><code>repeat(n)</code>, <code>substring(start,end)</code>, <code>replace(find,with)</code>, <code>regex_replace(pattern,with)</code>, <code>trim</code></td></tr>

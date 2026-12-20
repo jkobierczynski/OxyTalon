@@ -20,7 +20,7 @@
 <a href="proxy.html#intercept">7. Intercept &amp; rules</a>
 <a href="proxy.html#decoder">8. Decoder</a>
 <a href="replay.html">9. Replay &amp; Diff</a>
-<a href="replay.html#fuzz">10. Fuzzer</a>
+<a href="replay.html#fuzz">10. Intruder (Fuzzer)</a>
 <a href="replay.html#race">11. Races</a>
 <a class="active" href="scanning.html">12. Active scanner</a>
 <a href="scanning.html#passive">13. Passive checks</a>
@@ -39,21 +39,22 @@
 <a href="tools.html">26. Transform tags</a>
 <a href="tools.html#auth">27. Auth workbench</a>
 <a href="smuggling.html">28. Request smuggling</a>
-<a href="intel.html">29. JS Miner</a>
-<a href="intel.html#highlighter">30. Highlighter &amp; Extractor</a>
-<a href="api.html">31. API workbench</a>
+<a href="dom.html">29. DOM security</a>
+<a href="intel.html">30. JS Miner</a>
+<a href="intel.html#highlighter">31. Highlighter &amp; Extractor</a>
+<a href="api.html">32. API workbench</a>
 <div class="grp">Extend</div>
-<a href="extend.html">32. Modules</a>
-<a href="extend.html#workflows">33. Workflows</a>
-<a href="extend.html#playbooks">34. Playbooks</a>
-<a href="extend.html#extensions">35. Extensions</a>
+<a href="extend.html">33. Modules</a>
+<a href="extend.html#workflows">34. Workflows</a>
+<a href="extend.html#playbooks">35. Playbooks</a>
+<a href="extend.html#extensions">36. Extensions</a>
 <div class="grp">Automate</div>
-<a href="agents.html">36. MCP &amp; AI agents</a>
-<a href="agents.html#remote">37. Remote daemon</a>
+<a href="agents.html">37. MCP &amp; AI agents</a>
+<a href="agents.html#remote">38. Remote daemon</a>
 <div class="grp">Reference</div>
-<a href="reference.html">38. CLI reference</a>
-<a href="reference.html#query">39. Query language</a>
-<a href="reference.html#limits">40. Limits &amp; gaps</a>
+<a href="reference.html">39. CLI reference</a>
+<a href="reference.html#query">40. Query language</a>
+<a href="reference.html#limits">41. Limits &amp; gaps</a>
 </nav>
 <main>
 
@@ -62,11 +63,12 @@
 
 <h2 id="active">12. Active scanner</h2>
 <h3>12.1 The rules</h3>
-<p><strong>68 rules</strong> ship, most ported from OWASP ZAP's active scan rules. <code>oxytalon active rules</code> lists each with its id, ZAP plugin id, CWE, WASC, scope and whether the default policy runs it; <a href="https://github.com/jkobierczynski/OxyTalon/blob/main/docs/CHECKS.md#active-scan-rules"><code>docs/CHECKS.md</code></a> says what each one sends and when it reports.</p>
+<p><strong>69 rules</strong> ship, most ported from OWASP ZAP's active scan rules. <code>oxytalon active rules</code> lists each with its id, ZAP plugin id, CWE, WASC, scope and whether the default policy runs it; <a href="https://github.com/jkobierczynski/OxyTalon/blob/main/docs/CHECKS.md#active-scan-rules"><code>docs/CHECKS.md</code></a> says what each one sends and when it reports.</p>
 <table>
 <tr><th>Family</th><th>Rules (ids without the <code>active/</code> prefix)</th></tr>
 <tr><td>SQL and NoSQL injection</td><td><code>sql-injection</code> (error and boolean based); time-based <code>sqli-mysql-timing</code>, <code>sqli-postgresql-timing</code>, <code>sqli-oracle-timing</code>, <code>sqli-mssql-timing</code>, <code>sqli-sqlite-timing</code>, <code>sqli-hypersonic-timing</code>; <code>nosql-mongodb</code>, <code>nosql-mongodb-timing</code></td></tr>
 <tr><td>Other injection</td><td><code>command-injection</code>, <code>command-injection-timing</code>, <code>code-injection</code>, <code>expression-language</code>, <code>ssti</code>, <code>ssti-blind</code>, <code>server-side-include</code>, <code>ldap-injection</code>, <code>xpath-injection</code>, <code>xslt-injection</code>, <code>hql-injection</code>, <code>soap-xml-injection</code>, <code>crlf-injection</code>, <code>format-string</code>, <code>buffer-overflow</code></td></tr>
+<tr><td>Payload-free</td><td><code>backslash</code>: Backslash Powered Scanning, after James Kettle: sends input that breaks the surrounding syntax beside input that does not (a lone backslash against a doubled one; from Medium strength also quotes and angle brackets) and reports when only the breaking one changes the answer, every round. It finds injection with no known payload or error message, and narrows the context (quoted string, markup) to rise to High confidence</td></tr>
 <tr><td>XSS</td><td><code>xss-reflected</code>, <code>stored-xss</code>, <code>oob-xss</code> (out-of-band)</td></tr>
 <tr><td>Files and requests</td><td><code>path-traversal</code>, <code>remote-file-include</code>, <code>xxe</code> (in-band and out-of-band), <code>ssrf</code> (out-of-band), <code>file-upload</code></td></tr>
 <tr><td>Request handling</td><td><code>external-redirect</code>, <code>parameter-tamper</code>, <code>parameter-pollution</code>, <code>host-header</code>, <code>get-for-post</code>, <code>user-agent</code>, <code>forbidden-bypass</code> (403 bypass), <code>insecure-http-methods</code>, <code>relative-path-confusion</code>, <code>padding-oracle</code>, <code>slacker-cookie</code>, <code>soap-action-spoofing</code></td></tr>
@@ -75,7 +77,7 @@
 <tr><td>Known CVEs</td><td><code>shellshock</code> (CVE-2014-6271), <code>spring4shell</code>, <code>source-code-disclosure-cve-2012-1823</code> and <code>rce-cve-2012-1823</code> (PHP-CGI), <code>log4shell</code> (CVE-2021-44228), <code>text4shell</code> (CVE-2022-42889), <code>httpoxy</code> (CVE-2016-5385, out-of-band)</td></tr>
 </table>
 <p>Each rule has a <em>scope</em>: <strong>param</strong> rules run once per insertion point, <strong>page</strong> rules once per request (CORS, XXE, GraphQL, host header…), <strong>host</strong> rules once per host (hidden files, ELMAH, Spring Actuator…).</p>
-<p><strong>Intrusive rules</strong> change state or load the target heavily, and are off unless you pass <code>--intrusive</code> or the policy opts in. 16 of the 68 are: the eight time-based SQL/NoSQL rules, <code>command-injection-timing</code>, <code>ssti-blind</code>, <code>buffer-overflow</code>, <code>insecure-http-methods</code>, <code>shellshock</code>, <code>file-upload</code>, <code>stored-xss</code>, <code>oob-xss</code> and <code>jwt</code>. The default payloads only read: command injection runs <code>cat /etc/passwd</code>, <code>type win.ini</code> or <code>get-help</code>, never anything that writes.</p>
+<p><strong>Intrusive rules</strong> change state or load the target heavily, and are off unless you pass <code>--intrusive</code> or the policy opts in. 16 of the 69 are: the eight time-based SQL/NoSQL rules, <code>command-injection-timing</code>, <code>ssti-blind</code>, <code>buffer-overflow</code>, <code>insecure-http-methods</code>, <code>shellshock</code>, <code>file-upload</code>, <code>stored-xss</code>, <code>oob-xss</code> and <code>jwt</code>. The default payloads only read: command injection runs <code>cat /etc/passwd</code>, <code>type win.ini</code> or <code>get-help</code>, never anything that writes.</p>
 
 <h3>12.2 Run a scan</h3>
 <pre><span class="c"># the plan first: targets, rules, insertion points, request estimate; nothing is sent</span>
@@ -106,6 +108,9 @@ oxytalon active cancel 5</pre>
 <tr><td><code>--timeout</code>, <code>--max-duration</code></td><td>15000 ms, none</td><td>per request, whole scan (ms)</td></tr>
 <tr><td><code>--session-profile</code></td><td></td><td>stay logged in (<a href="access.html">chapter 20</a>)</td></tr>
 <tr><td><code>--record-all</code></td><td>off</td><td>store every probe as a flow, not only those behind a finding</td></tr>
+<tr><td><code>--verify</code></td><td>standard</td><td>re-test findings before they are recorded: <code>standard</code> (Medium and above, within a fifth of <code>--max-requests</code>), <code>thorough</code> (all, within half) or <code>off</code> (<a href="findings.html#tiers">§21.2</a>)</td></tr>
+<tr><td><code>--pool</code></td><td></td><td>draw concurrency and rate from a named resource pool shared with other jobs (<a href="replay.html#pools">§10.7</a>) instead of the scan's own</td></tr>
+<tr><td><code>--found-inputs</code></td><td>off</td><td>also attack hidden inputs Param Miner found on the same routes</td></tr>
 </table>
 <p><strong>The default policy.</strong> <code>oxytalon active policy show</code> prints it; <code>oxytalon active policy set --strength low --disable-rule active/command-injection</code> changes it (strength, threshold, intrusive, rules). Only people can set it, and it is audited.</p>
 
@@ -113,11 +118,12 @@ oxytalon active cancel 5</pre>
 <ul>
 <li>The scanner varies <strong>one insertion point at a time</strong> — query, form, JSON (nested, typed), multipart and XML values by default — and re-encodes each payload for where it sits, fixing <code>Content-Length</code>.</li>
 <li>Redirects are never followed. A probe that would leave scope is refused and counted, never sent.</li>
+<li><strong>Verification.</strong> A finding of Medium and above is tested again before it is recorded, with fresh values against a control (<a href="findings.html#tiers">§21.2</a>). What reproduces is <em>confirmed</em>; what a control explains away (a catch-all page, an error every input gets) is <em>refuted</em> and kept greyed out; a payload the target blocked stays <em>tentative</em>. The verification requests are flows of component <code>verify</code>, and the job summary counts them.</li>
 <li><strong>Findings</strong> go into the findings store with source <code>active</code>, the rule, ZAP alert id, CWE and WASC, the insertion point (<code>query:id</code>), the payload and the flows that prove it. One finding per rule, host, path and insertion point: scanning again adds occurrences, not duplicates. Evidence and payloads are redacted for secrets.</li>
 <li><strong>Out-of-band rules</strong> (<code>ssrf</code>, out-of-band <code>xxe</code>, <code>log4shell</code>, <code>text4shell</code>, <code>httpoxy</code>, <code>oob-xss</code>) need an OAST provider (<a href="oast.html">chapter 16</a>). They mint a payload per probe, sweep for callbacks for about 6&nbsp;s after the rule finishes, then hand the rest to the Collaborator: a callback days later still raises the finding, marked <em>late</em>. Without OAST configured these rules do nothing.</li>
 <li>For agents, <code>active_scan_start</code> needs one approval showing targets, policy, request estimate and any intrusive opt-in; their budget counts the estimate.</li>
 </ul>
-<p><strong>Desktop.</strong> <strong>Active scan…</strong> on a History flow (button and right-click) and on every Site map host and folder opens a dialog for rules, strength, threshold, insertion points and limits, with <strong>Preview</strong> and <strong>Start scan</strong>. The scan shows in the Fuzzer view's job list with progress and a cancel button; findings appear in Findings.</p>
+<p><strong>Desktop.</strong> <strong>Active scan…</strong> on a History flow (button and right-click) and on every Site map host and folder opens a dialog for rules, strength, threshold, insertion points and limits, with <strong>Preview</strong> and <strong>Start scan</strong>. The dialog has <strong>Verify findings</strong> and a <strong>Resource pool</strong> picker. The scan shows on the <strong>Dashboard</strong> with progress and a cancel button; findings appear in Findings.</p>
 
 <h3>12.4 Lab walkthrough</h3>
 <ol>
@@ -125,7 +131,7 @@ oxytalon active cancel 5</pre>
 <li>Scan DVWA's command-execution POST (<code>/dvwa/vulnerabilities/exec/</code>): expect <code>active/command-injection</code> on <code>form:ip</code>. Add <code>--intrusive</code> to include the time-based variant.</li>
 <li>Scan the Mutillidae subtree, <code>--subtree 192.168.56.101/mutillidae</code>: SQL injection on the user-info and login pages, command injection on the DNS lookup page, reflected XSS in several places.</li>
 <li>Metasploitable's Apache runs PHP as CGI, so the two <code>cve-2012-1823</code> rules are worth a page-scoped scan of any <code>.php</code> page.</li>
-<li>Open the findings (<a href="findings.html">chapter 21</a>); each one links to the exact request that proved it.</li>
+<li>Open the findings (<a href="findings.html">chapter 21</a>); each one links to the exact request that proved it, and <code>oxytalon findings proof ID --format curl</code> gives the command to show it by hand.</li>
 </ol>
 <div class="note">Metasploitable is slow and single-threaded in places. Keep <code>--rate</code> at 5 or less and <code>--concurrency</code> at 2–4, or the time-based rules see noise and report less.</div>
 
@@ -172,9 +178,11 @@ oxytalon findings list --source template</pre>
 <li><strong>Limits:</strong> 4 in flight, 4 per host, 10 requests/s, 10&nbsp;000 requests, 10&nbsp;s per request by default.</li>
 <li><strong>Opt-in tags:</strong> templates tagged <code>dos</code>, <code>intrusive</code>, <code>fuzz</code> or <code>bruteforce</code> are left out unless you name them in <code>--include-tags</code> or <code>--tags</code>.</li>
 <li><strong>What runs:</strong> HTTP requests (path and raw), payloads with batteringram, pitchfork and clusterbomb, word/regex/status/size/binary/DSL matchers, regex/kval/JSON/DSL extractors, multi-request templates, redirects, variables and most DSL helpers. Anything else is <em>skipped with a reason, never half-run</em>: other protocols, headless, code, JavaScript, <code>flow</code>, workflows, interactsh, unknown DSL functions (MD5 and SHA-1 among them) and templates that need <code>-var</code> inputs. With the full community library, about 8&nbsp;800 of 14&nbsp;655 files load.</li>
+<li><strong>Verification</strong> (<code>--verify</code>, default <code>standard</code>: high and critical matches within a fifth of <code>--max-requests</code>; <code>thorough</code>: every match): a matched template is run again, then against a random path under the target that cannot exist. Matching again with a quiet control is <em>confirmed</em>; matching the made-up path too is <em>refuted</em> (a catch-all).</li>
 <li><strong>Findings</strong> have source <code>template</code> and carry the template id, tags, CVE/CWE/CVSS and the matched flow.</li>
+<li><code>--pool NAME</code> shares a resource pool's budget with other jobs (<a href="replay.html#pools">§10.7</a>).</li>
 </ul>
-<p><strong>Desktop.</strong> <strong>Run templates…</strong> on every Site map host and folder opens a dialog for directories, filters, opt-ins and limits, with <strong>Preview</strong> and <strong>Start scan</strong>. The scan shows in the Fuzzer view's job list.</p>
+<p><strong>Desktop.</strong> <strong>Run templates…</strong> on every Site map host and folder opens a dialog for directories, filters, opt-ins and limits, with <strong>Preview</strong> and <strong>Start scan</strong>, <strong>Verify matches</strong> and a resource pool. The scan shows on the Dashboard.</p>
 <p><strong>Lab use.</strong> Metasploitable's software is old, so CVE and exposure templates for Apache, PHP, Tomcat, phpMyAdmin and TWiki match quickly. Preview first with <code>--dry-run</code>; templates are code you run against a target, so read the ones you opt in to.</p>
 
 <h2 id="crawl">15. Crawler &amp; content discovery</h2>
@@ -281,9 +289,9 @@ oxytalon discover cancel 3</pre>
 <p><strong>Which names.</strong> Those you give, then names learned from the engagement's own proxied traffic on that host (<code>oxytalon mine words</code>), SecLists with <code>--seclists small|medium|large</code> (found where it is installed), then the built-in lists. Requests go one at a time through the scope-checked connector at <code>--rate</code> (default 10/s), at most <code>--per-endpoint</code> (300) per endpoint and <code>--max-requests</code> (5000) per job; <code>429</code> and <code>503</code> are waited out and asked again.</p>
 <p><strong>What you get.</strong> Every probe is a flow with component <code>miner</code>. Each input found is a job result (<code>oxytalon mine results ID</code>), a row of the inventory (<code>oxytalon mine inputs</code>) and an informational finding (source <code>miner</code>), so it is in reports. Agents use <code>mine_start</code>, <code>miner_inputs_list</code> and <code>miner_words_list</code>.</p>
 <p><strong>Automatic mining.</strong> <code>oxytalon mine auto on</code> (a person only; off by default) queues every new endpoint of proxied in-scope traffic, once per route, and mines it with a job the daemon starts as <code>system</code>: GET pages and data by default (<code>--methods</code>; static files, 404s and redirects are skipped), 5 requests a second, at most 20,000 a day (<code>--rate</code>, <code>--daily-cap</code>), again only after 7 days (<code>--remine-days</code>). <code>oxytalon mine auto show</code> and <code>oxytalon mine queue</code> show what waits and what was mined; <code>mine auto off</code> cancels the job mining now and keeps the queue. Agents can read it with <code>miner_auto_show</code>.</p>
-<p><strong>Cache-key analysis (web cache poisoning).</strong> <code>oxytalon mine start --from-flow 8 --cache</code> also checks, after mining an endpoint, whether a shared cache fronts it and whether any input (those just found, plus the usual unkeyed suspects such as <code>X-Forwarded-Host</code>) changes the response without being part of the cache key. Each test uses its own random cache buster, so a poisoned response is stored only under a URL nobody else asks for; the bare URL is never written to. An unkeyed input is a finding (<code>miner/unkeyed-input</code>, High when reflected).</p>
+<p><strong>Cache-key analysis (web cache poisoning).</strong> <code>oxytalon mine start --from-flow 8 --cache</code> also checks, after mining an endpoint, whether a shared cache fronts it and whether any input (those just found, plus the usual unkeyed suspects such as <code>X-Forwarded-Host</code>) changes the response without being part of the cache key. Each test uses its own random cache buster, so a poisoned response is stored only under a URL nobody else asks for; the bare URL is never written to. An unkeyed input is a finding (<code>miner/unkeyed-input</code>, High when reflected). With <code>--verify</code> (default <code>standard</code>) each unkeyed input is tested again on its own with a fresh buster and canary before it is confirmed; a reflected canary confirms an ordinary find.</p>
 <p><strong>Then attack them.</strong> <code>oxytalon active scan --from-flow 8 --found-inputs</code> adds the hidden inputs mining found on that route as insertion points, so the active rules test parameters the request never carried.</p>
-<p><strong>Desktop.</strong> <strong>Mine params…</strong> on History flows and Site map nodes opens a dialog (locations, lists, SecLists size, values, cache analysis, limits, session profile) with Preview and Start. The <strong>Attack surface</strong> view shows the inventory, the automatic miner's switch and its queue. Param Miner is the <code>attack-surface</code> module, off by default; enabling it enables <code>discover</code> too.</p>
+<p><strong>Desktop.</strong> <strong>Mine params…</strong> on History flows and Site map nodes opens a dialog (locations, lists, SecLists size, values, cache analysis and its verification, limits, session profile, resource pool) with Preview and Start; the job shows on the Dashboard. The <strong>Attack surface</strong> view shows the inventory, the automatic miner's switch and its queue. Param Miner is the <code>attack-surface</code> module, off by default; enabling it enables <code>discover</code> too.</p>
 
 <div class="pager"><a href="replay.html">← Replay &amp; fuzzing</a><a href="oast.html">Next: Collaborator (OAST) →</a></div>
 </main>
