@@ -311,6 +311,21 @@ async fn active_scan_from_the_cli() {
     let (code, v) = run(s(&["findings", "list", "--source", "active"])).await;
     assert_eq!(code, 0, "{v}");
     assert!(!v["data"]["findings"].as_array().unwrap().is_empty(), "{v}");
+    // The scan's own findings, by its job id; another job has none of them.
+    let (code, v) = run(s(&["findings", "list", "--job", &id.to_string()])).await;
+    assert_eq!(code, 0, "{v}");
+    let mine = v["data"]["findings"].as_array().unwrap();
+    assert!(
+        mine.iter().any(|f| f["check_id"] == "active/xss-reflected"),
+        "{v}"
+    );
+    let (_, v) = run(s(&["findings", "list", "--job", &(id + 1000).to_string()])).await;
+    assert!(
+        v["data"]["findings"]
+            .as_array()
+            .is_none_or(|a| a.is_empty()),
+        "{v}"
+    );
     let (_, v) = run(s(&["findings", "list", "--source", "passive"])).await;
     assert!(
         v["data"]["findings"]

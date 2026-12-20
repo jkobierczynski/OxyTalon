@@ -1301,6 +1301,7 @@ impl App {
             r @ (Reply::FuzzBase(_)
             | Reply::JobStarted(_)
             | Reply::Jobs(_)
+            | Reply::OlderJobs(_)
             | Reply::JobsDeleted(_)
             | Reply::Job(_)
             | Reply::JobResults(..)

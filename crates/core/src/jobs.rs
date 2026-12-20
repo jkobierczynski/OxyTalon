@@ -1235,11 +1235,21 @@ impl Engine {
 
     /// Jobs, newest first. `limit` 0 means [`DEFAULT_JOB_LIMIT`].
     pub fn list_jobs(&self, limit: usize) -> Result<Vec<JobRecord>, Error> {
+        self.list_jobs_before(limit, None)
+    }
+
+    /// Jobs older than `before` (an id), newest first: the next page back.
+    /// `None` starts at the newest.
+    pub fn list_jobs_before(
+        &self,
+        limit: usize,
+        before: Option<i64>,
+    ) -> Result<Vec<JobRecord>, Error> {
         let limit = match limit {
             0 => DEFAULT_JOB_LIMIT,
             n => n.min(MAX_JOB_LIMIT),
         };
-        self.store().jobs(limit)
+        self.store().jobs_before(limit, before)
     }
 
     /// One job with its (marked) request bytes.

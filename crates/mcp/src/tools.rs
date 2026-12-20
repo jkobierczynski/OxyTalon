@@ -594,6 +594,7 @@ fn base_tools() -> Vec<Tool> {
                     "source": { "type": "string", "enum": oxytalon_api::convert::FINDING_SOURCES, "description": "passive checks, template scans, active scans, access-control comparisons, sequencer captures, workflows, extensions, Param Miner (hidden inputs found), Highlighter rules, the Auth workbench, JS Miner, the request smuggler or the API workbench." },
                     "tiers": { "type": "array", "items": { "type": "string", "enum": ["confirmed", "likely", "tentative", "refuted", "all"] }, "description": "How far findings were verified: confirmed (reproduced by an independent check), likely, tentative (not verified), refuted (the payload did not cause it). Default: every tier." },
                     "hide_refuted": { "type": "boolean", "description": "Leave out refuted findings (default false: they are listed, marked tier refuted)." },
+                    "job_id": { "type": "integer", "minimum": 1, "description": "Only the findings this job found (any job kind: one of its requests showed it, or it verified or retested it)." },
                     "limit": { "type": "integer", "minimum": 1, "maximum": render::MAX_FINDINGS, "description": "Rows (default 20, max 100)." },
                     "offset": { "type": "integer", "minimum": 0 }
                 }),
@@ -2642,6 +2643,7 @@ async fn findings_list(ctx: &Ctx, a: &Args<'_>) -> R {
                 } else {
                     strings(a, "tiers")?
                 },
+                job_id: a.int("job_id")?,
             }),
             limit: limit + 1,
             offset,
@@ -2683,6 +2685,7 @@ async fn findings_diff(ctx: &Ctx, a: &Args<'_>) -> R {
                 check_id: None,
                 source: None,
                 tiers: Vec::new(),
+                job_id: None,
             }),
         }))
         .await?

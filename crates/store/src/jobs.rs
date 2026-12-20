@@ -374,13 +374,20 @@ impl Store {
 
     /// Jobs, newest first, without request bytes.
     pub fn jobs(&self, limit: usize) -> Result<Vec<JobRecord>, Error> {
+        self.jobs_before(limit, None)
+    }
+
+    /// Jobs with an id below `before` (all when `None`), newest first.
+    pub fn jobs_before(&self, limit: usize, before: Option<i64>) -> Result<Vec<JobRecord>, Error> {
         let mut stmt = self
             .conn
             .prepare(&format!(
-                "SELECT {JOB_COLS} FROM jobs ORDER BY id DESC LIMIT ?1"
+                "SELECT {JOB_COLS} FROM jobs WHERE id < ?2 ORDER BY id DESC LIMIT ?1"
             ))
             .map_err(db_err)?;
-        let rows = stmt.query_map([limit as i64], job).map_err(db_err)?;
+        let rows = stmt
+            .query_map(params![limit as i64, before.unwrap_or(i64::MAX)], job)
+            .map_err(db_err)?;
         rows.collect::<Result<_, _>>().map_err(db_err)
     }
 

@@ -518,6 +518,10 @@ struct FindingFilterArgs {
     /// cause them). They are listed by default.
     #[arg(long, conflicts_with = "tier")]
     hide_refuted: bool,
+    /// Only the findings this job found (any kind of job: one of its
+    /// requests showed it, or it verified or retested it).
+    #[arg(long)]
+    job: Option<i64>,
 }
 
 /// ` (retest: still_present, job 12)` for a finding retested, else nothing.
@@ -540,6 +544,7 @@ impl FindingFilterArgs {
             || self.source.is_some()
             || !self.tier.is_empty()
             || self.hide_refuted
+            || self.job.is_some()
     }
 
     fn to_pb(&self) -> pb::FindingFilter {
@@ -555,6 +560,7 @@ impl FindingFilterArgs {
             } else {
                 self.tier.clone()
             },
+            job_id: self.job,
         }
     }
 }

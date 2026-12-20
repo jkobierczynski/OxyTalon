@@ -438,6 +438,52 @@ impl Form {
 }
 
 /// Live jobs; the others are finished.
+impl FuzzerUi {
+    /// Every job loaded, newest first: the live page, then older pages.
+    pub fn all_jobs(&self) -> impl Iterator<Item = &pb::Job> {
+        self.jobs.iter().chain(self.older_jobs.iter())
+    }
+}
+
+/// After a new newest page replaced `previous`: keep in `older` the jobs the
+/// new page pushed out (older than everything in it), so no job drops out
+/// of reach while new ones start. A page shorter than [`JOBS_PAGE`] holds
+/// every job: `older` is emptied. Returns whether no older job is left to
+/// load.
+fn keep_pushed_out(older: &mut Vec<pb::Job>, previous: Vec<pb::Job>, page: &[pb::Job]) -> bool {
+    if page.len() < crate::client::JOBS_PAGE as usize {
+        older.clear();
+        return true;
+    }
+    let min = page.iter().map(|j| j.id).min().unwrap_or(i64::MAX);
+    let pushed: Vec<pb::Job> = previous.into_iter().filter(|j| j.id < min).collect();
+    merge_older(older, page, pushed);
+    false
+}
+
+/// Add a page of older jobs; returns whether it was the last page.
+fn add_older(older: &mut Vec<pb::Job>, newest: &[pb::Job], page: Vec<pb::Job>) -> bool {
+    let end = page.len() < crate::client::JOBS_PAGE as usize;
+    merge_older(older, newest, page);
+    end
+}
+
+/// Merge `jobs` into `older`: newest first, each id once, none that the
+/// newest page holds; a job already in `older` takes the copy given.
+fn merge_older(older: &mut Vec<pb::Job>, newest: &[pb::Job], jobs: Vec<pb::Job>) {
+    for j in jobs {
+        if newest.iter().any(|n| n.id == j.id) {
+            continue;
+        }
+        match older.iter_mut().find(|o| o.id == j.id) {
+            Some(o) => *o = j,
+            None => older.push(j),
+        }
+    }
+    older.retain(|o| !newest.iter().any(|n| n.id == o.id));
+    older.sort_by_key(|j| std::cmp::Reverse(j.id));
+}
+
 pub fn is_live(state: &str) -> bool {
     matches!(state, "queued" | "running" | "paused")
 }
@@ -637,7 +683,15 @@ pub struct FuzzerUi {
     /// Next attack id to hand out.
     next_id: u64,
     tab: Tab,
+    /// The newest page of jobs of every kind, kept live.
     pub jobs: Vec<pb::Job>,
+    /// Jobs older than that page, newest first: loaded on demand from the
+    /// Dashboard, and jobs pushed out of the newest page as new ones start.
+    pub older_jobs: Vec<pb::Job>,
+    /// No job is older than the ones loaded.
+    pub older_end: bool,
+    /// A page of older jobs was asked for and has not come back.
+    pub older_loading: bool,
     pub selected_job: Option<i64>,
     /// The selected job with its request and summary.
     job: Option<pb::Job>,
@@ -731,6 +785,9 @@ impl Default for FuzzerUi {
             next_id: 2,
             tab: Tab::Positions,
             jobs: Vec::new(),
+            older_jobs: Vec::new(),
+            older_end: false,
+            older_loading: false,
             selected_job: None,
             job: None,
             results,
@@ -939,7 +996,13 @@ impl App {
     }
 
     pub(super) fn fuzzer_event(&mut self, u: &pb::JobUpdated) {
-        let known = match self.fuzzer.jobs.iter_mut().find(|j| j.id == u.id) {
+        let f = &mut self.fuzzer;
+        let known = match f
+            .jobs
+            .iter_mut()
+            .chain(f.older_jobs.iter_mut())
+            .find(|j| j.id == u.id)
+        {
             Some(j) => {
                 j.state = u.state.clone();
                 j.total = u.total;
@@ -985,7 +1048,8 @@ impl App {
         let f = &mut self.fuzzer;
         if f.selected_job != Some(id) {
             f.selected_job = Some(id);
-            f.job = f.jobs.iter().find(|j| j.id == id).cloned();
+            let found = f.all_jobs().find(|j| j.id == id).cloned();
+            f.job = found;
             f.selected_row = None;
             f.flow = None;
             f.clusters = None;
@@ -1046,15 +1110,22 @@ impl App {
                 }
             }
             Reply::Jobs(jobs) => {
-                f.jobs = jobs;
+                let previous = std::mem::replace(&mut f.jobs, jobs);
+                f.older_end = keep_pushed_out(&mut f.older_jobs, previous, &f.jobs);
                 if let Some(id) = f.selected_job
                     && f.job.is_none()
                 {
-                    f.job = f.jobs.iter().find(|j| j.id == id).cloned();
+                    let found = f.all_jobs().find(|j| j.id == id).cloned();
+                    f.job = found;
                 }
+            }
+            Reply::OlderJobs(page) => {
+                f.older_loading = false;
+                f.older_end = add_older(&mut f.older_jobs, &f.jobs, page);
             }
             Reply::JobsDeleted(r) => {
                 f.jobs.retain(|j| !r.deleted.contains(&j.id));
+                f.older_jobs.retain(|j| !r.deleted.contains(&j.id));
                 if f.selected_job.is_some_and(|id| r.deleted.contains(&id)) {
                     f.selected_job = None;
                     f.job = None;
@@ -2011,6 +2082,13 @@ impl App {
                     .clicked()
             {
                 self.backend.continue_fuzz(id);
+            }
+            if ui
+                .button("Findings")
+                .on_hover_text("Show only the findings this job found")
+                .clicked()
+            {
+                self.findings_of_job(id);
             }
             if ui
                 .add_enabled(!live, egui::Button::new("Remove"))
@@ -3107,6 +3185,43 @@ mod tests {
                 && s.contains("within 40 µs"),
             "{s}"
         );
+    }
+
+    #[test]
+    fn older_jobs_keep_every_job_in_reach() {
+        let page = crate::client::JOBS_PAGE as i64;
+        let ids = |r: std::ops::RangeInclusive<i64>| -> Vec<pb::Job> {
+            r.rev()
+                .map(|id| pb::Job {
+                    id,
+                    ..Default::default()
+                })
+                .collect()
+        };
+        let of = |v: &[pb::Job]| v.iter().map(|j| j.id).collect::<Vec<_>>();
+        let mut older = Vec::new();
+        // A full newest page: there may be older jobs.
+        let first = ids(101..=100 + page);
+        assert!(!keep_pushed_out(&mut older, Vec::new(), &first));
+        assert!(older.is_empty());
+        // Load older pages until a short one ends it.
+        // A full older page may have more behind it; a short one ends it.
+        assert!(!add_older(&mut Vec::new(), &[], ids(1..=page)));
+        assert!(add_older(&mut older, &first, ids(1..=100)));
+        assert_eq!(older.len(), 100);
+        assert_eq!(older[0].id, 100);
+        // Ten new jobs push ten out of the newest page: they move to older.
+        let second = ids(111..=110 + page);
+        assert!(!keep_pushed_out(&mut older, first, &second));
+        assert_eq!(older.len(), 110);
+        assert_eq!(
+            of(&older)[..11],
+            [110, 109, 108, 107, 106, 105, 104, 103, 102, 101, 100]
+        );
+        assert!(older.iter().all(|o| !second.iter().any(|n| n.id == o.id)));
+        // A short newest page holds every job: nothing older is kept.
+        assert!(keep_pushed_out(&mut older, second, &ids(1..=5)));
+        assert!(older.is_empty());
     }
 
     #[test]
