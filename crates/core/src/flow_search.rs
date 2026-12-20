@@ -409,17 +409,26 @@ impl Engine {
         let limits = self.decode_limits();
         for id in ids {
             // One flow at a time, so other reads are not held up for long.
+            // A body whose blob cannot be read is searched as empty and
+            // noted, so one lost blob does not end the whole search.
+            let mut unreadable: Vec<String> = Vec::new();
             let (flow, request_body, response_body) = {
                 let reader = self.reader();
                 let flow = reader.flow(id)?;
+                let mut read = |hash: Option<&str>, side: &str| {
+                    reader.body(hash).unwrap_or_else(|e| {
+                        unreadable.push(format!("{side} body unreadable: {}", e.message));
+                        Vec::new()
+                    })
+                };
                 let req_body = if parts.contains(&SearchPart::RequestBody) {
-                    reader.body(flow.request.body_hash.as_deref())?
+                    read(flow.request.body_hash.as_deref(), "request")
                 } else {
                     Vec::new()
                 };
                 let resp_body = match &flow.response {
                     Some(m) if parts.contains(&SearchPart::ResponseBody) => {
-                        reader.body(m.body_hash.as_deref())?
+                        read(m.body_hash.as_deref(), "response")
                     }
                     _ => Vec::new(),
                 };
@@ -431,7 +440,7 @@ impl Engine {
                 url: url_of(&flow),
                 status: flow.status,
                 hits: 0,
-                notes: Vec::new(),
+                notes: unreadable,
             };
             for part in &parts {
                 let (msg, body): (Option<&StoredMessage>, &[u8]) = match part {

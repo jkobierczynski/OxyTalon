@@ -1059,10 +1059,15 @@ impl FlowReader {
         let ensure_body = |bodies: &mut HashMap<Side, Vec<u8>>, side: Side| -> Result<(), Error> {
             if let Entry::Vacant(e) = bodies.entry(side) {
                 let hash: Option<String> = r.get(N_SUMMARY + 2 + side_ix(side)).map_err(db_err)?;
-                e.insert(self.body(hash.as_deref()).map_err(|e| {
+                // A body whose blob is gone (removed by hand or by an
+                // anti-virus scanner) reads as empty: one lost blob must not
+                // fail every query that looks at bodies.
+                let body = self.body(hash.as_deref()).unwrap_or_else(|e| {
                     let id: i64 = r.get(0).unwrap_or_default();
-                    Error::internal(format!("flow {id}: {}", e.message))
-                })?);
+                    tracing::warn!(flow = id, error = %e.message, "body unreadable; searched as empty");
+                    Vec::new()
+                });
+                e.insert(body);
             }
             Ok(())
         };
@@ -1389,14 +1394,22 @@ mod tests {
     }
 
     #[test]
-    fn corrupt_or_missing_blob_is_an_error() {
+    fn a_corrupt_or_missing_blob_is_an_error_but_queries_go_on() {
         let (dir, mut s) = store();
         let body = b"stack trace: at com.acme.Foo";
         let id = s
             .insert_flow(&flow("a.test", "/", Some(500), Some(("text/plain", body))))
             .unwrap();
-        let r = s.flow_reader().unwrap();
         let path = walk(&dir.path().join("blobs")).pop().unwrap();
+        // A second flow whose body is intact.
+        s.insert_flow(&flow(
+            "a.test",
+            "/b",
+            Some(500),
+            Some(("text/plain", b"another stack trace here")),
+        ))
+        .unwrap();
+        let r = s.flow_reader().unwrap();
         let mut raw = std::fs::read(&path).unwrap();
         let n = raw.len();
         raw[n - 6] ^= 0xff;
@@ -1406,11 +1419,9 @@ mod tests {
             r.body(hash.as_deref()).unwrap_err().code,
             ErrorCode::Internal
         );
-        // A query that must read the body reports it instead of guessing.
-        let e = r
-            .query(&Query::parse("resp.body~\"stack trace\"").unwrap(), ALL)
-            .unwrap_err();
-        assert!(e.message.contains("flow 1"), "{}", e.message);
+        // A query that reads bodies skips the unreadable one (searched as
+        // empty) and still finds the others.
+        assert_eq!(ids(&r, "resp.body~\"stack trace\""), [2]);
         std::fs::remove_file(&path).unwrap();
         assert!(
             r.body(hash.as_deref())
@@ -1418,8 +1429,10 @@ mod tests {
                 .message
                 .contains("missing")
         );
+        assert_eq!(ids(&r, "resp.body~\"stack trace\""), [2]);
+        assert_eq!(ids(&r, "NOT resp.body~\"stack trace\" AND status=500"), [1]);
         // Metadata-only queries still work.
-        assert_eq!(ids(&r, "status=500"), [1]);
+        assert_eq!(ids(&r, "status=500"), [1, 2]);
     }
 
     #[test]
