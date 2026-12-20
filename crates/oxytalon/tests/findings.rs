@@ -328,6 +328,15 @@ async fn findings_checks_rescan_and_reports_from_the_cli() {
         let high = v["data"]["findings"].as_array().unwrap().len();
         let (_, v) = oxy(p, &["findings", "list", "--check", "secret-in-response"]);
         assert_eq!(check_ids(&v), ["secret-in-response"]);
+        // Proxied traffic belongs to no job: a job filter lists none of it.
+        let (code, none) = oxy(p, &["findings", "list", "--job", "999"]);
+        assert_eq!(code, 0, "{none}");
+        assert!(
+            none["data"]["findings"]
+                .as_array()
+                .is_none_or(|a| a.is_empty()),
+            "{none}"
+        );
         let secret = v["data"]["findings"][0]["id"].as_i64().unwrap().to_string();
 
         // A ZAP port's finding in full: alert id, CWE, WASC and references.
@@ -391,7 +400,12 @@ async fn findings_checks_rescan_and_reports_from_the_cli() {
             counts["total"].as_u64().unwrap()
         );
         let (_, v) = oxy(p, &["findings", "list", "--tier", "confirmed"]);
-        assert!(v["data"]["findings"].as_array().unwrap().is_empty(), "{v}");
+        assert!(
+            v["data"]["findings"]
+                .as_array()
+                .is_none_or(|a| a.is_empty()),
+            "{v}"
+        );
         let (_, v) = oxy(p, &["findings", "list", "--hide-refuted", "--limit", "500"]);
         assert_eq!(v["data"]["findings"].as_array().unwrap().len(), all);
         let (code, _) = oxy(p, &["findings", "list", "--tier", "certain"]);

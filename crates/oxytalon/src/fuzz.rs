@@ -329,10 +329,13 @@ pub(crate) enum FuzzCmd {
         #[arg(long)]
         all: bool,
     },
-    /// Jobs, newest first (fuzz runs and races).
+    /// Jobs of every tool, newest first.
     List {
         #[arg(long, default_value_t = 20)]
         limit: u32,
+        /// Only jobs older than this id (the next page back).
+        #[arg(long)]
+        before: Option<i64>,
     },
 }
 
@@ -1101,9 +1104,12 @@ pub(crate) async fn fuzz(cmd: FuzzCmd, c: &mut Client, out: &Output) -> Result<(
                 s
             });
         }
-        FuzzCmd::List { limit } => {
+        FuzzCmd::List { limit, before } => {
             let r = c
-                .list_jobs(pb::ListJobsRequest { limit })
+                .list_jobs(pb::ListJobsRequest {
+                    limit,
+                    before_id: before,
+                })
                 .await
                 .map_err(st)?
                 .into_inner();

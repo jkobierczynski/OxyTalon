@@ -438,6 +438,10 @@ pub struct FindingFilter {
     /// Only these tiers. Empty means every tier: refuted findings are
     /// listed too (clients show them greyed out).
     pub tiers: Vec<Tier>,
+    /// Only findings this job found: one of its flows (a job result's, or a
+    /// flow tagged with the job) showed it, or the job verified or retested
+    /// it. Not checked by [`FindingFilter::matches`] (it needs the store).
+    pub job_id: Option<i64>,
     /// 0 means [`MAX_FINDINGS_LIMIT`].
     pub limit: usize,
     pub offset: usize,
@@ -681,6 +685,16 @@ fn filter_sql(filter: &FindingFilter, args: &mut Vec<rusqlite::types::Value>) ->
             .map(|t| arg(t.as_str().to_string().into()))
             .collect();
         sql.push_str(&format!(" AND tier IN ({})", list.join(",")));
+    }
+    if let Some(job) = filter.job_id {
+        let j = arg(job.into());
+        sql.push_str(&format!(
+            " AND (id IN (SELECT o.finding_id FROM finding_occurrences o \
+               JOIN job_results r ON r.flow_id = o.flow_id WHERE r.job_id = {j}) \
+             OR id IN (SELECT o.finding_id FROM finding_occurrences o \
+               JOIN flows fl ON fl.id = o.flow_id WHERE fl.job_id = {j}) \
+             OR id IN (SELECT v.finding_id FROM finding_verifications v WHERE v.job_id = {j}))"
+        ));
     }
     sql
 }
@@ -1667,6 +1681,80 @@ mod tests {
         let backfilled: Vec<Tier> = all(&s).iter().map(|f| f.tier).collect();
         let expected: Vec<Tier> = stored.iter().map(|f| f.tier).collect();
         assert_eq!(backfilled, expected);
+    }
+
+    #[test]
+    fn a_job_filter_lists_the_findings_the_job_found() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut s = Store::create(dir.path()).unwrap();
+        let me = Origin::User("t".into());
+        let mk = |s: &mut Store| {
+            s.create_job(
+                &me,
+                "active_scan",
+                "https://acme.test:443 HTTP/1.1",
+                b"GET / HTTP/1.1\r\n\r\n",
+                &serde_json::json!({}),
+                1,
+                "active.start",
+                &serde_json::json!({}),
+            )
+            .unwrap()
+            .id
+        };
+        let (job, other, retest) = (mk(&mut s), mk(&mut s), mk(&mut s));
+        let mut ids = Vec::new();
+        for (n, check) in ["a", "b", "c"].iter().enumerate() {
+            let r = s
+                .record_issues_from(
+                    &flow(n as i64 + 1, "acme.test", "/"),
+                    &[issue(check, Dedup::Path, None)],
+                    &[],
+                    &[],
+                    Some(SOURCE_ACTIVE),
+                    &Origin::System,
+                )
+                .unwrap();
+            ids.push(r[0].finding_id);
+        }
+        // The job's results hold flow 1; the other job's flow 2.
+        s.conn.execute_batch("PRAGMA foreign_keys=OFF").unwrap();
+        for (j, f) in [(job, 1), (other, 2)] {
+            s.conn
+                .execute(
+                    "INSERT INTO job_results (job_id, seq, flow_id, payloads_json) VALUES (?1, 0, ?2, '[]')",
+                    [j, f],
+                )
+                .unwrap();
+        }
+        // A retest job verified finding c.
+        s.record_verification(&NewVerification {
+            finding_id: ids[2],
+            actor: &me,
+            job_id: Some(retest),
+            trigger: VerifyTrigger::Retest,
+            verifier: "generic",
+            outcome: VerifyOutcome::Reproduced,
+            tier: None,
+            flows: &[],
+            note: None,
+        })
+        .unwrap();
+        let of = |s: &Store, j: i64| -> Vec<i64> {
+            s.findings(&FindingFilter {
+                job_id: Some(j),
+                ..Default::default()
+            })
+            .unwrap()
+            .iter()
+            .map(|f| f.id)
+            .collect()
+        };
+        assert_eq!(of(&s, job), vec![ids[0]]);
+        assert_eq!(of(&s, other), vec![ids[1]]);
+        assert_eq!(of(&s, retest), vec![ids[2]]);
+        assert!(of(&s, 999).is_empty());
+        assert_eq!(s.findings(&FindingFilter::default()).unwrap().len(), 3);
     }
 
     #[test]
