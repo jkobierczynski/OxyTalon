@@ -1528,7 +1528,7 @@ fn modules_through_the_client_layer() {
         Some("history"),
         "{tabs:?}"
     );
-    for v in ["workflows", "findings", "comparer"] {
+    for v in ["workflows", "playbooks", "access", "findings", "comparer"] {
         assert!(tabs.iter().any(|t| t == v), "{v} missing from {tabs:?}");
     }
     // A new project: OAST, discovery and the active scanner are off.

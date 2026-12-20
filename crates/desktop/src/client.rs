@@ -524,6 +524,8 @@ pub struct AccessCell {
     pub verdict: String,
     pub similarity: f64,
     pub test_status: u32,
+    /// The recorded replay, when there is one.
+    pub test_flow: Option<i64>,
 }
 
 /// The verdict strings the proto carries.
@@ -568,6 +570,7 @@ fn access_matrix_identity(r: &pb::AccessScanReply) -> AccessReport {
             verdict: verdict_str(&c.verdict).to_string(),
             similarity: c.similarity,
             test_status: c.test_status,
+            test_flow: c.test_flow_id,
         });
     }
     AccessReport {
@@ -608,6 +611,7 @@ fn access_matrix_horizontal(r: &pb::HorizontalScanReply) -> AccessReport {
             verdict: verdict_str(&c.verdict).to_string(),
             similarity: c.similarity,
             test_status: c.test_status,
+            test_flow: c.test_flow_id,
         });
     }
     AccessReport {
@@ -653,6 +657,7 @@ fn access_matrix_vertical(r: &pb::VerticalScanReply) -> AccessReport {
             verdict: verdict_str(&c.verdict).to_string(),
             similarity: c.similarity,
             test_status: c.test_status,
+            test_flow: c.test_flow_id,
         });
     }
     AccessReport {
@@ -1561,6 +1566,63 @@ impl Backend {
             wake();
         });
         rx
+    }
+
+    /// The built-in playbooks (`ListPlaybooks`), polled by the Playbooks view.
+    pub fn list_playbooks(&self) -> Receiver<Result<serde_json::Value, String>> {
+        self.polled(|mut c| async move {
+            let r = c
+                .list_playbooks(pb::ListPlaybooksRequest {})
+                .await?
+                .into_inner();
+            serde_json::from_str(&r.json)
+                .map_err(|e| Status::internal(format!("playbook list: {e}")))
+        })
+    }
+
+    /// Start a playbook, or preview it (`dry_run` in the JSON), polled.
+    pub fn start_playbook(&self, req: serde_json::Value) -> Receiver<Result<pb::Job, String>> {
+        self.polled(move |mut c| async move {
+            Ok(c.start_playbook(pb::PlaybookJsonRequest {
+                json: req.to_string(),
+            })
+            .await?
+            .into_inner())
+        })
+    }
+
+    /// One job's results (the first `limit`), polled by the view that asked.
+    pub fn job_results_polled(
+        &self,
+        job_id: i64,
+        limit: u32,
+    ) -> Receiver<Result<pb::ListJobResultsReply, String>> {
+        self.polled(move |mut c| async move {
+            Ok(c.list_job_results(pb::ListJobResultsRequest {
+                job_id,
+                limit,
+                ..Default::default()
+            })
+            .await?
+            .into_inner())
+        })
+    }
+
+    /// Findings for a filter, polled by the view that asked (kept apart
+    /// from the Findings view's own list).
+    pub fn findings_polled(
+        &self,
+        filter: pb::FindingFilter,
+    ) -> Receiver<Result<pb::ListFindingsReply, String>> {
+        self.polled(move |mut c| async move {
+            Ok(c.list_findings(pb::ListFindingsRequest {
+                filter: Some(filter),
+                limit: 0,
+                offset: 0,
+            })
+            .await?
+            .into_inner())
+        })
     }
 
     /// A findings JSON call ([`FindingsCall`]), its answer polled by the

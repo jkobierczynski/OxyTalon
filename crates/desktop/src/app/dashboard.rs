@@ -63,7 +63,7 @@ const ACTOR_FILTERS: &[Filter] = &[
 /// What a clicked job button asks for; applied after the row loop so the
 /// loop can borrow the job list immutably.
 enum DashAct {
-    /// Open a fuzz/race job in the Intruder view.
+    /// Open a job in the view that shows its results ([`App::open_job`]).
     Open(i64),
     /// Show the Findings view (a scan job's findings).
     Findings,
@@ -618,10 +618,7 @@ impl App {
             });
 
         match act {
-            Some(DashAct::Open(id)) => {
-                self.view = View::Fuzzer;
-                self.select_job(id);
-            }
+            Some(DashAct::Open(id)) => self.open_job(id),
             Some(DashAct::Findings) => {
                 self.view = View::Findings;
                 self.findings_reload();
@@ -655,6 +652,22 @@ fn row_actions(ui: &mut egui::Ui, job: &pb::Job, act: &mut Option<DashAct>) {
         if ui
             .button("Open in Intruder")
             .on_hover_text("Show this attack's results in the Intruder view")
+            .clicked()
+        {
+            *act = Some(DashAct::Open(id));
+        }
+    } else if job.kind == "playbook" {
+        if ui
+            .button("Open run")
+            .on_hover_text("Show this playbook's steps in the Playbooks view")
+            .clicked()
+        {
+            *act = Some(DashAct::Open(id));
+        }
+    } else if job.kind == "param_mine" {
+        if ui
+            .button("Open finds")
+            .on_hover_text("Show what this mining run found in the Attack surface view")
             .clicked()
         {
             *act = Some(DashAct::Open(id));
