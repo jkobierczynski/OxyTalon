@@ -180,9 +180,12 @@ pub(super) fn tools() -> Vec<Tool> {
         ro(
             "jobs_list",
             "List jobs",
-            "Fuzz jobs and races, newest first: id, kind, state (queued, running, paused, done, cancelled, failed, interrupted), progress, actor.",
+            "Jobs of every tool (fuzz, race, active and template scans, mining, crawls, retests, ...), newest first: id, kind, state (queued, running, paused, done, cancelled, failed, interrupted), progress, actor. Page back with before_id (the last id listed). A job's findings: findings_list with job_id.",
             obj(
-                json!({ "limit": { "type": "integer", "minimum": 1, "maximum": 100 } }),
+                json!({
+                    "limit": { "type": "integer", "minimum": 1, "maximum": 100 },
+                    "before_id": { "type": "integer", "minimum": 1 }
+                }),
                 &[],
             ),
         ),
@@ -655,6 +658,7 @@ pub(super) fn tools() -> Vec<Tool> {
                         "check_id": { "type": "string" },
                         "source": { "type": "string", "enum": oxytalon_api::convert::FINDING_SOURCES },
                         "tiers": { "type": "array", "items": { "type": "string", "enum": ["confirmed", "likely", "tentative", "refuted", "all"] } },
+                        "job_id": { "type": "integer", "minimum": 1, "description": "Only the findings this job found." },
                         "thorough": { "type": "boolean", "description": "More rounds per finding." },
                         "mark_fixed": { "type": "boolean", "description": "Mark findings not reproduced fixed (fixed ones still present are always reopened)." },
                         "allow_unsafe": { "type": "boolean", "description": "Also resend requests whose method is not GET, HEAD or OPTIONS." },
@@ -1387,7 +1391,10 @@ async fn jobs_list(ctx: &Ctx, a: &Args<'_>) -> R {
     let limit = a.uint("limit")?.unwrap_or(20).clamp(1, 100) as u32;
     let r = ctx
         .client()
-        .list_jobs(ctx.req(pb::ListJobsRequest { limit }))
+        .list_jobs(ctx.req(pb::ListJobsRequest {
+            limit,
+            before_id: a.int("before_id")?,
+        }))
         .await?
         .into_inner();
     Ok(json!({
@@ -2298,16 +2305,18 @@ async fn retest_start(ctx: &Ctx, a: &Args<'_>) -> R {
         check_id: a.str("check_id")?,
         source: a.str("source")?,
         tiers: a.strs("tiers")?,
+        job_id: a.int("job_id")?,
     };
     let narrows = filter.min_severity.is_some()
         || !filter.statuses.is_empty()
         || filter.host.is_some()
         || filter.check_id.is_some()
         || filter.source.is_some()
-        || !filter.tiers.is_empty();
+        || !filter.tiers.is_empty()
+        || filter.job_id.is_some();
     if ids.is_empty() && !narrows {
         return Err(ToolError::invalid(
-            "give finding_ids or a filter (min_severity, statuses, host, check_id, source, tiers)",
+            "give finding_ids or a filter (min_severity, statuses, host, check_id, source, tiers, job_id)",
         ));
     }
     let req = pb::StartRetestRequest {

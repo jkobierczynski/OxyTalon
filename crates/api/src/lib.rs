@@ -2509,8 +2509,9 @@ impl OxyTalon for Service {
         &self,
         req: Request<pb::ListJobsRequest>,
     ) -> Result<Response<pb::ListJobsReply>, Status> {
-        let limit = req.into_inner().limit as usize;
-        let jobs = blocking(&self.engine, move |e| e.list_jobs(limit)).await?;
+        let r = req.into_inner();
+        let (limit, before) = (r.limit as usize, r.before_id);
+        let jobs = blocking(&self.engine, move |e| e.list_jobs_before(limit, before)).await?;
         Ok(Response::new(pb::ListJobsReply {
             jobs: jobs.into_iter().map(convert::job_to_pb).collect(),
         }))

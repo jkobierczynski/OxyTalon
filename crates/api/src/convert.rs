@@ -1691,6 +1691,7 @@ pub fn finding_filter_from_pb(
             }
         },
         tiers: tiers_from_pb(&f.tiers)?,
+        job_id: f.job_id.filter(|j| *j > 0),
         limit: limit as usize,
         offset: offset as usize,
     })

@@ -48,6 +48,10 @@ pub struct FindingsUi {
     /// Shown tiers among confirmed, likely and tentative (refuted is the
     /// saved `findings_hide_refuted`).
     tiers: [bool; 3],
+    /// Only the findings this job found.
+    job: Option<i64>,
+    /// The job field as typed.
+    job_text: String,
     selected: Option<i64>,
     detail: Option<pb::GetFindingReply>,
     note: String,
@@ -72,6 +76,8 @@ impl Default for FindingsUi {
             show: [true; 5],
             status: 0,
             tiers: [true; 3],
+            job: None,
+            job_text: String::new(),
             selected: None,
             detail: None,
             note: String::new(),
@@ -108,9 +114,19 @@ impl FindingsUi {
                 .map(str::to_string)
                 .collect(),
             tiers: tier_filter(self.tiers, show_refuted),
+            job_id: self.job,
             ..Default::default()
         }
     }
+}
+
+/// A typed job id (`12` or `#12`); anything else means every job.
+fn parse_job(text: &str) -> Option<i64> {
+    text.trim()
+        .trim_start_matches('#')
+        .parse()
+        .ok()
+        .filter(|n: &i64| *n > 0)
 }
 
 /// The tiers to ask for: empty when every tier is shown (refuted
@@ -131,6 +147,16 @@ impl App {
     /// The filter the list shows (also what "Retest listed" retests).
     fn findings_filter(&self) -> pb::FindingFilter {
         self.findings.filter(!self.config.findings_hide_refuted)
+    }
+
+    /// Show the Findings view narrowed to the findings job `id` found.
+    pub(super) fn findings_of_job(&mut self, id: i64) {
+        self.findings.job = Some(id);
+        self.findings.job_text = id.to_string();
+        self.findings.selected = None;
+        self.findings.detail = None;
+        self.view = super::View::Findings;
+        self.findings_reload();
     }
 
     /// How many findings the list shows.
@@ -352,6 +378,29 @@ impl App {
             {
                 self.config.findings_hide_refuted = !show_refuted;
                 self.save_config();
+                changed = true;
+            }
+            ui.separator();
+            ui.strong("Job");
+            let r = ui.add(
+                egui::TextEdit::singleline(&mut self.findings.job_text)
+                    .hint_text("any")
+                    .desired_width(crate::panes::z(56.0)),
+            );
+            let r = r.on_hover_text(
+                "Only the findings this job found: one of its requests showed them, or it \
+                 verified or retested them. A job id from the Dashboard.",
+            );
+            if r.lost_focus() || r.changed() && self.findings.job_text.is_empty() {
+                let job = parse_job(&self.findings.job_text);
+                if job != self.findings.job {
+                    self.findings.job = job;
+                    changed = true;
+                }
+            }
+            if self.findings.job.is_some() && ui.small_button("✕").on_hover_text("Every job").clicked() {
+                self.findings.job = None;
+                self.findings.job_text.clear();
                 changed = true;
             }
             ui.separator();
@@ -745,5 +794,23 @@ impl App {
 
     fn open_flow(&mut self, id: i64) {
         self.open_in_history(id);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_job_narrows_the_filter() {
+        assert_eq!(parse_job("12"), Some(12));
+        assert_eq!(parse_job(" #7 "), Some(7));
+        assert_eq!(parse_job(""), None);
+        assert_eq!(parse_job("0"), None);
+        assert_eq!(parse_job("x"), None);
+        let mut f = FindingsUi::default();
+        assert_eq!(f.filter(true).job_id, None);
+        f.job = Some(12);
+        assert_eq!(f.filter(true).job_id, Some(12));
     }
 }

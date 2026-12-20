@@ -600,3 +600,99 @@ fn each_refuses_bad_shapes() {
         .contains("nope")
     );
 }
+
+/// The built-in that rewrites the request line, on a whole multi-line
+/// request as a flow gives it.
+fn builtin_compiled(name: &str) -> Compiled {
+    crate::library::builtin(name)
+        .expect("built-in")
+        .workflow()
+        .compile()
+        .expect("compiles")
+}
+
+#[test]
+fn forbidden_bypass_rewrites_only_the_request_line() {
+    let c = builtin_compiled("forbidden-bypass");
+    let input = RunInput {
+        request: Some(
+            b"GET /admin/panel?x=1 HTTP/1.1\r\nHost: app.test\r\nAccept-Encoding: gzip, deflate\r\n\r\n"
+                .to_vec(),
+        ),
+        response: Some(b"HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\n\r\n".to_vec()),
+        flow_id: Some(7),
+        target: Some("https://app.test".into()),
+        ..RunInput::default()
+    };
+    let mut host = FakeHost {
+        answers: vec![
+            ok("HTTP/1.1 403 Forbidden\r\n\r\n", 1),
+            ok("HTTP/1.1 200 OK\r\n\r\nsecret", 2),
+            ok("HTTP/1.1 403 Forbidden\r\n\r\n", 3),
+            ok("HTTP/1.1 403 Forbidden\r\n\r\n", 4),
+            ok("HTTP/1.1 403 Forbidden\r\n\r\n", 5),
+            ok("HTTP/1.1 403 Forbidden\r\n\r\n", 6),
+        ],
+        ..FakeHost::default()
+    };
+    let r = run_with(&c, input, &mut host);
+    assert!(matches!(r.status, RunStatus::Completed), "{r:?}");
+    let lines: Vec<String> = host
+        .sent
+        .iter()
+        .map(|s| String::from_utf8_lossy(&s.raw).into_owned())
+        .collect();
+    assert_eq!(lines.len(), 6, "{lines:?}");
+    assert!(
+        lines[0].starts_with("GET /admin/panel/?x=1 HTTP/1.1\r\nHost: app.test\r\n"),
+        "{}",
+        lines[0]
+    );
+    assert!(lines[5].starts_with("GET /%2e/admin/panel?x=1 HTTP/1.1\r\n"));
+    for l in &lines {
+        // Only the request line changes.
+        assert!(
+            l.ends_with("\r\nHost: app.test\r\nAccept-Encoding: gzip, deflate\r\n\r\n"),
+            "{l}"
+        );
+    }
+    assert_eq!(r.findings.len(), 1, "{r:?}");
+}
+
+#[test]
+fn forbidden_bypass_without_a_request_line_ends_quietly() {
+    let c = builtin_compiled("forbidden-bypass");
+    let input = RunInput {
+        request: Some(b":method: GET\r\n:path: /admin\r\n\r\n".to_vec()),
+        response: Some(b"HTTP/1.1 403 Forbidden\r\n\r\n".to_vec()),
+        flow_id: Some(7),
+        target: Some("https://app.test".into()),
+        ..RunInput::default()
+    };
+    let mut host = FakeHost::default();
+    let r = run_with(&c, input, &mut host);
+    assert!(matches!(r.status, RunStatus::Completed), "{r:?}");
+    assert!(host.sent.is_empty());
+    assert!(r.log.iter().any(|l| l.contains("request line")), "{r:?}");
+}
+
+#[test]
+fn debug_params_appends_to_a_multi_line_request() {
+    let c = builtin_compiled("debug-params");
+    let mut host = FakeHost {
+        answers: (0..3)
+            .map(|i| ok("HTTP/1.1 404 Not Found\r\n\r\n", i))
+            .collect(),
+        ..FakeHost::default()
+    };
+    let r = run_with(&c, input(), &mut host);
+    assert!(matches!(r.status, RunStatus::Completed), "{r:?}");
+    assert_eq!(host.sent.len(), 3);
+    assert!(
+        host.sent[0]
+            .raw
+            .starts_with(b"GET /api/me?id=7&debug=1 HTTP/1.1\r\nHost: app.test\r\n"),
+        "{}",
+        String::from_utf8_lossy(&host.sent[0].raw)
+    );
+}

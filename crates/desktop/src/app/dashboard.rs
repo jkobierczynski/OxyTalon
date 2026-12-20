@@ -11,7 +11,7 @@ use egui::{Color32, RichText};
 use oxytalon_api::pb;
 
 use super::fuzzer::is_live;
-use super::{AMBER, App, BLUE, GREEN, RED, View};
+use super::{AMBER, App, BLUE, GREEN, RED};
 
 /// How often the summary cards and lists refresh while the Dashboard is on
 /// screen (the running-jobs card and table also update live from job events).
@@ -65,8 +65,10 @@ const ACTOR_FILTERS: &[Filter] = &[
 enum DashAct {
     /// Open a job in the view that shows its results ([`App::open_job`]).
     Open(i64),
-    /// Show the Findings view (a scan job's findings).
-    Findings,
+    /// Show the Findings view narrowed to the findings this job found.
+    Findings(i64),
+    /// Load the page of jobs older than this id.
+    Older(i64),
     Control(i64, &'static str),
     Continue(i64),
     Remove(i64),
@@ -285,9 +287,9 @@ fn status_color(label: &str) -> Color32 {
 /// Requests sent by jobs whose run overlapped the last hour (started before
 /// now and not finished before the hour began). A live-dashboard proxy for
 /// "requests last hour".
-fn requests_last_hour(jobs: &[pb::Job], now_ms: i64) -> u64 {
+fn requests_last_hour<'a>(jobs: impl IntoIterator<Item = &'a pb::Job>, now_ms: i64) -> u64 {
     let hour_ago = now_ms - 3_600_000;
-    jobs.iter()
+    jobs.into_iter()
         .filter(|j| {
             let started = j.started_ms.unwrap_or(j.created_ms);
             started <= now_ms && j.finished_ms.map(|f| f >= hour_ago).unwrap_or(true)
@@ -444,13 +446,8 @@ impl App {
 
     fn dashboard_cards(&mut self, ui: &mut egui::Ui) {
         let (now_ms, day_start) = now_and_day_start();
-        let running = self
-            .fuzzer
-            .jobs
-            .iter()
-            .filter(|j| is_live(&j.state))
-            .count();
-        let reqs = requests_last_hour(&self.fuzzer.jobs, now_ms);
+        let running = self.fuzzer.all_jobs().filter(|j| is_live(&j.state)).count();
+        let reqs = requests_last_hour(self.fuzzer.all_jobs(), now_ms);
         let (new_findings, confirmed_high) = self
             .dashboard
             .findings
@@ -492,7 +489,7 @@ impl App {
                 self.dashboard.last_load = None;
             }
 
-            let kinds = present_kinds(&self.fuzzer.jobs);
+            let kinds = present_kinds(self.fuzzer.all_jobs());
             let current = self.dashboard.kind.clone().unwrap_or_default();
             egui::ComboBox::from_id_salt("dash-kind")
                 .selected_text(if current.is_empty() {
@@ -525,8 +522,7 @@ impl App {
 
             let finished = self
                 .fuzzer
-                .jobs
-                .iter()
+                .all_jobs()
                 .filter(|j| !is_live(&j.state))
                 .count();
             if self.dashboard.confirm_remove_all {
@@ -562,66 +558,88 @@ impl App {
             .show(ui, |ui| {
                 let shown: Vec<&pb::Job> = self
                     .fuzzer
-                    .jobs
-                    .iter()
+                    .all_jobs()
                     .filter(|j| matches_filters(j, kind_f.as_deref(), state_f, actor_f))
                     .collect();
                 if shown.is_empty() {
                     ui.add_space(crate::panes::z(6.0));
                     ui.label(RichText::new("No jobs match.").weak());
-                    return;
                 }
-                egui::Grid::new("dash-jobs")
-                    .striped(true)
-                    .num_columns(8)
-                    .spacing([crate::panes::z(14.0), crate::panes::z(6.0)])
-                    .show(ui, |ui| {
-                        for h in [
-                            "#",
-                            "Kind",
-                            "Name / target",
-                            "Started by",
-                            "State",
-                            "Progress",
-                            "Findings",
-                            "",
-                        ] {
-                            ui.label(RichText::new(h).weak());
-                        }
-                        ui.end_row();
-
-                        for j in shown {
-                            ui.monospace(j.id.to_string());
-                            ui.label(kind_label(&j.kind));
-                            ui.label(target_cell(j)).on_hover_text(&j.target);
-                            ui.label(started_by(&j.actor));
-
-                            let state = match &j.message {
-                                Some(m) if !is_live(&j.state) && !m.is_empty() => {
-                                    format!("{}: {m}", j.state)
-                                }
-                                _ => j.state.clone(),
-                            };
-                            ui.label(RichText::new(state).color(state_color(&j.state)));
-
-                            ui.label(progress_text(j)).on_hover_text(if j.refused > 0 {
-                                format!("{} refused by scope", j.refused)
-                            } else {
-                                String::new()
-                            });
-                            ui.label(findings_cell(j));
-
-                            ui.horizontal(|ui| row_actions(ui, j, &mut act));
+                let loaded = self.fuzzer.jobs.len() + self.fuzzer.older_jobs.len();
+                let more = !self.fuzzer.older_end;
+                let loading = self.fuzzer.older_loading;
+                let oldest = self.fuzzer.all_jobs().map(|j| j.id).min();
+                if !shown.is_empty() {
+                    egui::Grid::new("dash-jobs")
+                        .striped(true)
+                        .num_columns(8)
+                        .spacing([crate::panes::z(14.0), crate::panes::z(6.0)])
+                        .show(ui, |ui| {
+                            for h in [
+                                "#",
+                                "Kind",
+                                "Name / target",
+                                "Started by",
+                                "State",
+                                "Progress",
+                                "Findings",
+                                "",
+                            ] {
+                                ui.label(RichText::new(h).weak());
+                            }
                             ui.end_row();
+
+                            for j in shown {
+                                ui.monospace(j.id.to_string());
+                                ui.label(kind_label(&j.kind));
+                                ui.label(target_cell(j)).on_hover_text(&j.target);
+                                ui.label(started_by(&j.actor));
+
+                                let state = match &j.message {
+                                    Some(m) if !is_live(&j.state) && !m.is_empty() => {
+                                        format!("{}: {m}", j.state)
+                                    }
+                                    _ => j.state.clone(),
+                                };
+                                ui.label(RichText::new(state).color(state_color(&j.state)));
+
+                                ui.label(progress_text(j)).on_hover_text(if j.refused > 0 {
+                                    format!("{} refused by scope", j.refused)
+                                } else {
+                                    String::new()
+                                });
+                                ui.label(findings_cell(j));
+
+                                ui.horizontal(|ui| row_actions(ui, j, &mut act));
+                                ui.end_row();
+                            }
+                        });
+                }
+                ui.add_space(crate::panes::z(6.0));
+                ui.horizontal(|ui| {
+                    ui.label(RichText::new(format!("{loaded} job(s) loaded")).weak());
+                    if let Some(before) = oldest.filter(|_| more) {
+                        if loading {
+                            ui.spinner();
+                        } else if ui
+                            .button("Load older jobs")
+                            .on_hover_text("List the next page of older jobs")
+                            .clicked()
+                        {
+                            act = Some(DashAct::Older(before));
                         }
-                    });
+                    } else if loaded > 0 {
+                        ui.label(RichText::new("· every job is listed").weak());
+                    }
+                });
             });
 
         match act {
             Some(DashAct::Open(id)) => self.open_job(id),
-            Some(DashAct::Findings) => {
-                self.view = View::Findings;
-                self.findings_reload();
+            Some(DashAct::Findings(id)) => self.findings_of_job(id),
+            Some(DashAct::Older(before)) => {
+                self.fuzzer.older_loading = true;
+                self.backend.list_older_jobs(before);
             }
             Some(DashAct::Control(id, op)) => self.backend.control_job(id, op),
             Some(DashAct::Continue(id)) => self.backend.continue_fuzz(id),
@@ -636,8 +654,8 @@ impl App {
 }
 
 /// The distinct kind labels present in the job list, for the kind filter.
-fn present_kinds(jobs: &[pb::Job]) -> Vec<String> {
-    let mut v: Vec<String> = jobs.iter().map(|j| kind_label(&j.kind)).collect();
+fn present_kinds<'a>(jobs: impl IntoIterator<Item = &'a pb::Job>) -> Vec<String> {
+    let mut v: Vec<String> = jobs.into_iter().map(|j| kind_label(&j.kind)).collect();
     v.sort();
     v.dedup();
     v
@@ -648,36 +666,36 @@ fn row_actions(ui: &mut egui::Ui, job: &pb::Job, act: &mut Option<DashAct>) {
     let id = job.id;
     let live = is_live(&job.state);
 
-    if is_intruder(&job.kind) {
-        if ui
-            .button("Open in Intruder")
-            .on_hover_text("Show this attack's results in the Intruder view")
-            .clicked()
-        {
-            *act = Some(DashAct::Open(id));
-        }
+    let (label, hover) = if is_intruder(&job.kind) {
+        (
+            "Open in Intruder",
+            "Show this attack's results in the Intruder view",
+        )
     } else if job.kind == "playbook" {
-        if ui
-            .button("Open run")
-            .on_hover_text("Show this playbook's steps in the Playbooks view")
-            .clicked()
-        {
-            *act = Some(DashAct::Open(id));
-        }
+        (
+            "Open run",
+            "Show this playbook's steps in the Playbooks view",
+        )
     } else if job.kind == "param_mine" {
-        if ui
-            .button("Open finds")
-            .on_hover_text("Show what this mining run found in the Attack surface view")
-            .clicked()
-        {
-            *act = Some(DashAct::Open(id));
-        }
-    } else if ui
+        (
+            "Open finds",
+            "Show what this mining run found in the Attack surface view",
+        )
+    } else {
+        (
+            "Results",
+            "Show every request this job sent and its result, in the Intruder view",
+        )
+    };
+    if ui.button(label).on_hover_text(hover).clicked() {
+        *act = Some(DashAct::Open(id));
+    }
+    if ui
         .button("Findings")
-        .on_hover_text("Open the Findings view")
+        .on_hover_text("Show only the findings this job found")
         .clicked()
     {
-        *act = Some(DashAct::Findings);
+        *act = Some(DashAct::Findings(id));
     }
 
     if job.state == "paused" {

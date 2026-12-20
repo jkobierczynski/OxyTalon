@@ -192,9 +192,9 @@ impl App {
         self.playbooks.selected = Some(id);
     }
 
-    /// Open job `id` in the view that shows its results: Intruder for fuzz
-    /// and race jobs, Playbooks for playbook runs, the Attack surface for
-    /// mining jobs, else the Findings view. The kind comes from the job list.
+    /// Open job `id` in the view that shows its results: Intruder for fuzz,
+    /// race and other jobs, Playbooks for playbook runs, and the Attack
+    /// surface for mining jobs. The kind comes from the job list.
     pub(super) fn open_job(&mut self, id: i64) {
         let kind = self
             .fuzzer
@@ -204,15 +204,11 @@ impl App {
             .map(|j| j.kind.clone())
             .unwrap_or_default();
         match kind.as_str() {
-            "fuzz" | "race" => {
-                self.view = View::Fuzzer;
-                self.select_job(id);
-            }
             "playbook" => self.open_playbook_run(id),
             "param_mine" => self.open_mining_run(id),
             _ => {
-                self.view = View::Findings;
-                self.findings_reload();
+                self.view = View::Fuzzer;
+                self.select_job(id);
             }
         }
     }

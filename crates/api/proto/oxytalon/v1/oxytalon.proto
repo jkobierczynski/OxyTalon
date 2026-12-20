@@ -1786,7 +1786,11 @@ message Job {
   // Fuzz: the baseline. Race: mode, release spread, final write.
   optional string summary_json = 17;
 }
-message ListJobsRequest { uint32 limit = 1; }
+message ListJobsRequest {
+  uint32 limit = 1;
+  // Only jobs older than this id (paging back through the list).
+  optional int64 before_id = 2;
+}
 message ListJobsReply { repeated Job jobs = 1; }
 message GetJobRequest { int64 id = 1; }
 message ContinueFuzzRequest { int64 id = 1; }
@@ -1883,6 +1887,9 @@ message FindingFilter {
   // repeated), or "all". Empty: every tier (refuted findings included;
   // clients show them greyed out).
   repeated string tiers = 7;
+  // Only findings this job found: one of its flows showed it, or the job
+  // verified or retested it.
+  optional int64 job_id = 8;
 }
 message FindingsDiffRequest {
   // The earlier scan's job id and the later scan's job id (any job that

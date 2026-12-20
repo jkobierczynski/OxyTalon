@@ -400,6 +400,10 @@ impl CopyAs {
 /// Most flows one copy reads.
 pub const MAX_COPY_FLOWS: usize = 50;
 
+/// Jobs per `ListJobs` page: the newest page is kept live, older pages are
+/// loaded on demand, so every job can be reached.
+pub const JOBS_PAGE: u32 = 200;
+
 /// A flow with its heads and bodies whole, as captured.
 #[derive(Debug, Clone, Default)]
 pub struct WholeFlow {
@@ -762,7 +766,10 @@ pub enum Reply {
     /// A synchronous access scan finished (identity replay, horizontal IDOR
     /// or vertical checks).
     AccessScan(Box<AccessReport>),
+    /// The newest [`JOBS_PAGE`] jobs of every kind.
     Jobs(Vec<pb::Job>),
+    /// A page of older jobs ([`Backend::list_older_jobs`]).
+    OlderJobs(Vec<pb::Job>),
     /// `DeleteJobs`: what was removed and the live jobs left.
     JobsDeleted(pb::DeleteJobsReply),
     Job(Box<pb::Job>),
@@ -2557,8 +2564,27 @@ impl Backend {
 
     pub fn list_jobs(&self) {
         self.call("ListJobs", |mut c| async move {
-            let r = c.list_jobs(pb::ListJobsRequest { limit: 200 }).await?;
+            let r = c
+                .list_jobs(pb::ListJobsRequest {
+                    limit: JOBS_PAGE,
+                    before_id: None,
+                })
+                .await?;
             Ok(Reply::Jobs(r.into_inner().jobs))
+        });
+    }
+
+    /// The page of jobs older than `before` (an id), for the Dashboard's
+    /// "Load older jobs".
+    pub fn list_older_jobs(&self, before: i64) {
+        self.call("ListJobs", move |mut c| async move {
+            let r = c
+                .list_jobs(pb::ListJobsRequest {
+                    limit: JOBS_PAGE,
+                    before_id: Some(before),
+                })
+                .await?;
+            Ok(Reply::OlderJobs(r.into_inner().jobs))
         });
     }
 
@@ -2679,7 +2705,12 @@ impl Backend {
     /// The crawl jobs (links and browser) among the recent jobs.
     pub fn list_crawl_jobs(&self) {
         self.call("ListCrawlJobs", |mut c| async move {
-            let r = c.list_jobs(pb::ListJobsRequest { limit: 200 }).await?;
+            let r = c
+                .list_jobs(pb::ListJobsRequest {
+                    limit: JOBS_PAGE,
+                    before_id: None,
+                })
+                .await?;
             let jobs = r
                 .into_inner()
                 .jobs
@@ -2744,7 +2775,12 @@ impl Backend {
     /// The content discovery jobs among the recent jobs.
     pub fn list_discover_jobs(&self) {
         self.call("ListDiscoverJobs", |mut c| async move {
-            let r = c.list_jobs(pb::ListJobsRequest { limit: 200 }).await?;
+            let r = c
+                .list_jobs(pb::ListJobsRequest {
+                    limit: JOBS_PAGE,
+                    before_id: None,
+                })
+                .await?;
             let jobs = r
                 .into_inner()
                 .jobs
@@ -2798,7 +2834,12 @@ impl Backend {
     /// The sequencer captures among the recent jobs.
     pub fn list_sequencer_jobs(&self) {
         self.call("ListSequencerJobs", |mut c| async move {
-            let r = c.list_jobs(pb::ListJobsRequest { limit: 200 }).await?;
+            let r = c
+                .list_jobs(pb::ListJobsRequest {
+                    limit: JOBS_PAGE,
+                    before_id: None,
+                })
+                .await?;
             let jobs = r
                 .into_inner()
                 .jobs
