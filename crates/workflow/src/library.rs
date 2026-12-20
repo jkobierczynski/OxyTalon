@@ -216,7 +216,7 @@ const DEBUG_PARAMS: &str = r#"{
   "description": "Append common debug parameters (debug=1, debug=true, test=1) to the query and flag a response that then leaks debug output. Run it on a flow.",
   "max_sends": 3,
   "steps": [
-    {"op": "extract", "from": "request", "regex": "^(\\S+) (\\S+) (\\S+)$", "group": 2, "part": "head", "into": "tgt"},
+    {"op": "extract", "from": "request", "regex": "^(\\S+) (\\S+) (\\S+)\\r?\\n", "group": 2, "part": "head", "into": "tgt"},
     {"op": "branch", "when": {"var": "tgt", "exists": false}, "then": "end"},
     {"op": "branch", "when": {"var": "tgt", "contains": "?"}, "then": "q", "else": "noq"},
     {"id": "noq", "op": "set", "var": "join", "value": "?", "next": "loop"},
@@ -308,12 +308,13 @@ const FORBIDDEN_BYPASS: &str = r#"{
   "steps": [
     {"op": "branch", "when": {"var": "response.status", "in": ["401", "403"]}, "then": "path", "else": "warn"},
     {"id": "warn", "op": "log", "message": "forbidden-bypass expects a 401/403 flow; this one is {{response.status}}", "next": "end"},
-    {"id": "path", "op": "extract", "from": "request", "regex": "^\\S+ (\\S+?)(\\?\\S*)? \\S+$", "group": 1, "part": "head", "into": "path"},
-    {"op": "extract", "from": "request", "regex": "^\\S+ \\S+?(\\?\\S*)? \\S+$", "group": 1, "part": "head", "into": "query"},
+    {"id": "path", "op": "extract", "from": "request", "regex": "^\\S+ (\\S+?)(\\?\\S*)? \\S+\\r?\\n", "group": 1, "part": "head", "into": "path"},
+    {"op": "branch", "when": {"var": "path", "exists": false}, "then": "nopath"},
+    {"op": "extract", "from": "request", "regex": "^\\S+ \\S+?(\\?\\S*)? \\S+\\r?\\n", "group": 1, "part": "head", "into": "query"},
     {"op": "branch", "when": {"var": "query", "exists": false}, "then": "noq", "else": "loop"},
     {"id": "noq", "op": "set", "var": "query", "value": ""},
     {"id": "loop", "op": "each", "items": ["{{path}}/", "{{path}}/.", "{{path}}%2e", "{{path}}/..;/", "{{path}}%20", "/%2e{{path}}"], "var": "variant", "done": "end"},
-    {"op": "replace", "input": "{{request}}", "regex": "^(\\S+) \\S+? (\\S+)$", "with": "$1 {{variant}}{{query}} $2", "into": "attack"},
+    {"op": "replace", "input": "{{request}}", "regex": "^(\\S+) \\S+ (\\S+\\r?\\n)", "with": "$1 {{variant}}{{query}} $2", "into": "attack"},
     {"op": "send", "request": "{{attack}}", "into": "reply"},
     {"op": "finding",
      "if": {"var": "reply.status", "equals": "200"},
@@ -321,6 +322,7 @@ const FORBIDDEN_BYPASS: &str = r#"{
      "severity": "high", "confidence": "low", "flow": "reply", "param": "{{variant}}",
      "detail": "The original request was forbidden, but a path-normalisation variant returned 200. Confirm you reached protected content."},
     {"op": "set", "var": "_", "value": "", "next": "loop"},
+    {"id": "nopath", "op": "log", "message": "forbidden-bypass needs an HTTP/1.x request line; this request has none", "next": "end"},
     {"id": "end", "op": "stop"}
   ]
 }"#;
