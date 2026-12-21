@@ -61,6 +61,7 @@ mod session_check;
 mod sessions;
 mod sitemap;
 mod smuggler;
+mod toolbar;
 mod transform;
 pub mod verification;
 mod websockets;
@@ -183,6 +184,26 @@ enum ProxyPane {
     WsRules,
     /// The proxy's settings (interception rules first).
     Settings,
+}
+
+impl ProxyPane {
+    fn title(self) -> &'static str {
+        match self {
+            ProxyPane::Intercept => "Intercept",
+            ProxyPane::HttpRules => "HTTP match and replace",
+            ProxyPane::WsRules => "WebSocket match and replace",
+            ProxyPane::Settings => "Settings",
+        }
+    }
+}
+
+/// A place the Back and Forward buttons go to: a view, with the Proxy
+/// view's pane or the extension view it showed.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Place {
+    view: View,
+    pane: Option<ProxyPane>,
+    ext: Option<String>,
 }
 
 /// One rule being added or edited in the Proxy view's dialog. `ws` picks
@@ -472,8 +493,10 @@ pub struct App {
     /// The reveal follows the list starting over, not a request: say
     /// nothing when the flow is not in it.
     reveal_quiet: bool,
-    /// Widths of the top bar's tabs and status, from the last one-row frame.
-    top_widths: (f32, f32),
+    /// The view menu's toolbars: which bar holds each group, and their
+    /// state while one is dragged (`app/toolbar.rs`).
+    toolbars: crate::toolbars::Toolbars,
+    tb: toolbar::TbState,
     // Intercept.
     queue: InterceptQueue,
     icpt_filter_input: String,
@@ -489,6 +512,8 @@ pub struct App {
     held_update_cl: bool,
     /// The held message is shown (and edited) with its body decoded.
     held_decoded: bool,
+    /// The places visited, for Back and Forward.
+    places: crate::places::Places<Place>,
     // Proxy view panes and match-and-replace rules.
     proxy_pane: ProxyPane,
     rules: Vec<pb::MatchReplaceRule>,
@@ -635,7 +660,8 @@ impl App {
             scroll_to_selected: false,
             reveal_flow: None,
             reveal_quiet: false,
-            top_widths: (0.0, 0.0),
+            toolbars: crate::toolbars::Toolbars::all_in(crate::toolbars::Bar::Top),
+            tb: Default::default(),
             queue: InterceptQueue::default(),
             icpt_filter_input: String::new(),
             focus_icpt_filter: false,
@@ -648,6 +674,7 @@ impl App {
             held_grpc_for: None,
             held_update_cl: true,
             held_decoded: false,
+            places: Default::default(),
             proxy_pane: ProxyPane::Intercept,
             rules: Vec::new(),
             rule_presets: None,
@@ -1855,32 +1882,6 @@ impl App {
 
     // ---- Layout ---------------------------------------------------------
 
-    fn top_bar(&mut self, ui: &mut egui::Ui) {
-        // One row when the tabs and the status fit (widths from the last
-        // one-row frame); otherwise the status gets a row of its own, so
-        // nothing is drawn over the tabs.
-        let (tabs_w, status_w) = self.top_widths;
-        let one_row = tabs_w == 0.0 || tabs_w + status_w + 16.0 <= ui.available_width();
-        if one_row {
-            ui.horizontal(|ui| {
-                let tabs = ui.horizontal(|ui| self.top_tabs(ui)).response.rect.width();
-                let status = ui
-                    .with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        self.top_status(ui)
-                    })
-                    .response
-                    .rect
-                    .width();
-                self.top_widths = (tabs, status);
-            });
-        } else {
-            ui.horizontal_wrapped(|ui| self.top_tabs(ui));
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                self.top_status(ui)
-            });
-        }
-    }
-
     /// A tab's label: its title, with a count or state where the view
     /// has one.
     fn tab_label(&self, view: View, title: &str) -> RichText {
@@ -1902,31 +1903,264 @@ impl App {
         }
     }
 
-    /// The view menu as a column on the left, when the Appearance window
-    /// puts it there.
-    fn menu_column(&mut self, ui: &mut egui::Ui) {
-        // The status goes at the foot of the column (bottom up, so the
-        // Appearance button sits in the corner), and the views get the
-        // room a top bar would take.
-        egui::Panel::bottom("menu-status").show(ui, |ui| {
-            ui.with_layout(egui::Layout::bottom_up(egui::Align::LEFT), |ui| {
-                self.top_status(ui)
-            });
+    /// The place on screen now.
+    fn place(&self) -> Place {
+        Place {
+            view: self.view,
+            pane: (self.view == View::Proxy).then_some(self.proxy_pane),
+            ext: if self.view == View::Extension {
+                self.ext_views.current.clone()
+            } else {
+                None
+            },
+        }
+    }
+
+    fn go_to(&mut self, place: Place) {
+        self.view = place.view;
+        if let Some(pane) = place.pane {
+            self.proxy_pane = pane;
+        }
+        if place.ext.is_some() {
+            self.ext_views.current = place.ext;
+        }
+    }
+
+    /// A place's name for people: the view's tab title, then the pane.
+    fn place_title(&self, place: &Place) -> String {
+        let id = match (&place.ext, view_id(place.view)) {
+            (Some(ext), _) => ext.as_str(),
+            (None, Some(id)) => id,
+            (None, None) => "view",
+        };
+        let title = self
+            .modules
+            .tabs()
+            .into_iter()
+            .find(|t| t.id == id)
+            .map(|t| t.title)
+            .unwrap_or_else(|| id.to_string());
+        match place.pane {
+            Some(pane) => format!("{title} › {}", pane.title()),
+            None => title,
+        }
+    }
+
+    fn nav_back(&mut self, steps: usize) {
+        self.places.visit(self.place());
+        if let Some(p) = self.places.back(steps) {
+            self.go_to(p);
+        }
+    }
+
+    fn nav_forward(&mut self, steps: usize) {
+        self.places.visit(self.place());
+        if let Some(p) = self.places.forward(steps) {
+            self.go_to(p);
+        }
+    }
+
+    /// Alt+Left and Alt+Right, and the mouse's back and forward buttons.
+    fn nav_shortcuts(&mut self, ctx: &egui::Context) {
+        let (mouse_back, mouse_fwd) = ctx.input(|i| {
+            (
+                i.pointer.button_pressed(egui::PointerButton::Extra1),
+                i.pointer.button_pressed(egui::PointerButton::Extra2),
+            )
         });
-        egui::ScrollArea::vertical()
-            .id_salt("menu-column")
-            .auto_shrink([false, false])
-            .show(ui, |ui| {
-                ui.with_layout(egui::Layout::top_down_justified(egui::Align::LEFT), |ui| {
-                    self.top_tabs(ui)
-                });
+        let mut back = mouse_back;
+        let mut fwd = mouse_fwd;
+        // Text fields keep Alt+arrows (word moves on macOS).
+        if !ctx.egui_wants_keyboard_input() {
+            let alt = |k| KeyboardShortcut::new(Modifiers::ALT, k);
+            ctx.input_mut(|i| {
+                back |= i.consume_shortcut(&alt(Key::ArrowLeft));
+                fwd |= i.consume_shortcut(&alt(Key::ArrowRight));
             });
+        }
+        if back {
+            self.nav_back(1);
+        } else if fwd {
+            self.nav_forward(1);
+        }
+    }
+
+    /// The held message the menu's Forward and Drop act on: the one
+    /// selected in Proxy > Intercept when it is still held, else the
+    /// oldest in the queue.
+    fn menu_held(&self) -> Option<u64> {
+        let items = &self.queue.items;
+        self.held_selected
+            .filter(|id| items.iter().any(|it| it.id == *id))
+            .or_else(|| items.first().map(|it| it.id))
+    }
+
+    /// Forward and Drop for the held message (`menu_held`), next to the
+    /// Intercept switch: words, filled green and red, so they are not
+    /// taken for the view history's ◀ ▶. `w` sets each one's width.
+    fn held_buttons(&mut self, ui: &mut egui::Ui, w: Option<f32>) {
+        let target = self.menu_held();
+        let held = self.queue.items.len();
+        let h = crate::panes::z(26.0);
+        let size = |b: egui::Button<'static>| match w {
+            Some(w) => b.min_size(Vec2::new(w, h)),
+            None => b.min_size(Vec2::new(0.0, h)),
+        };
+        let fill = |c: Color32| {
+            if target.is_some() {
+                c
+            } else {
+                Color32::TRANSPARENT
+            }
+        };
+        // The column is narrow: there the colours carry the difference.
+        let (fwd_word, drop_word) = match w {
+            Some(_) => ("Forward", "Drop"),
+            None => ("Forward msg", "Drop msg"),
+        };
+        let label = if held > 1 && w.is_none() {
+            format!("{fwd_word} ({held})")
+        } else {
+            fwd_word.to_string()
+        };
+        let fwd = size(
+            egui::Button::new(RichText::new(label).strong().color(match target {
+                Some(_) => Color32::BLACK,
+                None => Color32::GRAY,
+            }))
+            .fill(fill(GREEN))
+            .corner_radius(5.0),
+        );
+        let what = match target {
+            Some(id) => format!("held message #{id}"),
+            None => String::new(),
+        };
+        let r = ui
+            .add_enabled_ui(target.is_some(), |ui| match w {
+                Some(w) => ui.add_sized([w, h], fwd),
+                None => ui.add(fwd),
+            })
+            .inner
+            .on_hover_text(format!(
+                "Forward the {what} to its destination, with your edits if you made any in Proxy > Intercept (Ctrl+Enter there)"
+            ))
+            .on_disabled_hover_text("Nothing is held");
+        if r.clicked() {
+            self.forward_menu_held();
+        }
+        let drop = size(
+            egui::Button::new(RichText::new(drop_word).strong().color(match target {
+                Some(_) => Color32::BLACK,
+                None => Color32::GRAY,
+            }))
+            .fill(fill(RED))
+            .corner_radius(5.0),
+        );
+        if ui
+            .add_enabled_ui(target.is_some(), |ui| match w {
+                Some(w) => ui.add_sized([w, h], drop),
+                None => ui.add(drop),
+            })
+            .inner
+            .on_hover_text(format!(
+                "Drop the {what}: it never reaches its destination (Ctrl+D in Proxy > Intercept)"
+            ))
+            .on_disabled_hover_text("Nothing is held")
+            .clicked()
+            && let Some(id) = target
+        {
+            self.backend.drop_held(id);
+        }
+    }
+
+    /// Forward the menu's held message: the selected one as it stands in
+    /// the editor (edits included), another one unchanged.
+    fn forward_menu_held(&mut self) {
+        let Some(id) = self.menu_held() else { return };
+        let loaded =
+            self.held_selected == Some(id) && self.held_item.as_ref().is_some_and(|it| it.id == id);
+        if loaded {
+            self.forward_selected(self.held_editor.is_modified());
+        } else {
+            self.backend.forward(id, None, false, false);
+        }
+    }
+
+    /// The Back and Forward buttons, each `w` wide.
+    fn nav_buttons(&mut self, ui: &mut egui::Ui, w: f32) {
+        let size = Vec2::new(w, crate::panes::z(26.0));
+        let back = self.places.back_list().next().map(|p| self.place_title(p));
+        let fwd = self
+            .places
+            .forward_list()
+            .next()
+            .map(|p| self.place_title(p));
+        let r = ui
+            .add_enabled(back.is_some(), egui::Button::new("◀").min_size(size))
+            .on_hover_text(match &back {
+                Some(t) => {
+                    format!("Back to {t} (Alt+←, mouse back button; right-click for the list)")
+                }
+                None => "Back (nowhere to go yet)".into(),
+            });
+        if r.clicked() {
+            self.nav_back(1);
+        }
+        self.nav_menu(&r, true);
+        let r = ui
+            .add_enabled(fwd.is_some(), egui::Button::new("▶").min_size(size))
+            .on_hover_text(match &fwd {
+                Some(t) => format!(
+                    "Forward to {t} (Alt+→, mouse forward button; right-click for the list)"
+                ),
+                None => "Forward (nowhere to go)".into(),
+            });
+        if r.clicked() {
+            self.nav_forward(1);
+        }
+        self.nav_menu(&r, false);
+    }
+
+    /// Right-click on Back or Forward: the places it can jump to.
+    fn nav_menu(&mut self, r: &egui::Response, back: bool) {
+        let list: Vec<String> = if back {
+            self.places
+                .back_list()
+                .map(|p| self.place_title(p))
+                .collect()
+        } else {
+            self.places
+                .forward_list()
+                .map(|p| self.place_title(p))
+                .collect()
+        };
+        if list.is_empty() {
+            return;
+        }
+        let mut go = None;
+        r.context_menu(|ui| {
+            ui.label(RichText::new(if back { "Go back to" } else { "Go forward to" }).weak());
+            for (i, title) in list.iter().enumerate() {
+                if ui.button(title).clicked() {
+                    go = Some(i + 1);
+                    ui.close();
+                }
+            }
+        });
+        if let Some(steps) = go {
+            if back {
+                self.nav_back(steps);
+            } else {
+                self.nav_forward(steps);
+            }
+        }
     }
 
     fn top_tabs(&mut self, ui: &mut egui::Ui) {
         let tabs = crate::modules::arrange(self.modules.tabs(), &self.config.tab_order);
         let layout = self.appearance.applied.layout;
-        let column = layout.menu == crate::layout::MenuPlacement::Left;
+        let column =
+            self.toolbars.bar_of(crate::toolbars::Group::Tabs) == crate::toolbars::Bar::Side;
         // The title with the view's icon before it, when icons are on.
         let titled = |id: &str, text: RichText| {
             let mut atoms = egui::Atoms::default();
@@ -2018,16 +2252,29 @@ impl App {
         }
     }
 
+    /// Proxy, connection and the Appearance button, in reading order
+    /// (left to right on top, top down in the sidebar).
     fn top_status(&mut self, ui: &mut egui::Ui) {
-        // Right to left: the Appearance button sits in the corner.
-        if ui
-            .selectable_label(self.appearance.open, "Aa")
-            .on_hover_text("Appearance: theme, colours, fonts and text sizes (Ctrl+,)")
-            .clicked()
-        {
-            self.toggle_appearance();
+        let mut any = false;
+        if self.proxy_settings.recording_paused() {
+            ui.label(RichText::new("recording paused").color(AMBER))
+                .on_hover_text("History logging is paused: the proxy forwards, nothing is stored (Proxy > Settings)");
+            any = true;
         }
-        ui.separator();
+        match &self.proxy {
+            Some(p) if p.running => {
+                ui.label(RichText::new(format!("proxy {}", listening(p))).color(GREEN));
+                any = true;
+            }
+            Some(_) => {
+                ui.label(RichText::new("proxy stopped").weak());
+                any = true;
+            }
+            None => {}
+        }
+        if any {
+            status_separator(ui);
+        }
         let (color, text) = match &self.conn {
             ConnState::Idle => (Color32::GRAY, "no project".to_string()),
             ConnState::Connecting => (AMBER, "connecting…".into()),
@@ -2046,40 +2293,13 @@ impl App {
             }
             _ => {}
         }
-        ui.separator();
-        let icpt = self.queue.settings.enabled;
+        status_separator(ui);
         if ui
-            .selectable_label(
-                icpt,
-                RichText::new(if icpt {
-                    "Intercept ON"
-                } else {
-                    "Intercept off"
-                })
-                .color(if icpt {
-                    AMBER
-                } else {
-                    ui.visuals().text_color()
-                }),
-            )
-            .on_hover_text("Toggle intercept (Ctrl+I)")
+            .selectable_label(self.appearance.open, "Aa")
+            .on_hover_text("Appearance: theme, colours, fonts and text sizes (Ctrl+,)")
             .clicked()
         {
-            self.set_intercept(!icpt);
-        }
-        ui.separator();
-        if self.proxy_settings.recording_paused() {
-            ui.label(RichText::new("recording paused").color(AMBER))
-                .on_hover_text("History logging is paused: the proxy forwards, nothing is stored (Proxy > Settings)");
-        }
-        match &self.proxy {
-            Some(p) if p.running => {
-                ui.label(RichText::new(format!("proxy {}", listening(p))).color(GREEN));
-            }
-            Some(_) => {
-                ui.label(RichText::new("proxy stopped").weak());
-            }
-            None => {}
+            self.toggle_appearance();
         }
     }
 
@@ -4999,7 +5219,9 @@ impl eframe::App for App {
         // Navigation keys scroll the pane under the pointer, unless it holds
         // a keyboard list (the shortcuts below move those).
         crate::nav::scroll_hovered(&ctx);
+        self.places.visit(self.place());
         self.shortcuts(&ctx);
+        self.nav_shortcuts(&ctx);
         // History and the Site map share one flow list, each with its own
         // query: load the new view's query when moving between them.
         self.sync_flow_list_view();
@@ -5015,21 +5237,12 @@ impl eframe::App for App {
         self.logger_tick(&ctx);
         self.organizer_tick(&ctx);
         self.workflows_tick();
-        let column = self.appearance.applied.layout.menu == crate::layout::MenuPlacement::Left;
-        if !column {
-            egui::Panel::top("top").show(ui, |ui| self.top_bar(ui));
-        }
-        egui::Panel::bottom("status").show(ui, |ui| self.status_bar(ui));
-        if column {
-            egui::Panel::left("menu")
-                .resizable(true)
-                .default_size(180.0)
-                .show(ui, |ui| self.menu_column(ui));
-        }
+        self.menus(ui);
         let zone = view_id(self.view).unwrap_or("view");
         egui::CentralPanel::default()
             .show(ui, |ui| crate::panes::zone(ui, zone, |ui| self.view_ui(ui)));
         self.after_views(&ctx);
+        self.places.visit(self.place());
     }
 }
 
@@ -5160,6 +5373,30 @@ fn url_host(host: &str) -> String {
     } else {
         host.to_string()
     }
+}
+
+/// A vertical separator as tall as a top-bar button, for rows whose
+/// height is not bounded (`ui.separator()` takes all the height left).
+pub(super) fn row_separator(ui: &mut egui::Ui) {
+    separator_of(ui, crate::panes::z(26.0));
+}
+
+/// A separator between status items: as tall as a line of text in a row
+/// (`ui.separator()` there takes all the height left, and the top bar
+/// grows to it), a plain one in the menu column's status.
+fn status_separator(ui: &mut egui::Ui) {
+    if ui.layout().is_horizontal() {
+        separator_of(ui, ui.spacing().interact_size.y);
+    } else {
+        ui.separator();
+    }
+}
+
+fn separator_of(ui: &mut egui::Ui, height: f32) {
+    let space = ui.spacing().item_spacing.x;
+    let (rect, _) = ui.allocate_exact_size(Vec2::new(space, height), egui::Sense::hover());
+    let stroke = ui.visuals().widgets.noninteractive.bg_stroke;
+    ui.painter().vline(rect.center().x, rect.y_range(), stroke);
 }
 
 #[cfg(test)]
