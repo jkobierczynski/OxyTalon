@@ -21,6 +21,7 @@ pub mod logo;
 pub mod modules;
 pub mod nav;
 pub mod panes;
+pub mod places;
 pub mod scope;
 pub mod selection;
 pub mod state;

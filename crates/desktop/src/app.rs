@@ -185,6 +185,26 @@ enum ProxyPane {
     Settings,
 }
 
+impl ProxyPane {
+    fn title(self) -> &'static str {
+        match self {
+            ProxyPane::Intercept => "Intercept",
+            ProxyPane::HttpRules => "HTTP match and replace",
+            ProxyPane::WsRules => "WebSocket match and replace",
+            ProxyPane::Settings => "Settings",
+        }
+    }
+}
+
+/// A place the Back and Forward buttons go to: a view, with the Proxy
+/// view's pane or the extension view it showed.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Place {
+    view: View,
+    pane: Option<ProxyPane>,
+    ext: Option<String>,
+}
+
 /// One rule being added or edited in the Proxy view's dialog. `ws` picks
 /// the WebSocket table (no part selector, to_server/to_client only).
 /// HTTP rule parts: wire name and label, in the dialog's order.
@@ -489,6 +509,8 @@ pub struct App {
     held_update_cl: bool,
     /// The held message is shown (and edited) with its body decoded.
     held_decoded: bool,
+    /// The places visited, for Back and Forward.
+    places: crate::places::Places<Place>,
     // Proxy view panes and match-and-replace rules.
     proxy_pane: ProxyPane,
     rules: Vec<pb::MatchReplaceRule>,
@@ -648,6 +670,7 @@ impl App {
             held_grpc_for: None,
             held_update_cl: true,
             held_decoded: false,
+            places: Default::default(),
             proxy_pane: ProxyPane::Intercept,
             rules: Vec::new(),
             rule_presets: None,
@@ -1864,7 +1887,14 @@ impl App {
         let one_row = tabs_w == 0.0 || tabs_w + status_w + 16.0 <= ui.available_width();
         if one_row {
             ui.horizontal(|ui| {
-                let tabs = ui.horizontal(|ui| self.top_tabs(ui)).response.rect.width();
+                let tabs = ui
+                    .horizontal(|ui| {
+                        self.nav_controls(ui, false);
+                        self.top_tabs(ui)
+                    })
+                    .response
+                    .rect
+                    .width();
                 let status = ui
                     .with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         self.top_status(ui)
@@ -1875,7 +1905,10 @@ impl App {
                 self.top_widths = (tabs, status);
             });
         } else {
-            ui.horizontal_wrapped(|ui| self.top_tabs(ui));
+            ui.horizontal_wrapped(|ui| {
+                self.nav_controls(ui, false);
+                self.top_tabs(ui)
+            });
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 self.top_status(ui)
             });
@@ -1914,6 +1947,7 @@ impl App {
                 self.top_status(ui)
             });
         });
+        egui::Panel::top("menu-nav").show(ui, |ui| self.nav_controls(ui, true));
         egui::ScrollArea::vertical()
             .id_salt("menu-column")
             .auto_shrink([false, false])
@@ -1922,6 +1956,208 @@ impl App {
                     self.top_tabs(ui)
                 });
             });
+    }
+
+    /// The place on screen now.
+    fn place(&self) -> Place {
+        Place {
+            view: self.view,
+            pane: (self.view == View::Proxy).then_some(self.proxy_pane),
+            ext: if self.view == View::Extension {
+                self.ext_views.current.clone()
+            } else {
+                None
+            },
+        }
+    }
+
+    fn go_to(&mut self, place: Place) {
+        self.view = place.view;
+        if let Some(pane) = place.pane {
+            self.proxy_pane = pane;
+        }
+        if place.ext.is_some() {
+            self.ext_views.current = place.ext;
+        }
+    }
+
+    /// A place's name for people: the view's tab title, then the pane.
+    fn place_title(&self, place: &Place) -> String {
+        let id = match (&place.ext, view_id(place.view)) {
+            (Some(ext), _) => ext.as_str(),
+            (None, Some(id)) => id,
+            (None, None) => "view",
+        };
+        let title = self
+            .modules
+            .tabs()
+            .into_iter()
+            .find(|t| t.id == id)
+            .map(|t| t.title)
+            .unwrap_or_else(|| id.to_string());
+        match place.pane {
+            Some(pane) => format!("{title} › {}", pane.title()),
+            None => title,
+        }
+    }
+
+    fn nav_back(&mut self, steps: usize) {
+        self.places.visit(self.place());
+        if let Some(p) = self.places.back(steps) {
+            self.go_to(p);
+        }
+    }
+
+    fn nav_forward(&mut self, steps: usize) {
+        self.places.visit(self.place());
+        if let Some(p) = self.places.forward(steps) {
+            self.go_to(p);
+        }
+    }
+
+    /// Alt+Left and Alt+Right, and the mouse's back and forward buttons.
+    fn nav_shortcuts(&mut self, ctx: &egui::Context) {
+        let (mouse_back, mouse_fwd) = ctx.input(|i| {
+            (
+                i.pointer.button_pressed(egui::PointerButton::Extra1),
+                i.pointer.button_pressed(egui::PointerButton::Extra2),
+            )
+        });
+        let mut back = mouse_back;
+        let mut fwd = mouse_fwd;
+        // Text fields keep Alt+arrows (word moves on macOS).
+        if !ctx.egui_wants_keyboard_input() {
+            let alt = |k| KeyboardShortcut::new(Modifiers::ALT, k);
+            ctx.input_mut(|i| {
+                back |= i.consume_shortcut(&alt(Key::ArrowLeft));
+                fwd |= i.consume_shortcut(&alt(Key::ArrowRight));
+            });
+        }
+        if back {
+            self.nav_back(1);
+        } else if fwd {
+            self.nav_forward(1);
+        }
+    }
+
+    /// The Intercept switch and the Back and Forward buttons, at the start
+    /// of the view menu: in a row on top, or stacked at the head of the
+    /// column (`column`).
+    fn nav_controls(&mut self, ui: &mut egui::Ui, column: bool) {
+        let icpt = self.queue.settings.enabled;
+        let text = if icpt {
+            RichText::new("● INTERCEPT ON")
+                .strong()
+                .color(Color32::BLACK)
+        } else {
+            RichText::new("● Intercept off").strong()
+        };
+        let mut button = egui::Button::new(text)
+            .corner_radius(5.0)
+            .min_size(Vec2::new(0.0, crate::panes::z(26.0)));
+        button = if icpt {
+            button.fill(AMBER).stroke(egui::Stroke::new(2.0, AMBER))
+        } else {
+            button.stroke(egui::Stroke::new(2.0, Color32::GRAY))
+        };
+        let hint = if icpt {
+            "Intercept is on: matching requests and responses are held in Proxy > Intercept. Click to turn it off (Ctrl+I)"
+        } else {
+            "Intercept is off: traffic passes through. Click to hold matching messages in Proxy > Intercept (Ctrl+I)"
+        };
+        if column {
+            ui.add_space(4.0);
+            let w = ui.available_width();
+            if ui
+                .add_sized([w, crate::panes::z(28.0)], button)
+                .on_hover_text(hint)
+                .clicked()
+            {
+                self.set_intercept(!icpt);
+            }
+            ui.add_space(2.0);
+            ui.horizontal(|ui| {
+                let gap = ui.spacing().item_spacing.x;
+                self.nav_buttons(ui, ((w - gap) / 2.0).max(20.0));
+            });
+            ui.add_space(4.0);
+        } else {
+            if ui.add(button).on_hover_text(hint).clicked() {
+                self.set_intercept(!icpt);
+            }
+            self.nav_buttons(ui, crate::panes::z(28.0));
+            ui.separator();
+        }
+    }
+
+    /// The Back and Forward buttons, each `w` wide.
+    fn nav_buttons(&mut self, ui: &mut egui::Ui, w: f32) {
+        let size = Vec2::new(w, crate::panes::z(26.0));
+        let back = self.places.back_list().next().map(|p| self.place_title(p));
+        let fwd = self
+            .places
+            .forward_list()
+            .next()
+            .map(|p| self.place_title(p));
+        let r = ui
+            .add_enabled(back.is_some(), egui::Button::new("◀").min_size(size))
+            .on_hover_text(match &back {
+                Some(t) => {
+                    format!("Back to {t} (Alt+←, mouse back button; right-click for the list)")
+                }
+                None => "Back (nowhere to go yet)".into(),
+            });
+        if r.clicked() {
+            self.nav_back(1);
+        }
+        self.nav_menu(&r, true);
+        let r = ui
+            .add_enabled(fwd.is_some(), egui::Button::new("▶").min_size(size))
+            .on_hover_text(match &fwd {
+                Some(t) => format!(
+                    "Forward to {t} (Alt+→, mouse forward button; right-click for the list)"
+                ),
+                None => "Forward (nowhere to go)".into(),
+            });
+        if r.clicked() {
+            self.nav_forward(1);
+        }
+        self.nav_menu(&r, false);
+    }
+
+    /// Right-click on Back or Forward: the places it can jump to.
+    fn nav_menu(&mut self, r: &egui::Response, back: bool) {
+        let list: Vec<String> = if back {
+            self.places
+                .back_list()
+                .map(|p| self.place_title(p))
+                .collect()
+        } else {
+            self.places
+                .forward_list()
+                .map(|p| self.place_title(p))
+                .collect()
+        };
+        if list.is_empty() {
+            return;
+        }
+        let mut go = None;
+        r.context_menu(|ui| {
+            ui.label(RichText::new(if back { "Go back to" } else { "Go forward to" }).weak());
+            for (i, title) in list.iter().enumerate() {
+                if ui.button(title).clicked() {
+                    go = Some(i + 1);
+                    ui.close();
+                }
+            }
+        });
+        if let Some(steps) = go {
+            if back {
+                self.nav_back(steps);
+            } else {
+                self.nav_forward(steps);
+            }
+        }
     }
 
     fn top_tabs(&mut self, ui: &mut egui::Ui) {
@@ -2046,27 +2282,6 @@ impl App {
                 r.on_hover_text(e.to_string());
             }
             _ => {}
-        }
-        ui.separator();
-        let icpt = self.queue.settings.enabled;
-        if ui
-            .selectable_label(
-                icpt,
-                RichText::new(if icpt {
-                    "Intercept ON"
-                } else {
-                    "Intercept off"
-                })
-                .color(if icpt {
-                    AMBER
-                } else {
-                    ui.visuals().text_color()
-                }),
-            )
-            .on_hover_text("Toggle intercept (Ctrl+I)")
-            .clicked()
-        {
-            self.set_intercept(!icpt);
         }
         ui.separator();
         if self.proxy_settings.recording_paused() {
@@ -5000,7 +5215,9 @@ impl eframe::App for App {
         // Navigation keys scroll the pane under the pointer, unless it holds
         // a keyboard list (the shortcuts below move those).
         crate::nav::scroll_hovered(&ctx);
+        self.places.visit(self.place());
         self.shortcuts(&ctx);
+        self.nav_shortcuts(&ctx);
         // History and the Site map share one flow list, filtered by
         // different settings: load it again when moving between them.
         if (self.view == View::SiteMap) != self.list_for_sitemap {
@@ -5034,6 +5251,7 @@ impl eframe::App for App {
         egui::CentralPanel::default()
             .show(ui, |ui| crate::panes::zone(ui, zone, |ui| self.view_ui(ui)));
         self.after_views(&ctx);
+        self.places.visit(self.place());
     }
 }
 
