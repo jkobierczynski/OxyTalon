@@ -1909,34 +1909,30 @@ impl App {
             // in the space to their right, so a second row starts under
             // the first tab rather than under the Intercept switch.
             ui.horizontal_top(|ui| {
-                self.nav_controls(ui, false);
+                // The status goes under the Intercept switch and ◀ ▶, so the
+                // tabs get all the width to their right and it adds no row.
+                ui.vertical(|ui| {
+                    let nav = ui
+                        .horizontal(|ui| self.nav_controls(ui, false))
+                        .response
+                        .rect;
+                    ui.allocate_ui_with_layout(
+                        Vec2::new(nav.width(), ui.spacing().interact_size.y),
+                        egui::Layout::right_to_left(egui::Align::Center),
+                        |ui| self.top_status(ui),
+                    );
+                });
                 // A separator as tall as the tab rows (`ui.separator()`
                 // would take the whole height left in the panel).
                 let gap = ui.spacing().item_spacing.x;
                 let x = ui.cursor().left() + gap;
                 ui.add_space(2.0 * gap + 1.0);
-                // The status stays on the first row, at the right: the
-                // tabs wrap in the room left of it, so it adds no row.
-                let status_w = self.top_widths.1;
-                let tabs_w = (ui.available_width() - status_w - 16.0).max(80.0);
                 let tabs = ui
-                    .allocate_ui_with_layout(
-                        Vec2::new(tabs_w, 0.0),
-                        egui::Layout::top_down(egui::Align::Min),
-                        |ui| ui.horizontal_wrapped(|ui| self.top_tabs(ui)),
-                    )
+                    .vertical(|ui| ui.horizontal_wrapped(|ui| self.top_tabs(ui)))
                     .response
                     .rect;
                 let stroke = ui.visuals().widgets.noninteractive.bg_stroke;
                 ui.painter().vline(x, tabs.y_range(), stroke);
-                let status = ui
-                    .with_layout(egui::Layout::right_to_left(egui::Align::Min), |ui| {
-                        self.top_status(ui)
-                    })
-                    .response
-                    .rect
-                    .width();
-                self.top_widths.1 = status;
             });
         }
     }
