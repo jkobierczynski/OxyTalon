@@ -1889,7 +1889,7 @@ impl App {
                 let tabs = ui
                     .horizontal(|ui| {
                         self.nav_controls(ui, false);
-                        ui.separator();
+                        row_separator(ui);
                         self.top_tabs(ui)
                     })
                     .response
@@ -2101,7 +2101,9 @@ impl App {
                 self.set_intercept(!icpt);
             }
             self.held_buttons(ui, None);
-            ui.separator();
+            // Not `ui.separator()`: in the wrapped top bar (`horizontal_top`)
+            // it takes all the height left, and the top bar grows to it.
+            row_separator(ui);
             self.nav_buttons(ui, crate::panes::z(28.0));
         }
     }
@@ -5496,6 +5498,18 @@ fn url_host(host: &str) -> String {
     } else {
         host.to_string()
     }
+}
+
+/// A vertical separator as tall as a top-bar button, for rows whose
+/// height is not bounded (`ui.separator()` takes all the height left).
+fn row_separator(ui: &mut egui::Ui) {
+    let space = ui.spacing().item_spacing.x;
+    let (rect, _) = ui.allocate_exact_size(
+        Vec2::new(space, crate::panes::z(26.0)),
+        egui::Sense::hover(),
+    );
+    let stroke = ui.visuals().widgets.noninteractive.bg_stroke;
+    ui.painter().vline(rect.center().x, rect.y_range(), stroke);
 }
 
 #[cfg(test)]
