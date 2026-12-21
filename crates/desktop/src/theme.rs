@@ -1126,9 +1126,55 @@ impl TitleBarSync {
     }
 }
 
+/// How much of the text colour a placeholder (hint text) gets, the rest
+/// being the field's background: placeholders must never be taken for
+/// something typed (Jurgen, 2026-12-21).
+pub const HINT_TEXT_SHARE: f32 = 0.35;
+
+/// The colour of placeholder text over a field's background.
+pub fn hint_color(text: Color32, bg: Color32) -> Color32 {
+    mix(bg, text, HINT_TEXT_SHARE)
+}
+
+/// egui's own text edit style with placeholders drawn in [`hint_color`]
+/// instead of the weak text colour (which the text weight makes strong).
+struct MutedHints(egui::theme::DefaultStyle);
+
+impl egui::theme::StyleProvider<egui::widget_style::TextEditStyle> for MutedHints {
+    fn style(
+        &mut self,
+        args: &egui::widget_style::StyleArgs<'_>,
+    ) -> egui::widget_style::TextEditStyle {
+        let mut s: egui::widget_style::TextEditStyle = self.0.style(args);
+        let v = &args.style.visuals;
+        s.hint_text_color = hint_color(v.text_color(), v.text_edit_bg_color());
+        s
+    }
+}
+
+/// Draw every text field's placeholder muted, in every theme.
+pub fn mute_hint_text(ctx: &Context) {
+    ctx.add_widget_theme::<egui::widget_style::TextEditStyle>(MutedHints(
+        egui::theme::DefaultStyle,
+    ));
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn placeholders_are_muted_towards_the_background() {
+        for (text, bg) in [
+            (Color32::from_gray(230), Color32::from_gray(20)),
+            (Color32::from_gray(20), Color32::from_gray(250)),
+        ] {
+            let hint = hint_color(text, bg);
+            let to_bg = luminance(hint).abs_diff(luminance(bg));
+            let to_text = luminance(hint).abs_diff(luminance(text));
+            assert!(to_bg > 0 && to_bg < to_text, "{hint:?} on {bg:?}");
+        }
+    }
 
     #[test]
     fn the_title_bar_is_coloured_again_after_start_up_and_on_changes() {

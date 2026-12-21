@@ -172,6 +172,7 @@ impl App {
         look.theme.apply(ctx, &look.colors(), look.weight);
         syntax::set_active(ctx, look.syntax, look.theme);
         theme::set_message_panes(ctx, &look.colors());
+        theme::mute_hint_text(ctx);
         theme::apply_font_scale(ctx, look.zoom_pct);
         self.sync_fonts(ctx);
         ctx.all_styles_mut(|s| {

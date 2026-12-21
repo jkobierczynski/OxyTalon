@@ -16,7 +16,7 @@ arboard.workspace = true
 eframe.workspace = true
 # The built-in monochrome emoji fonts (no new crate: they ship in
 # epaint_default_fonts): the view menu's icons, and emoji in messages.
-egui = { workspace = true, features = ["monochrome_emoji_fonts"] }
+egui = { workspace = true, features = ["monochrome_emoji_fonts", "experimental"] }
 oxytalon-api.workspace = true
 oxytalon-codec.workspace = true
 oxytalon-compare.workspace = true
