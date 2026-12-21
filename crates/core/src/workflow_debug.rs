@@ -425,6 +425,11 @@ impl Engine {
                     }
                     if st.status == Status::Paused {
                         st.cmd = Some(cmd);
+                        // The run leaves the pause once it reads the
+                        // command; mark it running now, so the wait below
+                        // waits for the next pause or the end instead of
+                        // seeing this one.
+                        st.status = Status::Running;
                     } else if cmd == Cmd::Step {
                         st.stepping = true;
                     } else if cmd == Cmd::Continue {
@@ -449,8 +454,6 @@ impl Engine {
         };
         s.wake.notify_waiters();
         if wait {
-            // Let the run leave the pause before waiting for the next one.
-            tokio::time::sleep(Duration::from_millis(20)).await;
             settle(&s).await;
         }
         Ok(view(&s, req.since))
