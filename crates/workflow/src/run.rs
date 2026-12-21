@@ -67,6 +67,26 @@ pub struct CommandDone {
     pub flow_ids: Vec<i64>,
 }
 
+/// A shell command a step wants to run.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ShellRequest {
+    pub step: String,
+    /// The step's command, as written (fixed text).
+    pub command: String,
+    /// What goes to its standard input.
+    pub input: Vec<u8>,
+}
+
+/// A flow a `color` step coloured, for the engine to apply.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct ColorMark {
+    pub step: String,
+    /// The flow, when the step had one to colour (else nothing is coloured).
+    pub flow_id: Option<i64>,
+    /// One of [`crate::COLORS`], `#rrggbb`, or `none`.
+    pub color: String,
+}
+
 /// Why a send did not happen at all. Every one of these ends the run.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum HostError {
@@ -87,6 +107,19 @@ pub trait Host {
         &mut self,
         req: CommandRequest,
     ) -> impl Future<Output = Result<CommandDone, HostError>> + Send;
+
+    /// Run a shell command; `Ok(Err(reason))` when it ran and failed. The
+    /// default refuses: only hosts a person allowed shell steps for run them.
+    fn shell(
+        &mut self,
+        _req: ShellRequest,
+    ) -> impl Future<Output = Result<Result<Vec<u8>, String>, HostError>> + Send {
+        std::future::ready(Err(HostError::Failed(
+            "shell steps are not allowed here: a person allows them in the project \
+             (oxytalon workflow shell on), and agents never run them"
+                .into(),
+        )))
+    }
 
     /// Whether the run should stop (cancel, kill switch), checked before
     /// every step.
@@ -276,6 +309,9 @@ pub struct Report {
     pub sends: Vec<SendRecord>,
     pub findings: Vec<RaisedFinding>,
     pub log: Vec<String>,
+    /// Flows `color` steps coloured, in order (the engine applies them).
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub colors: Vec<ColorMark>,
     /// What an `output` step set last (serialized as text, lossy).
     #[serde(skip_serializing_if = "Option::is_none", serialize_with = "lossy_opt")]
     pub output: Option<Vec<u8>>,
@@ -368,6 +404,22 @@ pub(crate) enum COp {
         index: Option<String>,
         done: usize,
     },
+    Color {
+        color: String,
+        flow: Option<String>,
+    },
+    Shell {
+        command: String,
+        input: Option<Template>,
+        into: String,
+        error: Option<String>,
+    },
+    Javascript {
+        code: String,
+        input: Option<Template>,
+        into: String,
+        error: Option<String>,
+    },
     Log(Template),
     Output(Template),
     Stop,
@@ -385,6 +437,9 @@ impl COp {
             COp::Command { .. } => "command",
             COp::Finding { .. } => "finding",
             COp::Each { .. } => "each",
+            COp::Color { .. } => "color",
+            COp::Shell { .. } => "shell",
+            COp::Javascript { .. } => "javascript",
             COp::Log(_) => "log",
             COp::Output(_) => "output",
             COp::Stop => "stop",
@@ -438,6 +493,16 @@ impl COp {
                 Items::Fixed(ts) => ts.iter().for_each(t),
                 Items::Split(x, _) => t(x),
             },
+            COp::Color { flow, .. } => {
+                if let Some(f) = flow {
+                    out.push(f.clone());
+                }
+            }
+            COp::Shell { input, .. } | COp::Javascript { input, .. } => {
+                if let Some(x) = input {
+                    t(x);
+                }
+            }
             COp::Log(x) | COp::Output(x) => t(x),
             COp::Stop => {}
         }
@@ -578,6 +643,7 @@ pub async fn run_with<H: Host>(
         sends: Vec::new(),
         findings: Vec::new(),
         log: Vec::new(),
+        colors: Vec::new(),
         output: None,
         vars: BTreeMap::new(),
         trace: Vec::new(),
@@ -1004,6 +1070,94 @@ pub async fn run_with<H: Host>(
                     goto = Some(*done);
                 }
             }
+            COp::Color { color, flow } => {
+                let flow_id = match flow {
+                    Some(f) => vars.flow(f),
+                    None => input.flow_id.or(last_sent_flow),
+                };
+                if r.colors.len() < MAX_FINDINGS {
+                    r.colors.push(ColorMark {
+                        step: step.label.clone(),
+                        flow_id,
+                        color: color.clone(),
+                    });
+                }
+            }
+            COp::Shell {
+                command,
+                input: stdin,
+                into,
+                error,
+            } => {
+                let stdin = match stdin.as_ref().map(|t| t.render(&get)).transpose() {
+                    Ok(v) => v.unwrap_or_default(),
+                    Err(e) => {
+                        r.status = fail(e);
+                        break;
+                    }
+                };
+                let req = ShellRequest {
+                    step: step.label.clone(),
+                    command: command.clone(),
+                    input: stdin,
+                };
+                match host.shell(req).await {
+                    Ok(out) => {
+                        if let Err(e) = keep_result(&mut vars, into, error.as_deref(), out) {
+                            r.status = fail(format!("shell: {e}"));
+                            break;
+                        }
+                    }
+                    Err(HostError::Stopped(reason)) => {
+                        r.status = RunStatus::Stopped {
+                            step: step.label.clone(),
+                            reason,
+                        };
+                        break;
+                    }
+                    Err(HostError::OutOfScope(e) | HostError::Failed(e)) => {
+                        r.status = fail(e);
+                        break;
+                    }
+                }
+            }
+            COp::Javascript {
+                code,
+                input: given,
+                into,
+                error,
+            } => {
+                let given = match given.as_ref().map(|t| t.render(&get)).transpose() {
+                    Ok(v) => v.map(|v| lossy(&v)),
+                    Err(e) => {
+                        r.status = fail(e);
+                        break;
+                    }
+                };
+                let all: BTreeMap<String, String> = vars
+                    .map
+                    .iter()
+                    .map(|(k, v)| (k.clone(), lossy(&v.bytes)))
+                    .collect();
+                let out =
+                    crate::script::run(code, &all, given.as_deref(), crate::script::SCRIPT_TIME);
+                let kept = match out {
+                    // `undefined` or `null`: nothing to keep.
+                    Ok(None) => {
+                        vars.map.remove(into.as_str());
+                        if let Some(e) = error {
+                            vars.map.remove(e.as_str());
+                        }
+                        Ok(())
+                    }
+                    Ok(Some(v)) => keep_result(&mut vars, into, error.as_deref(), Ok(v)),
+                    Err(e) => keep_result(&mut vars, into, error.as_deref(), Err(e)),
+                };
+                if let Err(e) = kept {
+                    r.status = fail(format!("javascript: {e}"));
+                    break;
+                }
+            }
             COp::Log(t) => match t.render(&get) {
                 Ok(v) => {
                     if r.log.len() < MAX_LOG {
@@ -1060,6 +1214,32 @@ pub async fn run_with<H: Host>(
         r.vars.insert(k.clone(), s);
     }
     r
+}
+
+/// Keep a step's result: the value in `into` (and `error` unset), or the
+/// reason in `error` (and `into` unset). Without an `error` variable, a
+/// failure is returned.
+fn keep_result(
+    vars: &mut Vars,
+    into: &str,
+    error: Option<&str>,
+    out: Result<Vec<u8>, String>,
+) -> Result<(), String> {
+    match out {
+        Ok(v) => {
+            if let Some(e) = error {
+                vars.map.remove(e);
+            }
+            vars.set(into, v, None)
+        }
+        Err(msg) => match error {
+            Some(e) => {
+                vars.map.remove(into);
+                vars.set(e, msg.into_bytes(), None)
+            }
+            None => Err(msg),
+        },
+    }
 }
 
 fn finish_trace(
@@ -1199,24 +1379,30 @@ struct Offline;
 impl Host for Offline {
     async fn send(&mut self, _req: SendRequest) -> Result<Sent, HostError> {
         Err(HostError::Failed(
-            "this workflow runs without network access (passive hook or payload processor)".into(),
+            "this workflow runs without network access (passive workflow, pane or payload processor)".into(),
         ))
     }
 
     async fn command(&mut self, _req: CommandRequest) -> Result<CommandDone, HostError> {
         Err(HostError::Failed(
-            "this workflow runs offline (passive hook or payload processor): no extension commands"
+            "this workflow runs offline (passive workflow, pane or payload processor): no extension commands"
                 .into(),
         ))
     }
 }
 
 /// Run a workflow that does not send, synchronously. Every `await` in the
-/// interpreter is a `send`, which [`Offline`] answers at once, so the future
-/// finishes without ever waiting; it is polled with a no-op waker.
+/// interpreter is a host call, which [`Offline`] answers at once, so the
+/// future finishes without ever waiting; it is polled with a no-op waker.
 pub fn run_offline(wf: &Compiled, input: RunInput) -> Report {
-    let mut host = Offline;
-    let mut fut = std::pin::pin!(run(wf, input, &mut host));
+    run_sync(wf, input, &mut Offline)
+}
+
+/// Run a workflow synchronously with a host that answers every call at once
+/// (an offline host that may run shell commands, say). A host that would
+/// wait fails the run.
+pub fn run_sync<H: Host>(wf: &Compiled, input: RunInput, host: &mut H) -> Report {
+    let mut fut = std::pin::pin!(run(wf, input, host));
     let mut cx = std::task::Context::from_waker(std::task::Waker::noop());
     match fut.as_mut().poll(&mut cx) {
         std::task::Poll::Ready(r) => r,
@@ -1230,6 +1416,7 @@ pub fn run_offline(wf: &Compiled, input: RunInput) -> Report {
             sends: Vec::new(),
             findings: Vec::new(),
             log: Vec::new(),
+            colors: Vec::new(),
             output: None,
             vars: BTreeMap::new(),
             trace: Vec::new(),

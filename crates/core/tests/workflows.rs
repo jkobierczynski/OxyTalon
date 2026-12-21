@@ -471,7 +471,7 @@ async fn passive_hooks_run_on_scanned_flows_and_never_send() {
     v["max_sends"] = 1.into();
     let changed = Workflow::from_json(v.to_string().as_bytes()).unwrap();
     let err = e.save_workflow(&me(), &changed).unwrap_err();
-    assert!(err.message.contains("passive hook"), "{}", err.message);
+    assert!(err.message.contains("passive workflow"), "{}", err.message);
     assert!(e.delete_workflow(&me(), "debug-leak").is_err());
 
     // The change is audited; clearing the hooks frees the workflow.
@@ -735,4 +735,121 @@ async fn a_stopped_session_sends_nothing_and_agents_debug_only_offline_workflows
         .await
         .unwrap_err();
     assert_eq!(bad.code, ErrorCode::InvalidArgument);
+}
+
+fn auto_color(e: &Engine, id: i64) -> Option<String> {
+    e.query_flows(&format!("id={id}"), 1, None, false)
+        .unwrap()
+        .flows
+        .remove(0)
+        .auto_highlight
+}
+
+/// Colours the flow, computes with JavaScript and runs a shell command
+/// whose output becomes a finding's evidence.
+fn painter() -> Workflow {
+    Workflow::from_json(
+        serde_json::json!({
+            "name": "painter", "max_sends": 0,
+            "steps": [
+                {"op": "color", "color": "#123abc"},
+                {"op": "javascript", "input": "{{response.body}}",
+                 "code": "JSON.parse(input).user.toUpperCase()", "into": "who"},
+                {"op": "shell", "command": "echo shell-ran", "into": "out"},
+                {"op": "finding", "check": "who", "title": "User {{who}}",
+                 "evidence": "{{out}}", "param": "user"}
+            ]
+        })
+        .to_string()
+        .as_bytes(),
+    )
+    .unwrap()
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn color_javascript_and_shell_steps_with_the_shell_switch() {
+    let (port, seen) = origin().await;
+    let dir = tempfile::tempdir().unwrap();
+    let e = engine(dir.path(), port);
+
+    // Shell steps are off by default: a workflow with one is not saved,
+    // and only a person switches them on.
+    assert!(!e.workflow_shell().unwrap());
+    let err = e.save_workflow(&me(), &painter()).unwrap_err();
+    assert_eq!(err.code, ErrorCode::PermissionDenied, "{}", err.message);
+    assert_eq!(
+        e.set_workflow_shell(&bot(), true).unwrap_err().code,
+        ErrorCode::PermissionDenied
+    );
+    e.set_workflow_shell(&me(), true).unwrap();
+    assert!(
+        e.audit(200)
+            .unwrap()
+            .iter()
+            .any(|a| a.action == "workflows.shell.set")
+    );
+    e.save_workflow(&me(), &painter()).unwrap();
+
+    // An active run on a flow: coloured, computed, shell output kept.
+    let flow = captured(&e, port, "/safe/me");
+    // The passive scanner (and its Highlighter) has had its turn first.
+    assert!(e.passive_idle(std::time::Duration::from_secs(10)).await);
+    let run = e
+        .run_workflow(
+            &me(),
+            WorkflowRunSpec {
+                workflow: Some("painter".into()),
+                flow: Some(flow),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+    assert_eq!(run.report.status, RunStatus::Completed, "{:?}", run.report);
+    assert_eq!(auto_color(&e, flow).as_deref(), Some("#123abc"));
+    let f = workflow_findings(&e);
+    assert_eq!(f.len(), 1, "{f:?}");
+    assert_eq!(f[0].title, "User ANN");
+    assert!(
+        f[0].evidence.excerpt.contains("shell-ran"),
+        "{:?}",
+        f[0].evidence
+    );
+
+    // Agents never run (or save) workflows with shell steps.
+    let err = e
+        .run_workflow(
+            &bot(),
+            WorkflowRunSpec {
+                workflow: Some("painter".into()),
+                flow: Some(flow),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap_err();
+    assert_eq!(err.code, ErrorCode::PermissionDenied, "{}", err.message);
+    assert!(e.save_workflow(&bot(), &painter()).is_err());
+
+    // As a passive workflow, it colours the flows it is run on.
+    e.set_workflow_hooks(&me(), vec![hook("painter", Some("path:/vuln/*"))])
+        .unwrap();
+    let vuln = captured(&e, port, "/vuln/me");
+    let other = captured(&e, port, "/other");
+    assert!(e.passive_idle(std::time::Duration::from_secs(10)).await);
+    assert_eq!(auto_color(&e, vuln).as_deref(), Some("#123abc"));
+    assert_ne!(auto_color(&e, other).as_deref(), Some("#123abc"));
+
+    // Switched off, its shell step fails and the run ends there: the
+    // colour step before it still ran.
+    e.set_workflow_shell(&me(), false).unwrap();
+    let again = captured(&e, port, "/vuln/again");
+    assert!(e.passive_idle(std::time::Duration::from_secs(10)).await);
+    assert_eq!(auto_color(&e, again).as_deref(), Some("#123abc"));
+    assert_eq!(
+        workflow_findings(&e).len(),
+        2,
+        "only the run before the switch"
+    );
+    assert_eq!(seen.load(Ordering::SeqCst), 0, "nothing was sent");
 }

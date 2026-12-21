@@ -117,7 +117,7 @@ pub const KNOWN_VIEWS: &[(&str, &str, &str)] = &[
     (
         "workflows",
         "Workflows",
-        "Workflows: read, transform, send and raise findings; on demand, as passive hooks or payload processors",
+        "Workflows: read, transform, send and raise findings; as active or passive workflows or payload processors",
     ),
     (
         "playbooks",

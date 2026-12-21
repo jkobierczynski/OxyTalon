@@ -81,6 +81,9 @@ ruzstd = "0.9"
 serde-saphyr = { version = "2.2", default-features = false, features = ["deserialize"] }
 # Match-and-replace patterns (approved for phase 2): linear-time matching on bytes.
 regex = "1"
+# Approved 2026-12-21 for the workflow JavaScript step: a pure-Rust
+# interpreter, without its default features (no Temporal, no Intl).
+boa_engine = { version = "0.22", default-features = false }
 # SAML (auth workbench, approved 2026-12-10): read-only XML parsing with
 # namespace resolution and source byte ranges, for inspection, exclusive-c14n
 # signature verification and signature-wrapping templates. quick-xml is also
@@ -139,6 +142,13 @@ opt-level = 3
 opt-level = 3
 [profile.dev.package.rsa]
 opt-level = 3
+
+# Dependencies keep line tables only in dev and test builds: every test
+# binary links the whole engine (wasmtime, boa_engine, ...), and full debug
+# info for all of it filled the CI runners' disk. Our own crates keep full
+# debug info; backtraces through dependencies still have file and line.
+[profile.dev.package."*"]
+debug = "line-tables-only"
 
 # Release builds (also used by .github/workflows/release.yml).
 [profile.release]

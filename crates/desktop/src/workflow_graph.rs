@@ -585,6 +585,9 @@ pub fn summary(step: &Value) -> String {
         ),
         "send" => format!("{} ← send {}", s("into"), short(&step["request"], 18)),
         "command" => format!("{} ← {}/{}", s("into"), s("extension"), s("command")),
+        "shell" => format!("{} ← $ {}", s("into"), short(&step["command"], 18)),
+        "javascript" => format!("{} ← js {}", s("into"), short(&step["code"], 18)),
+        "color" => format!("colour {}", s("color")),
         "finding" => format!(
             "{} {}",
             step["severity"].as_str().unwrap_or("info").to_uppercase(),
@@ -636,6 +639,9 @@ use FieldKind::*;
 /// (`next`, `then`, `else`, `done`) are edges, not fields.
 pub fn fields(op: &str) -> &'static [Field] {
     const SEVERITIES: &[&str] = &["info", "low", "medium", "high", "critical"];
+    const COLORS: &[&str] = &[
+        "red", "orange", "yellow", "green", "cyan", "blue", "pink", "magenta", "gray", "none",
+    ];
     const CONFIDENCES: &[&str] = &["low", "medium", "high"];
     match op {
         "set" => {
@@ -790,6 +796,71 @@ pub fn fields(op: &str) -> &'static [Field] {
                     "The message variable whose flow shows it",
                 ),
                 f("param", Text, false, "A template"),
+            ];
+            F
+        }
+        "shell" => {
+            const F: &[Field] = &[
+                f(
+                    "command",
+                    Text,
+                    true,
+                    "Run by the daemon host's shell (fixed text, no templates)",
+                ),
+                f(
+                    "input",
+                    Multiline,
+                    false,
+                    "A template, given on its standard input",
+                ),
+                f("into", Text, true, "Its standard output"),
+                f(
+                    "error",
+                    Text,
+                    false,
+                    "Why it failed, instead of failing the run",
+                ),
+            ];
+            F
+        }
+        "javascript" => {
+            const F: &[Field] = &[
+                f(
+                    "code",
+                    Multiline,
+                    true,
+                    "JavaScript; globals vars and input; its last value is kept",
+                ),
+                f("input", Multiline, false, "A template, the global input"),
+                f(
+                    "into",
+                    Text,
+                    true,
+                    "The value (objects as JSON; null leaves it unset)",
+                ),
+                f(
+                    "error",
+                    Text,
+                    false,
+                    "An exception, instead of failing the run",
+                ),
+            ];
+            F
+        }
+        "color" => {
+            const F: &[Field] = &[
+                f(
+                    "color",
+                    Choice(COLORS),
+                    true,
+                    "The flow's colour in History (a person's own colour wins)",
+                ),
+                f(
+                    "flow",
+                    Text,
+                    false,
+                    "The message variable whose flow is coloured (default: the input flow)",
+                ),
             ];
             F
         }

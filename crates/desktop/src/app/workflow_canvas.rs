@@ -175,10 +175,13 @@ pub fn import_text(text: &str) -> Result<String, String> {
 fn op_color(op: &str) -> Color32 {
     match op {
         "branch" | "each" => Color32::from_rgb(0x8a, 0x5c, 0xd6),
-        "send" | "command" => Color32::from_rgb(0xd0, 0x6a, 0x2a),
+        "send" | "command" | "shell" => Color32::from_rgb(0xd0, 0x6a, 0x2a),
         "finding" => Color32::from_rgb(0xc0, 0x3a, 0x4a),
         "stop" => Color32::from_rgb(0x70, 0x70, 0x78),
-        "extract" | "codec" | "replace" | "set" => Color32::from_rgb(0x2f, 0x7f, 0xc8),
+        "extract" | "codec" | "replace" | "set" | "javascript" => {
+            Color32::from_rgb(0x2f, 0x7f, 0xc8)
+        }
+        "color" => Color32::from_rgb(0xc8, 0x9a, 0x1e),
         _ => Color32::from_rgb(0x3a, 0x9a, 0x7a),
     }
 }

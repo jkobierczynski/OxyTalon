@@ -855,3 +855,147 @@ fn an_each_body_can_be_wired_elsewhere() {
     assert_eq!(r.status, RunStatus::Completed);
     assert_eq!(r.log, vec!["body: a".to_string(), "body: b".to_string()]);
 }
+
+#[test]
+fn color_steps_mark_the_input_flow_or_a_named_one() {
+    let c = wf(r##"{"name":"paint","max_sends":1,"steps":[
+        {"op":"color","color":"Red","if":{"var":"response.status","equals":"200"}},
+        {"op":"send","request":"{{request}}","into":"r"},
+        {"op":"color","color":"#00ff00","flow":"r"},
+        {"op":"color","color":"none"}
+    ]}"##);
+    let mut host = FakeHost {
+        answers: vec![ok("HTTP/1.1 404 Not Found\r\n\r\n", 77)],
+        ..Default::default()
+    };
+    let r = run_with(&c, input(), &mut host);
+    assert_eq!(r.status, RunStatus::Completed, "{r:?}");
+    let marks: Vec<(Option<i64>, &str)> = r
+        .colors
+        .iter()
+        .map(|m| (m.flow_id, m.color.as_str()))
+        .collect();
+    assert_eq!(
+        marks,
+        [(Some(42), "red"), (Some(77), "#00ff00"), (Some(42), "none")]
+    );
+    // Colours run offline too: the engine applies them after the run.
+    let c = wf(r#"{"name":"paint","steps":[{"op":"color","color":"blue"}]}"#);
+    let r = run_offline(
+        &c,
+        RunInput {
+            flow_id: Some(5),
+            ..Default::default()
+        },
+    );
+    assert_eq!(r.colors[0].flow_id, Some(5));
+
+    for bad in [
+        r#"{"op":"color","color":"purple"}"#,
+        r##"{"op":"color","color":"#12345"}"##,
+        r#"{"op":"color","color":"red","flow":"nope"}"#,
+    ] {
+        let text = format!(r#"{{"name":"bad","steps":[{bad}]}}"#);
+        assert!(Workflow::from_json(text.as_bytes()).is_err(), "{bad}");
+    }
+}
+
+/// A host that runs shell commands by echoing their input, upper-cased.
+struct Shell(Vec<ShellRequest>);
+
+impl Host for Shell {
+    async fn send(&mut self, _req: SendRequest) -> Result<Sent, HostError> {
+        Err(HostError::Failed("no sends".into()))
+    }
+    async fn command(&mut self, _req: CommandRequest) -> Result<CommandDone, HostError> {
+        Err(HostError::Failed("no commands".into()))
+    }
+    async fn shell(&mut self, req: ShellRequest) -> Result<Result<Vec<u8>, String>, HostError> {
+        let out = if req.command == "false" {
+            Err("exit status 1".to_string())
+        } else {
+            Ok(req.input.to_ascii_uppercase())
+        };
+        self.0.push(req);
+        Ok(out)
+    }
+}
+
+#[test]
+fn shell_steps_go_through_the_host_and_are_refused_by_default() {
+    let c = wf(r#"{"name":"sh","steps":[
+        {"op":"shell","command":"tr a-z A-Z","input":"{{payload}}","into":"up"},
+        {"op":"shell","command":"false","into":"x","error":"why"},
+        {"op":"output","value":"{{up}}|{{why}}"}
+    ]}"#);
+    assert!(c.def.shells() && !c.def.acts());
+    let mut host = Shell(Vec::new());
+    let r = run_sync(
+        &c,
+        RunInput {
+            payload: Some(b"abc".to_vec()),
+            ..Default::default()
+        },
+        &mut host,
+    );
+    assert_eq!(r.status, RunStatus::Completed, "{r:?}");
+    assert_eq!(r.output.as_deref(), Some(&b"ABC|exit status 1"[..]));
+    assert_eq!(host.0[0].command, "tr a-z A-Z");
+    // A host that does not allow shell steps refuses them.
+    let r = run_offline(
+        &c,
+        RunInput {
+            payload: Some(b"abc".to_vec()),
+            ..Default::default()
+        },
+    );
+    assert!(
+        matches!(&r.status, RunStatus::Failed { error, .. } if error.contains("shell steps")),
+        "{r:?}"
+    );
+    for bad in [
+        r#"{"op":"shell","command":"echo {{payload}}","into":"a"}"#,
+        r#"{"op":"shell","command":"  ","into":"a"}"#,
+        r#"{"op":"shell","command":"x","into":"a","error":"a"}"#,
+    ] {
+        let text = format!(r#"{{"name":"bad","steps":[{bad}]}}"#);
+        assert!(Workflow::from_json(text.as_bytes()).is_err(), "{bad}");
+    }
+}
+
+#[test]
+fn javascript_steps_compute_from_variables_and_input() {
+    let c = wf(r#"{"name":"js","steps":[
+        {"op":"set","var":"n","value":"20"},
+        {"op":"javascript","code":"String(Number(vars.n) + input.length)","input":"{{payload}}","into":"sum"},
+        {"op":"javascript","code":"({sum: Number(vars.sum)})","into":"obj"},
+        {"op":"javascript","code":"null","into":"gone"},
+        {"op":"javascript","code":"throw new Error('boom')","into":"x","error":"why"},
+        {"op":"output","value":"{{sum}} {{obj}} {{why}}"}
+    ]}"#);
+    let r = run_offline(
+        &c,
+        RunInput {
+            payload: Some(b"abcd".to_vec()),
+            ..Default::default()
+        },
+    );
+    assert_eq!(r.status, RunStatus::Completed, "{r:?}");
+    let out = String::from_utf8(r.output.expect("output")).expect("text");
+    assert!(out.starts_with("24 {\"sum\":24} "), "{out}");
+    assert!(out.contains("boom"), "{out}");
+    assert!(!r.vars.contains_key("gone"));
+
+    // An exception without an error variable fails the run.
+    let c = wf(r#"{"name":"js","steps":[{"op":"javascript","code":"nope()","into":"x"}]}"#);
+    let r = run_offline(&c, RunInput::default());
+    assert!(
+        matches!(&r.status, RunStatus::Failed { error, .. } if error.starts_with("javascript:")),
+        "{r:?}"
+    );
+    // Syntax is checked when the workflow is.
+    assert!(
+        err(r#"{"name":"js","steps":[{"op":"javascript","code":"let = ;","into":"x"}]}"#)
+            .contains("javascript step")
+    );
+}

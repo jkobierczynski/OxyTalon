@@ -2913,6 +2913,32 @@ impl OxyTalon for Service {
         ))
     }
 
+    async fn workflow_shell_get(
+        &self,
+        _req: Request<pb::WorkflowListRequest>,
+    ) -> Result<Response<pb::OrganizerJsonReply>, Status> {
+        let on = blocking(&self.engine, |e| e.workflow_shell()).await?;
+        Ok(json_reply(&serde_json::json!({ "enabled": on })))
+    }
+
+    async fn workflow_shell_set(
+        &self,
+        req: Request<pb::WorkflowDebugRequest>,
+    ) -> Result<Response<pb::OrganizerJsonReply>, Status> {
+        #[derive(serde::Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct Set {
+            enabled: bool,
+        }
+        let actor = self.actor(&req);
+        let set: Set = from_json(&req.into_inner().json, "workflow shell")?;
+        let on = blocking(&self.engine, move |e| {
+            e.set_workflow_shell(&actor, set.enabled)
+        })
+        .await?;
+        Ok(json_reply(&serde_json::json!({ "enabled": on })))
+    }
+
     async fn auth_inspect_token(
         &self,
         req: Request<pb::AuthJsonRequest>,

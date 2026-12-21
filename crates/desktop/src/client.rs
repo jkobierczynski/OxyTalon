@@ -986,8 +986,10 @@ pub enum WorkflowReply {
     Builtins(Vec<serde_json::Value>),
     /// A built-in was copied into the project (StoredWorkflow).
     Copied(Box<serde_json::Value>),
-    /// The passive hooks (PassiveHook list), after a read or a change.
+    /// The passive workflows (PassiveHook list), after a read or a change.
     Hooks(Vec<serde_json::Value>),
+    /// Whether workflow shell steps may run, after a read or a change.
+    Shell(bool),
     /// A debug session's state (after a start, a command or a poll).
     Debug(Box<serde_json::Value>),
 }
@@ -3650,7 +3652,37 @@ impl Backend {
         });
     }
 
-    /// Replace the passive hooks (a person's call).
+    /// Whether workflow shell steps may run.
+    pub fn workflow_shell(&self) {
+        self.call("WorkflowShellGet", move |mut c| async move {
+            let r = c
+                .workflow_shell_get(pb::WorkflowListRequest {})
+                .await?
+                .into_inner();
+            let v = json_of(r, "workflow shell")?;
+            Ok(Reply::Workflow(WorkflowReply::Shell(
+                v["enabled"].as_bool().unwrap_or(false),
+            )))
+        });
+    }
+
+    /// Switch workflow shell steps on or off (a person's call).
+    pub fn workflow_shell_set(&self, enabled: bool) {
+        self.call("WorkflowShellSet", move |mut c| async move {
+            let r = c
+                .workflow_shell_set(pb::WorkflowDebugRequest {
+                    json: serde_json::json!({ "enabled": enabled }).to_string(),
+                })
+                .await?
+                .into_inner();
+            let v = json_of(r, "workflow shell")?;
+            Ok(Reply::Workflow(WorkflowReply::Shell(
+                v["enabled"].as_bool().unwrap_or(false),
+            )))
+        });
+    }
+
+    /// Replace the passive workflows (a person's call).
     pub fn workflow_hooks_set(&self, hooks: Vec<serde_json::Value>) {
         self.call("WorkflowHooksSet", move |mut c| async move {
             let r = c

@@ -69,6 +69,26 @@ impl Store {
         Ok(n > 0)
     }
 
+    /// Set or clear the automatic colour a workflow's `color` step gives a
+    /// flow (`flows.auto_highlight`, as the Highlighter's; a person's own
+    /// highlight still wins when drawn). Derived from a run, not audited:
+    /// the run's own audit entry lists the colours. `None` or `none`
+    /// clears it. Returns whether the flow exists.
+    pub fn set_auto_highlight(&mut self, id: i64, color: Option<&str>) -> Result<bool, Error> {
+        let color = match color {
+            Some(c) => flow_highlight(c)?,
+            None => None,
+        };
+        let n = self
+            .conn
+            .execute(
+                "UPDATE flows SET auto_highlight = ?2 WHERE id = ?1",
+                rusqlite::params![id, color],
+            )
+            .map_err(db_err)?;
+        Ok(n > 0)
+    }
+
     /// Set or clear the highlight and comment of `ids`, audited. Returns
     /// how many flows exist among them.
     pub fn mark_flows(

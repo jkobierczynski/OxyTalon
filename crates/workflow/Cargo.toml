@@ -8,6 +8,7 @@ license.workspace = true
 publish.workspace = true
 
 [dependencies]
+boa_engine.workspace = true
 oxytalon-codec.workspace = true
 oxytalon-model.workspace = true
 oxytalon-session.workspace = true

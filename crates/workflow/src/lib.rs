@@ -42,6 +42,7 @@ use serde::{Deserialize, Serialize};
 pub mod cond;
 pub mod library;
 pub mod run;
+pub mod script;
 pub mod template;
 
 #[cfg(test)]
@@ -50,8 +51,9 @@ mod tests;
 pub use cond::Condition;
 pub use library::{Builtin, builtin, builtins};
 pub use run::{
-    Checkpoint, CommandDone, CommandRequest, Control, Host, HostError, Report, RunInput,
-    RunOptions, RunStatus, SendRequest, Sent, TraceStep, VarView, run, run_offline, run_with,
+    Checkpoint, ColorMark, CommandDone, CommandRequest, Control, Host, HostError, Report, RunInput,
+    RunOptions, RunStatus, SendRequest, Sent, ShellRequest, TraceStep, VarView, run, run_offline,
+    run_sync, run_with,
 };
 pub use template::Template;
 
@@ -77,6 +79,15 @@ pub const REGEX_SIZE_LIMIT: usize = 1024 * 1024;
 
 /// Largest coordinate of a step's editor position.
 pub const POS_MAX: f32 = 1_000_000.0;
+
+/// The named colours a `color` step takes (besides `#rrggbb` and `none`):
+/// the Organizer's and History's highlight colours.
+pub const COLORS: [&str; 9] = [
+    "red", "orange", "yellow", "green", "cyan", "blue", "pink", "magenta", "gray",
+];
+
+/// Longest shell command of a `shell` step.
+pub const SHELL_COMMAND_MAX: usize = 4 * 1024;
 
 /// Most items an `each` step walks through.
 pub const MAX_ITEMS: usize = 1_000;
@@ -284,6 +295,45 @@ pub enum Op {
         index: Option<String>,
         done: String,
     },
+    /// Colour a flow in History: `color` is one of [`COLORS`], `#rrggbb`
+    /// or `none` (clears the workflow's colour). `flow` names the message
+    /// variable whose flow is coloured (default: the input flow, else the
+    /// last response sent). The colour is the flow's automatic one, like a
+    /// Highlighter rule's: a colour a person gave the flow wins.
+    Color {
+        color: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        flow: Option<String>,
+    },
+    /// Run a command in the shell of the daemon's host with `input` (a
+    /// template, default nothing) on its standard input, and keep its
+    /// standard output in `into`. The command is fixed text (no templates:
+    /// values reach it only through its input). Off unless a person allows
+    /// shell steps in the project; never run for agents. A command that
+    /// fails or times out fails the run, unless `error` names a variable
+    /// for the reason.
+    Shell {
+        command: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        input: Option<String>,
+        into: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        error: Option<String>,
+    },
+    /// Run JavaScript in an embedded interpreter with no way out (no
+    /// network, files, timers or console). The script sees `vars` (every
+    /// variable, as text) and `input` (the rendered `input` template); the
+    /// value of its last expression goes into `into` (strings as they are,
+    /// other values as JSON; `undefined` and `null` leave it unset). An
+    /// exception fails the run, unless `error` names a variable for it.
+    Javascript {
+        code: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        input: Option<String>,
+        into: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        error: Option<String>,
+    },
     /// Add a line to the run's log.
     Log { message: String },
     /// Set the run's output (what a fuzzer processor or a caller gets back).
@@ -356,6 +406,12 @@ impl Workflow {
         out.sort();
         out.dedup();
         out
+    }
+
+    /// Whether any step runs a shell command (a person must allow those, and
+    /// agents never run them).
+    pub fn shells(&self) -> bool {
+        self.steps.iter().any(|s| matches!(s.op, Op::Shell { .. }))
     }
 
     /// Whether a run can act outside itself: it sends, or runs extension
@@ -494,7 +550,9 @@ impl Op {
             | Op::Codec { into, .. }
             | Op::Replace { into, .. }
             | Op::Send { into, .. }
-            | Op::Command { into, .. } => Some(into),
+            | Op::Command { into, .. }
+            | Op::Shell { into, .. }
+            | Op::Javascript { into, .. } => Some(into),
             Op::Each { var, .. } => Some(var),
             _ => None,
         }
@@ -503,7 +561,9 @@ impl Op {
     /// A second variable this step may write (a command's `error`).
     pub fn sets_also(&self) -> Option<&str> {
         match self {
-            Op::Command { error, .. } => error.as_deref(),
+            Op::Command { error, .. } | Op::Shell { error, .. } | Op::Javascript { error, .. } => {
+                error.as_deref()
+            }
             Op::Each { index, .. } => index.as_deref(),
             _ => None,
         }
@@ -520,6 +580,9 @@ impl Op {
             Op::Command { .. } => "command",
             Op::Finding { .. } => "finding",
             Op::Each { .. } => "each",
+            Op::Color { .. } => "color",
+            Op::Shell { .. } => "shell",
+            Op::Javascript { .. } => "javascript",
             Op::Log { .. } => "log",
             Op::Output { .. } => "output",
             Op::Stop {} => "stop",
@@ -764,6 +827,68 @@ impl Op {
                     done: jump(i, &Some(done.clone()))?.expect("a given id"),
                 }
             }
+            Op::Color { color, flow } => {
+                let color = check_color(color)?;
+                if let Some(f) = flow {
+                    check_ref(f, known)?;
+                }
+                run::COp::Color {
+                    color,
+                    flow: flow.clone(),
+                }
+            }
+            Op::Shell {
+                command,
+                input,
+                into,
+                error,
+            } => {
+                if command.trim().is_empty() {
+                    return Err(Error::invalid("shell step: give a command"));
+                }
+                if command.len() > SHELL_COMMAND_MAX {
+                    return Err(Error::invalid(format!(
+                        "shell step: the command is {} bytes; at most {SHELL_COMMAND_MAX}",
+                        command.len()
+                    )));
+                }
+                if command.contains("{{") {
+                    return Err(Error::invalid(
+                        "shell step: the command is fixed text; pass values through input",
+                    ));
+                }
+                if command.bytes().any(|b| b == 0) {
+                    return Err(Error::invalid("shell step: the command holds a NUL byte"));
+                }
+                if error.as_deref() == Some(into.as_str()) {
+                    return Err(Error::invalid("shell step: into and error must differ"));
+                }
+                run::COp::Shell {
+                    command: command.clone(),
+                    input: input.as_deref().map(t).transpose()?,
+                    into: into.clone(),
+                    error: error.clone(),
+                }
+            }
+            Op::Javascript {
+                code,
+                input,
+                into,
+                error,
+            } => {
+                script::check(code).map_err(|e| Error::invalid(format!("javascript step: {e}")))?;
+                if error.as_deref() == Some(into.as_str()) {
+                    return Err(Error::invalid(
+                        "javascript step: into and error must differ",
+                    ));
+                }
+                run::COp::Javascript {
+                    code: code.clone(),
+                    input: input.as_deref().map(t).transpose()?,
+                    into: into.clone(),
+                    error: error.clone(),
+                }
+            }
             Op::Log { message } => run::COp::Log(t(message)?),
             Op::Output { value } => run::COp::Output(t(value)?),
             Op::Stop {} => run::COp::Stop,
@@ -787,6 +912,21 @@ pub struct Compiled {
 
 fn at(i: usize, e: Error) -> Error {
     Error::invalid(format!("step {}: {}", i + 1, e.message))
+}
+
+/// A `color` step's colour, lower case: one of [`COLORS`], `#rrggbb`, or
+/// `none` (clears).
+pub fn check_color(c: &str) -> Result<String, Error> {
+    let c = c.trim().to_ascii_lowercase();
+    let hex = c.len() == 7 && c.starts_with('#') && c[1..].bytes().all(|b| b.is_ascii_hexdigit());
+    if hex || c == "none" || COLORS.contains(&c.as_str()) {
+        Ok(c)
+    } else {
+        Err(Error::invalid(format!(
+            "unknown colour {c:?}; one of {}, #rrggbb or none",
+            COLORS.join(", ")
+        )))
+    }
 }
 
 /// A workflow, step or check name: 1-64 of `A-Z a-z 0-9 _ -`, not only
