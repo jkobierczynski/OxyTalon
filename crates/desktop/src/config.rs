@@ -116,6 +116,13 @@ pub struct Config {
     /// column on the left.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub menu_placement: String,
+    /// The groups of the view menu in the top bar and in the sidebar, by
+    /// id (`crate::toolbars`); both empty means all of them where
+    /// `menu_placement` says.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub toolbar_top: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub toolbar_side: Vec<String>,
     /// The view menu shows an icon before each title.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub menu_icons: bool,

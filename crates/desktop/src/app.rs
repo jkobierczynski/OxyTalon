@@ -61,6 +61,7 @@ mod session_check;
 mod sessions;
 mod sitemap;
 mod smuggler;
+mod toolbar;
 mod transform;
 pub mod verification;
 mod websockets;
@@ -492,8 +493,10 @@ pub struct App {
     /// The reveal follows the list starting over, not a request: say
     /// nothing when the flow is not in it.
     reveal_quiet: bool,
-    /// Widths of the top bar's tabs and status, from the last one-row frame.
-    top_widths: (f32, f32),
+    /// The view menu's toolbars: which bar holds each group, and their
+    /// state while one is dragged (`app/toolbar.rs`).
+    toolbars: crate::toolbars::Toolbars,
+    tb: toolbar::TbState,
     // Intercept.
     queue: InterceptQueue,
     icpt_filter_input: String,
@@ -657,7 +660,8 @@ impl App {
             scroll_to_selected: false,
             reveal_flow: None,
             reveal_quiet: false,
-            top_widths: (0.0, 0.0),
+            toolbars: crate::toolbars::Toolbars::all_in(crate::toolbars::Bar::Top),
+            tb: Default::default(),
             queue: InterceptQueue::default(),
             icpt_filter_input: String::new(),
             focus_icpt_filter: false,
@@ -1878,65 +1882,6 @@ impl App {
 
     // ---- Layout ---------------------------------------------------------
 
-    fn top_bar(&mut self, ui: &mut egui::Ui) {
-        // One row when the tabs and the status fit (widths from the last
-        // one-row frame); otherwise the status gets a row of its own, so
-        // nothing is drawn over the tabs.
-        let (tabs_w, status_w) = self.top_widths;
-        let one_row = tabs_w == 0.0 || tabs_w + status_w + 16.0 <= ui.available_width();
-        if one_row {
-            ui.horizontal(|ui| {
-                let tabs = ui
-                    .horizontal(|ui| {
-                        self.nav_controls(ui, false);
-                        row_separator(ui);
-                        self.top_tabs(ui)
-                    })
-                    .response
-                    .rect
-                    .width();
-                let status = ui
-                    .with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        self.top_status(ui)
-                    })
-                    .response
-                    .rect
-                    .width();
-                self.top_widths = (tabs, status);
-            });
-        } else {
-            // The Intercept switch and ◀ ▶ stay on the left; the tabs wrap
-            // in the space to their right, so a second row starts under
-            // the first tab rather than under the Intercept switch.
-            ui.horizontal_top(|ui| {
-                // The status goes under the Intercept switch and ◀ ▶, so the
-                // tabs get all the width to their right and it adds no row.
-                ui.vertical(|ui| {
-                    let nav = ui
-                        .horizontal(|ui| self.nav_controls(ui, false))
-                        .response
-                        .rect;
-                    ui.allocate_ui_with_layout(
-                        Vec2::new(nav.width(), ui.spacing().interact_size.y),
-                        egui::Layout::right_to_left(egui::Align::Center),
-                        |ui| self.top_status(ui),
-                    );
-                });
-                // A separator as tall as the tab rows (`ui.separator()`
-                // would take the whole height left in the panel).
-                let gap = ui.spacing().item_spacing.x;
-                let x = ui.cursor().left() + gap;
-                ui.add_space(2.0 * gap + 1.0);
-                let tabs = ui
-                    .vertical(|ui| ui.horizontal_wrapped(|ui| self.top_tabs(ui)))
-                    .response
-                    .rect;
-                let stroke = ui.visuals().widgets.noninteractive.bg_stroke;
-                ui.painter().vline(x, tabs.y_range(), stroke);
-            });
-        }
-    }
-
     /// A tab's label: its title, with a count or state where the view
     /// has one.
     fn tab_label(&self, view: View, title: &str) -> RichText {
@@ -1956,28 +1901,6 @@ impl App {
             View::Collaborator => RichText::new(count(self.collab.unseen as usize)),
             _ => RichText::new(title),
         }
-    }
-
-    /// The view menu as a column on the left, when the Appearance window
-    /// puts it there.
-    fn menu_column(&mut self, ui: &mut egui::Ui) {
-        // The status goes at the foot of the column (bottom up, so the
-        // Appearance button sits in the corner), and the views get the
-        // room a top bar would take.
-        egui::Panel::bottom("menu-status").show(ui, |ui| {
-            ui.with_layout(egui::Layout::bottom_up(egui::Align::LEFT), |ui| {
-                self.top_status(ui)
-            });
-        });
-        egui::Panel::top("menu-nav").show(ui, |ui| self.nav_controls(ui, true));
-        egui::ScrollArea::vertical()
-            .id_salt("menu-column")
-            .auto_shrink([false, false])
-            .show(ui, |ui| {
-                ui.with_layout(egui::Layout::top_down_justified(egui::Align::LEFT), |ui| {
-                    self.top_tabs(ui)
-                });
-            });
     }
 
     /// The place on screen now.
@@ -2059,61 +1982,6 @@ impl App {
             self.nav_back(1);
         } else if fwd {
             self.nav_forward(1);
-        }
-    }
-
-    /// The Intercept switch and the Back and Forward buttons, at the start
-    /// of the view menu: in a row on top, or stacked at the head of the
-    /// column (`column`).
-    fn nav_controls(&mut self, ui: &mut egui::Ui, column: bool) {
-        let icpt = self.queue.settings.enabled;
-        let text = if icpt {
-            RichText::new("● INTERCEPT ON")
-                .strong()
-                .color(Color32::BLACK)
-        } else {
-            RichText::new("● Intercept off").strong()
-        };
-        let mut button = egui::Button::new(text)
-            .corner_radius(5.0)
-            .min_size(Vec2::new(0.0, crate::panes::z(26.0)));
-        button = if icpt {
-            button.fill(AMBER).stroke(egui::Stroke::new(2.0, AMBER))
-        } else {
-            button.stroke(egui::Stroke::new(2.0, Color32::GRAY))
-        };
-        let hint = if icpt {
-            "Intercept is on: matching requests and responses are held in Proxy > Intercept. Click to turn it off (Ctrl+I)"
-        } else {
-            "Intercept is off: traffic passes through. Click to hold matching messages in Proxy > Intercept (Ctrl+I)"
-        };
-        if column {
-            ui.add_space(4.0);
-            let w = ui.available_width();
-            if ui
-                .add_sized([w, crate::panes::z(28.0)], button)
-                .on_hover_text(hint)
-                .clicked()
-            {
-                self.set_intercept(!icpt);
-            }
-            ui.add_space(2.0);
-            let gap = ui.spacing().item_spacing.x;
-            let half = ((w - gap) / 2.0).max(20.0);
-            ui.horizontal(|ui| self.held_buttons(ui, Some(half)));
-            ui.add_space(2.0);
-            ui.separator();
-            ui.horizontal(|ui| self.nav_buttons(ui, half));
-            ui.add_space(4.0);
-        } else {
-            if ui.add(button).on_hover_text(hint).clicked() {
-                self.set_intercept(!icpt);
-            }
-            self.held_buttons(ui, None);
-            // Not `ui.separator()`: in the wrapped top bar (`horizontal_top`)
-            // it takes all the height left, and the top bar grows to it.
-            row_separator(ui);
-            self.nav_buttons(ui, crate::panes::z(28.0));
         }
     }
 
@@ -2291,7 +2159,8 @@ impl App {
     fn top_tabs(&mut self, ui: &mut egui::Ui) {
         let tabs = crate::modules::arrange(self.modules.tabs(), &self.config.tab_order);
         let layout = self.appearance.applied.layout;
-        let column = layout.menu == crate::layout::MenuPlacement::Left;
+        let column =
+            self.toolbars.bar_of(crate::toolbars::Group::Tabs) == crate::toolbars::Bar::Side;
         // The title with the view's icon before it, when icons are on.
         let titled = |id: &str, text: RichText| {
             let mut atoms = egui::Atoms::default();
@@ -2383,16 +2252,29 @@ impl App {
         }
     }
 
+    /// Proxy, connection and the Appearance button, in reading order
+    /// (left to right on top, top down in the sidebar).
     fn top_status(&mut self, ui: &mut egui::Ui) {
-        // Right to left: the Appearance button sits in the corner.
-        if ui
-            .selectable_label(self.appearance.open, "Aa")
-            .on_hover_text("Appearance: theme, colours, fonts and text sizes (Ctrl+,)")
-            .clicked()
-        {
-            self.toggle_appearance();
+        let mut any = false;
+        if self.proxy_settings.recording_paused() {
+            ui.label(RichText::new("recording paused").color(AMBER))
+                .on_hover_text("History logging is paused: the proxy forwards, nothing is stored (Proxy > Settings)");
+            any = true;
         }
-        status_separator(ui);
+        match &self.proxy {
+            Some(p) if p.running => {
+                ui.label(RichText::new(format!("proxy {}", listening(p))).color(GREEN));
+                any = true;
+            }
+            Some(_) => {
+                ui.label(RichText::new("proxy stopped").weak());
+                any = true;
+            }
+            None => {}
+        }
+        if any {
+            status_separator(ui);
+        }
         let (color, text) = match &self.conn {
             ConnState::Idle => (Color32::GRAY, "no project".to_string()),
             ConnState::Connecting => (AMBER, "connecting…".into()),
@@ -2412,18 +2294,12 @@ impl App {
             _ => {}
         }
         status_separator(ui);
-        if self.proxy_settings.recording_paused() {
-            ui.label(RichText::new("recording paused").color(AMBER))
-                .on_hover_text("History logging is paused: the proxy forwards, nothing is stored (Proxy > Settings)");
-        }
-        match &self.proxy {
-            Some(p) if p.running => {
-                ui.label(RichText::new(format!("proxy {}", listening(p))).color(GREEN));
-            }
-            Some(_) => {
-                ui.label(RichText::new("proxy stopped").weak());
-            }
-            None => {}
+        if ui
+            .selectable_label(self.appearance.open, "Aa")
+            .on_hover_text("Appearance: theme, colours, fonts and text sizes (Ctrl+,)")
+            .clicked()
+        {
+            self.toggle_appearance();
         }
     }
 
@@ -5361,17 +5237,7 @@ impl eframe::App for App {
         self.logger_tick(&ctx);
         self.organizer_tick(&ctx);
         self.workflows_tick();
-        let column = self.appearance.applied.layout.menu == crate::layout::MenuPlacement::Left;
-        if !column {
-            egui::Panel::top("top").show(ui, |ui| self.top_bar(ui));
-        }
-        egui::Panel::bottom("status").show(ui, |ui| self.status_bar(ui));
-        if column {
-            egui::Panel::left("menu")
-                .resizable(true)
-                .default_size(180.0)
-                .show(ui, |ui| self.menu_column(ui));
-        }
+        self.menus(ui);
         let zone = view_id(self.view).unwrap_or("view");
         egui::CentralPanel::default()
             .show(ui, |ui| crate::panes::zone(ui, zone, |ui| self.view_ui(ui)));
@@ -5511,7 +5377,7 @@ fn url_host(host: &str) -> String {
 
 /// A vertical separator as tall as a top-bar button, for rows whose
 /// height is not bounded (`ui.separator()` takes all the height left).
-fn row_separator(ui: &mut egui::Ui) {
+pub(super) fn row_separator(ui: &mut egui::Ui) {
     separator_of(ui, crate::panes::z(26.0));
 }
 
