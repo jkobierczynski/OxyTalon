@@ -65,7 +65,8 @@ mod toolbar;
 mod transform;
 pub mod verification;
 mod websockets;
-mod workflows;
+mod workflow_canvas;
+pub mod workflows;
 
 const ROW_H_PT: f32 = 20.0;
 
