@@ -350,6 +350,17 @@ service OxyTalon {
   // One page snapshot by id, with its tag-structure tree and, when asked,
   // the serialized DOM as text (a read). JSON {"id", "dom"?, "max_dom"?}.
   rpc DomSnapshot(DomJsonRequest) returns (OrganizerJsonReply);
+  // Message panes (Caido's Panes): view tabs of the project's own on
+  // messages. The panes in effect, the defaults and whether any are saved
+  // (a read). JSON {}.
+  rpc GetMessagePanes(PanesJsonRequest) returns (OrganizerJsonReply);
+  // Replace the panes (person-only, audited panes.set). JSON
+  // {"panes": [...]} or {"reset": true} for the defaults.
+  rpc SetMessagePanes(PanesJsonRequest) returns (OrganizerJsonReply);
+  // Run the panes on a stored flow or on message bytes (a read: nothing is
+  // sent or stored). JSON {"flow"? | "request" (base64), "response"?,
+  // "location"?, "only"?, "panes"? (a draft), "include_empty"?}.
+  rpc RunMessagePanes(PanesJsonRequest) returns (OrganizerJsonReply);
   // Content discovery: wordlists, not-found fingerprints, recursion,
   // backups, configuration files, routes and parameters (a Send action).
   rpc StartDiscovery(StartDiscoveryRequest) returns (Job);
@@ -4519,6 +4530,7 @@ message AuthJsonRequest { string json = 1; }
 message JsJsonRequest { string json = 1; }
 
 message DomJsonRequest { string json = 1; }
+message PanesJsonRequest { string json = 1; }
 
 message StartJsMapFetchRequest {
   // Script assets by hash or a unique prefix of 8+ hex; empty: every script

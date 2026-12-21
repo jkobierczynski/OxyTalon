@@ -3319,3 +3319,65 @@ fn finding_verification_through_the_client_layer() {
     assert_eq!(j.sent, 0);
     h.backend.block_on(one.finish());
 }
+
+/// Message panes through the client layer: the defaults read, a pane saved
+/// (the desktop's Proxy > Settings editor), run on request bytes sent with
+/// the call (as Replay and Intercept do), and reset.
+#[test]
+fn message_panes_through_the_client_layer() {
+    use oxytalon_desktop::client::PanesCall;
+
+    fn answer<T>(rx: std::sync::mpsc::Receiver<Result<T, String>>) -> T {
+        rx.recv_timeout(Duration::from_secs(30))
+            .expect("an answer")
+            .unwrap_or_else(|e| panic!("{e}"))
+    }
+
+    let dir = tempfile::tempdir().unwrap();
+    let project = oxytalon_core::create_project(&dir.path().join("p")).unwrap();
+    let backend = Backend::new(|| {}).unwrap();
+    let one = backend
+        .block_on(oxytalon_api::in_process(
+            &project,
+            SystemScopeSource::Fixed(SystemScope::Absent),
+        ))
+        .unwrap();
+    backend.attach(one.client.clone());
+    let mut h = Harness {
+        backend,
+        history: History::default(),
+        queue: InterceptQueue::default(),
+    };
+    h.wait("connected", |_, m| {
+        matches!(m, Msg::Conn(ConnState::Connected)).then_some(())
+    });
+
+    let got = answer(h.backend.panes_json(PanesCall::Get, serde_json::json!({})));
+    assert_eq!(got["is_default"], true, "{got}");
+
+    let saved = answer(h.backend.panes_json(
+        PanesCall::Set,
+        serde_json::json!({"panes": [{
+            "id": "q", "title": "Query", "input": "request_head",
+            "steps": [{"op": "regex", "pattern": "\\?q=([^ ]+)", "group": 1},
+                      {"op": "decode", "codec": "url"}]
+        }]}),
+    ));
+    assert_eq!(saved["is_default"], false, "{saved}");
+
+    let raw = b"GET /s?q=a%20b HTTP/1.1\r\nHost: x.test\r\n\r\n";
+    let run = answer(h.backend.panes_json(
+        PanesCall::Run,
+        serde_json::json!({
+            "request": String::from_utf8(oxytalon_codec::text::base64_encode(raw, false)).unwrap(),
+            "location": "replay",
+        }),
+    ));
+    assert_eq!(run["panes"][0]["text"], "a b", "{run}");
+
+    let reset = answer(
+        h.backend
+            .panes_json(PanesCall::Set, serde_json::json!({"reset": true})),
+    );
+    assert_eq!(reset["is_default"], true, "{reset}");
+}

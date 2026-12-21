@@ -735,6 +735,8 @@ impl App {
                 ui.add_space(crate::panes::z(14.0));
                 self.pwnfox_section(ui);
                 ui.add_space(crate::panes::z(14.0));
+                self.panes_section(ui);
+                ui.add_space(crate::panes::z(14.0));
                 self.listeners_section(ui);
                 ui.add_space(crate::panes::z(14.0));
                 self.ca_section(ui);

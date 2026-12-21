@@ -45,6 +45,7 @@ mod modules;
 mod network;
 mod oast;
 mod organizer;
+mod panes;
 mod playbook;
 mod pools;
 mod proof;
@@ -307,6 +308,12 @@ enum Command {
     /// `dom` module (which requires `crawl.browser`), off by default.
     #[command(subcommand)]
     Dom(dom::DomCmd),
+    /// Message panes (like Caido's Panes): view tabs of your own on HTTP
+    /// messages, each a Decoder chain, JSON path, regex or header (and an
+    /// optional offline workflow) on part of the message; list, add, edit,
+    /// import, export and run them on a flow.
+    #[command(subcommand)]
+    Panes(panes::PanesCmd),
     /// Param Miner: find the hidden query, form, JSON, header and cookie
     /// inputs of endpoints; status, results, cancel, the inventory of
     /// inputs found and the names learned from traffic.
@@ -2327,6 +2334,7 @@ waiting for the browser to exit..."
         Command::Crawl(cmd) => crawl::crawl(cmd, &mut client().await?, out).await?,
         Command::Discover(cmd) => discover::discover(cmd, &mut client().await?, out).await?,
         Command::Dom(cmd) => dom::dom(cmd, &mut client().await?, out).await?,
+        Command::Panes(cmd) => panes::panes(cmd, &mut client().await?, out).await?,
         Command::Mine(cmd) => mine::mine(cmd, &mut client().await?, out).await?,
         Command::Playbook(cmd) => playbook::playbook(cmd, &mut client().await?, out).await?,
         Command::Sequencer(cmd) => sequencer::sequencer(cmd, &mut client().await?, out).await?,

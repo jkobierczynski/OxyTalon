@@ -83,6 +83,8 @@ pub(super) struct DetailPane {
     key: Option<PaneKey>,
     render: RenderView,
     grpc: super::grpc_view::GrpcPanel,
+    /// The message panes' tabs and the one shown.
+    tabs: super::msg_panes::PaneTabs,
 }
 
 impl DetailPane {
@@ -90,6 +92,8 @@ impl DetailPane {
         let mut view = ByteEditor::new(salt, true).with_decoder_button();
         view.panes = Panes::Text;
         view.pane = Some(pane);
+        // Built once per view (at start and when a project opens).
+        let tabs_salt: &'static str = Box::leak(format!("{salt}-pane").into_boxed_str());
         Self {
             mode: DetailMode::Pretty,
             original: false,
@@ -97,6 +101,7 @@ impl DetailPane {
             key: None,
             render: RenderView::default(),
             grpc: Default::default(),
+            tabs: super::msg_panes::PaneTabs::new(tabs_salt),
         }
     }
 }
@@ -118,6 +123,8 @@ pub(super) struct FlowView {
     pub extracted: Option<(i64, Section)>,
     /// The Inspector's Selection section.
     selection: SelectionUi,
+    /// The message panes of the flow shown.
+    runs: super::msg_panes::PaneRuns,
 }
 
 /// What a frame of [`FlowView::show`] asks of its owner.
@@ -141,6 +148,7 @@ impl FlowView {
             inspector: None,
             extracted: None,
             selection: SelectionUi::default(),
+            runs: Default::default(),
         }
     }
 
@@ -192,6 +200,9 @@ impl FlowView {
         mut env: RenderEnv<'_>,
     ) -> Shown {
         let mut out = Shown::default();
+        self.runs.poll(ui.ctx(), env.backend);
+        self.runs
+            .for_flow(env.backend, f.id, env.location, env.panes_gen);
         let (before_layout, before_hidden) = (*layout, *inspector_hidden);
         let before_render = (*env.scripts, *env.resources);
         ui.horizontal(|ui| {
@@ -249,6 +260,7 @@ impl FlowView {
 
         let offset = self.offset;
         let nav = &mut out.nav;
+        let runs = &self.runs;
         match *layout {
             MessageLayout::Columns => {
                 // Request left, response right, split by a handle the
@@ -268,6 +280,7 @@ impl FlowView {
                             offset,
                             nav,
                             &mut env,
+                            runs,
                         );
                     });
                 crate::panes::rest(ui, "flow-request-column", false, |ui| {
@@ -282,6 +295,7 @@ impl FlowView {
                             offset,
                             nav,
                             &mut env,
+                            runs,
                         )
                     });
                 });
@@ -302,6 +316,7 @@ impl FlowView {
                             offset,
                             nav,
                             &mut env,
+                            runs,
                         );
                     });
                 crate::panes::rest(ui, "flow-request", true, |ui| {
@@ -314,14 +329,35 @@ impl FlowView {
                         offset,
                         nav,
                         &mut env,
+                        runs,
                     )
                 });
             }
             MessageLayout::Tabs => {
                 if self.show_response {
-                    detail_pane(ui, &mut self.resp, None, f, true, offset, nav, &mut env);
+                    detail_pane(
+                        ui,
+                        &mut self.resp,
+                        None,
+                        f,
+                        true,
+                        offset,
+                        nav,
+                        &mut env,
+                        runs,
+                    );
                 } else {
-                    detail_pane(ui, &mut self.req, None, f, false, offset, nav, &mut env);
+                    detail_pane(
+                        ui,
+                        &mut self.req,
+                        None,
+                        f,
+                        false,
+                        offset,
+                        nav,
+                        &mut env,
+                        runs,
+                    );
                 }
             }
         }
@@ -374,6 +410,7 @@ fn detail_pane(
     offset: u64,
     nav: &mut Option<u64>,
     env: &mut RenderEnv<'_>,
+    runs: &super::msg_panes::PaneRuns,
 ) {
     // The gRPC tab: for gRPC bodies, while the API module is on.
     let grpc = env.grpc
@@ -388,19 +425,32 @@ fn detail_pane(
             ui.strong(t);
             ui.separator();
         }
-        for m in DetailMode::for_side(response) {
-            ui.selectable_value(&mut pane.mode, *m, m.label())
-                .on_hover_text(m.hover());
+        let custom = pane.tabs.selected.is_some();
+        let grpc_mode = grpc.then_some(DetailMode::Grpc);
+        for m in DetailMode::for_side(response).iter().copied().chain(grpc_mode) {
+            if ui
+                .selectable_label(!custom && pane.mode == m, m.label())
+                .on_hover_text(m.hover())
+                .clicked()
+            {
+                pane.mode = m;
+                pane.tabs.selected = None;
+            }
         }
-        if grpc {
-            ui.selectable_value(&mut pane.mode, DetailMode::Grpc, DetailMode::Grpc.label())
-                .on_hover_text(DetailMode::Grpc.hover());
-        }
+        pane.tabs.tabs(ui, runs, response);
         ui.separator();
         ui.selectable_value(&mut pane.original, false, "Sent");
         ui.selectable_value(&mut pane.original, true, "Original")
             .on_hover_text("As received, before a hook (match and replace, intercept, an extension) changed it");
     });
+    if pane.tabs.selected.is_some() {
+        if pane.original {
+            ui.label(RichText::new("message panes read the message as sent").weak());
+        }
+        if pane.tabs.show(ui, runs, response) {
+            return;
+        }
+    }
     let Some(mut m) = side(f, response, pane.original) else {
         ui.label(
             RichText::new(if response {

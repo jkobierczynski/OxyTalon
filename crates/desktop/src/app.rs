@@ -47,8 +47,10 @@ mod imports;
 mod jsminer;
 mod logger;
 mod mine;
+mod msg_panes;
 mod network;
 mod organizer;
+mod panes_settings;
 mod playbooks;
 mod pools;
 mod proxy_settings;
@@ -506,6 +508,16 @@ pub struct App {
     held_selected: Option<u64>,
     held_item: Option<pb::InterceptedItem>,
     held_editor: ByteEditor,
+    /// The held message's message panes.
+    held_panes: msg_panes::PaneRuns,
+    held_pane_tabs: msg_panes::PaneTabs,
+    panes_settings: panes_settings::PanesSettings,
+    /// Replay's message panes (request and response).
+    replay_panes: msg_panes::PaneRuns,
+    replay_req_tabs: msg_panes::PaneTabs,
+    replay_resp_tabs: msg_panes::PaneTabs,
+    /// Bumped when the message panes are saved, so views run them again.
+    panes_gen: u64,
     /// The Inspector beside the held message.
     held_inspector: flow_view::EditorInspector,
     /// Edit as JSON for a held gRPC message, and the item it was opened on.
@@ -674,6 +686,13 @@ impl App {
             held_selected: None,
             held_item: None,
             held_editor: ByteEditor::new("held", false).with_decoder_button(),
+            held_panes: Default::default(),
+            held_pane_tabs: msg_panes::PaneTabs::new("held-pane"),
+            panes_settings: Default::default(),
+            replay_panes: Default::default(),
+            replay_req_tabs: msg_panes::PaneTabs::new("replay-req-pane"),
+            replay_resp_tabs: msg_panes::PaneTabs::new("replay-resp-pane"),
+            panes_gen: 0,
             held_inspector: Default::default(),
             held_grpc: Default::default(),
             held_grpc_for: None,
@@ -3615,6 +3634,12 @@ impl App {
                 scripts: &mut self.config.render_scripts,
                 resources: &mut self.config.render_resources,
                 grpc: self.modules.shows("api"),
+                location: if self.view == View::SiteMap {
+                    "sitemap"
+                } else {
+                    "history"
+                },
+                panes_gen: self.panes_gen,
             },
         );
         if shown.settings_changed {
@@ -3967,6 +3992,29 @@ impl App {
                 (Some(&mut self.held_editor), None)
             };
             self.held_inspector.show(ui, "held-inspector", req, resp);
+        }
+        if !websocket && let Some(item) = &self.held_item {
+            self.held_panes.poll(ui.ctx(), &self.backend);
+            let ident = msg_panes::hash_of((item.id, self.held_editor.generation()));
+            let editor = &self.held_editor;
+            let stand_in = || msg_panes::stand_in_request(&item.method, &item.target, &item.host);
+            self.held_panes.for_bytes(
+                ui.ctx(),
+                ident,
+                || {
+                    if response {
+                        (stand_in(), Some(editor.bytes().to_vec()))
+                    } else {
+                        (editor.bytes().to_vec(), None)
+                    }
+                },
+                "intercept",
+                self.panes_gen,
+            );
+            pane_tab_row(ui, &mut self.held_pane_tabs, &self.held_panes, response);
+            if self.held_pane_tabs.show(ui, &self.held_panes, response) {
+                return;
+            }
         }
         self.held_editor.show(ui);
     }
@@ -4829,7 +4877,11 @@ impl App {
                     if let Some(n) = &self.replay_note {
                         ui.label(RichText::new(n).weak());
                     }
-                    self.response_view.show(ui);
+                    self.replay_panes_update(ui.ctx());
+                    pane_tab_row(ui, &mut self.replay_resp_tabs, &self.replay_panes, true);
+                    if !self.replay_resp_tabs.show(ui, &self.replay_panes, true) {
+                        self.response_view.show(ui);
+                    }
                 }
             }
             ReplayTab::Diff => self.diff_pane(ui),
@@ -4870,7 +4922,36 @@ impl App {
                 self.replay_editor.replace(0..n, &new);
             }
         }
-        self.replay_editor.show(ui);
+        self.replay_panes_update(ui.ctx());
+        pane_tab_row(ui, &mut self.replay_req_tabs, &self.replay_panes, false);
+        if !self.replay_req_tabs.show(ui, &self.replay_panes, false) {
+            self.replay_editor.show(ui);
+        }
+    }
+
+    /// Run Replay's message panes on the request and the response shown
+    /// (again once they change).
+    fn replay_panes_update(&mut self, ctx: &egui::Context) {
+        self.replay_panes.poll(ctx, &self.backend);
+        let with_response = self.response_shown.is_some();
+        let ident = msg_panes::hash_of((
+            self.replay_selected,
+            self.replay_editor.generation(),
+            with_response.then(|| self.response_view.generation()),
+        ));
+        let (req, resp) = (&self.replay_editor, &self.response_view);
+        self.replay_panes.for_bytes(
+            ctx,
+            ident,
+            || {
+                (
+                    req.bytes().to_vec(),
+                    with_response.then(|| resp.bytes().to_vec()),
+                )
+            },
+            "replay",
+            self.panes_gen,
+        );
     }
 
     fn diff_pane(&mut self, ui: &mut egui::Ui) {
@@ -5455,6 +5536,29 @@ fn separator_of(ui: &mut egui::Ui, height: f32) {
     ui.painter().vline(rect.center().x, rect.y_range(), stroke);
 }
 
+/// The message panes' tabs above an editor (Replay, Intercept): "Message"
+/// for the editor itself, then a tab per pane with something to show. Not
+/// drawn while no pane has anything.
+fn pane_tab_row(
+    ui: &mut egui::Ui,
+    tabs: &mut msg_panes::PaneTabs,
+    runs: &msg_panes::PaneRuns,
+    response: bool,
+) {
+    if runs.side(response).next().is_none() && tabs.selected.is_none() {
+        return;
+    }
+    ui.horizontal_wrapped(|ui| {
+        if ui
+            .selectable_label(tabs.selected.is_none(), "Message")
+            .on_hover_text("The message itself, to edit")
+            .clicked()
+        {
+            tabs.selected = None;
+        }
+        tabs.tabs(ui, runs, response);
+    });
+}
 #[cfg(test)]
 mod tests {
     #[test]

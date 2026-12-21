@@ -44,6 +44,11 @@ pub(super) struct RenderEnv<'a> {
     pub resources: &'a mut bool,
     /// Offer the gRPC tab (the `api` module is on).
     pub grpc: bool,
+    /// The view showing the flow, for the message panes (`history`,
+    /// `sitemap`, `fuzzer`).
+    pub location: &'static str,
+    /// Changes when the message panes are saved: run them again.
+    pub panes_gen: u64,
 }
 
 impl RenderEnv<'_> {
@@ -56,6 +61,8 @@ impl RenderEnv<'_> {
             scripts: self.scripts,
             resources: self.resources,
             grpc: self.grpc,
+            location: self.location,
+            panes_gen: self.panes_gen,
         }
     }
 }

@@ -3722,6 +3722,7 @@ dependencies = [
  "oxytalon-auth",
  "oxytalon-cdp",
  "oxytalon-checks",
+ "oxytalon-codec",
  "oxytalon-compare",
  "oxytalon-crawl",
  "oxytalon-discover",
