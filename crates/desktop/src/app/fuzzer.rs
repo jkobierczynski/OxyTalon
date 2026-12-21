@@ -730,7 +730,7 @@ impl FuzzerUi {
     }
 
     /// Add a fresh attack tab and make it active.
-    fn add_attack(&mut self) {
+    pub(super) fn add_attack(&mut self) {
         let id = self.next_id;
         self.next_id += 1;
         self.attacks.push(Attack::new(id));

@@ -173,7 +173,7 @@ impl App {
         }
     }
 
-    fn stop_agents(&mut self) {
+    pub(super) fn stop_agents(&mut self) {
         let reason = std::mem::take(&mut self.agent.stop_reason);
         self.backend.stop_agents(reason.trim().to_string());
     }

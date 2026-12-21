@@ -132,6 +132,10 @@ pub struct Config {
     /// The Render tab loads a page's resources through the project's proxy.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub render_resources: bool,
+    /// The Command Palette's commands used last, newest first, by id
+    /// (`crate::palette::touch`).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub palette_recent: Vec<String>,
 }
 
 /// How a flow's request and response share the detail pane.
