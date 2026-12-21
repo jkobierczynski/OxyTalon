@@ -98,6 +98,10 @@ pub struct WorkflowRunSpec {
     /// A value for the `payload` variable (text).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub payload: Option<String>,
+    /// Keep a trace of every executed step (what it read and wrote, where
+    /// it went) in the report.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub trace: bool,
     /// The definition that runs, fixed when an agent's run is held for
     /// approval: the approved run is the one the person saw.
     #[serde(skip)]
@@ -441,6 +445,19 @@ impl Engine {
             ));
         }
 
+        let (input, mut host) = self.workflow_input(actor, &spec, &def)?;
+        let opts = oxytalon_workflow::RunOptions { trace: spec.trace };
+        let report = oxytalon_workflow::run_with(&compiled, input, &mut host, opts).await;
+        Ok(self.finish_workflow_run(actor, &spec, &def, report, false))
+    }
+
+    /// The run's input and the host it sends through.
+    pub(crate) fn workflow_input(
+        self: &Arc<Self>,
+        actor: &Origin,
+        spec: &WorkflowRunSpec,
+        def: &Workflow,
+    ) -> Result<(RunInput, EngineHost), Error> {
         let mut input = RunInput {
             params: spec.params.clone(),
             payload: spec.payload.clone().map(String::into_bytes),
@@ -467,14 +484,24 @@ impl Engine {
             input_target = Some((u, target));
         }
 
-        let mut host = EngineHost {
+        let host = EngineHost {
             engine: self.clone(),
             actor: actor.clone(),
             workflow: def.name.clone(),
             input_target,
         };
-        let report = oxytalon_workflow::run(&compiled, input, &mut host).await;
+        Ok((input, host))
+    }
 
+    /// Store a run's findings, audit it and say what happened.
+    pub(crate) fn finish_workflow_run(
+        &self,
+        actor: &Origin,
+        spec: &WorkflowRunSpec,
+        def: &Workflow,
+        report: Report,
+        debug: bool,
+    ) -> WorkflowRun {
         let (findings, skipped) = self.store_run_findings(actor, &def.name, &report);
         let status = match &report.status {
             RunStatus::Completed => "ok",
@@ -494,16 +521,17 @@ impl Engine {
                 "sends": report.sends.iter().map(|s| s.flow_id).collect::<Vec<_>>(),
                 "findings": findings.iter().map(|f| f.finding_id).collect::<Vec<_>>(),
                 "status": report.status,
+                "debug": debug,
             }),
             status,
         );
-        Ok(WorkflowRun {
+        WorkflowRun {
             workflow: def.name.clone(),
             sends_workflow: def.sends(),
             report,
             findings,
             skipped_findings: skipped,
-        })
+        }
     }
 
     /// A flow's response with its body decoded, as head + body.
@@ -643,7 +671,7 @@ fn cut(s: &mut String, max: usize) {
 }
 
 /// The engine as a workflow's way out.
-struct EngineHost {
+pub(crate) struct EngineHost {
     engine: Arc<Engine>,
     actor: Origin,
     workflow: String,

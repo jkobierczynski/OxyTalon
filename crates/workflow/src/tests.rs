@@ -696,3 +696,162 @@ fn debug_params_appends_to_a_multi_line_request() {
         String::from_utf8_lossy(&host.sent[0].raw)
     );
 }
+
+const TRACED: &str = r#"{"name": "t", "max_sends": 0, "steps": [
+  {"id": "pick", "op": "extract", "from": "request", "header": "authorization", "into": "auth", "pos": [10, 20]},
+  {"op": "set", "var": "short", "value": "{{auth|len}}", "if": {"var": "auth", "exists": true}},
+  {"op": "set", "var": "never", "value": "x", "if": {"var": "auth", "exists": false}},
+  {"op": "output", "value": "{{short}}"}
+]}"#;
+
+#[test]
+fn positions_are_kept_and_checked() {
+    let w = Workflow::from_json(TRACED.as_bytes()).expect("parses");
+    assert_eq!(w.steps[0].pos, Some([10.0, 20.0]));
+    assert!(w.to_json().contains("\"pos\""));
+    assert!(err(r#"{"name": "p", "steps": [{"op": "stop", "pos": [1e9, 0]}]}"#).contains("pos"));
+}
+
+#[test]
+fn a_trace_shows_inputs_outputs_skips_and_the_path() {
+    let c = wf(TRACED);
+    let mut host = FakeHost::default();
+    let r = block_on(crate::run_with(
+        &c,
+        input(),
+        &mut host,
+        RunOptions { trace: true },
+    ));
+    assert_eq!(r.status, RunStatus::Completed);
+    assert_eq!(r.trace.len(), 4);
+    let t = &r.trace;
+    assert_eq!(t[0].label, "pick");
+    assert_eq!(t[0].op, "extract");
+    assert_eq!(t[0].inputs[0].name, "request");
+    assert!(
+        t[0].inputs[0]
+            .value
+            .as_deref()
+            .unwrap()
+            .starts_with("GET /api/me")
+    );
+    assert_eq!(t[0].outputs[0].name, "auth");
+    assert!(
+        t[0].outputs[0]
+            .value
+            .as_deref()
+            .unwrap()
+            .starts_with("Bearer ")
+    );
+    assert_eq!(t[0].next, Some(1));
+    assert!(!t[1].skipped);
+    assert_eq!(t[1].inputs[0].name, "auth");
+    assert!(t[2].skipped);
+    assert!(t[2].outputs.is_empty());
+    assert_eq!(t[3].next, None);
+    assert!(t.iter().all(|s| s.elapsed_us > 0));
+    // Without the option, no trace.
+    let r = block_on(run(&c, input(), &mut FakeHost::default()));
+    assert!(r.trace.is_empty());
+}
+
+#[test]
+fn a_failing_step_carries_the_error_in_the_trace() {
+    let c = wf(r#"{"name": "f", "max_sends": 0, "steps": [
+      {"op": "extract", "from": "request", "header": "x-nope", "into": "v"},
+      {"op": "log", "message": "{{v}}"}
+    ]}"#);
+    let r = block_on(crate::run_with(
+        &c,
+        input(),
+        &mut FakeHost::default(),
+        RunOptions { trace: true },
+    ));
+    assert!(matches!(r.status, RunStatus::Failed { .. }));
+    assert_eq!(r.trace.len(), 2);
+    assert!(r.trace[1].error.as_deref().unwrap().contains("not set"));
+    assert_eq!(r.trace[1].inputs[0].value, None);
+}
+
+/// A host that records each checkpoint and stops at one.
+#[derive(Default)]
+struct Debugger {
+    seen: Vec<(usize, u32, usize, Vec<String>)>,
+    stop_at: Option<usize>,
+}
+
+impl Host for Debugger {
+    async fn send(&mut self, _req: SendRequest) -> Result<Sent, HostError> {
+        Err(HostError::Failed("no sends".into()))
+    }
+    async fn command(&mut self, _req: CommandRequest) -> Result<CommandDone, HostError> {
+        Err(HostError::Failed("no commands".into()))
+    }
+    async fn checkpoint(&mut self, at: &Checkpoint<'_>) -> Control {
+        self.seen.push((
+            at.step,
+            at.steps_run,
+            at.trace.len(),
+            at.vars(64).keys().cloned().collect(),
+        ));
+        if self.stop_at == Some(at.step) {
+            Control::Stop("paused for good".into())
+        } else {
+            Control::Go
+        }
+    }
+}
+
+#[test]
+fn checkpoints_come_before_every_step_and_can_stop_the_run() {
+    let c = wf(TRACED);
+    let mut host = Debugger::default();
+    let r = block_on(crate::run_with(
+        &c,
+        input(),
+        &mut host,
+        RunOptions { trace: true },
+    ));
+    assert_eq!(r.status, RunStatus::Completed);
+    assert_eq!(host.seen.len(), 4);
+    assert_eq!(host.seen[0].0, 0);
+    assert_eq!(host.seen[0].2, 0);
+    assert!(!host.seen[0].3.contains(&"auth".to_string()));
+    assert_eq!(host.seen[1].1, 1);
+    assert!(host.seen[1].3.contains(&"auth".to_string()));
+    assert_eq!(host.seen[3].2, 3);
+
+    let mut host = Debugger {
+        stop_at: Some(3),
+        ..Debugger::default()
+    };
+    let r = block_on(crate::run_with(
+        &c,
+        input(),
+        &mut host,
+        RunOptions { trace: true },
+    ));
+    assert_eq!(
+        r.status,
+        RunStatus::Stopped {
+            step: "#4".into(),
+            reason: "paused for good".into()
+        }
+    );
+    assert_eq!(r.steps_run, 3);
+    assert_eq!(r.output, None);
+}
+
+#[test]
+fn an_each_body_can_be_wired_elsewhere() {
+    // The loop's body is step "body", not the step after the each.
+    let c = wf(r#"{"name": "w", "max_sends": 0, "steps": [
+      {"id": "loop", "op": "each", "items": ["a", "b"], "var": "x", "done": "end", "next": "body"},
+      {"op": "log", "message": "never"},
+      {"id": "body", "op": "log", "message": "{{x}}", "next": "loop"},
+      {"id": "end", "op": "stop"}
+    ]}"#);
+    let r = block_on(run(&c, input(), &mut FakeHost::default()));
+    assert_eq!(r.status, RunStatus::Completed);
+    assert_eq!(r.log, vec!["body: a".to_string(), "body: b".to_string()]);
+}

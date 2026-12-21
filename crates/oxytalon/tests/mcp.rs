@@ -2500,6 +2500,38 @@ async fn an_agent_runs_a_workflow_under_supervision() {
             assert_eq!(run["report"]["output"], "200", "{v}");
             assert_eq!(run["findings"][0]["check_id"], "workflow/echo/echo", "{v}");
             assert_eq!(received.lock().unwrap().len(), 1);
+
+            // Debugging: a sending workflow is refused to the agent; one
+            // that never sends is stepped through.
+            let refused = m.err(
+                "workflow_debug",
+                json!({ "action": "start", "definition": def, "url": url }),
+            );
+            assert!(refused.to_string().contains("workflow_run"), "{refused}");
+            let offline = json!({ "name": "offline", "max_sends": 0, "steps": [
+                { "op": "set", "var": "a", "value": "1" },
+                { "op": "output", "value": "{{a}}" }
+            ] });
+            let d = m.ok(
+                "workflow_debug",
+                json!({ "action": "start", "definition": offline }),
+            );
+            assert_eq!(d["status"], "paused", "{d}");
+            let id = d["id"].clone();
+            let d = m.ok("workflow_debug", json!({ "action": "step", "id": id }));
+            assert_eq!(d["trace"][0]["outputs"][0]["value"], "1", "{d}");
+            let d = m.ok("workflow_debug", json!({ "action": "continue", "id": id }));
+            assert_eq!(d["status"], "finished", "{d}");
+            assert_eq!(d["result"]["report"]["output"], "1", "{d}");
+            let traced = m.ok(
+                "workflow_run",
+                json!({ "definition": offline, "trace": true }),
+            );
+            assert_eq!(
+                traced["report"]["trace"].as_array().unwrap().len(),
+                2,
+                "{traced}"
+            );
             m
         }
     })

@@ -582,3 +582,157 @@ async fn a_workflow_processes_fuzzer_payloads() {
         .flow;
     assert!(flow.target.contains("q=xaGk="), "{}", flow.target);
 }
+
+fn debug_req(
+    def: serde_json::Value,
+    flow: i64,
+    breakpoints: &[&str],
+    pause: bool,
+) -> oxytalon_core::workflow_debug::DebugStartReq {
+    serde_json::from_value(serde_json::json!({
+        "run": {"definition": def, "flow": flow},
+        "breakpoints": breakpoints,
+        "pause": pause,
+    }))
+    .unwrap()
+}
+
+fn control(id: &serde_json::Value, op: &str) -> oxytalon_core::workflow_debug::DebugControlReq {
+    serde_json::from_value(serde_json::json!({"id": id, "op": op})).unwrap()
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_debug_session_steps_pauses_at_breakpoints_and_sends_only_when_told() {
+    let (port, seen) = origin().await;
+    let dir = tempfile::tempdir().unwrap();
+    let e = engine(dir.path(), port);
+    let flow = captured(&e, port, "/vuln/me");
+
+    // Paused before the first step; nothing has run.
+    let v = e
+        .workflow_debug_start(&me(), debug_req(jwt_none(), flow, &[], true))
+        .await
+        .unwrap();
+    let id = v["id"].clone();
+    assert_eq!(v["status"], "paused");
+    assert_eq!(v["at"]["step"], 0);
+    assert_eq!(v["steps_run"], 0);
+    assert_eq!(v["steps"].as_array().unwrap().len(), 7);
+    assert!(
+        v["vars"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|x| x["name"] == "request")
+    );
+
+    // One step: the extract ran and its output is in the trace.
+    let v = e
+        .workflow_debug_control(&me(), control(&id, "step"))
+        .await
+        .unwrap();
+    assert_eq!(v["status"], "paused");
+    assert_eq!(v["at"]["step"], 1);
+    assert_eq!(v["trace"][0]["op"], "extract");
+    assert_eq!(v["trace"][0]["outputs"][0]["name"], "claims");
+    assert!(
+        v["vars"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|x| x["name"] == "claims")
+    );
+
+    // A breakpoint on the send: continue stops before it, nothing sent.
+    let bp: oxytalon_core::workflow_debug::DebugControlReq = serde_json::from_value(
+        serde_json::json!({"id": id, "op": "breakpoints", "breakpoints": ["#5"]}),
+    )
+    .unwrap();
+    let v = e.workflow_debug_control(&me(), bp).await.unwrap();
+    assert_eq!(v["breakpoints"][0], "#5");
+    let v = e
+        .workflow_debug_control(&me(), control(&id, "continue"))
+        .await
+        .unwrap();
+    assert_eq!(v["status"], "paused");
+    assert_eq!(v["at"]["label"], "#5");
+    assert_eq!(seen.load(Ordering::SeqCst), 0);
+    // `since` gives only the new trace entries.
+    let st: oxytalon_core::workflow_debug::DebugStateReq =
+        serde_json::from_value(serde_json::json!({"id": id, "since": 2})).unwrap();
+    let s = e.workflow_debug_state(&me(), st).unwrap();
+    assert_eq!(s["trace_from"], 2);
+    assert_eq!(s["trace"].as_array().unwrap().len(), 2);
+
+    // Continue to the end: one send, the finding stored, the run audited.
+    let v = e
+        .workflow_debug_control(&me(), control(&id, "continue"))
+        .await
+        .unwrap();
+    assert_eq!(v["status"], "finished");
+    assert_eq!(v["result"]["report"]["status"]["state"], "completed");
+    assert_eq!(seen.load(Ordering::SeqCst), 1);
+    assert_eq!(workflow_findings(&e).len(), 1);
+    let send_step = v["trace"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|t| t["op"] == "send")
+        .unwrap();
+    assert_eq!(send_step["send"], 0);
+    assert!(
+        e.workflow_debug_control(&me(), control(&id, "step"))
+            .await
+            .is_err()
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_stopped_session_sends_nothing_and_agents_debug_only_offline_workflows() {
+    let (port, seen) = origin().await;
+    let dir = tempfile::tempdir().unwrap();
+    let e = engine(dir.path(), port);
+    let flow = captured(&e, port, "/vuln/me");
+
+    let v = e
+        .workflow_debug_start(&me(), debug_req(jwt_none(), flow, &[], true))
+        .await
+        .unwrap();
+    let v = e
+        .workflow_debug_control(&me(), control(&v["id"], "stop"))
+        .await
+        .unwrap();
+    assert_eq!(v["status"], "finished");
+    assert_eq!(v["result"]["report"]["status"]["state"], "stopped");
+    assert_eq!(seen.load(Ordering::SeqCst), 0);
+
+    // An agent may not debug a workflow that sends...
+    let err = e
+        .workflow_debug_start(&bot(), debug_req(jwt_none(), flow, &[], true))
+        .await
+        .unwrap_err();
+    assert_eq!(err.code, ErrorCode::PermissionDenied);
+    // ...but may debug one that never sends, and only its own sessions.
+    let offline = serde_json::to_value(debug_leak()).unwrap();
+    let v = e
+        .workflow_debug_start(&bot(), debug_req(offline, flow, &[], false))
+        .await
+        .unwrap();
+    assert_eq!(v["status"], "finished");
+    let other = e
+        .workflow_debug_start(&me(), debug_req(jwt_none(), flow, &[], true))
+        .await
+        .unwrap();
+    let st: oxytalon_core::workflow_debug::DebugStateReq =
+        serde_json::from_value(serde_json::json!({"id": other["id"]})).unwrap();
+    assert_eq!(
+        e.workflow_debug_state(&bot(), st).unwrap_err().code,
+        ErrorCode::PermissionDenied
+    );
+    // An unknown breakpoint is refused.
+    let bad = e
+        .workflow_debug_start(&me(), debug_req(jwt_none(), flow, &["nope"], true))
+        .await
+        .unwrap_err();
+    assert_eq!(bad.code, ErrorCode::InvalidArgument);
+}

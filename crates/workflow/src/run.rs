@@ -93,6 +93,120 @@ pub trait Host {
     fn stopped(&self) -> bool {
         false
     }
+
+    /// Called before every step with the run's state, so a debugger can
+    /// pause (by not resolving until told to go on), show the variables
+    /// and the trace so far, or stop the run. The default goes on at once.
+    fn checkpoint(&mut self, _at: &Checkpoint<'_>) -> impl Future<Output = Control> + Send {
+        std::future::ready(Control::Go)
+    }
+}
+
+/// Whether a run goes on after a [`Host::checkpoint`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Control {
+    Go,
+    /// End the run as stopped, with the reason.
+    Stop(String),
+}
+
+/// The state of a run just before a step.
+pub struct Checkpoint<'a> {
+    /// The step about to run (0-based) and its label.
+    pub step: usize,
+    pub label: &'a str,
+    pub steps_run: u32,
+    /// The trace so far (empty unless the run traces).
+    pub trace: &'a [TraceStep],
+    pub sends: &'a [SendRecord],
+    pub findings: usize,
+    pub log: &'a [String],
+    vars: &'a Vars,
+}
+
+impl Checkpoint<'_> {
+    /// The variables now, each cut to `max` bytes (lossy text).
+    pub fn vars(&self, max: usize) -> BTreeMap<String, VarView> {
+        self.vars
+            .map
+            .iter()
+            .map(|(k, v)| (k.clone(), VarView::of(k, Some(&v.bytes), max)))
+            .collect()
+    }
+}
+
+/// Options of a run.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct RunOptions {
+    /// Keep a [`TraceStep`] per executed step in the report.
+    pub trace: bool,
+}
+
+/// Longest value preview in a trace, in bytes.
+pub const TRACE_PREVIEW: usize = 512;
+
+/// A variable's value as a trace or a debugger shows it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct VarView {
+    pub name: String,
+    /// Lossy text, cut; `None` when the variable is not set.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub value: Option<String>,
+    /// The whole value's length in bytes.
+    pub len: usize,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub cut: bool,
+}
+
+impl VarView {
+    fn of(name: &str, v: Option<&[u8]>, max: usize) -> VarView {
+        match v {
+            None => VarView {
+                name: name.to_string(),
+                value: None,
+                len: 0,
+                cut: false,
+            },
+            Some(b) => {
+                let mut s = lossy(&b[..b.len().min(max + 4)]);
+                let cut_off = b.len() > max;
+                cut(&mut s, max);
+                VarView {
+                    name: name.to_string(),
+                    cut: cut_off,
+                    value: Some(s),
+                    len: b.len(),
+                }
+            }
+        }
+    }
+}
+
+/// One executed step, as the trace records it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct TraceStep {
+    /// 1-based position in the run (a step in a loop appears once per pass).
+    pub seq: u32,
+    /// The step's index (0-based) and label.
+    pub step: usize,
+    pub label: String,
+    pub op: &'static str,
+    /// Its `if` did not hold, so it did nothing.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub skipped: bool,
+    /// The step that ran next (0-based); `None` when the run ended here.
+    pub next: Option<usize>,
+    /// What it read, before it ran.
+    pub inputs: Vec<VarView>,
+    /// What it wrote, after it ran (unset when it found nothing).
+    pub outputs: Vec<VarView>,
+    /// The index of its send in the report's `sends`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub send: Option<usize>,
+    /// Why the run ended at this step.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+    pub elapsed_us: u64,
 }
 
 /// What a run starts with. Every field is optional; a step that reads a
@@ -167,6 +281,9 @@ pub struct Report {
     pub output: Option<Vec<u8>>,
     /// The variables at the end, as text (lossy), cut to 256 bytes each.
     pub vars: BTreeMap<String, String>,
+    /// Every executed step, when the run was asked to trace.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub trace: Vec<TraceStep>,
 }
 
 #[derive(Debug, Clone)]
@@ -176,6 +293,11 @@ pub(crate) struct CStep {
     pub when: Option<CCond>,
     pub next: Option<usize>,
     pub op: COp,
+    /// The references the step reads (its condition's and templates'),
+    /// for the trace.
+    pub reads: Vec<String>,
+    /// The variables it may write.
+    pub writes: Vec<String>,
 }
 
 #[derive(Debug, Clone)]
@@ -249,6 +371,77 @@ pub(crate) enum COp {
     Log(Template),
     Output(Template),
     Stop,
+}
+
+impl COp {
+    pub(crate) fn name(&self) -> &'static str {
+        match self {
+            COp::Set { .. } => "set",
+            COp::Extract { .. } => "extract",
+            COp::Codec { .. } => "codec",
+            COp::Replace { .. } => "replace",
+            COp::Branch { .. } => "branch",
+            COp::Send { .. } => "send",
+            COp::Command { .. } => "command",
+            COp::Finding { .. } => "finding",
+            COp::Each { .. } => "each",
+            COp::Log(_) => "log",
+            COp::Output(_) => "output",
+            COp::Stop => "stop",
+        }
+    }
+
+    /// The references the operation reads, in order.
+    pub(crate) fn reads(&self, out: &mut Vec<String>) {
+        let mut t = |t: &Template| out.extend(t.refs().map(str::to_string));
+        match self {
+            COp::Set { value, .. } => t(value),
+            COp::Extract { from, .. } => out.push(from.clone()),
+            COp::Codec { input, .. } => t(input),
+            COp::Replace { input, with, .. } => {
+                t(input);
+                t(with);
+            }
+            COp::Branch { cond, .. } => cond.refs(out),
+            COp::Send {
+                request, target, ..
+            } => {
+                t(request);
+                match target {
+                    Some(x) => t(x),
+                    None => out.push("target".into()),
+                }
+            }
+            COp::Command { params, .. } => {
+                if let Some(p) = params {
+                    t(p);
+                }
+            }
+            COp::Finding {
+                title,
+                detail,
+                evidence,
+                param,
+                flow,
+                ..
+            } => {
+                t(title);
+                t(detail);
+                for x in [evidence, param].into_iter().flatten() {
+                    t(x);
+                }
+                if let Some(f) = flow {
+                    out.push(f.clone());
+                }
+            }
+            COp::Each { source, .. } => match source {
+                Items::Fixed(ts) => ts.iter().for_each(t),
+                Items::Split(x, _) => t(x),
+            },
+            COp::Log(x) | COp::Output(x) => t(x),
+            COp::Stop => {}
+        }
+    }
 }
 
 /// Where an `each` step's items come from.
@@ -369,6 +562,16 @@ fn message_part(raw: &[u8], part: &str) -> Option<Vec<u8>> {
 
 /// Run a compiled workflow.
 pub async fn run<H: Host>(wf: &Compiled, input: RunInput, host: &mut H) -> Report {
+    run_with(wf, input, host, RunOptions::default()).await
+}
+
+/// [`run`] with options (a trace).
+pub async fn run_with<H: Host>(
+    wf: &Compiled,
+    input: RunInput,
+    host: &mut H,
+    opts: RunOptions,
+) -> Report {
     let mut r = Report {
         status: RunStatus::Completed,
         steps_run: 0,
@@ -377,6 +580,7 @@ pub async fn run<H: Host>(wf: &Compiled, input: RunInput, host: &mut H) -> Repor
         log: Vec::new(),
         output: None,
         vars: BTreeMap::new(),
+        trace: Vec::new(),
     };
     let mut vars = Vars::default();
     if let Err((step, error)) = seed(wf, input.clone(), &mut vars) {
@@ -404,12 +608,57 @@ pub async fn run<H: Host>(wf: &Compiled, input: RunInput, host: &mut H) -> Repor
             };
             break;
         }
+        let control = host
+            .checkpoint(&Checkpoint {
+                step: step.index,
+                label: &step.label,
+                steps_run: r.steps_run,
+                trace: &r.trace,
+                sends: &r.sends,
+                findings: r.findings.len(),
+                log: &r.log,
+                vars: &vars,
+            })
+            .await;
+        if let Control::Stop(reason) = control {
+            r.status = RunStatus::Stopped {
+                step: step.label.clone(),
+                reason,
+            };
+            break;
+        }
         r.steps_run += 1;
+        let started = std::time::Instant::now();
+        let sends_before = r.sends.len();
+        if opts.trace {
+            r.trace.push(TraceStep {
+                seq: r.steps_run,
+                step: step.index,
+                label: step.label.clone(),
+                op: step.op.name(),
+                skipped: false,
+                next: None,
+                inputs: step
+                    .reads
+                    .iter()
+                    .map(|n| VarView::of(n, vars.get(n).as_deref(), TRACE_PREVIEW))
+                    .collect(),
+                outputs: Vec::new(),
+                send: None,
+                error: None,
+                elapsed_us: 0,
+            });
+        }
         let get = |n: &str| vars.get(n);
         if let Some(c) = &step.when
             && !c.eval(&get)
         {
             pc = step.index + 1;
+            if let Some(t) = r.trace.last_mut().filter(|_| opts.trace) {
+                t.skipped = true;
+                t.next = (pc < wf.steps.len()).then_some(pc);
+                t.elapsed_us = (started.elapsed().as_micros() as u64).max(1);
+            }
             continue;
         }
         let fail = |e: String| RunStatus::Failed {
@@ -747,7 +996,9 @@ pub async fn run<H: Host>(wf: &Compiled, input: RunInput, host: &mut H) -> Repor
                         r.status = fail(e);
                         break;
                     }
-                    goto = Some(step.index + 1);
+                    // The loop body: the step this one is wired to, else
+                    // the following one.
+                    goto = Some(step.next.unwrap_or(step.index + 1));
                 } else {
                     walks.remove(&step.index);
                     goto = Some(*done);
@@ -773,9 +1024,35 @@ pub async fn run<H: Host>(wf: &Compiled, input: RunInput, host: &mut H) -> Repor
                     break;
                 }
             },
-            COp::Stop => break,
+            COp::Stop => {
+                if opts.trace {
+                    finish_trace(&mut r, step, &vars, None, sends_before, started);
+                }
+                break;
+            }
         }
         pc = goto.unwrap_or(step.index + 1);
+        if opts.trace {
+            let next = (pc < wf.steps.len()).then_some(pc);
+            finish_trace(&mut r, step, &vars, next, sends_before, started);
+        }
+    }
+    // A step that ended the run without finishing: say why on it.
+    if let Some(t) = r.trace.last_mut()
+        && t.elapsed_us == 0
+    {
+        t.elapsed_us = 1;
+        t.error = match &r.status {
+            RunStatus::Completed => None,
+            RunStatus::Stopped { reason: e, .. }
+            | RunStatus::Failed { error: e, .. }
+            | RunStatus::OutOfScope { reason: e, .. } => Some(e.clone()),
+        };
+        if let Some(last) = r.sends.len().checked_sub(1)
+            && r.sends[last].step == t.label
+        {
+            t.send = Some(last);
+        }
     }
     for (k, v) in &vars.map {
         let mut s = lossy(&v.bytes);
@@ -783,6 +1060,28 @@ pub async fn run<H: Host>(wf: &Compiled, input: RunInput, host: &mut H) -> Repor
         r.vars.insert(k.clone(), s);
     }
     r
+}
+
+fn finish_trace(
+    r: &mut Report,
+    step: &CStep,
+    vars: &Vars,
+    next: Option<usize>,
+    sends_before: usize,
+    started: std::time::Instant,
+) {
+    let send = (r.sends.len() > sends_before).then(|| r.sends.len() - 1);
+    if let Some(t) = r.trace.last_mut() {
+        t.next = next;
+        t.outputs = step
+            .writes
+            .iter()
+            .map(|n| VarView::of(n, vars.get(n).as_deref(), TRACE_PREVIEW))
+            .collect();
+        t.send = send;
+        // At least 1, so a finished step tells from one that ended the run.
+        t.elapsed_us = (started.elapsed().as_micros() as u64).max(1);
+    }
 }
 
 /// Set the input variables and parameters.
@@ -933,6 +1232,7 @@ pub fn run_offline(wf: &Compiled, input: RunInput) -> Report {
             log: Vec::new(),
             output: None,
             vars: BTreeMap::new(),
+            trace: Vec::new(),
         },
     }
 }

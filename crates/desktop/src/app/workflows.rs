@@ -97,6 +97,7 @@ pub fn pretty_definition(v: &Value) -> String {
                     "id" => 0,
                     "op" => 1,
                     "if" => 2,
+                    "pos" => 4,
                     _ => 3,
                 });
                 let parts: Vec<String> = ks.iter().map(|k| field(k, &m[*k])).collect();
@@ -253,30 +254,32 @@ pub fn hooks_without(hooks: &[Value], name: &str) -> Vec<Value> {
 
 #[derive(Default)]
 pub struct WorkflowsUi {
-    loaded: bool,
+    pub(super) loaded: bool,
     /// Saved workflows (StoredWorkflow).
-    list: Vec<Value>,
+    pub(super) list: Vec<Value>,
     /// The saved workflow the editor was loaded from.
-    selected: Option<String>,
-    text: String,
+    pub(super) selected: Option<String>,
+    pub(super) text: String,
     /// The text changed since it was loaded or saved.
-    dirty: bool,
+    pub(super) dirty: bool,
     /// The last check: Ok(summary) or Err(problem).
-    check: Option<Result<String, String>>,
-    run_flow: String,
-    run_url: String,
-    run_vars: String,
-    run_payload: String,
-    running: bool,
-    report: Option<Value>,
-    hooks: Vec<Value>,
-    hook_filter: String,
+    pub(super) check: Option<Result<String, String>>,
+    pub(super) run_flow: String,
+    pub(super) run_url: String,
+    pub(super) run_vars: String,
+    pub(super) run_payload: String,
+    pub(super) running: bool,
+    pub(super) report: Option<Value>,
+    pub(super) hooks: Vec<Value>,
+    pub(super) hook_filter: String,
     /// The built-in starter workflows (BuiltinWorkflow).
-    builtins: Vec<Value>,
+    pub(super) builtins: Vec<Value>,
     /// The starter library section is open.
-    show_builtins: bool,
-    confirm_delete: bool,
-    error: Option<String>,
+    pub(super) show_builtins: bool,
+    pub(super) confirm_delete: bool,
+    pub(super) error: Option<String>,
+    /// The graph editor and debugger.
+    pub(super) graph: super::workflow_canvas::GraphUi,
 }
 
 impl App {
@@ -337,6 +340,7 @@ impl App {
             }
             WorkflowReply::Hooks(h) => w.hooks = h,
             WorkflowReply::Builtins(b) => w.builtins = b,
+            WorkflowReply::Debug(v) => self.graph_debug_reply(*v),
             WorkflowReply::Copied(v) => {
                 let name = v["name"].as_str().unwrap_or_default().to_string();
                 self.log.info(format!("copied starter into {name}"));
@@ -357,6 +361,9 @@ impl App {
             "WorkflowRun" => {
                 w.running = false;
                 w.error = Some(msg);
+            }
+            "WorkflowDebugStart" | "WorkflowDebugControl" | "WorkflowDebugState" => {
+                self.graph_debug_error(msg);
             }
             _ => w.error = Some(msg),
         }
@@ -380,6 +387,7 @@ impl App {
         w.check = None;
         w.report = None;
         w.confirm_delete = false;
+        w.graph.forget_run();
     }
 
     /// Load a built-in's definition into the editor as an unsaved draft the
@@ -392,6 +400,7 @@ impl App {
         w.check = None;
         w.report = None;
         w.confirm_delete = false;
+        w.graph.forget_run();
     }
 
     /// The starter library: read-only built-ins, each previewable and
@@ -440,6 +449,7 @@ impl App {
     }
 
     pub(super) fn workflows_view(&mut self, ui: &mut egui::Ui) {
+        self.graph_tick(ui.ctx());
         crate::panes::Pane::left("workflows-list")
             .resizable(true)
             .default_size(230.0)
@@ -646,6 +656,12 @@ impl App {
             };
         }
         ui.separator();
+        self.graph_toolbar(ui);
+        ui.separator();
+        if !self.workflows.graph.json {
+            self.graph_view(ui);
+            return;
+        }
         let outline = outline(&self.workflows.text);
         crate::panes::Pane::bottom("workflows-outline")
             .resizable(true)
@@ -735,7 +751,9 @@ impl App {
                     &w.run_vars,
                     &w.run_payload,
                 ) {
-                    Ok(spec) => {
+                    Ok(mut spec) => {
+                        spec["trace"] = json!(true);
+                        w.graph.session = None;
                         w.running = true;
                         w.error = None;
                         self.backend.workflow_run(spec);
@@ -812,6 +830,40 @@ impl App {
             ui.label(RichText::new("Log").strong());
             for l in &log {
                 ui.monospace(l.as_str().unwrap_or_default());
+            }
+        }
+        let trace = rep["trace"].as_array().cloned().unwrap_or_default();
+        if !trace.is_empty() {
+            ui.label(RichText::new("Path").strong())
+                .on_hover_text("Every step the run took; click one to select it on the graph");
+            let mut pick = None;
+            for t in &trace {
+                let skipped = t["skipped"].as_bool().unwrap_or(false);
+                let text = format!(
+                    "{:>3}  {}  {}{}",
+                    t["seq"].as_u64().unwrap_or(0),
+                    t["label"].as_str().unwrap_or("?"),
+                    t["op"].as_str().unwrap_or("?"),
+                    if skipped { "  (skipped)" } else { "" }
+                );
+                let r = if t["error"].is_string() {
+                    ui.add(
+                        egui::Label::new(RichText::new(text).monospace().color(RED))
+                            .sense(egui::Sense::click()),
+                    )
+                } else {
+                    ui.add(
+                        egui::Label::new(RichText::new(text).monospace())
+                            .sense(egui::Sense::click()),
+                    )
+                };
+                if r.clicked() {
+                    pick = t["step"].as_u64().map(|i| i as usize);
+                }
+            }
+            if let Some(i) = pick {
+                self.workflows.graph.selected = Some(i);
+                self.workflows.graph.json = false;
             }
         }
     }

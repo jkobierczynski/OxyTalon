@@ -52,6 +52,7 @@ Steps run in order. Every step may have:
 - `id`: a name other steps jump to.
 - `if`: a condition; the step is skipped when it does not hold.
 - `next`: the id of the step to go to after this one.
+- `pos`: `[x, y]`, where the visual editor draws the step. The run ignores it; it travels with the definition, so a layout survives export and import.
 
 | `op` | Fields | Does |
 | --- | --- | --- |
@@ -60,7 +61,7 @@ Steps run in order. Every step may have:
 | `codec` | `input`, `ops`, `into` | Runs Decoder steps over a template: `"base64 decode"`, `"url encode"`, `"sha256"` and so on. |
 | `replace` | `input`, `regex`, `with`, `into` | Replaces every match; `$1` names a group, and `with` is a template. |
 | `branch` | `when`, `then`, `else` | Jumps to `then` when the condition holds, else to `else` (or on). |
-| `each` | `var`, `done`, one of `items` (a list of templates) or `list` (a template split on `sep`, default newline), optional `index` | Loops over a list. Each pass sets `var` to the next item (and `index` to its 0-based position), then runs the steps after this one; put `"next"` back to the `each` step's `id` on a step that always runs to close the loop. When the list is exhausted it jumps to `done`. An empty list jumps straight to `done`. At most 1,000 items. |
+| `each` | `var`, `done`, one of `items` (a list of templates) or `list` (a template split on `sep`, default newline), optional `index` | Loops over a list. Each pass sets `var` to the next item (and `index` to its 0-based position), then runs the loop body: the step its own `next` names, else the step after it; put `"next"` back to the `each` step's `id` on a step that always runs to close the loop. When the list is exhausted it jumps to `done`. An empty list jumps straight to `done`. At most 1,000 items. |
 | `send` | `request`, `into`, `target`, `update_content_length` | Sends a request (a template) to `target` (default: the input target) and keeps the response, with its body decoded, in `into`. A send without a response leaves `into` unset. `Content-Length` is updated unless `update_content_length` is false. |
 | `command` | `extension`, `command`, `params`, `into`, `error` | Runs a command of a loaded extension (`oxytalon ext show` lists its commands). `params` is a template that must give JSON (default `{}`); the command's text output goes to `into`. When the command reports an error, the message goes to `error` and `into` is unset; without `error` the run fails. The command's own sends count against the workflow's `max_sends`: a send command whose `max_sends` is more than what is left is refused before it runs. Its flows count as the workflow's sends (`flow` of a later `finding` defaults to the last). |
 | `finding` | `check`, `title`, `severity`, `confidence`, `detail`, `evidence`, `flow`, `param` | Raises a finding on the flow held in `flow` (default: the last response sent, else the input flow). Evidence is redacted like every other source. |
@@ -92,6 +93,22 @@ A template that reads a variable that is not set fails the run at that step. Var
 ```
 
 A test names `var` and exactly one of `exists`, `equals`, `contains`, `starts_with`, `matches`, `in`, `greater_than`, `less_than` (the value read as a number), `longer_than`, `shorter_than` (length in bytes). `ignore_case` applies to the text comparisons. `all`, `any` and `not` combine tests, up to 64 in one condition.
+
+## Traces and debugging
+
+A run asked to trace (`oxytalon workflow run ... --trace`, `trace: true` in the API and MCP) returns one entry per executed step: its position in the run, the step, whether its `if` skipped it, the step that ran next, what it read before it ran (`inputs`: every variable or message part its condition and templates name, with its value) and what it wrote after (`outputs`), the send it made and the time it took. A step that ended the run carries the error. Values are cut to 512 bytes; a loop's steps appear once per pass.
+
+A **debug session** is a run held in the daemon that pauses before steps:
+
+```
+oxytalon workflow debug start jwt-none --flow 1234 --break '#5'
+oxytalon workflow debug step 1        # run one step, pause again
+oxytalon workflow debug continue 1    # run to the next breakpoint or the end
+oxytalon workflow debug state 1       # variables, trace, result
+oxytalon workflow debug stop 1
+```
+
+It starts paused before the first step (`--no-pause`: only at breakpoints; with no breakpoints that is a run with live status that clients poll). Breakpoints name steps by id or `#N`, and can be changed while it runs (`debug break ID STEP...`). Every answer has the status (`running`, `paused`, `finished`), the step it is paused before, the variables (4 KiB of each), the trace (from `--since N` on, so a poller fetches only what is new) and, once finished, the run's result. The run is an ordinary run: its sends go through scope, its findings are stored and it is audited `workflow.run` with `debug: true`. A session left paused for 30 minutes is stopped; at most 8 run at once and finished ones are kept for 30 minutes. Agents debug only workflows that never send or run commands (and only their own sessions); a run that acts goes through `workflow_run`, whose approval fixes the definition.
 
 ## How a run ends
 
@@ -149,7 +166,9 @@ Saving and deleting a workflow are changes: an agent's call waits for approval u
 
 ## Interfaces
 
-- CLI: `oxytalon workflow list|show|check|save|rm|run|hooks|library|copy`, `oxytalon fuzz start --payload-workflow`. `show`/`run` accept a built-in's name; `copy NAME [--as NEW]` saves an editable copy.
-- MCP: `workflows_list`, `workflows_builtins`, `workflow_get`, `workflow_check`, `workflow_hooks_list`, `workflow_save`, `workflow_copy`, `workflow_delete`, `workflow_run`, and `payload_workflow` on `fuzz_start`.
-- API: `WorkflowList`, `WorkflowBuiltins`, `WorkflowGet`, `WorkflowCheck`, `WorkflowSave`, `WorkflowCopyBuiltin`, `WorkflowDelete`, `WorkflowRun`, `WorkflowHooksGet`, `WorkflowHooksSet` (JSON replies), and `StartFuzzRequest.payload_workflow`.
+- CLI: `oxytalon workflow list|show|check|save|rm|run [--trace]|debug start|step|continue|pause|stop|state|break|hooks|library|copy`, `oxytalon fuzz start --payload-workflow`. `show`/`run` accept a built-in's name; `copy NAME [--as NEW]` saves an editable copy.
+- MCP: `workflows_list`, `workflows_builtins`, `workflow_get`, `workflow_check`, `workflow_hooks_list`, `workflow_save`, `workflow_copy`, `workflow_delete`, `workflow_run` (with `trace`), `workflow_debug`, and `payload_workflow` on `fuzz_start`.
+- API: `WorkflowList`, `WorkflowBuiltins`, `WorkflowGet`, `WorkflowCheck`, `WorkflowSave`, `WorkflowCopyBuiltin`, `WorkflowDelete`, `WorkflowRun`, `WorkflowDebugStart`, `WorkflowDebugControl`, `WorkflowDebugState`, `WorkflowHooksGet`, `WorkflowHooksSet` (JSON replies), and `StartFuzzRequest.payload_workflow`.
 - Desktop: the **Workflows** view (`--view workflows`): saved workflows, a JSON editor with one step per line, an **Insert step** menu of templates (including `each`), a step outline, a **Starter library** section (preview or copy a built-in), **Check**, **Save** and **Delete** through the daemon, **Run** on a flow id or URL with payload and parameters (status, sends, findings, output and log), and the passive hooks (add with a filter, remove). The Fuzzer has a **Payload workflow** field. ![Workflows view](screenshots/desktop/workflows.png)
+
+  The editor opens on a **Graph** (switch to **JSON** for the text; both edit the same definition, the daemon's check stays the authority). Every step is a node coloured by its kind, showing its label, op, what it does and its `if`; the jumps are wires from its output ports (`next`, a branch's `then`/`else`, an each's `body`/`done`) to the steps they reach, dashed where the run just falls through to the next step, with a faint dashed line from a step with an `if` to where it goes when skipped. Drag an op from the **Add** row onto the canvas (or click it) to add a step (an `each` comes as a loop: the each, a body that goes back to it, and a stop); drag nodes to move them (their `pos`); drag from an output port to a step to connect it, right-click the port to clear the jump; right-click a node to delete it; drag the background or scroll to pan, **−**/**+**/**Fit** to zoom, **Auto layout** to place every node again. The **inspector** on the right edits the selected step: its id (renamed everywhere it is named), a condition builder for its `if` and a branch's `when` (variable, test, value, ignore case; **Combine…** for `all`/`any`/`not` as JSON), a form for every field of its op, and where each port goes. **Run live** runs the editor's text on the Run pane's input and colours the nodes as the steps run (green ran, red failed, faded skipped, ×N passes, the wires taken drawn green); **Debug** starts paused before the first step, then **Step**, **Continue**, **Pause** and **Stop**; double-click a node (or tick **Breakpoint**) to pause there, also while a run is live. The step it waits at is outlined amber, the inspector shows the selected step's last pass (what it read and wrote, how long it took, its send's flow in History) and the run's **Variables** and log. An ordinary **Run** keeps a trace too: its **Path** lists every step taken. **Import** and **Export** read and write a definition as a `.json` file on this computer (a starter's JSON with its `definition` works too); **Copy JSON** puts it on the clipboard. ![Workflow graph after a run](screenshots/desktop/workflow-graph.png) ![Paused at a breakpoint](screenshots/desktop/workflow-debug.png)

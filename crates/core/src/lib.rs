@@ -80,6 +80,7 @@ pub mod suppress;
 pub mod templates;
 pub mod transform;
 pub mod wordlists;
+pub mod workflow_debug;
 pub mod workflows;
 pub mod ws;
 
@@ -491,6 +492,8 @@ pub struct Engine {
     /// Hosts a throttled fuzz job paused (`host:port` to until when), so
     /// every fuzz job to that host waits too.
     host_pauses: Mutex<fuzz_run::HostPauses>,
+    /// Workflow debug sessions (paused or live runs).
+    workflow_debug: Mutex<workflow_debug::Sessions>,
     /// Live shared budgets of the resource pools in use, by pool name, so
     /// every job on a pool draws from one concurrency and rate budget
     /// (`crate::pools`).
@@ -686,6 +689,7 @@ impl Engine {
             agents: Mutex::new(agent::AgentState::new(agent_policy)),
             jobs: Mutex::new(jobs::LiveJobs::new()),
             host_pauses: Mutex::new(fuzz_run::HostPauses::new()),
+            workflow_debug: Mutex::new(workflow_debug::Sessions::default()),
             pool_budgets: Mutex::new(std::collections::HashMap::new()),
             passive: scan::Passive::new(disabled_checks),
             workflow_hooks: Mutex::new(Arc::new(Vec::new())),

@@ -31,3 +31,4 @@ pub mod tags;
 pub mod theme;
 pub mod toolbars;
 pub mod versions;
+pub mod workflow_graph;

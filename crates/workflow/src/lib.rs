@@ -50,8 +50,8 @@ mod tests;
 pub use cond::Condition;
 pub use library::{Builtin, builtin, builtins};
 pub use run::{
-    CommandDone, CommandRequest, Host, HostError, Report, RunInput, RunStatus, SendRequest, Sent,
-    run, run_offline,
+    Checkpoint, CommandDone, CommandRequest, Control, Host, HostError, Report, RunInput,
+    RunOptions, RunStatus, SendRequest, Sent, TraceStep, VarView, run, run_offline, run_with,
 };
 pub use template::Template;
 
@@ -74,6 +74,9 @@ pub const NAME_MAX: usize = 64;
 pub const REGEX_MAX: usize = 4 * 1024;
 /// Compiled regex size limit (bytes of the program).
 pub const REGEX_SIZE_LIMIT: usize = 1024 * 1024;
+
+/// Largest coordinate of a step's editor position.
+pub const POS_MAX: f32 = 1_000_000.0;
 
 /// Most items an `each` step walks through.
 pub const MAX_ITEMS: usize = 1_000;
@@ -125,6 +128,9 @@ pub struct Step {
     /// The step to go to after this one (default: the following step).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub next: Option<String>,
+    /// Where an editor draws the step (`[x, y]`); the run ignores it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pos: Option<[f32; 2]>,
     #[serde(flatten)]
     pub op: Op,
 }
@@ -138,6 +144,8 @@ pub struct StepRepr {
     when: Option<Condition>,
     #[serde(default)]
     next: Option<String>,
+    #[serde(default)]
+    pos: Option<[f32; 2]>,
     #[serde(flatten)]
     rest: serde_json::Map<String, serde_json::Value>,
 }
@@ -152,6 +160,7 @@ impl TryFrom<StepRepr> for Step {
             id: r.id,
             when: r.when,
             next: r.next,
+            pos: r.pos,
             op,
         })
     }
@@ -397,6 +406,14 @@ impl Workflow {
 
         let mut ids = BTreeMap::new();
         for (i, s) in self.steps.iter().enumerate() {
+            if let Some([x, y]) = s.pos
+                && !(x.is_finite() && y.is_finite() && x.abs() <= POS_MAX && y.abs() <= POS_MAX)
+            {
+                return Err(at(
+                    i,
+                    Error::invalid(format!("pos must be two numbers within ±{POS_MAX}")),
+                ));
+            }
             if let Some(id) = &s.id {
                 validate_name("step", id).map_err(|e| at(i, e))?;
                 if ids.insert(id.clone(), i).is_some() {
@@ -438,12 +455,27 @@ impl Workflow {
             };
             let next = jump(i, &s.next)?;
             let op = s.op.compile(&known, &jump, i).map_err(|e| at(i, e))?;
+            let mut reads: Vec<String> = Vec::new();
+            if let Some(c) = &when {
+                c.refs(&mut reads);
+            }
+            op.reads(&mut reads);
+            let mut seen = BTreeSet::new();
+            reads.retain(|r| seen.insert(r.clone()));
+            let writes =
+                s.op.sets()
+                    .into_iter()
+                    .chain(s.op.sets_also())
+                    .map(str::to_string)
+                    .collect();
             steps.push(run::CStep {
                 index: i,
                 label: s.id.clone().unwrap_or_else(|| format!("#{}", i + 1)),
                 when,
                 next,
                 op,
+                reads,
+                writes,
             });
         }
         Ok(Compiled {

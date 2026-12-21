@@ -988,6 +988,27 @@ pub enum WorkflowReply {
     Copied(Box<serde_json::Value>),
     /// The passive hooks (PassiveHook list), after a read or a change.
     Hooks(Vec<serde_json::Value>),
+    /// A debug session's state (after a start, a command or a poll).
+    Debug(Box<serde_json::Value>),
+}
+
+/// A workflow debug call.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DebugCall {
+    Start,
+    Control,
+    State,
+}
+
+impl DebugCall {
+    /// The RPC name, as errors name it.
+    pub fn op(self) -> &'static str {
+        match self {
+            DebugCall::Start => "WorkflowDebugStart",
+            DebugCall::Control => "WorkflowDebugControl",
+            DebugCall::State => "WorkflowDebugState",
+        }
+    }
 }
 
 /// The RPC name of an API workbench call (as errors name it).
@@ -3594,6 +3615,25 @@ impl Backend {
                 .into_inner();
             Ok(Reply::Workflow(WorkflowReply::Ran(Box::new(json_of(
                 r, "run",
+            )?))))
+        });
+    }
+
+    /// Start, steer or read a workflow debug session (JSON as
+    /// oxytalon_core::workflow_debug takes it).
+    pub fn workflow_debug(&self, call: DebugCall, req: serde_json::Value) {
+        self.call(call.op(), move |mut c| async move {
+            let r = pb::WorkflowDebugRequest {
+                json: req.to_string(),
+            };
+            let r = match call {
+                DebugCall::Start => c.workflow_debug_start(r).await,
+                DebugCall::Control => c.workflow_debug_control(r).await,
+                DebugCall::State => c.workflow_debug_state(r).await,
+            }?
+            .into_inner();
+            Ok(Reply::Workflow(WorkflowReply::Debug(Box::new(json_of(
+                r, "debug",
             )?))))
         });
     }

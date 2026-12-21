@@ -196,6 +196,15 @@ fn no_tests(tests: usize) -> Result<(), Error> {
 }
 
 impl CCond {
+    /// The references the condition reads, in order.
+    pub(crate) fn refs(&self, out: &mut Vec<String>) {
+        match self {
+            CCond::All(l) | CCond::Any(l) => l.iter().for_each(|c| c.refs(out)),
+            CCond::Not(c) => c.refs(out),
+            CCond::Test { var, .. } => out.push(var.clone()),
+        }
+    }
+
     /// Evaluate with `get` resolving a variable reference to its value.
     pub(crate) fn eval(&self, get: &dyn Fn(&str) -> Option<Vec<u8>>) -> bool {
         match self {
