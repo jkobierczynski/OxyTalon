@@ -32,6 +32,10 @@ type NodeKey = (String, String);
 #[derive(Default)]
 pub struct SiteMapUi {
     pub(super) filter: String,
+    /// The query for the flow list beside the tree: the selected node's
+    /// flows within [`Self::applied`], or the applied filter when no node
+    /// is selected. Separate from History's own filter input.
+    pub(super) flow_filter: String,
     applied: String,
     generation: u64,
     hosts: Vec<pb::SiteNode>,
@@ -270,12 +274,23 @@ impl App {
         // The flow pane follows the filter: the selected node's flows
         // within it, or every flow it keeps when no node is selected.
         let q = self.sitemap.selected_query.clone().unwrap_or_default();
-        self.filter_input = if q.is_empty() {
+        self.sitemap.flow_filter = if q.is_empty() {
             self.sitemap.applied.clone()
         } else {
             self.node_query(&q)
         };
-        self.apply_filter();
+        self.apply_sitemap_filter();
+    }
+
+    /// Reload the shared flow list with the Site map's flow query. Only
+    /// when the Site map is on screen: History keeps its own query and
+    /// reloads it when opened.
+    pub(super) fn apply_sitemap_filter(&mut self) {
+        if self.view != View::SiteMap {
+            return;
+        }
+        let q = self.sitemap.flow_filter.trim().to_string();
+        self.start_history(q, self.history.oldest_first);
     }
 
     pub(super) fn sitemap_reset(&mut self) {
@@ -589,9 +604,10 @@ impl App {
             self.sitemap_request(Some(k.0.clone()), String::new(), None);
         }
         self.sitemap.selected = Some(k.clone());
-        self.sitemap.selected_query = Some(format!("host:\"{}\"", k.0));
-        self.filter_input = format!("host:\"{}\"", k.0);
-        self.apply_filter();
+        let q = format!("host:\"{}\"", k.0);
+        self.sitemap.selected_query = Some(q.clone());
+        self.sitemap.flow_filter = self.node_query(&q);
+        self.apply_sitemap_filter();
         if !self.sitemap.loaded {
             self.sitemap_reload();
         }
@@ -600,8 +616,8 @@ impl App {
     fn sitemap_select(&mut self, n: &pb::SiteNode) {
         self.sitemap.selected = Some(key(n));
         self.sitemap.selected_query = Some(n.query.clone());
-        self.filter_input = self.node_query(&n.query);
-        self.apply_filter();
+        self.sitemap.flow_filter = self.node_query(&n.query);
+        self.apply_sitemap_filter();
     }
 
     /// A node's flow query within the site map's filter.
@@ -625,7 +641,8 @@ impl App {
 
     /// Whether the tree leaves this host out: "In scope only" is on and
     /// the scope check says it is not in scope (or its name does not
-    /// resolve). Hosts still being checked stay until the answer comes.
+    /// resolve). Hosts still being checked are hidden until the answer
+    /// comes, so out-of-scope hosts never flash into the filtered tree.
     fn sitemap_hidden(&mut self, n: &pb::SiteNode) -> bool {
         if !self.config.sitemap_in_scope_only {
             return false;
@@ -633,18 +650,28 @@ impl App {
         let port = n.ports.first().map_or(443, |p| *p as u16);
         match self.host_scope(&n.host, port) {
             HostScope::Done(a) => !matches!(a, Advice::InScope),
-            HostScope::Checking => false,
+            HostScope::Checking => true,
             HostScope::Failed(_) => true,
         }
     }
 
-    /// The hosts the tree shows, in order.
-    fn sitemap_shown_hosts(&mut self) -> Vec<pb::SiteNode> {
+    /// The hosts the tree shows, in order; how many are hidden; and how
+    /// many of those are still waiting for their scope check.
+    fn sitemap_shown_hosts(&mut self) -> (Vec<pb::SiteNode>, usize, usize) {
         let hosts = self.sitemap.hosts.clone();
-        hosts
-            .into_iter()
-            .filter(|h| !self.sitemap_hidden(h))
-            .collect()
+        let (mut shown, mut hidden, mut checking) = (Vec::new(), 0, 0);
+        for h in hosts {
+            if self.sitemap_hidden(&h) {
+                hidden += 1;
+                let port = h.ports.first().map_or(443, |p| *p as u16);
+                if matches!(self.host_scope(&h.host, port), HostScope::Checking) {
+                    checking += 1;
+                }
+            } else {
+                shown.push(h);
+            }
+        }
+        (shown, hidden, checking)
     }
 
     /// Every row of the tree as drawn (open nodes' children included), in
@@ -749,6 +776,7 @@ impl App {
             }
             if ui.button("Show in History").clicked() {
                 self.sitemap_select(n);
+                self.filter_input = self.sitemap.flow_filter.clone();
                 self.view = View::History;
                 ui.close();
             }
@@ -857,8 +885,7 @@ impl App {
     }
 
     pub(super) fn sitemap_view(&mut self, ui: &mut egui::Ui) {
-        let hosts = self.sitemap_shown_hosts();
-        let hidden = self.sitemap.hosts.len() - hosts.len();
+        let (hosts, hidden, checking) = self.sitemap_shown_hosts();
         ui.horizontal(|ui| {
             ui.label("Filter");
             let r = ui.add(
@@ -896,7 +923,11 @@ impl App {
                     "{} hosts{}{}",
                     self.sitemap.hosts.len(),
                     if hidden > 0 {
-                        format!(" · {hidden} out of scope hidden")
+                        if checking > 0 {
+                            format!(" · {checking} checking scope…")
+                        } else {
+                            format!(" · {hidden} out of scope hidden")
+                        }
                     } else {
                         String::new()
                     },
@@ -937,9 +968,11 @@ impl App {
                         self.sitemap_density(ui);
                         if hosts.is_empty() && hidden > 0 {
                             ui.label(
-                                RichText::new(
-                                    "Every host is out of scope: untick Hide out of scope.",
-                                )
+                                RichText::new(if checking > 0 {
+                                    "Checking scope…"
+                                } else {
+                                    "Every host is out of scope: untick Hide out of scope."
+                                })
                                 .weak(),
                             );
                         } else if hosts.is_empty() {
@@ -985,6 +1018,7 @@ impl App {
                     .monospace(),
                 );
                 if ui.button("Open in History").clicked() {
+                    self.filter_input = self.sitemap.flow_filter.clone();
                     self.view = View::History;
                 }
                 if ui
