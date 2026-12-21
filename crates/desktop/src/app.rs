@@ -1915,15 +1915,28 @@ impl App {
                 let gap = ui.spacing().item_spacing.x;
                 let x = ui.cursor().left() + gap;
                 ui.add_space(2.0 * gap + 1.0);
+                // The status stays on the first row, at the right: the
+                // tabs wrap in the room left of it, so it adds no row.
+                let status_w = self.top_widths.1;
+                let tabs_w = (ui.available_width() - status_w - 16.0).max(80.0);
                 let tabs = ui
-                    .vertical(|ui| ui.horizontal_wrapped(|ui| self.top_tabs(ui)))
+                    .allocate_ui_with_layout(
+                        Vec2::new(tabs_w, 0.0),
+                        egui::Layout::top_down(egui::Align::Min),
+                        |ui| ui.horizontal_wrapped(|ui| self.top_tabs(ui)),
+                    )
                     .response
                     .rect;
                 let stroke = ui.visuals().widgets.noninteractive.bg_stroke;
                 ui.painter().vline(x, tabs.y_range(), stroke);
-            });
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                self.top_status(ui)
+                let status = ui
+                    .with_layout(egui::Layout::right_to_left(egui::Align::Min), |ui| {
+                        self.top_status(ui)
+                    })
+                    .response
+                    .rect
+                    .width();
+                self.top_widths.1 = status;
             });
         }
     }
@@ -2383,7 +2396,7 @@ impl App {
         {
             self.toggle_appearance();
         }
-        ui.separator();
+        status_separator(ui);
         let (color, text) = match &self.conn {
             ConnState::Idle => (Color32::GRAY, "no project".to_string()),
             ConnState::Connecting => (AMBER, "connecting…".into()),
@@ -2402,7 +2415,7 @@ impl App {
             }
             _ => {}
         }
-        ui.separator();
+        status_separator(ui);
         if self.proxy_settings.recording_paused() {
             ui.label(RichText::new("recording paused").color(AMBER))
                 .on_hover_text("History logging is paused: the proxy forwards, nothing is stored (Proxy > Settings)");
@@ -5503,11 +5516,23 @@ fn url_host(host: &str) -> String {
 /// A vertical separator as tall as a top-bar button, for rows whose
 /// height is not bounded (`ui.separator()` takes all the height left).
 fn row_separator(ui: &mut egui::Ui) {
+    separator_of(ui, crate::panes::z(26.0));
+}
+
+/// A separator between status items: as tall as a line of text in a row
+/// (`ui.separator()` there takes all the height left, and the top bar
+/// grows to it), a plain one in the menu column's status.
+fn status_separator(ui: &mut egui::Ui) {
+    if ui.layout().is_horizontal() {
+        separator_of(ui, ui.spacing().interact_size.y);
+    } else {
+        ui.separator();
+    }
+}
+
+fn separator_of(ui: &mut egui::Ui, height: f32) {
     let space = ui.spacing().item_spacing.x;
-    let (rect, _) = ui.allocate_exact_size(
-        Vec2::new(space, crate::panes::z(26.0)),
-        egui::Sense::hover(),
-    );
+    let (rect, _) = ui.allocate_exact_size(Vec2::new(space, height), egui::Sense::hover());
     let stroke = ui.visuals().widgets.noninteractive.bg_stroke;
     ui.painter().vline(rect.center().x, rect.y_range(), stroke);
 }
