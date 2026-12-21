@@ -110,6 +110,16 @@ struct SuppressRulesReq {
     rules: Vec<oxytalon_store::SuppressRule>,
 }
 
+/// `SetMessagePanes`: the panes, or back to the defaults.
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SetPanesReq {
+    #[serde(default)]
+    panes: Option<Vec<oxytalon_core::panes::PaneDef>>,
+    #[serde(default)]
+    reset: bool,
+}
+
 fn json_reply<T: serde::Serialize>(v: &T) -> Response<pb::OrganizerJsonReply> {
     Response::new(pb::OrganizerJsonReply {
         json: serde_json::to_string(v).unwrap_or_default(),
@@ -3047,6 +3057,43 @@ impl OxyTalon for Service {
         let r = from_json(&req.into_inner().json, "DOM snapshot request")?;
         Ok(json_reply(
             &blocking(&self.engine, move |e| e.dom_snapshot_json(r)).await?,
+        ))
+    }
+
+    async fn get_message_panes(
+        &self,
+        _req: Request<pb::PanesJsonRequest>,
+    ) -> Result<Response<pb::OrganizerJsonReply>, Status> {
+        Ok(json_reply(
+            &blocking(&self.engine, |e| e.message_panes()).await?,
+        ))
+    }
+
+    async fn set_message_panes(
+        &self,
+        req: Request<pb::PanesJsonRequest>,
+    ) -> Result<Response<pb::OrganizerJsonReply>, Status> {
+        let actor = self.actor(&req);
+        let r: SetPanesReq = from_json(&req.into_inner().json, "message panes")?;
+        let panes = match (r.panes, r.reset) {
+            (Some(_), true) => {
+                return Err(Status::invalid_argument("give panes or reset, not both"));
+            }
+            (None, false) => return Err(Status::invalid_argument("give panes or reset")),
+            (p, _) => p,
+        };
+        Ok(json_reply(
+            &blocking(&self.engine, move |e| e.set_message_panes(&actor, panes)).await?,
+        ))
+    }
+
+    async fn run_message_panes(
+        &self,
+        req: Request<pb::PanesJsonRequest>,
+    ) -> Result<Response<pb::OrganizerJsonReply>, Status> {
+        let r = from_json(&req.into_inner().json, "message panes run")?;
+        Ok(json_reply(
+            &blocking(&self.engine, move |e| e.run_message_panes(r)).await?,
         ))
     }
 

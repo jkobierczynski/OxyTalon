@@ -3537,3 +3537,55 @@ async fn an_agent_infers_an_api_from_captured_traffic() {
     })
     .await;
 }
+
+/// An agent lists the message panes and runs them on a stored flow (a read:
+/// a response's token decoded by the default pane); a flow is required.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_agent_reads_message_panes() {
+    let dir = if cfg!(unix) {
+        tempfile::Builder::new().prefix("oxy").tempdir_in("/tmp")
+    } else {
+        tempfile::Builder::new().prefix("oxy").tempdir()
+    }
+    .unwrap();
+    let p = oxytalon_core::create_project(&dir.path().join("p")).unwrap();
+    let engine = Engine::open(
+        &p,
+        SystemScopeSource::Fixed(SystemScope::Absent),
+        oxytalon_net::Resolver::System,
+        "test",
+    )
+    .unwrap();
+    let id = engine
+        .record_flow(captured(
+            "/token",
+            "alice",
+            r#"{"access_token":"eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiJhbGljZSJ9.c2ln"}"#,
+        ))
+        .unwrap()
+        .0;
+    serve(engine.clone(), &p).await;
+    let d = dir.path().to_path_buf();
+
+    blocking(move || {
+        let mut m = Mcp::start(&p, &d.join("mcp.log"));
+        m.call(
+            "initialize",
+            json!({ "protocolVersion": "2025-11-25", "capabilities": {}, "clientInfo": { "name": "t", "version": "1" } }),
+        );
+        m.send(&json!({ "jsonrpc": "2.0", "method": "notifications/initialized" }));
+        let list = m.ok("message_panes_list", json!({}));
+        assert_eq!(list["is_default"], true, "{list}");
+        let run = m.ok("message_panes_run", json!({ "flow": id }));
+        let panes = run["panes"].as_array().unwrap();
+        let token = panes
+            .iter()
+            .find(|p| p["id"] == "token-jwt")
+            .unwrap_or_else(|| panic!("{run}"));
+        assert!(token["text"].as_str().unwrap().contains("alice"), "{run}");
+        assert!(run["note"].is_string(), "{run}");
+        let bad = m.err("message_panes_run", json!({}));
+        assert!(bad.to_string().contains("flow"), "{bad}");
+    })
+    .await;
+}

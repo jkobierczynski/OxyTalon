@@ -2724,6 +2724,8 @@ impl App {
                             scripts: &mut self.config.render_scripts,
                             resources: &mut self.config.render_resources,
                             grpc: self.modules.shows("api"),
+                            location: "fuzzer",
+                            panes_gen: self.panes_gen,
                         },
                     );
                     if shown.settings_changed {

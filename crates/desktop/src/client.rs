@@ -345,6 +345,17 @@ pub enum GrpcCall {
     Schemas,
 }
 
+/// A message-panes call (polled by the caller).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PanesCall {
+    /// `GetMessagePanes`.
+    Get,
+    /// `SetMessagePanes`.
+    Set,
+    /// `RunMessagePanes`.
+    Run,
+}
+
 /// Which JS Miner read a [`Reply::Js`] answers.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum JsKind {
@@ -1689,6 +1700,26 @@ impl Backend {
             let reply = match call {
                 GrpcCall::Decode => c.grpc_decode(r).await?,
                 GrpcCall::Schemas => c.grpc_schemas(r).await?,
+            }
+            .into_inner();
+            serde_json::from_str(&reply.json).map_err(|e| Status::internal(e.to_string()))
+        })
+    }
+
+    /// A message-panes call, polled by the caller.
+    pub fn panes_json(
+        &self,
+        call: PanesCall,
+        req: serde_json::Value,
+    ) -> Receiver<Result<serde_json::Value, String>> {
+        self.polled(move |mut c| async move {
+            let r = pb::PanesJsonRequest {
+                json: req.to_string(),
+            };
+            let reply = match call {
+                PanesCall::Get => c.get_message_panes(r).await?,
+                PanesCall::Set => c.set_message_panes(r).await?,
+                PanesCall::Run => c.run_message_panes(r).await?,
             }
             .into_inner();
             serde_json::from_str(&reply.json).map_err(|e| Status::internal(e.to_string()))
