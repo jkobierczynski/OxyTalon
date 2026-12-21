@@ -50,6 +50,9 @@ pub struct SiteMapUi {
     /// The selected node's own flow query (without the site map filter),
     /// so a new filter can narrow its flow list again.
     selected_query: Option<String>,
+    /// `applied` has been initialised from the saved Site map settings
+    /// (first load, or after a project switch).
+    settings_applied: bool,
     error: Option<ApiError>,
     window_limited: bool,
     stale: bool,
@@ -204,6 +207,23 @@ fn classes(n: &pb::SiteNode) -> Vec<(&'static str, u64)> {
     .collect()
 }
 
+/// The flow-pane query for the Site map: `applied` narrowed to the selected
+/// node, plus scope refusals when **Hide out of scope** is on.
+fn sitemap_flow_query(applied: &str, selected: Option<&str>, in_scope_only: bool) -> String {
+    let applied = applied.trim();
+    let node = selected.map(str::trim).filter(|q| !q.is_empty());
+    let base = match node {
+        Some(q) if applied.is_empty() => q.to_string(),
+        Some(q) => format!("({applied}) AND {q}"),
+        None => applied.to_string(),
+    };
+    if in_scope_only {
+        crate::history_filter::combine(&base, super::IN_SCOPE_ONLY)
+    } else {
+        base
+    }
+}
+
 /// A node as a URL to crawl from: its first scheme and port (the default
 /// port left out), and its path with a trailing slash.
 fn node_url(n: &pb::SiteNode) -> String {
@@ -255,6 +275,34 @@ impl App {
         }
     }
 
+    /// Apply saved Site map settings before the first load (or after a
+    /// project switch) without discarding a query typed in the field.
+    fn sitemap_ensure_applied(&mut self) {
+        if self.sitemap.settings_applied {
+            return;
+        }
+        let settings = self
+            .config
+            .sitemap_filter
+            .query_for(crate::history_filter::Target::SiteMap)
+            .unwrap_or_default();
+        self.sitemap.applied =
+            crate::history_filter::combine(self.sitemap.filter.trim(), &settings);
+        self.sitemap.settings_applied = true;
+    }
+
+    /// Rebuild the flow-pane query from the applied filter, selected node
+    /// and Hide out of scope, and reload the list if the Site map is open.
+    fn sitemap_refresh_flow_query(&mut self) {
+        let q = self.sitemap.selected_query.clone();
+        self.sitemap.flow_filter = sitemap_flow_query(
+            &self.sitemap.applied,
+            q.as_deref(),
+            self.config.sitemap_in_scope_only,
+        );
+        self.apply_sitemap_filter();
+    }
+
     pub(super) fn sitemap_apply(&mut self) {
         let settings = self
             .config
@@ -263,6 +311,7 @@ impl App {
             .unwrap_or_default();
         let s = &mut self.sitemap;
         s.applied = crate::history_filter::combine(s.filter.trim(), &settings);
+        s.settings_applied = true;
         s.generation += 1;
         s.hosts.clear();
         s.hosts_next = None;
@@ -273,13 +322,7 @@ impl App {
         self.sitemap_reload();
         // The flow pane follows the filter: the selected node's flows
         // within it, or every flow it keeps when no node is selected.
-        let q = self.sitemap.selected_query.clone().unwrap_or_default();
-        self.sitemap.flow_filter = if q.is_empty() {
-            self.sitemap.applied.clone()
-        } else {
-            self.node_query(&q)
-        };
-        self.apply_sitemap_filter();
+        self.sitemap_refresh_flow_query();
     }
 
     /// Reload the shared flow list with the Site map's flow query. Only
@@ -309,7 +352,7 @@ impl App {
             return;
         }
         if !self.sitemap.loaded && self.sitemap.last_load.is_none() {
-            self.sitemap_reload();
+            self.sitemap_apply();
             return;
         }
         if !self.sitemap.stale || !self.backend.is_connected() {
@@ -599,25 +642,24 @@ impl App {
     /// Show `host` in the Site map, opened and selected.
     pub(super) fn sitemap_focus_host(&mut self, host: &str) {
         self.view = View::SiteMap;
+        self.sitemap_ensure_applied();
         let k = (host.to_ascii_lowercase(), String::new());
         if self.sitemap.expanded.insert(k.clone()) {
             self.sitemap_request(Some(k.0.clone()), String::new(), None);
         }
         self.sitemap.selected = Some(k.clone());
-        let q = format!("host:\"{}\"", k.0);
-        self.sitemap.selected_query = Some(q.clone());
-        self.sitemap.flow_filter = self.node_query(&q);
-        self.apply_sitemap_filter();
+        self.sitemap.selected_query = Some(format!("host:\"{}\"", k.0));
+        self.sitemap_refresh_flow_query();
         if !self.sitemap.loaded {
             self.sitemap_reload();
         }
     }
 
     fn sitemap_select(&mut self, n: &pb::SiteNode) {
+        self.sitemap_ensure_applied();
         self.sitemap.selected = Some(key(n));
         self.sitemap.selected_query = Some(n.query.clone());
-        self.sitemap.flow_filter = self.node_query(&n.query);
-        self.apply_sitemap_filter();
+        self.sitemap_refresh_flow_query();
     }
 
     /// A node's flow query within the site map's filter.
@@ -916,6 +958,7 @@ impl App {
                 .changed()
             {
                 self.save_config();
+                self.sitemap_refresh_flow_query();
             }
             ui.separator();
             ui.label(
@@ -1140,5 +1183,28 @@ impl App {
         }
         crate::panes::rest(ui, "flow-detail", true, |ui| self.flow_table(ui));
         self.templates_dialog(ui.ctx());
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::history_filter::{HistoryFilter, Target};
+    use oxytalon_store::query::Query;
+
+    #[test]
+    fn flow_query_keeps_status_and_hides_out_of_scope() {
+        let mut f = HistoryFilter::default();
+        f.status[2] = false; // 4xx off
+        let applied = crate::history_filter::combine("", &f.query_for(Target::SiteMap).unwrap());
+        let q = sitemap_flow_query(&applied, Some("host:\"acme.test\""), true);
+        assert!(q.contains("status!=400-499"), "{q}");
+        assert!(q.ends_with(r#"AND NOT error~"out of scope""#), "{q}");
+        assert!(Query::parse(&q).unwrap().is_exact(), "{q}");
+        assert_eq!(
+            sitemap_flow_query("", None, true),
+            r#"NOT error~"out of scope""#
+        );
+        assert_eq!(sitemap_flow_query("", None, false), "");
     }
 }
