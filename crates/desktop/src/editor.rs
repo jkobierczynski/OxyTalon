@@ -229,6 +229,12 @@ pub struct ByteEditor {
     action: Option<MessageAction>,
     /// The right-click menu's last conversion failed: why.
     convert_error: Option<String>,
+    /// Offer "Change request method" in the right-click menu (editable
+    /// requests: Replay, a held request). See [`crate::method`].
+    pub method_change: bool,
+    /// The text pane's share of the width beside the hex pane, set by
+    /// dragging the line between them (`None`: the default split).
+    text_frac: Option<f32>,
     /// Find in the bytes: a search bar under the panes (Ctrl+F focuses it).
     pub find: FindBar,
     /// Changes whenever the bytes may have changed (for the Find bar).
@@ -276,6 +282,8 @@ impl ByteEditor {
             actions: Vec::new(),
             action: None,
             convert_error: None,
+            method_change: false,
+            text_frac: None,
             find: FindBar {
                 open: true,
                 ..FindBar::default()
@@ -289,6 +297,18 @@ impl ByteEditor {
     /// Draw the background of a request or response pane.
     pub fn with_pane(mut self, pane: crate::theme::MessagePane) -> Self {
         self.pane = Some(pane);
+        self
+    }
+
+    /// Changes whenever the bytes may have changed: a key for what is
+    /// computed from them (the Inspector's sections).
+    pub fn generation(&self) -> u64 {
+        self.generation
+    }
+
+    /// Offer "Change request method" in the right-click menu.
+    pub fn with_method_change(mut self) -> Self {
+        self.method_change = true;
         self
     }
 
@@ -607,13 +627,36 @@ impl ByteEditor {
                     // The hex pane gets its natural width when it can; it
                     // scrolls sideways when the text pane would get less than
                     // 40% of the space.
+                    // The line between them is dragged to move the split;
+                    // a double-click puts it back.
                     let hex_w = (cw * 77.0 + 16.0).min(full.x * 0.6);
+                    let text_w = split_width(full.x, hex_w, self.text_frac);
                     ui.horizontal_top(|ui| {
                         ui.set_height(full.y);
-                        ui.allocate_ui(Vec2::new(full.x - hex_w - 12.0, full.y), |ui| {
+                        ui.allocate_ui(Vec2::new(text_w, full.y), |ui| {
                             changed |= self.text_pane(ui);
                         });
-                        ui.separator();
+                        let (rect, r) = ui.allocate_exact_size(
+                            Vec2::new(SPLIT_HANDLE, full.y),
+                            egui::Sense::click_and_drag(),
+                        );
+                        let r = r.on_hover_cursor(egui::CursorIcon::ResizeHorizontal);
+                        let stroke = if r.hovered() || r.dragged() {
+                            ui.visuals().widgets.hovered.fg_stroke
+                        } else {
+                            ui.visuals().widgets.noninteractive.bg_stroke
+                        };
+                        ui.painter().vline(rect.center().x, rect.y_range(), stroke);
+                        if r.double_clicked() {
+                            self.text_frac = None;
+                        } else if r.dragged() && full.x > 0.0 {
+                            let w = split_width(
+                                full.x,
+                                hex_w,
+                                Some((text_w + r.drag_delta().x) / full.x),
+                            );
+                            self.text_frac = Some(w / full.x);
+                        }
                         ui.allocate_ui(Vec2::new(ui.available_width(), full.y), |ui| {
                             changed |= self.hex_pane(ui, cw);
                         });
@@ -823,6 +866,34 @@ impl ByteEditor {
                 if ui.button(a.label()).clicked() {
                     self.action = Some(a);
                     ui.close();
+                }
+            }
+        }
+        if self.method_change && !self.read_only {
+            let target = crate::method::target_method(self.buf.bytes());
+            let label = match target {
+                Some(m) => format!("Change request method (to {m})"),
+                None => "Change request method".to_string(),
+            };
+            match crate::method::change_method(self.buf.bytes()) {
+                Ok(out) => {
+                    if ui
+                        .button(label)
+                        .on_hover_text(
+                            "GET becomes POST with the query string as a form body; \
+                             another method becomes GET with its form body in the query string",
+                        )
+                        .clicked()
+                    {
+                        let n = self.buf.len();
+                        changed |= self.replace(0..n, &out);
+                        self.select(0..0);
+                        ui.close();
+                    }
+                }
+                Err(why) => {
+                    ui.add_enabled(false, egui::Button::new(label))
+                        .on_disabled_hover_text(why);
                 }
             }
         }
@@ -1525,6 +1596,21 @@ fn hit_at(hits: &[Range<usize>], i: usize) -> bool {
 }
 
 /// `b` without any `marker`, and how many were removed.
+/// Width of the draggable line between the text and hex panes.
+const SPLIT_HANDLE: f32 = 12.0;
+
+/// The text pane's width beside the hex pane: the share `frac` of `full`
+/// (default: what the hex pane's `hex_w` leaves), kept so both panes stay
+/// at least 80 points wide.
+fn split_width(full: f32, hex_w: f32, frac: Option<f32>) -> f32 {
+    let w = match frac {
+        Some(f) => f * full,
+        None => full - hex_w - SPLIT_HANDLE,
+    };
+    let max = (full - SPLIT_HANDLE - 80.0).max(0.0);
+    w.clamp(80.0_f32.min(max), max)
+}
+
 pub fn remove_all(b: &[u8], marker: &[u8]) -> (Vec<u8>, usize) {
     let mut out = Vec::with_capacity(b.len());
     let (mut i, mut n) = (0, 0);
@@ -1562,6 +1648,36 @@ pub fn hex_string(b: &[u8]) -> String {
 
 #[cfg(test)]
 mod tests {
+    use super::{ByteEditor, SPLIT_HANDLE, split_width};
+
+    #[test]
+    fn the_split_between_text_and_hex_is_kept_inside_the_editor() {
+        // Default: what the hex pane leaves.
+        assert_eq!(
+            split_width(1000.0, 600.0, None),
+            1000.0 - 600.0 - SPLIT_HANDLE
+        );
+        assert_eq!(split_width(1000.0, 600.0, Some(0.3)), 300.0);
+        // Neither pane narrower than 80 points.
+        assert_eq!(split_width(1000.0, 600.0, Some(0.0)), 80.0);
+        assert_eq!(
+            split_width(1000.0, 600.0, Some(1.0)),
+            1000.0 - SPLIT_HANDLE - 80.0
+        );
+        // A tiny editor does not panic.
+        assert!(split_width(50.0, 30.0, Some(0.5)) >= 0.0);
+    }
+
+    #[test]
+    fn change_request_method_is_offered_to_editors_that_ask() {
+        assert!(
+            ByteEditor::new("m", false)
+                .with_method_change()
+                .method_change
+        );
+        assert!(!ByteEditor::new("m2", false).method_change);
+    }
+
     #[test]
     fn runs_are_cut_by_syntax_spans() {
         use super::split_run;
