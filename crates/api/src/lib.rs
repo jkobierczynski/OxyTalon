@@ -118,6 +118,9 @@ struct SetPanesReq {
     panes: Option<Vec<oxytalon_core::panes::PaneDef>>,
     #[serde(default)]
     reset: bool,
+    /// Switch shell steps on or off (person-only); alone or with panes.
+    #[serde(default)]
+    shell: Option<bool>,
 }
 
 fn json_reply<T: serde::Serialize>(v: &T) -> Response<pb::OrganizerJsonReply> {
@@ -3075,15 +3078,30 @@ impl OxyTalon for Service {
     ) -> Result<Response<pb::OrganizerJsonReply>, Status> {
         let actor = self.actor(&req);
         let r: SetPanesReq = from_json(&req.into_inner().json, "message panes")?;
-        let panes = match (r.panes, r.reset) {
-            (Some(_), true) => {
+        let panes = match (r.panes, r.reset, r.shell) {
+            (Some(_), true, _) => {
                 return Err(Status::invalid_argument("give panes or reset, not both"));
             }
-            (None, false) => return Err(Status::invalid_argument("give panes or reset")),
-            (p, _) => p,
+            (None, false, None) => {
+                return Err(Status::invalid_argument("give panes, reset or shell"));
+            }
+            (None, false, Some(_)) => None,
+            (p, _, _) => Some(p),
         };
+        let shell = r.shell;
         Ok(json_reply(
-            &blocking(&self.engine, move |e| e.set_message_panes(&actor, panes)).await?,
+            &blocking(&self.engine, move |e| {
+                // Shell first, so panes using it can be saved in one call.
+                let mut view = match shell {
+                    Some(on) => e.set_pane_shell(&actor, on)?,
+                    None => e.message_panes()?,
+                };
+                if let Some(p) = panes {
+                    view = e.set_message_panes(&actor, p)?;
+                }
+                Ok(view)
+            })
+            .await?,
         ))
     }
 
@@ -3091,9 +3109,10 @@ impl OxyTalon for Service {
         &self,
         req: Request<pb::PanesJsonRequest>,
     ) -> Result<Response<pb::OrganizerJsonReply>, Status> {
+        let actor = self.actor(&req);
         let r = from_json(&req.into_inner().json, "message panes run")?;
         Ok(json_reply(
-            &blocking(&self.engine, move |e| e.run_message_panes(r)).await?,
+            &blocking(&self.engine, move |e| e.run_message_panes(&actor, r)).await?,
         ))
     }
 

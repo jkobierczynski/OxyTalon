@@ -103,10 +103,13 @@ fn defaults_run_on_a_stored_flow_until_a_person_saves_panes() {
     assert!(view.panes.iter().any(|p| p.id == "bearer-jwt"));
 
     let out = e
-        .run_message_panes(RunPanesReq {
-            flow: Some(id),
-            ..Default::default()
-        })
+        .run_message_panes(
+            &me(),
+            RunPanesReq {
+                flow: Some(id),
+                ..Default::default()
+            },
+        )
         .unwrap();
     let jwt = shown(&out, "bearer-jwt").expect("the bearer pane runs");
     assert_eq!(jwt["state"], "ok", "{jwt}");
@@ -131,10 +134,13 @@ fn defaults_run_on_a_stored_flow_until_a_person_saves_panes() {
     let audit = serde_json::to_string(&e.audit(20).unwrap()).unwrap();
     assert!(audit.contains("panes.set"), "{audit}");
     let out = e
-        .run_message_panes(RunPanesReq {
-            flow: Some(id),
-            ..Default::default()
-        })
+        .run_message_panes(
+            &me(),
+            RunPanesReq {
+                flow: Some(id),
+                ..Default::default()
+            },
+        )
         .unwrap();
     assert!(shown(&out, "bearer-jwt").is_none());
     assert_eq!(text(shown(&out, "secret").unwrap()), "secret");
@@ -172,6 +178,7 @@ fn panes_run_on_bytes_and_follow_the_view_and_their_workflow() {
 
     let run = |location: &str| {
         e.run_message_panes(
+            &me(),
             serde_json::from_value(json!({
                 "request": b64(&[f.request.head.clone(), f.request.body.clone()].concat()),
                 "response": b64(&[
@@ -222,4 +229,78 @@ fn panes_run_on_bytes_and_follow_the_view_and_their_workflow() {
         )
         .unwrap_err();
     assert!(err.message.contains("re"), "{}", err.message);
+}
+
+#[cfg(unix)]
+#[test]
+fn shell_panes_need_a_person_to_switch_them_on_and_never_run_for_agents() {
+    let dir = tempfile::tempdir().unwrap();
+    let e = engine(dir.path());
+    let id = e.record_flow(flow()).unwrap().0;
+    let shell = pane(json!({
+        "id": "rev", "title": "Rev", "input": "request_head",
+        "steps": [{"op": "header", "name": "host"}, {"op": "shell", "command": "tr a-z A-Z"}]
+    }));
+    assert!(!e.message_panes().unwrap().shell_enabled);
+
+    // Off: a shell pane cannot be saved, and a draft's shell step fails.
+    let err = e
+        .set_message_panes(&me(), Some(vec![shell.clone()]))
+        .unwrap_err();
+    assert_eq!(err.code, ErrorCode::PermissionDenied, "{}", err.message);
+    let draft = |who: &Origin| {
+        e.run_message_panes(
+            who,
+            RunPanesReq {
+                flow: Some(id),
+                panes: Some(vec![shell.clone()]),
+                ..Default::default()
+            },
+        )
+        .unwrap()
+    };
+    let out = draft(&me());
+    let rev = shown(&out, "rev").unwrap();
+    assert_eq!(rev["state"], "error", "{rev}");
+    assert!(
+        rev["error"].as_str().unwrap().contains("switched off"),
+        "{rev}"
+    );
+
+    // Only a person switches it on, audited.
+    let bot = Origin::Agent("bot".into());
+    assert_eq!(
+        e.set_pane_shell(&bot, true).unwrap_err().code,
+        ErrorCode::PermissionDenied
+    );
+    assert!(e.set_pane_shell(&me(), true).unwrap().shell_enabled);
+    let audit = serde_json::to_string(&e.audit(20).unwrap()).unwrap();
+    assert!(audit.contains("panes.shell.set"), "{audit}");
+
+    // On: saved and run for a person; never for an agent.
+    e.set_message_panes(&me(), Some(vec![shell.clone()]))
+        .unwrap();
+    let run = |who: &Origin| {
+        e.run_message_panes(
+            who,
+            RunPanesReq {
+                flow: Some(id),
+                ..Default::default()
+            },
+        )
+        .unwrap()
+    };
+    let out = run(&me());
+    assert_eq!(text(shown(&out, "rev").unwrap()), "APP.ACME.TEST");
+    let out = run(&bot);
+    let rev = shown(&out, "rev").unwrap();
+    assert_eq!(rev["state"], "error", "{rev}");
+    assert!(rev["error"].as_str().unwrap().contains("agents"), "{rev}");
+    let out = draft(&bot);
+    assert_eq!(shown(&out, "rev").unwrap()["state"], "error");
+
+    // Off again: the saved pane stays and its shell step fails.
+    assert!(!e.set_pane_shell(&me(), false).unwrap().shell_enabled);
+    let out = run(&me());
+    assert_eq!(shown(&out, "rev").unwrap()["state"], "error");
 }

@@ -3564,6 +3564,19 @@ async fn an_agent_reads_message_panes() {
         ))
         .unwrap()
         .0;
+    // A person allows shell steps and saves a pane with one: the agent's
+    // run reports it as an error instead of running the command.
+    let person = Origin::User("tester".into());
+    engine.set_pane_shell(&person, true).unwrap();
+    let mut panes = engine.message_panes().unwrap().panes;
+    panes.push(
+        serde_json::from_value(json!({
+            "id": "sh", "title": "Sh", "input": "request",
+            "steps": [{"op": "shell", "command": "echo ran"}]
+        }))
+        .unwrap(),
+    );
+    engine.set_message_panes(&person, Some(panes)).unwrap();
     serve(engine.clone(), &p).await;
     let d = dir.path().to_path_buf();
 
@@ -3575,8 +3588,16 @@ async fn an_agent_reads_message_panes() {
         );
         m.send(&json!({ "jsonrpc": "2.0", "method": "notifications/initialized" }));
         let list = m.ok("message_panes_list", json!({}));
-        assert_eq!(list["is_default"], true, "{list}");
+        assert_eq!(list["is_default"], false, "{list}");
         let run = m.ok("message_panes_run", json!({ "flow": id }));
+        let sh = run["panes"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|p| p["id"] == "sh")
+            .unwrap_or_else(|| panic!("{run}"));
+        assert_eq!(sh["state"], "error", "{run}");
+        assert!(sh["text"].is_null(), "{run}");
         let panes = run["panes"].as_array().unwrap();
         let token = panes
             .iter()

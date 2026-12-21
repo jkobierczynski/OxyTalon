@@ -53,6 +53,11 @@ const OPS: &[(&str, &str, &str)] = &[
     ),
     ("header", "Header", "header name (first one, any case)"),
     ("pretty_json", "Pretty JSON", "re-indent JSON"),
+    (
+        "shell",
+        "Shell command",
+        "command run by the daemon host's shell; input on stdin, output from stdout",
+    ),
 ];
 const RENDERS: &[(&str, &str)] = &[("text", "Text"), ("json", "JSON"), ("hex", "Hex")];
 
@@ -95,7 +100,7 @@ impl PaneDraft {
                 a.iter()
                     .map(|st| StepDraft {
                         op: st["op"].as_str().unwrap_or("decode").to_string(),
-                        arg: ["codec", "path", "pattern", "name"]
+                        arg: ["codec", "path", "pattern", "name", "command"]
                             .iter()
                             .find_map(|k| st[*k].as_str())
                             .unwrap_or_default()
@@ -128,6 +133,7 @@ impl PaneDraft {
                 "json_path" => json!({"op": "json_path", "path": st.arg.trim()}),
                 "regex" => json!({"op": "regex", "pattern": st.arg, "group": st.group}),
                 "header" => json!({"op": "header", "name": st.arg.trim()}),
+                "shell" => json!({"op": "shell", "command": st.arg}),
                 _ => json!({"op": "pretty_json"}),
             })
             .collect();
@@ -203,6 +209,12 @@ pub(crate) struct PanesSettings {
     status: Option<(bool, String)>,
     test_flow: String,
     test: Option<Value>,
+    /// Whether the daemon allows shell steps.
+    shell_enabled: bool,
+    /// The pending call switches shell steps (only that is taken back).
+    shell_call: bool,
+    /// "Allow shell commands" was clicked once (a second click confirms).
+    shell_confirm: bool,
 }
 
 impl PanesSettings {
@@ -215,6 +227,7 @@ impl PanesSettings {
         self.draft = self.saved.clone();
         self.defaults = list_of(v, "defaults");
         self.is_default = v["is_default"].as_bool().unwrap_or(false);
+        self.shell_enabled = v["shell_enabled"].as_bool().unwrap_or(false);
         if self.selected.is_some_and(|i| i >= self.draft.len()) {
             self.selected = None;
         }
@@ -250,6 +263,18 @@ impl App {
                     match (call, r) {
                         (PanesCall::Run, Ok(v)) => st.test = Some(v),
                         (PanesCall::Run, Err(e)) => st.status = Some((false, e)),
+                        (_, Ok(v)) if std::mem::take(&mut st.shell_call) => {
+                            st.shell_enabled = v["shell_enabled"].as_bool().unwrap_or(false);
+                            st.status = Some((
+                                true,
+                                if st.shell_enabled {
+                                    "shell commands allowed".into()
+                                } else {
+                                    "shell commands switched off".into()
+                                },
+                            ));
+                            self.panes_gen += 1;
+                        }
                         (_, Ok(v)) => {
                             st.take(&v);
                             if call == PanesCall::Set {
@@ -257,7 +282,10 @@ impl App {
                                 self.panes_gen += 1;
                             }
                         }
-                        (_, Err(e)) => st.status = Some((false, e)),
+                        (_, Err(e)) => {
+                            st.shell_call = false;
+                            st.status = Some((false, e));
+                        }
                     }
                 }
                 Err(TryRecvError::Empty) => {}
@@ -319,6 +347,52 @@ impl App {
                 } else {
                     RED
                 }));
+            }
+        });
+
+        // Shell commands: off unless a person allows them.
+        ui.horizontal_wrapped(|ui| {
+            if st.shell_enabled {
+                ui.label(RichText::new("Shell commands: allowed").color(AMBER))
+                    .on_hover_text(
+                        "Shell steps run on the daemon's host with your rights. Agents never run them.",
+                    );
+                if ui
+                    .add_enabled(!busy, egui::Button::new("Switch off"))
+                    .clicked()
+                {
+                    st.shell_call = true;
+                    send = Some((PanesCall::Set, json!({"shell": false})));
+                }
+            } else {
+                ui.label(RichText::new("Shell commands: off").weak());
+                let label = if st.shell_confirm {
+                    "Click again to allow"
+                } else {
+                    "Allow shell commands…"
+                };
+                if ui
+                    .add_enabled(!busy, egui::Button::new(label))
+                    .on_hover_text(
+                        "Lets a pane run a command on the daemon's host (the input on stdin, its \
+                         output shown). Only you can switch this; agents never run shell steps.",
+                    )
+                    .clicked()
+                {
+                    if st.shell_confirm {
+                        st.shell_confirm = false;
+                        st.shell_call = true;
+                        send = Some((PanesCall::Set, json!({"shell": true})));
+                    } else {
+                        st.shell_confirm = true;
+                    }
+                }
+                if st.draft.iter().any(|p| p.steps.iter().any(|s| s.op == "shell")) {
+                    ui.label(
+                        RichText::new("a pane has a shell step: it cannot be saved or run while off")
+                            .color(AMBER),
+                    );
+                }
             }
         });
 
@@ -590,7 +664,8 @@ mod tests {
                 {"op": "decode", "codec": "jwt"},
                 {"op": "json_path", "path": "a.b"},
                 {"op": "header", "name": "X-A"},
-                {"op": "pretty_json"}
+                {"op": "pretty_json"},
+                {"op": "shell", "command": "jq -r .a"}
             ],
             "workflow": "wf", "render": "json"
         });

@@ -33,6 +33,12 @@ pub const MAX_OUTPUT: usize = 1024 * 1024;
 pub const MAX_INPUT: usize = 16 * 1024 * 1024;
 /// Longest `when` query and step argument.
 pub const MAX_TEXT: usize = 4096;
+/// The setting that allows shell steps (absent: off).
+pub const SHELL_SETTING: &str = "panes.shell";
+/// How long a shell step may run before it is killed.
+pub const SHELL_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10);
+/// Most bytes read from a shell step's standard output (more is cut).
+pub const MAX_SHELL_OUTPUT: usize = MAX_INPUT;
 
 fn yes() -> bool {
     true
@@ -65,6 +71,141 @@ pub struct PaneDef {
     /// How clients show the result.
     #[serde(default)]
     pub render: PaneRender,
+}
+
+impl PaneDef {
+    /// Whether a step runs a shell command.
+    pub fn uses_shell(&self) -> bool {
+        self.steps
+            .iter()
+            .any(|s| matches!(s, PaneStep::Shell { .. }))
+    }
+}
+
+/// Whether panes may run shell commands (setting [`SHELL_SETTING`]).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ShellSettings {
+    #[serde(default)]
+    pub enabled: bool,
+}
+
+/// What a shell step gave.
+#[derive(Debug, Clone, Default)]
+pub struct ShellRun {
+    pub stdout: Vec<u8>,
+    pub notes: Vec<String>,
+}
+
+/// Run `command` with the host's shell, `input` on its standard input.
+/// A non-zero exit is an error naming the first line of its standard
+/// error; past `timeout` the process is killed. A short-lived child that
+/// is always waited for or killed, so std's spawn is enough (as for the
+/// Render tab's browser); see `oxytalon_winsec::spawn_detached` for
+/// long-lived ones.
+pub fn run_shell(
+    command: &str,
+    pane: &str,
+    input: &[u8],
+    timeout: std::time::Duration,
+) -> Result<ShellRun, String> {
+    use std::io::{Read, Write};
+    use std::process::{Command, Stdio};
+    use std::time::Instant;
+
+    #[cfg(windows)]
+    let mut cmd = {
+        use std::os::windows::process::CommandExt;
+        let mut c = Command::new("cmd");
+        // CREATE_NO_WINDOW: no console window flashes up.
+        c.arg("/C").raw_arg(command).creation_flags(0x0800_0000);
+        c
+    };
+    #[cfg(not(windows))]
+    let mut cmd = {
+        let mut c = Command::new("/bin/sh");
+        c.arg("-c").arg(command);
+        c
+    };
+    let mut child = cmd
+        .env("OXYTALON_PANE", pane)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .map_err(|e| format!("cannot start the shell: {e}"))?;
+    let reader = |mut r: Box<dyn Read + Send>, cap: usize| {
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let mut buf = Vec::new();
+            let mut chunk = [0u8; 64 * 1024];
+            let mut cut = false;
+            loop {
+                match r.read(&mut chunk) {
+                    Ok(0) | Err(_) => break,
+                    Ok(n) => {
+                        let room = cap.saturating_sub(buf.len());
+                        buf.extend_from_slice(&chunk[..n.min(room)]);
+                        cut |= n > room;
+                    }
+                }
+            }
+            let _ = tx.send((buf, cut));
+        });
+        rx
+    };
+    let out = reader(
+        Box::new(child.stdout.take().expect("piped")),
+        MAX_SHELL_OUTPUT,
+    );
+    let err = reader(Box::new(child.stderr.take().expect("piped")), 4096);
+    if let Some(mut stdin) = child.stdin.take() {
+        let input = input.to_vec();
+        // A command that does not read its input must not hang the run.
+        std::thread::spawn(move || {
+            let _ = stdin.write_all(&input);
+        });
+    }
+    let deadline = Instant::now() + timeout;
+    let status = loop {
+        match child.try_wait() {
+            Ok(Some(s)) => break Some(s),
+            Ok(None) if Instant::now() >= deadline => {
+                let _ = child.kill();
+                let _ = child.wait();
+                break None;
+            }
+            Ok(None) => std::thread::sleep(std::time::Duration::from_millis(10)),
+            Err(e) => return Err(format!("waiting for the shell: {e}")),
+        }
+    };
+    // A process the command left running may hold the pipes open.
+    let wait = std::time::Duration::from_secs(1);
+    let (stdout, cut) = out.recv_timeout(wait).unwrap_or_default();
+    let (stderr, _) = err.recv_timeout(wait).unwrap_or_default();
+    let Some(status) = status else {
+        return Err(format!("killed after {} s", timeout.as_secs()));
+    };
+    let first_err = String::from_utf8_lossy(&stderr)
+        .lines()
+        .find(|l| !l.trim().is_empty())
+        .unwrap_or("")
+        .trim()
+        .to_string();
+    if !status.success() {
+        return Err(match first_err.as_str() {
+            "" => format!("exited with {status}"),
+            e => format!("exited with {status}: {e}"),
+        });
+    }
+    let mut notes = Vec::new();
+    if cut {
+        notes.push(format!("output cut at {MAX_SHELL_OUTPUT} bytes"));
+    }
+    if !first_err.is_empty() {
+        notes.push(format!("stderr: {first_err}"));
+    }
+    Ok(ShellRun { stdout, notes })
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -169,6 +310,11 @@ pub enum PaneStep {
     Header { name: String },
     /// JSON re-indented.
     PrettyJson {},
+    /// A command run by the daemon host's shell (`sh -c`, `cmd /C`): the
+    /// bytes so far on its standard input, its standard output the result.
+    /// Only while a person has switched shell commands on
+    /// ([`SHELL_SETTING`]), and never for agents.
+    Shell { command: String },
 }
 
 impl PaneStep {
@@ -181,6 +327,7 @@ impl PaneStep {
             PaneStep::Regex { pattern, group } => format!("regex {pattern} (group {group})"),
             PaneStep::Header { name } => format!("header {name}"),
             PaneStep::PrettyJson {} => "pretty JSON".into(),
+            PaneStep::Shell { command } => format!("shell {command}"),
         }
     }
 }
@@ -269,6 +416,7 @@ enum CStep {
     Regex(Regex, usize),
     Header(String),
     Pretty,
+    Shell(String),
 }
 
 fn bad(id: &str, why: impl std::fmt::Display) -> Error {
@@ -319,6 +467,7 @@ pub fn compile(def: &PaneDef) -> Result<Compiled, Error> {
             PaneStep::Regex { pattern, .. } => pattern,
             PaneStep::Header { name } => name,
             PaneStep::PrettyJson {} => "",
+            PaneStep::Shell { command } => command,
         };
         if arg.len() > MAX_TEXT {
             return Err(bad(id, format!("step {n}: longer than {MAX_TEXT} bytes")));
@@ -362,6 +511,12 @@ pub fn compile(def: &PaneDef) -> Result<Compiled, Error> {
                 CStep::Header(name.to_ascii_lowercase())
             }
             PaneStep::PrettyJson {} => CStep::Pretty,
+            PaneStep::Shell { command } => {
+                if command.trim().is_empty() || command.contains('\0') {
+                    return Err(bad(id, format!("step {n}: give a shell command")));
+                }
+                CStep::Shell(command.clone())
+            }
         });
     }
     Ok(Compiled {
@@ -433,9 +588,20 @@ impl Compiled {
         })
     }
 
+    /// Whether a step runs a shell command.
+    pub fn uses_shell(&self) -> bool {
+        self.def.uses_shell()
+    }
+
     /// Run the steps (not the workflow) on `input`; notes collect what the
-    /// codecs said.
-    pub fn run_steps(&self, input: Vec<u8>, notes: &mut Vec<String>) -> Outcome {
+    /// codecs said. `shell` says whether shell steps may run (`Err`: why
+    /// not, and the step fails with it).
+    pub fn run_steps(
+        &self,
+        input: Vec<u8>,
+        notes: &mut Vec<String>,
+        shell: Result<(), &str>,
+    ) -> Outcome {
         if input.is_empty() {
             return Outcome::Empty("the input is empty".into());
         }
@@ -472,6 +638,18 @@ impl Compiled {
                     Ok(v) => serde_json::to_vec_pretty(&v).unwrap_or(cur),
                     Err(e) => return Outcome::Failed(format!("step {n} (pretty JSON): {e}")),
                 },
+                CStep::Shell(command) => {
+                    if let Err(why) = shell {
+                        return Outcome::Failed(format!("step {n} (shell): {why}"));
+                    }
+                    match run_shell(command, &self.def.id, &cur, SHELL_TIMEOUT) {
+                        Ok(r) => {
+                            notes.extend(r.notes.into_iter().map(|x| format!("step {n}: {x}")));
+                            r.stdout
+                        }
+                        Err(e) => return Outcome::Failed(format!("step {n} (shell): {e}")),
+                    }
+                }
             };
         }
         Outcome::Shown(cur)
@@ -613,6 +791,8 @@ pub struct PanesView {
     /// Nothing is saved: the defaults apply.
     pub is_default: bool,
     pub defaults: Vec<PaneDef>,
+    /// Whether shell steps may run (a person switches it).
+    pub shell_enabled: bool,
 }
 
 /// `RunMessagePanes`: a stored flow, or message bytes.
@@ -683,6 +863,44 @@ impl Engine {
             is_default: stored.is_none(),
             panes: stored.unwrap_or_else(defaults),
             defaults: defaults(),
+            shell_enabled: self.pane_shell()?.enabled,
+        })
+    }
+
+    /// Whether panes may run shell commands.
+    pub fn pane_shell(&self) -> Result<ShellSettings, Error> {
+        match self.store().setting(SHELL_SETTING)? {
+            None => Ok(ShellSettings::default()),
+            Some(v) => serde_json::from_value(v)
+                .map_err(|e| Error::internal(format!("{SHELL_SETTING}: {e}"))),
+        }
+    }
+
+    /// Switch shell steps on or off. Person-only, audited
+    /// `panes.shell.set`. Saved shell panes stay when it is switched off;
+    /// their shell steps then fail when run.
+    pub fn set_pane_shell(&self, actor: &Origin, enabled: bool) -> Result<PanesView, Error> {
+        crate::agent::human_only(actor, "switch shell commands in message panes")?;
+        let v = serde_json::to_value(ShellSettings { enabled })
+            .map_err(|e| Error::internal(e.to_string()))?;
+        self.store().set_setting(
+            actor,
+            SHELL_SETTING,
+            &v,
+            "panes.shell.set",
+            &json!({ "enabled": enabled }),
+        )?;
+        self.message_panes()
+    }
+
+    /// Whether `actor` may run shell steps now (`Err`: why not).
+    fn shell_gate(&self, actor: &Origin) -> Result<Result<(), &'static str>, Error> {
+        Ok(if matches!(actor, Origin::Agent(_)) {
+            Err("shell steps are not run for agents")
+        } else if !self.pane_shell()?.enabled {
+            Err("shell commands are switched off (oxytalon panes shell on)")
+        } else {
+            Ok(())
         })
     }
 
@@ -716,6 +934,15 @@ impl Engine {
             }
             Some(p) => {
                 compile_all(&p)?;
+                if let Some(d) = p.iter().find(|d| d.uses_shell())
+                    && !self.pane_shell()?.enabled
+                {
+                    return Err(Error::permission_denied(format!(
+                        "pane {:?} runs a shell command, and shell commands are switched off; \
+                         switch them on first (oxytalon panes shell on)",
+                        d.id
+                    )));
+                }
                 for d in &p {
                     if let Some(w) = &d.workflow {
                         self.pane_workflow(w)
@@ -735,7 +962,8 @@ impl Engine {
     }
 
     /// The panes for one message. A read: nothing is sent or stored.
-    pub fn run_message_panes(&self, r: RunPanesReq) -> Result<Value, Error> {
+    pub fn run_message_panes(&self, actor: &Origin, r: RunPanesReq) -> Result<Value, Error> {
+        let shell = self.shell_gate(actor)?;
         let given = r.panes.is_some();
         let defs = match r.panes {
             Some(p) => p,
@@ -812,6 +1040,7 @@ impl Engine {
                 "render": d.render,
                 "steps": d.steps.iter().map(PaneStep::label).collect::<Vec<_>>(),
                 "workflow": d.workflow,
+                "shell": d.uses_shell(),
             });
             let mut put = |state: &str, extra: Value| {
                 let mut v = base.clone();
@@ -840,7 +1069,7 @@ impl Engine {
                 continue;
             };
             let mut notes = Vec::new();
-            let mut outcome = c.run_steps(input, &mut notes);
+            let mut outcome = c.run_steps(input, &mut notes, shell);
             if let (Outcome::Shown(bytes), Some(w)) = (&outcome, &d.workflow) {
                 outcome = match self.pane_workflow(w) {
                     Err(e) => Outcome::Failed(format!("workflow {w:?}: {}", e.message)),
@@ -918,7 +1147,7 @@ mod tests {
         let c = compile(def).unwrap();
         let resp = resp.map(side);
         let input = c.input(&side(req), resp.as_ref()).unwrap();
-        c.run_steps(input, &mut Vec::new())
+        c.run_steps(input, &mut Vec::new(), Ok(()))
     }
 
     fn pane(id: &str) -> PaneDef {
@@ -1066,5 +1295,52 @@ mod tests {
             (f.scheme, f.port, f.target.as_str()),
             (Scheme::Http, 80, "/p")
         );
+    }
+
+    #[test]
+    fn shell_steps_pipe_through_the_command_only_when_allowed() {
+        let def: PaneDef = serde_json::from_value(json!({
+            "id": "upper", "title": "Upper", "input": "request_body",
+            "steps": [{"op": "shell", "command": if cfg!(windows) { "more" } else { "tr a-z A-Z" }}],
+        }))
+        .unwrap();
+        assert!(def.uses_shell());
+        let c = compile(&def).unwrap();
+        let out = c.run_steps(b"secret=abc".to_vec(), &mut Vec::new(), Ok(()));
+        if cfg!(windows) {
+            assert!(matches!(out, Outcome::Shown(ref b) if b.starts_with(b"secret=abc")));
+        } else {
+            assert_eq!(out, Outcome::Shown(b"SECRET=ABC".to_vec()));
+        }
+        match c.run_steps(b"x".to_vec(), &mut Vec::new(), Err("switched off")) {
+            Outcome::Failed(e) => assert!(e.contains("switched off"), "{e}"),
+            o => panic!("{o:?}"),
+        }
+        let empty = json!({"id": "s", "title": "S", "input": "request",
+            "steps": [{"op": "shell", "command": "  "}]});
+        assert!(compile(&serde_json::from_value(empty).unwrap()).is_err());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn shell_failures_and_hangs_are_errors() {
+        let e = run_shell("echo nope >&2; exit 3", "p", b"", SHELL_TIMEOUT).unwrap_err();
+        assert!(e.contains("nope"), "{e}");
+        let start = std::time::Instant::now();
+        let e = run_shell("sleep 30", "p", b"", std::time::Duration::from_millis(300)).unwrap_err();
+        assert!(e.contains("killed"), "{e}");
+        assert!(start.elapsed() < std::time::Duration::from_secs(5));
+        // A command that ignores its input still finishes.
+        let big = vec![b'a'; 4 * 1024 * 1024];
+        let r = run_shell("echo ok", "p", &big, SHELL_TIMEOUT).unwrap();
+        assert_eq!(r.stdout, b"ok\n");
+        let r = run_shell(
+            "printf %s \"$OXYTALON_PANE\"",
+            "my-pane",
+            b"",
+            SHELL_TIMEOUT,
+        )
+        .unwrap();
+        assert_eq!(r.stdout, b"my-pane");
     }
 }

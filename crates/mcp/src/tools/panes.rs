@@ -21,7 +21,7 @@ pub(super) fn tools() -> Vec<Tool> {
         ro(
             "message_panes_run",
             "Run the message panes on a flow",
-            "Run the panes on a stored flow and return what each shows (text, or base64 for binary output), with its state (ok, error, or empty with a reason when include_empty). Nothing is sent or stored.",
+            "Run the panes on a stored flow and return what each shows (text, or base64 for binary output), with its state (ok, error, or empty with a reason when include_empty). Nothing is sent or stored. Panes with a shell step are never run for agents: they come back as errors.",
             obj(
                 json!({
                     "flow": { "type": "integer", "description": "A flow id." },

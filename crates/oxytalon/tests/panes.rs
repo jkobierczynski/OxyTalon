@@ -153,6 +153,44 @@ async fn message_panes_from_the_cli() {
     .await;
     assert_ne!(code, 0, "{out}");
 
+    // Shell steps: refused while off, saved and run once a person switches
+    // them on (this CLI is a person).
+    let shell_pane = v(&[
+        "panes",
+        "add",
+        "sh",
+        "--title",
+        "Sh",
+        "--input",
+        "response_body",
+        "--step",
+        "json:token",
+        "--step",
+        "shell:cat",
+    ]);
+    let (code, out) = run(v(&["panes", "shell", "show"])).await;
+    assert_eq!(
+        (code, &out["data"]["shell_enabled"]),
+        (0, &serde_json::json!(false)),
+        "{out}"
+    );
+    let (code, out) = run(shell_pane.clone()).await;
+    assert_ne!(code, 0, "{out}");
+    let (code, out) = run(v(&["panes", "shell", "on"])).await;
+    assert_eq!(
+        (code, &out["data"]["shell_enabled"]),
+        (0, &serde_json::json!(true)),
+        "{out}"
+    );
+    let (code, out) = run(shell_pane).await;
+    assert_eq!(code, 0, "{out}");
+    if cfg!(unix) {
+        let (_, out) = run(v(&["panes", "run", "--flow", &id, "--pane", "sh"])).await;
+        assert_eq!(out["data"]["panes"][0]["text"], "aGVsbG8gcGFuZXM=", "{out}");
+    }
+    let (code, _) = run(v(&["panes", "shell", "off"])).await;
+    assert_eq!(code, 0);
+
     let (code, out) = run(v(&["panes", "reset"])).await;
     assert_eq!(code, 0, "{out}");
     assert_eq!(out["data"]["is_default"], true, "{out}");

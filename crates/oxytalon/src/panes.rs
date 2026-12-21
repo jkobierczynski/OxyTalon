@@ -33,7 +33,9 @@ pub(crate) enum PanesCmd {
         when: Option<String>,
         /// A step, in order: `decode:CODEC`, `encode:CODEC`, `json:PATH`,
         /// `regex:PATTERN` (group 1 when it has one, else the match),
-        /// `header:NAME` or `pretty`. Repeat for more.
+        /// `header:NAME`, `pretty` or `shell:COMMAND` (run by the daemon
+        /// host's shell, input on stdin; needs `panes shell on`). Repeat
+        /// for more.
         #[arg(long = "step")]
         steps: Vec<String>,
         /// A saved workflow run offline on the steps' result.
@@ -69,6 +71,13 @@ pub(crate) enum PanesCmd {
     },
     /// Back to the default panes.
     Reset,
+    /// Whether panes may run shell commands on the daemon's host: `show`,
+    /// `on` or `off` (off by default; only a person can switch it; agents
+    /// never run them).
+    Shell {
+        #[arg(value_parser = ["show", "on", "off"])]
+        state: String,
+    },
     /// Run the panes on a stored flow and print what each shows.
     Run {
         #[arg(long)]
@@ -140,9 +149,13 @@ pub(crate) fn step(s: &str) -> Result<Value, Error> {
             json!({"op": "header", "name": arg})
         }
         "pretty" | "pretty_json" => json!({"op": "pretty_json"}),
+        "shell" => {
+            need("COMMAND")?;
+            json!({"op": "shell", "command": arg})
+        }
         _ => {
             return Err(Error::invalid(format!(
-                "unknown step {op:?}; one of decode:, encode:, json:, regex:, header:, pretty"
+                "unknown step {op:?}; one of decode:, encode:, json:, regex:, header:, pretty, shell:"
             )));
         }
     })
@@ -292,6 +305,21 @@ pub(crate) async fn panes(cmd: PanesCmd, c: &mut Client, out: &Output) -> Result
             let v = set(c, json!({"reset": true})).await?;
             out.ok(&v, || format!("back to the defaults\n{}", human_list(&v)));
         }
+        PanesCmd::Shell { state } => {
+            let v = match state.as_str() {
+                "show" => get(c).await?,
+                on => set(c, json!({"shell": on == "on"})).await?,
+            };
+            let on = v["shell_enabled"].as_bool() == Some(true);
+            out.ok(&json!({"shell_enabled": on}), || {
+                if on {
+                    "shell commands in panes: on (run on the daemon's host, never for agents)"
+                        .to_string()
+                } else {
+                    "shell commands in panes: off".to_string()
+                }
+            });
+        }
         PanesCmd::Run {
             flow,
             panes,
@@ -335,6 +363,9 @@ async fn toggle(c: &mut Client, out: &Output, id: &str, on: bool) -> Result<(), 
 
 fn human_list(v: &Value) -> String {
     let mut s = String::new();
+    if v["shell_enabled"].as_bool() == Some(true) {
+        s.push_str("(shell commands: on)\n");
+    }
     if v["is_default"].as_bool() == Some(true) {
         s.push_str("(the defaults: nothing saved)\n");
     }
@@ -346,7 +377,7 @@ fn human_list(v: &Value) -> String {
                 a.iter()
                     .map(|st| {
                         let op = st["op"].as_str().unwrap_or("?");
-                        let arg = ["codec", "path", "pattern", "name"]
+                        let arg = ["codec", "path", "pattern", "name", "command"]
                             .iter()
                             .find_map(|k| st[*k].as_str())
                             .unwrap_or("");
@@ -428,6 +459,11 @@ mod tests {
         assert_eq!(step("regex:(?i)abc").unwrap()["group"], 0);
         assert_eq!(step("pretty").unwrap(), json!({"op": "pretty_json"}));
         assert!(step("decode").is_err());
-        assert!(step("shell:ls").is_err());
+        assert_eq!(
+            step("shell:jq .a").unwrap(),
+            json!({"op": "shell", "command": "jq .a"})
+        );
+        assert!(step("shell").is_err());
+        assert!(step("nope:x").is_err());
     }
 }
