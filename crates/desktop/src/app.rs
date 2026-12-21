@@ -1890,6 +1890,7 @@ impl App {
                 let tabs = ui
                     .horizontal(|ui| {
                         self.nav_controls(ui, false);
+                        ui.separator();
                         self.top_tabs(ui)
                     })
                     .response
@@ -1905,9 +1906,22 @@ impl App {
                 self.top_widths = (tabs, status);
             });
         } else {
-            ui.horizontal_wrapped(|ui| {
+            // The Intercept switch and ◀ ▶ stay on the left; the tabs wrap
+            // in the space to their right, so a second row starts under
+            // the first tab rather than under the Intercept switch.
+            ui.horizontal_top(|ui| {
                 self.nav_controls(ui, false);
-                self.top_tabs(ui)
+                // A separator as tall as the tab rows (`ui.separator()`
+                // would take the whole height left in the panel).
+                let gap = ui.spacing().item_spacing.x;
+                let x = ui.cursor().left() + gap;
+                ui.add_space(2.0 * gap + 1.0);
+                let tabs = ui
+                    .vertical(|ui| ui.horizontal_wrapped(|ui| self.top_tabs(ui)))
+                    .response
+                    .rect;
+                let stroke = ui.visuals().widgets.noninteractive.bg_stroke;
+                ui.painter().vline(x, tabs.y_range(), stroke);
             });
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 self.top_status(ui)
@@ -2076,17 +2090,121 @@ impl App {
                 self.set_intercept(!icpt);
             }
             ui.add_space(2.0);
-            ui.horizontal(|ui| {
-                let gap = ui.spacing().item_spacing.x;
-                self.nav_buttons(ui, ((w - gap) / 2.0).max(20.0));
-            });
+            let gap = ui.spacing().item_spacing.x;
+            let half = ((w - gap) / 2.0).max(20.0);
+            ui.horizontal(|ui| self.held_buttons(ui, Some(half)));
+            ui.add_space(2.0);
+            ui.separator();
+            ui.horizontal(|ui| self.nav_buttons(ui, half));
             ui.add_space(4.0);
         } else {
             if ui.add(button).on_hover_text(hint).clicked() {
                 self.set_intercept(!icpt);
             }
-            self.nav_buttons(ui, crate::panes::z(28.0));
+            self.held_buttons(ui, None);
             ui.separator();
+            self.nav_buttons(ui, crate::panes::z(28.0));
+        }
+    }
+
+    /// The held message the menu's Forward and Drop act on: the one
+    /// selected in Proxy > Intercept when it is still held, else the
+    /// oldest in the queue.
+    fn menu_held(&self) -> Option<u64> {
+        let items = &self.queue.items;
+        self.held_selected
+            .filter(|id| items.iter().any(|it| it.id == *id))
+            .or_else(|| items.first().map(|it| it.id))
+    }
+
+    /// Forward and Drop for the held message (`menu_held`), next to the
+    /// Intercept switch: words, filled green and red, so they are not
+    /// taken for the view history's ◀ ▶. `w` sets each one's width.
+    fn held_buttons(&mut self, ui: &mut egui::Ui, w: Option<f32>) {
+        let target = self.menu_held();
+        let held = self.queue.items.len();
+        let h = crate::panes::z(26.0);
+        let size = |b: egui::Button<'static>| match w {
+            Some(w) => b.min_size(Vec2::new(w, h)),
+            None => b.min_size(Vec2::new(0.0, h)),
+        };
+        let fill = |c: Color32| {
+            if target.is_some() {
+                c
+            } else {
+                Color32::TRANSPARENT
+            }
+        };
+        // The column is narrow: there the colours carry the difference.
+        let (fwd_word, drop_word) = match w {
+            Some(_) => ("Forward", "Drop"),
+            None => ("Forward msg", "Drop msg"),
+        };
+        let label = if held > 1 && w.is_none() {
+            format!("{fwd_word} ({held})")
+        } else {
+            fwd_word.to_string()
+        };
+        let fwd = size(
+            egui::Button::new(RichText::new(label).strong().color(match target {
+                Some(_) => Color32::BLACK,
+                None => Color32::GRAY,
+            }))
+            .fill(fill(GREEN))
+            .corner_radius(5.0),
+        );
+        let what = match target {
+            Some(id) => format!("held message #{id}"),
+            None => String::new(),
+        };
+        let r = ui
+            .add_enabled_ui(target.is_some(), |ui| match w {
+                Some(w) => ui.add_sized([w, h], fwd),
+                None => ui.add(fwd),
+            })
+            .inner
+            .on_hover_text(format!(
+                "Forward the {what} to its destination, with your edits if you made any in Proxy > Intercept (Ctrl+Enter there)"
+            ))
+            .on_disabled_hover_text("Nothing is held");
+        if r.clicked() {
+            self.forward_menu_held();
+        }
+        let drop = size(
+            egui::Button::new(RichText::new(drop_word).strong().color(match target {
+                Some(_) => Color32::BLACK,
+                None => Color32::GRAY,
+            }))
+            .fill(fill(RED))
+            .corner_radius(5.0),
+        );
+        if ui
+            .add_enabled_ui(target.is_some(), |ui| match w {
+                Some(w) => ui.add_sized([w, h], drop),
+                None => ui.add(drop),
+            })
+            .inner
+            .on_hover_text(format!(
+                "Drop the {what}: it never reaches its destination (Ctrl+D in Proxy > Intercept)"
+            ))
+            .on_disabled_hover_text("Nothing is held")
+            .clicked()
+            && let Some(id) = target
+        {
+            self.backend.drop_held(id);
+        }
+    }
+
+    /// Forward the menu's held message: the selected one as it stands in
+    /// the editor (edits included), another one unchanged.
+    fn forward_menu_held(&mut self) {
+        let Some(id) = self.menu_held() else { return };
+        let loaded =
+            self.held_selected == Some(id) && self.held_item.as_ref().is_some_and(|it| it.id == id);
+        if loaded {
+            self.forward_selected(self.held_editor.is_modified());
+        } else {
+            self.backend.forward(id, None, false, false);
         }
     }
 
