@@ -250,6 +250,7 @@ fn node_url(n: &pb::SiteNode) -> String {
 
 impl App {
     fn sitemap_request(&mut self, host: Option<String>, under: String, after: Option<String>) {
+        self.sitemap_ensure_applied();
         let k = SiteMapKey {
             generation: self.sitemap.generation,
             host: host.clone(),
@@ -263,6 +264,7 @@ impl App {
 
     /// Load the hosts and every open node again (filter applied, or new flows).
     pub(super) fn sitemap_reload(&mut self) {
+        self.sitemap_ensure_applied();
         self.sitemap.stale = false;
         self.sitemap.last_load = Some(Instant::now());
         if !self.backend.is_connected() {
@@ -291,15 +293,22 @@ impl App {
         self.sitemap.settings_applied = true;
     }
 
-    /// Rebuild the flow-pane query from the applied filter, selected node
-    /// and Hide out of scope, and reload the list if the Site map is open.
-    fn sitemap_refresh_flow_query(&mut self) {
+    /// Rebuild `flow_filter` from the applied filter, selected node and
+    /// Hide out of scope, without touching the list yet.
+    pub(super) fn sitemap_sync_flow_filter(&mut self) {
+        self.sitemap_ensure_applied();
         let q = self.sitemap.selected_query.clone();
         self.sitemap.flow_filter = sitemap_flow_query(
             &self.sitemap.applied,
             q.as_deref(),
             self.config.sitemap_in_scope_only,
         );
+    }
+
+    /// Rebuild the flow-pane query from the applied filter, selected node
+    /// and Hide out of scope, and reload the list if the Site map is open.
+    fn sitemap_refresh_flow_query(&mut self) {
+        self.sitemap_sync_flow_filter();
         self.apply_sitemap_filter();
     }
 

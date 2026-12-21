@@ -5002,10 +5002,7 @@ impl eframe::App for App {
         self.shortcuts(&ctx);
         // History and the Site map share one flow list, each with its own
         // query: load the new view's query when moving between them.
-        if (self.view == View::SiteMap) != self.list_for_sitemap {
-            self.list_for_sitemap = self.view == View::SiteMap;
-            self.restart_history(self.history.oldest_first);
-        }
+        self.sync_flow_list_view();
         self.findings_tick(&ctx);
         self.sitemap_tick(&ctx);
         self.sessions_tick();
@@ -5061,7 +5058,18 @@ impl App {
         }
     }
 
+    /// Keep the shared flow list on the current view's query. Also called
+    /// from `view_ui` because a tab or menu click can change `view` after
+    /// the frame's start, while the list still holds the old view's rows.
+    fn sync_flow_list_view(&mut self) {
+        if (self.view == View::SiteMap) != self.list_for_sitemap {
+            self.list_for_sitemap = self.view == View::SiteMap;
+            self.restart_history(self.history.oldest_first);
+        }
+    }
+
     fn view_ui(&mut self, ui: &mut egui::Ui) {
+        self.sync_flow_list_view();
         // The Tags ▾ menu follows the transform module's switch.
         let tags = self.modules.shows("transform");
         self.replay_editor.tags_button = tags;

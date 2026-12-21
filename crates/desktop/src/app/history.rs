@@ -907,6 +907,7 @@ impl App {
     /// when the order changes, a connection opens, or the view switches.
     pub(super) fn restart_history(&mut self, oldest_first: bool) {
         let q = if self.view == super::View::SiteMap {
+            self.sitemap_sync_flow_filter();
             self.sitemap.flow_filter.trim().to_string()
         } else {
             self.history_query()
