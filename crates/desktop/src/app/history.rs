@@ -467,7 +467,7 @@ fn quoted(v: &str) -> String {
 }
 
 /// `filter` narrowed by `clause` (ANDed).
-fn and_filter(filter: &str, clause: &str) -> String {
+pub(super) fn and_filter(filter: &str, clause: &str) -> String {
     match filter.trim() {
         "" => clause.to_string(),
         f => format!("({f}) AND {clause}"),
@@ -840,7 +840,9 @@ impl App {
         self.config.history_header_columns = self.hist.header_cols.clone();
         self.save_config();
         self.history.headers = self.hist.header_cols.clone();
-        self.apply_filter();
+        // The shared list asks for header values: reload it with the query
+        // of the view on screen (History's filter, or the Site map's).
+        self.restart_history(self.history.oldest_first);
     }
 
     fn ext_columns_changed(&mut self) {
@@ -888,11 +890,10 @@ impl App {
         self.scroll_to_selected = true;
     }
 
-    /// Load History again from the start (a new filter or order, or a new
-    /// connection). The old scroll position means nothing in the new list:
-    /// show the selected flow if the new list has it, else the first rows.
-    pub(super) fn restart_history(&mut self, oldest_first: bool) {
-        let q = self.history_query();
+    /// Load History again from the start with `q`, keeping the current
+    /// order. The old scroll position means nothing in the new list: show
+    /// the selected flow if the new list has it, else the first rows.
+    pub(super) fn start_history(&mut self, q: String, oldest_first: bool) {
         self.history.reset(&q, oldest_first);
         self.hist.unseen = 0;
         self.hist.to_start = true;
@@ -901,6 +902,19 @@ impl App {
             self.reveal_quiet = true;
             self.scroll_to_selected = true;
         }
+    }
+
+    /// Reload the shared flow list for the view on screen: History's own
+    /// filter in History, the selected node's query in the Site map. Used
+    /// when the order changes, a connection opens, or the view switches.
+    pub(super) fn restart_history(&mut self, oldest_first: bool) {
+        let q = if self.view == super::View::SiteMap {
+            self.sitemap_sync_flow_filter();
+            self.sitemap.flow_filter.trim().to_string()
+        } else {
+            self.history_query()
+        };
+        self.start_history(q, oldest_first);
     }
 
     /// Carry out what a job result's row menu chose.
@@ -1126,8 +1140,12 @@ impl App {
                     .on_hover_text(format!("Adds {clause} to the filter"))
                     .clicked()
                 {
-                    self.filter_input = and_filter(&self.filter_input, &clause);
-                    self.apply_filter();
+                    if self.view == super::View::SiteMap {
+                        self.sitemap_add_row_filter(&clause);
+                    } else {
+                        self.filter_input = and_filter(&self.filter_input, &clause);
+                        self.apply_filter();
+                    }
                     ui.close();
                 }
             }

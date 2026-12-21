@@ -1679,17 +1679,10 @@ impl App {
         }
     }
 
-    /// The History query: the filter, without flows scope refused when
-    /// those are hidden.
-    ///
-    /// While the Site map shows the list, the list is the selected node's
-    /// flows within the Site map's own filter (already in `filter_input`):
-    /// History's filter settings, "Hide out of scope" and "marked only"
-    /// belong to the History view and are left out there.
+    /// The History query: History's own filter input and settings, without
+    /// flows scope refused when those are hidden. The Site map's flow list
+    /// has its own query in `SiteMapUi::flow_filter`.
     fn history_query(&self) -> String {
-        if self.view == View::SiteMap {
-            return self.filter_input.trim().to_string();
-        }
         let settings = self.config.history_filter.query().unwrap_or_default();
         history_query(
             &crate::history_filter::combine(&self.filter_input, &settings),
@@ -1710,7 +1703,13 @@ impl App {
     }
 
     fn apply_filter(&mut self) {
-        self.restart_history(self.history.oldest_first);
+        // While the Site map shows the shared list, its own flow query is
+        // in force; History settings are saved and read when History opens.
+        if self.view == View::SiteMap {
+            return;
+        }
+        let q = self.history_query();
+        self.start_history(q, self.history.oldest_first);
     }
 
     fn set_intercept(&mut self, enabled: bool) {
@@ -5001,12 +5000,9 @@ impl eframe::App for App {
         // a keyboard list (the shortcuts below move those).
         crate::nav::scroll_hovered(&ctx);
         self.shortcuts(&ctx);
-        // History and the Site map share one flow list, filtered by
-        // different settings: load it again when moving between them.
-        if (self.view == View::SiteMap) != self.list_for_sitemap {
-            self.list_for_sitemap = self.view == View::SiteMap;
-            self.restart_history(self.history.oldest_first);
-        }
+        // History and the Site map share one flow list, each with its own
+        // query: load the new view's query when moving between them.
+        self.sync_flow_list_view();
         self.findings_tick(&ctx);
         self.sitemap_tick(&ctx);
         self.sessions_tick();
@@ -5062,7 +5058,18 @@ impl App {
         }
     }
 
+    /// Keep the shared flow list on the current view's query. Also called
+    /// from `view_ui` because a tab or menu click can change `view` after
+    /// the frame's start, while the list still holds the old view's rows.
+    fn sync_flow_list_view(&mut self) {
+        if (self.view == View::SiteMap) != self.list_for_sitemap {
+            self.list_for_sitemap = self.view == View::SiteMap;
+            self.restart_history(self.history.oldest_first);
+        }
+    }
+
     fn view_ui(&mut self, ui: &mut egui::Ui) {
+        self.sync_flow_list_view();
         // The Tags ▾ menu follows the transform module's switch.
         let tags = self.modules.shows("transform");
         self.replay_editor.tags_button = tags;
