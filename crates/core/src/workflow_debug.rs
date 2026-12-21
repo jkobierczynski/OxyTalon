@@ -19,7 +19,7 @@ use std::time::{Duration, Instant};
 use oxytalon_model::{Error, ErrorCode, Origin};
 use oxytalon_workflow::{
     Checkpoint, CommandDone, CommandRequest, Control, Host, HostError, RunOptions, SendRequest,
-    Sent, TraceStep, VarView, run::SendRecord,
+    Sent, ShellRequest, TraceStep, VarView, run::SendRecord,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -189,6 +189,10 @@ impl Host for DebugHost {
         self.inner.command(req).await
     }
 
+    async fn shell(&mut self, req: ShellRequest) -> Result<Result<Vec<u8>, String>, HostError> {
+        self.inner.shell(req).await
+    }
+
     fn stopped(&self) -> bool {
         self.inner.stopped() || self.session.lock().stop
     }
@@ -284,6 +288,7 @@ impl Engine {
         let spec = req.run;
         let def = self.resolve_workflow(&spec)?;
         let compiled = def.compile()?;
+        self.workflow_shell_gate(actor, &def, "debug")?;
         if def.acts() && matches!(actor, Origin::Agent(_)) {
             return Err(Error::permission_denied(
                 "an agent debugs only workflows that never send or run commands; run this one with workflow_run (trace: true shows every step)",

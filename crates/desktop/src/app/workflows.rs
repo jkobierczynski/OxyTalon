@@ -1,7 +1,7 @@
 //! The Workflows view: saved workflows (docs/WORKFLOWS.md), a JSON editor
 //! with a step outline and step templates, check and save through the
-//! daemon, runs on a flow or a URL with their report, and the passive
-//! hooks.
+//! daemon, active runs on a flow or a URL with their report, and the
+//! passive workflows.
 //!
 //! The daemon checks, stores and runs workflows; this view edits text and
 //! shows replies. The outline is drawn from the JSON as typed, only to
@@ -14,9 +14,22 @@ use super::{AMBER, App, GREEN, RED};
 use crate::client::{ApiError, WorkflowReply};
 
 /// The step operations, in the order the insert menu shows them.
-pub const OPS: [&str; 12] = [
-    "set", "extract", "codec", "replace", "branch", "each", "send", "command", "finding", "log",
-    "output", "stop",
+pub const OPS: [&str; 15] = [
+    "set",
+    "extract",
+    "codec",
+    "replace",
+    "javascript",
+    "branch",
+    "each",
+    "send",
+    "command",
+    "shell",
+    "finding",
+    "color",
+    "log",
+    "output",
+    "stop",
 ];
 
 /// A new workflow's text.
@@ -58,6 +71,17 @@ pub fn step_template(op: &str) -> Value {
             "op": "finding", "if": {"var": "reply.status", "equals": "200"},
             "check": "name", "title": "Title at {{request.path}}", "severity": "medium",
             "evidence": "{{reply.status}}"
+        }),
+        "color" => json!({
+            "op": "color", "if": {"var": "response.status", "equals": "500"}, "color": "red"
+        }),
+        "javascript" => json!({
+            "op": "javascript", "input": "{{response.body}}",
+            "code": "JSON.parse(input).user.id", "into": "user_id", "error": "failure"
+        }),
+        "shell" => json!({
+            "op": "shell", "command": "jq -r .token", "input": "{{response.body}}",
+            "into": "token", "error": "failure"
         }),
         "log" => json!({"op": "log", "message": "{{reply.status}}"}),
         "output" => json!({"op": "output", "value": "{{payload}}"}),
@@ -161,9 +185,10 @@ pub fn outline(text: &str) -> Result<Vec<String>, String> {
                 ),
                 "each" => format!("each → {}", s["var"].as_str().unwrap_or("?")),
                 "finding" => s["check"].as_str().unwrap_or("?").to_string(),
-                "send" | "extract" | "codec" | "replace" => {
+                "send" | "extract" | "codec" | "replace" | "javascript" | "shell" => {
                     format!("→ {}", s["into"].as_str().unwrap_or("?"))
                 }
+                "color" => s["color"].as_str().unwrap_or("?").to_string(),
                 _ => String::new(),
             };
             format!("{}. {id}{op}{cond} {what}", i + 1)
@@ -272,6 +297,10 @@ pub struct WorkflowsUi {
     pub(super) report: Option<Value>,
     pub(super) hooks: Vec<Value>,
     pub(super) hook_filter: String,
+    /// Whether shell steps may run (the daemon's setting).
+    pub(super) shell: bool,
+    /// The second click that confirms switching shell steps on.
+    pub(super) confirm_shell: bool,
     /// The built-in starter workflows (BuiltinWorkflow).
     pub(super) builtins: Vec<Value>,
     /// The starter library section is open.
@@ -298,6 +327,7 @@ impl App {
             }
             self.backend.workflow_list();
             self.backend.workflow_hooks();
+            self.backend.workflow_shell();
             self.backend.workflow_builtins();
         }
     }
@@ -313,7 +343,7 @@ impl App {
                     if v["sends"].as_bool().unwrap_or(false) {
                         "sends"
                     } else {
-                        "never sends (can be a passive hook or payload processor)"
+                        "never sends (can run as a passive workflow or payload processor)"
                     },
                     v["max_sends"].as_u64().unwrap_or(0)
                 )));
@@ -339,6 +369,10 @@ impl App {
                 w.report = Some(*v);
             }
             WorkflowReply::Hooks(h) => w.hooks = h,
+            WorkflowReply::Shell(on) => {
+                w.shell = on;
+                w.confirm_shell = false;
+            }
             WorkflowReply::Builtins(b) => w.builtins = b,
             WorkflowReply::Debug(v) => self.graph_debug_reply(*v),
             WorkflowReply::Copied(v) => {
@@ -540,7 +574,7 @@ impl App {
         ui.separator();
         self.workflows_builtins_section(ui);
         ui.separator();
-        ui.label(RichText::new("Passive hooks").strong())
+        ui.label(RichText::new("Passive workflows").strong())
             .on_hover_text(
                 "Workflows that never send, run on every flow the passive scanner scans. Their \
                  findings have source workflow. Only a person can change them.",
@@ -553,7 +587,7 @@ impl App {
                 ui.weak(h["filter"].as_str().unwrap_or("every flow"));
                 if ui
                     .small_button("✕")
-                    .on_hover_text("Remove the hook")
+                    .on_hover_text("Stop running it passively (it stays saved)")
                     .clicked()
                 {
                     remove = Some(name.clone());
@@ -575,7 +609,7 @@ impl App {
                     "Only flows this query selects (the History language); empty: every flow",
                 );
                 if ui
-                    .button("Hook")
+                    .button("Run passively")
                     .on_hover_text(format!("Run {name} on every scanned flow"))
                     .clicked()
                 {
@@ -585,6 +619,48 @@ impl App {
                 }
             });
         }
+        ui.separator();
+        self.workflows_shell_switch(ui);
+    }
+
+    /// The project's switch for shell steps (person-only; a second click
+    /// confirms switching them on).
+    fn workflows_shell_switch(&mut self, ui: &mut egui::Ui) {
+        let w = &mut self.workflows;
+        ui.horizontal_wrapped(|ui| {
+            ui.label(RichText::new("Shell steps").strong())
+                .on_hover_text(
+                    "Shell steps run a command on the daemon's host with a value on its standard \
+                 input. Off by default; agents never run them.",
+                );
+            if w.shell {
+                ui.colored_label(egui::Color32::from_rgb(0xd0, 0x8a, 0x2a), "allowed");
+                if ui.small_button("Switch off").clicked() {
+                    self.backend.workflow_shell_set(false);
+                }
+            } else {
+                ui.weak("off");
+                let label = if w.confirm_shell {
+                    "Click again to allow"
+                } else {
+                    "Allow shell commands…"
+                };
+                if ui
+                    .small_button(label)
+                    .on_hover_text(
+                        "Workflows saved in this project may then run commands on the daemon's \
+                         host (your runs and passive workflows; never agents')",
+                    )
+                    .clicked()
+                {
+                    if w.confirm_shell {
+                        self.backend.workflow_shell_set(true);
+                    } else {
+                        w.confirm_shell = true;
+                    }
+                }
+            }
+        });
     }
 
     fn workflows_editor(&mut self, ui: &mut egui::Ui) {
@@ -702,7 +778,8 @@ impl App {
     }
 
     fn workflows_run_panel(&mut self, ui: &mut egui::Ui) {
-        ui.heading("Run");
+        ui.heading("Active workflow")
+            .on_hover_text("Run the workflow now, on a flow or against a URL");
         let w = &mut self.workflows;
         egui::Grid::new("workflows-run-grid")
             .num_columns(2)
@@ -731,7 +808,7 @@ impl App {
             let label = if w.dirty || w.selected.is_none() {
                 "Run the editor's text"
             } else {
-                "Run"
+                "Run now"
             };
             let busy = w.running;
             if ui

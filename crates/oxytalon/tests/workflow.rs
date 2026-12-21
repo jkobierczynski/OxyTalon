@@ -251,13 +251,19 @@ async fn workflows_from_the_cli() {
         ]);
         assert_eq!(h[0]["workflow"], "ro", "{h}");
         assert_eq!(h[0]["filter"], "host:127.0.0.1", "{h}");
-        let h = ok(&["workflow", "hooks", "list"]);
+        // `passive` is the command's name, `hooks` an alias.
+        let h = ok(&["workflow", "passive", "list"]);
         assert_eq!(h.as_array().unwrap().len(), 1, "{h}");
         let (code, _) = oxy(&p, &["--json", "workflow", "rm", "ro"]);
         assert_ne!(code, 0, "a hooked workflow cannot be deleted");
         let h = ok(&["workflow", "hooks", "rm", "ro"]);
         assert_eq!(h.as_array().unwrap().len(), 0, "{h}");
         ok(&["workflow", "rm", "ro"]);
+
+        // Shell steps: off until a person switches them on.
+        assert_eq!(ok(&["workflow", "shell"])["enabled"], false);
+        assert_eq!(ok(&["workflow", "shell", "on"])["enabled"], true);
+        assert_eq!(ok(&["workflow", "shell", "off"])["enabled"], false);
 
         // The starter library: list, show a built-in by name, and copy one in.
         let lib = ok(&["workflow", "library"]);

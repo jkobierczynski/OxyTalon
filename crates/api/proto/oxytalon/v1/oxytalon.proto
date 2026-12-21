@@ -677,11 +677,17 @@ service OxyTalon {
   // Check a definition without saving it; returns {"ok":true,"sends":...}
   // or an invalid-argument error naming the step.
   rpc WorkflowCheck(WorkflowSaveRequest) returns (OrganizerJsonReply);
-  // The passive hooks: saved workflows (that never send) run on every
-  // flow the passive scanner scans, optionally filtered by a flow query.
+  // The passive workflows ("hooks" in the RPC names, kept for older
+  // clients): saved workflows (that never send) run on every flow the
+  // passive scanner scans, optionally filtered by a flow query.
   rpc WorkflowHooksGet(WorkflowListRequest) returns (OrganizerJsonReply);
-  // Replace the passive hooks (person-only; audited workflow.hooks.set).
+  // Replace the passive workflows (person-only; audited workflow.hooks.set).
   rpc WorkflowHooksSet(WorkflowHooksSetRequest) returns (OrganizerJsonReply);
+  // Whether workflow shell steps may run: `{"enabled": bool}`.
+  rpc WorkflowShellGet(WorkflowListRequest) returns (OrganizerJsonReply);
+  // Switch them on or off with `{"enabled": bool}` in `json` (person-only;
+  // audited workflows.shell.set). Agents never run shell steps.
+  rpc WorkflowShellSet(WorkflowDebugRequest) returns (OrganizerJsonReply);
   // Debug a workflow: start a session (a run that pauses before steps,
   // at breakpoints or one at a time, or a run with live status), act on
   // it (step, continue, pause, stop, breakpoints) and read its state

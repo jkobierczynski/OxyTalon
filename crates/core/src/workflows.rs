@@ -9,9 +9,15 @@
 //! `workflow/<name>/<check>`. Every run is audited (`workflow.run`).
 //!
 //! Workflows that never send can also run offline, without the network:
-//! as passive hooks on every scanned flow (setting `workflows.passive`,
+//! as passive workflows on every scanned flow (setting `workflows.passive`,
 //! person-only, audited `workflow.hooks.set`) and as fuzzer payload
-//! processors (`FuzzSpec::payload_workflow`).
+//! processors (`FuzzSpec::payload_workflow`). A run on demand is an active
+//! workflow run.
+//!
+//! `color` steps colour flows (`flows.auto_highlight`, applied after the
+//! run). `shell` steps run a command on the daemon's host: only when a
+//! person switched them on (setting `workflows.shell`, audited
+//! `workflows.shell.set`), and never for agents.
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -22,7 +28,7 @@ use oxytalon_replay::SendOptions;
 use oxytalon_store::{FindingFlow, FlowReader, FlowSource, Query, StoredWorkflow};
 use oxytalon_workflow::{
     CommandDone, CommandRequest, Compiled, Host, HostError, Report, RunInput, RunStatus,
-    SendRequest, Sent, Workflow,
+    SendRequest, Sent, ShellRequest, Workflow,
 };
 
 use crate::extensions::ExtCommandSpec;
@@ -35,7 +41,10 @@ use crate::{Engine, EventKind};
 /// The flows' component and the findings' source.
 pub const COMPONENT: &str = "workflow";
 
-/// The setting that holds the passive hooks.
+/// The setting that says whether workflows may run shell commands.
+pub const SHELL_KEY: &str = "workflows.shell";
+
+/// The setting that holds the passive workflows.
 pub const HOOKS_KEY: &str = "workflows.passive";
 
 /// At most this many passive hooks.
@@ -60,8 +69,21 @@ pub(crate) struct LiveHook {
     compiled: Compiled,
 }
 
-/// A workflow that runs offline (hook or payload processor), checked.
+/// A workflow that runs offline (payload processor or message pane),
+/// checked: no sends, no extension commands, no shell commands.
 pub(crate) fn offline(def: Workflow, role: &str) -> Result<Compiled, Error> {
+    if def.shells() {
+        return Err(Error::invalid(format!(
+            "workflow {:?} runs shell commands; a {role} must not",
+            def.name
+        )));
+    }
+    passive(def, role)
+}
+
+/// A passive workflow, checked: it runs offline but may run shell
+/// commands (when a person allowed them).
+pub(crate) fn passive(def: Workflow, role: &str) -> Result<Compiled, Error> {
     if def.sends() {
         return Err(Error::invalid(format!(
             "workflow {:?} has send steps; a {role} runs without network access, so it must not send",
@@ -215,11 +237,12 @@ impl Engine {
     /// Check and save a definition (create or replace by name).
     pub fn save_workflow(&self, actor: &Origin, def: &Workflow) -> Result<StoredWorkflow, Error> {
         def.compile()?;
+        self.workflow_shell_gate(actor, def, "save")?;
         let hooked = self.hooked(&def.name)?;
         if hooked {
-            offline(def.clone(), "passive hook").map_err(|e| {
+            passive(def.clone(), "passive workflow").map_err(|e| {
                 Error::invalid(format!(
-                    "{} (it is a passive hook: remove it with `oxytalon workflow hooks set` first)",
+                    "{} (it is a passive workflow: remove it with `oxytalon workflow passive rm` first)",
                     e.message
                 ))
             })?;
@@ -235,7 +258,7 @@ impl Engine {
     pub fn delete_workflow(&self, actor: &Origin, name: &str) -> Result<StoredWorkflow, Error> {
         if self.hooked(name)? {
             return Err(Error::invalid(format!(
-                "workflow {name:?} is a passive hook: remove it from the hooks first"
+                "workflow {name:?} is a passive workflow: remove it from the passive workflows first"
             )));
         }
         self.store().delete_workflow(actor, name)
@@ -271,7 +294,7 @@ impl Engine {
                 Ok(LiveHook {
                     name: h.workflow.clone(),
                     filter,
-                    compiled: offline(def, "passive hook")?,
+                    compiled: passive(def, "passive workflow")?,
                 })
             })
             .collect()
@@ -285,7 +308,7 @@ impl Engine {
             match self.compile_hooks(std::slice::from_ref(&h)) {
                 Ok(mut c) => live.append(&mut c),
                 Err(e) => {
-                    tracing::warn!(workflow = %h.workflow, error = %e, "passive workflow hook not loaded")
+                    tracing::warn!(workflow = %h.workflow, error = %e, "passive workflow not loaded")
                 }
             }
         }
@@ -303,9 +326,11 @@ impl Engine {
         actor: &Origin,
         hooks: Vec<PassiveHook>,
     ) -> Result<Vec<PassiveHook>, Error> {
-        human_only(actor, "change the passive workflow hooks")?;
+        human_only(actor, "change the passive workflows")?;
         if hooks.len() > MAX_HOOKS {
-            return Err(Error::invalid(format!("at most {MAX_HOOKS} passive hooks")));
+            return Err(Error::invalid(format!(
+                "at most {MAX_HOOKS} passive workflows"
+            )));
         }
         let mut seen = std::collections::BTreeSet::new();
         for h in &hooks {
@@ -368,7 +393,8 @@ impl Engine {
                     }
                 }
             }
-            let report = oxytalon_workflow::run_offline(
+            let mut host = PassiveHost { engine: self };
+            let report = oxytalon_workflow::run_sync(
                 &h.compiled,
                 RunInput {
                     request: Some(request.clone()),
@@ -377,7 +403,9 @@ impl Engine {
                     target: Some(target.clone()),
                     ..RunInput::default()
                 },
+                &mut host,
             );
+            self.apply_workflow_colors(&h.name, &report);
             if let RunStatus::Failed { step, error } = &report.status {
                 tracing::debug!(workflow = %h.name, flow = flow_id, step, error, "workflow hook failed");
             }
@@ -436,6 +464,7 @@ impl Engine {
         }
         let def = self.resolve_workflow(&spec)?;
         let compiled = def.compile()?;
+        self.workflow_shell_gate(actor, &def, "run")?;
         if def.acts() && matches!(actor, Origin::Agent(_)) && spec.resolved.is_none() {
             // A run by an agent that sends or runs extension commands must
             // come through `perform`, which fixes the definition and counts
@@ -503,6 +532,7 @@ impl Engine {
         debug: bool,
     ) -> WorkflowRun {
         let (findings, skipped) = self.store_run_findings(actor, &def.name, &report);
+        let colored = self.apply_workflow_colors(&def.name, &report);
         let status = match &report.status {
             RunStatus::Completed => "ok",
             RunStatus::Stopped { .. } => "stopped",
@@ -520,6 +550,7 @@ impl Engine {
                 "params": spec.params,
                 "sends": report.sends.iter().map(|s| s.flow_id).collect::<Vec<_>>(),
                 "findings": findings.iter().map(|f| f.finding_id).collect::<Vec<_>>(),
+                "colors": colored,
                 "status": report.status,
                 "debug": debug,
             }),
@@ -532,6 +563,82 @@ impl Engine {
             findings,
             skipped_findings: skipped,
         }
+    }
+
+    /// Whether workflows may run shell commands (setting [`SHELL_KEY`]).
+    pub fn workflow_shell(&self) -> Result<bool, Error> {
+        match self.store().setting(SHELL_KEY)? {
+            None => Ok(false),
+            Some(v) => serde_json::from_value::<crate::panes::ShellSettings>(v)
+                .map(|s| s.enabled)
+                .map_err(|e| Error::internal(format!("{SHELL_KEY}: {e}"))),
+        }
+    }
+
+    /// Switch workflow shell steps on or off. Person-only, audited
+    /// `workflows.shell.set`. Saved workflows with shell steps stay when it
+    /// is switched off; their shell steps then fail when run.
+    pub fn set_workflow_shell(&self, actor: &Origin, enabled: bool) -> Result<bool, Error> {
+        human_only(actor, "switch shell commands in workflows")?;
+        let v = serde_json::to_value(crate::panes::ShellSettings { enabled })
+            .map_err(|e| Error::internal(e.to_string()))?;
+        self.store().set_setting(
+            actor,
+            SHELL_KEY,
+            &v,
+            "workflows.shell.set",
+            &serde_json::json!({ "enabled": enabled }),
+        )?;
+        Ok(enabled)
+    }
+
+    /// Refuse a workflow with shell steps for an agent, or while shell
+    /// steps are switched off.
+    pub(crate) fn workflow_shell_gate(
+        &self,
+        actor: &Origin,
+        def: &Workflow,
+        what: &str,
+    ) -> Result<(), Error> {
+        if !def.shells() {
+            return Ok(());
+        }
+        if matches!(actor, Origin::Agent(_)) {
+            return Err(Error::permission_denied(format!(
+                "workflow {:?} has shell steps: agents cannot {what} workflows that run shell commands",
+                def.name
+            )));
+        }
+        if !self.workflow_shell()? {
+            return Err(Error::permission_denied(format!(
+                "workflow {:?} has shell steps, and shell commands in workflows are switched off \
+                 (a person switches them on: oxytalon workflow shell on)",
+                def.name
+            )));
+        }
+        Ok(())
+    }
+
+    /// Give flows the colours a run's `color` steps chose. Returns what
+    /// was applied, as `[flow, colour]`.
+    pub(crate) fn apply_workflow_colors(
+        &self,
+        workflow: &str,
+        report: &Report,
+    ) -> Vec<(i64, String)> {
+        let mut done = Vec::new();
+        for m in &report.colors {
+            let Some(id) = m.flow_id else { continue };
+            let color = (m.color != "none").then_some(m.color.as_str());
+            match self.store().set_auto_highlight(id, color) {
+                Ok(true) => done.push((id, m.color.clone())),
+                Ok(false) => {}
+                Err(e) => {
+                    tracing::warn!(workflow, flow = id, error = %e, "workflow colour not applied")
+                }
+            }
+        }
+        done
     }
 
     /// A flow's response with its body decoded, as head + body.
@@ -781,9 +888,64 @@ impl Host for EngineHost {
         })
     }
 
+    async fn shell(&mut self, req: ShellRequest) -> Result<Result<Vec<u8>, String>, HostError> {
+        shell_allowed(&self.engine, &self.actor)?;
+        let engine_name = format!("workflow:{}", self.workflow);
+        tokio::task::spawn_blocking(move || run_step_shell(&engine_name, &req))
+            .await
+            .map_err(|e| HostError::Failed(format!("the shell task failed: {e}")))
+    }
+
     fn stopped(&self) -> bool {
         matches!(self.actor, Origin::Agent(_)) && self.engine.agents_stopped()
     }
+}
+
+/// A passive workflow's host: no network, no extension commands, shell
+/// commands when a person allowed them (run at once, so the run stays
+/// synchronous).
+struct PassiveHost<'a> {
+    engine: &'a Engine,
+}
+
+impl Host for PassiveHost<'_> {
+    async fn send(&mut self, _req: SendRequest) -> Result<Sent, HostError> {
+        Err(HostError::Failed(
+            "a passive workflow runs without network access".into(),
+        ))
+    }
+
+    async fn command(&mut self, _req: CommandRequest) -> Result<CommandDone, HostError> {
+        Err(HostError::Failed(
+            "a passive workflow runs offline: no extension commands".into(),
+        ))
+    }
+
+    async fn shell(&mut self, req: ShellRequest) -> Result<Result<Vec<u8>, String>, HostError> {
+        shell_allowed(self.engine, &Origin::System)?;
+        Ok(run_step_shell("workflow:passive", &req))
+    }
+}
+
+/// Whether `actor` may run a shell step now.
+fn shell_allowed(engine: &Engine, actor: &Origin) -> Result<(), HostError> {
+    if matches!(actor, Origin::Agent(_)) {
+        return Err(HostError::Failed(
+            "shell steps are never run for agents".into(),
+        ));
+    }
+    match engine.workflow_shell() {
+        Ok(true) => Ok(()),
+        Ok(false) => Err(HostError::Failed(
+            "shell commands in workflows are switched off (oxytalon workflow shell on)".into(),
+        )),
+        Err(e) => Err(HostError::Failed(e.message)),
+    }
+}
+
+fn run_step_shell(who: &str, req: &ShellRequest) -> Result<Vec<u8>, String> {
+    crate::panes::run_shell(&req.command, who, &req.input, crate::panes::SHELL_TIMEOUT)
+        .map(|r| r.stdout)
 }
 
 #[cfg(test)]

@@ -1316,12 +1316,16 @@ impl Engine {
             Action::WorkflowRun(spec) => {
                 let def = self.resolve_workflow(spec)?;
                 def.compile()?;
+                // Refused before anything is held: an agent never runs
+                // shell commands, approved or not.
+                self.workflow_shell_gate(actor, &def, "run")?;
                 let cost = u64::from(def.max_sends);
                 spec.resolved = Some(Box::new(def));
                 cost
             }
             Action::WorkflowSave(def) => {
                 def.compile()?;
+                self.workflow_shell_gate(actor, def, "save")?;
                 0
             }
             Action::ExtensionCommand(spec) => {

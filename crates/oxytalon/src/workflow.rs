@@ -36,11 +36,18 @@ pub(crate) enum WorkflowCmd {
         #[arg(long = "as", value_name = "NAME")]
         save_as: Option<String>,
     },
-    /// Passive hooks: saved workflows that never send, run on every flow
-    /// the passive scanner scans (and on rescans). Person-only.
-    #[command(subcommand)]
-    Hooks(HooksCmd),
-    /// Run a saved workflow (or --file) on a flow or against a URL. A
+    /// Passive workflows: saved workflows that never send, run on every
+    /// flow the passive scanner scans (and on rescans). Person-only.
+    #[command(subcommand, alias = "hooks")]
+    Passive(HooksCmd),
+    /// Whether workflow shell steps may run on this host: `show`, `on` or
+    /// `off`. Person-only; agents never run shell steps.
+    Shell {
+        #[arg(value_parser = ["show", "on", "off"], default_value = "show")]
+        state: String,
+    },
+    /// Run an active workflow: a saved workflow (or --file) on a flow or
+    /// against a URL. A
     /// workflow that sends goes through scope, budget and approval like a
     /// replay send; its requests are recorded as flows (component
     /// workflow) and its findings stored with source workflow.
@@ -159,9 +166,9 @@ fn spec_of(
 
 #[derive(Subcommand)]
 pub(crate) enum HooksCmd {
-    /// The hooks, in order.
+    /// The passive workflows, in order.
     List,
-    /// Add a hook, or replace the filter of an existing one.
+    /// Add a passive workflow, or replace the filter of an existing one.
     Add {
         /// A saved workflow with no send steps.
         name: String,
@@ -170,9 +177,9 @@ pub(crate) enum HooksCmd {
         #[arg(long)]
         filter: Option<String>,
     },
-    /// Remove a hook (the workflow stays saved).
+    /// Stop running a workflow passively (the workflow stays saved).
     Rm { name: String },
-    /// Remove every hook.
+    /// Stop every passive workflow.
     Clear,
 }
 
@@ -294,7 +301,29 @@ pub(crate) async fn workflow(cmd: WorkflowCmd, c: &mut Client, out: &Output) -> 
             )?;
             out.ok(&v, || format!("copied {}", summary_line(&v)));
         }
-        WorkflowCmd::Hooks(cmd) => hooks(cmd, c, out).await?,
+        WorkflowCmd::Passive(cmd) => hooks(cmd, c, out).await?,
+        WorkflowCmd::Shell { state } => {
+            let r = if state == "show" {
+                c.workflow_shell_get(pb::WorkflowListRequest {})
+                    .await
+                    .map_err(st)?
+            } else {
+                c.workflow_shell_set(pb::WorkflowDebugRequest {
+                    json: json!({ "enabled": state == "on" }).to_string(),
+                })
+                .await
+                .map_err(st)?
+            };
+            let v = parse(r.into_inner())?;
+            out.ok(&v, || {
+                if v["enabled"].as_bool() == Some(true) {
+                    "workflow shell steps: on (people's runs and passive workflows; never agents)"
+                        .to_string()
+                } else {
+                    "workflow shell steps: off".to_string()
+                }
+            });
+        }
         WorkflowCmd::Run {
             name,
             file,
@@ -589,7 +618,7 @@ async fn hooks(cmd: HooksCmd, c: &mut Client, out: &Output) -> Result<(), Error>
             if list.len() == before {
                 return Err(Error::new(
                     oxytalon_model::ErrorCode::NotFound,
-                    format!("{name:?} is not a passive hook"),
+                    format!("{name:?} is not a passive workflow"),
                 ));
             }
             Some(list)
@@ -610,7 +639,7 @@ async fn hooks(cmd: HooksCmd, c: &mut Client, out: &Output) -> Result<(), Error>
     out.ok(&v, || {
         let list = v.as_array().cloned().unwrap_or_default();
         if list.is_empty() {
-            return "no passive workflow hooks".to_string();
+            return "no passive workflows".to_string();
         }
         list.iter()
             .map(|h| match h["filter"].as_str() {
