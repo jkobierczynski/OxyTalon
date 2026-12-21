@@ -143,6 +143,13 @@ opt-level = 3
 [profile.dev.package.rsa]
 opt-level = 3
 
+# Dependencies keep line tables only in dev and test builds: every test
+# binary links the whole engine (wasmtime, boa_engine, ...), and full debug
+# info for all of it filled the CI runners' disk. Our own crates keep full
+# debug info; backtraces through dependencies still have file and line.
+[profile.dev.package."*"]
+debug = "line-tables-only"
+
 # Release builds (also used by .github/workflows/release.yml).
 [profile.release]
 opt-level = 3
