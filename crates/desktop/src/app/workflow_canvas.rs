@@ -627,10 +627,14 @@ impl App {
             }
             return;
         }
+        // Never more than half the width: a stored size from a wider
+        // window (or a drag) must not leave the canvas no room at all.
+        let half = (ui.available_width() * 0.5).max(220.0);
         crate::panes::Pane::right("workflows-inspector")
             .resizable(true)
-            .default_size(320.0)
-            .min_size(220.0)
+            .default_size(320.0_f32.min(half))
+            .min_size(220.0_f32.min(half))
+            .max_size(half)
             .show(ui, |ui| {
                 egui::ScrollArea::vertical()
                     .id_salt("workflows-inspector-scroll")
