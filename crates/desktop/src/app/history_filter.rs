@@ -31,7 +31,7 @@ impl App {
         }
     }
 
-    fn open_filter(&mut self, target: Target) {
+    pub(super) fn open_filter(&mut self, target: Target) {
         let now = self.filter_settings(target);
         self.filter_dialog = Some(FilterDialog {
             target,

@@ -421,6 +421,15 @@ impl ProxySettingsUi {
     pub(crate) fn recording_paused(&self) -> bool {
         self.logging.reply.is_some() && self.logging.saved.paused
     }
+
+    /// The saved logging settings with recording paused or not, once the
+    /// daemon has sent them.
+    pub(crate) fn logging_with_paused(&self, paused: bool) -> Option<pb::ProxyLoggingSettings> {
+        self.logging.reply.as_ref()?;
+        let mut s = self.logging.saved.clone();
+        s.paused = paused;
+        Some(s)
+    }
 }
 
 /// What a row's buttons asked for.

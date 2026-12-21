@@ -50,6 +50,7 @@ mod mine;
 mod msg_panes;
 mod network;
 mod organizer;
+mod palette;
 mod panes_settings;
 mod playbooks;
 mod pools;
@@ -444,6 +445,8 @@ pub enum Open {
 
 pub struct App {
     appearance: appearance::AppearanceUi,
+    /// The Command Palette (Ctrl+Shift+P).
+    palette: palette::PaletteUi,
     /// When to colour the native title bar again (Windows); see
     /// `sync_title_bar`.
     title_bar: crate::theme::TitleBarSync,
@@ -651,6 +654,7 @@ impl App {
             conn: ConnState::Idle,
             view,
             appearance: appearance::AppearanceUi::new(look),
+            palette: Default::default(),
             log: Log::default(),
             show_log: false,
             status: None,
@@ -2103,7 +2107,14 @@ impl App {
     /// Forward the menu's held message: the selected one as it stands in
     /// the editor (edits included), another one unchanged.
     fn forward_menu_held(&mut self) {
-        let Some(id) = self.menu_held() else { return };
+        if let Some(id) = self.menu_held() {
+            self.forward_held(id);
+        }
+    }
+
+    /// Forward held message `id`, with the edits made to it when it is the
+    /// one in the Intercept editor.
+    fn forward_held(&mut self, id: u64) {
         let loaded =
             self.held_selected == Some(id) && self.held_item.as_ref().is_some_and(|it| it.id == id);
         if loaded {
@@ -2321,6 +2332,15 @@ impl App {
             _ => {}
         }
         status_separator(ui);
+        if ui
+            .selectable_label(self.palette.is_open(), "🔍")
+            .on_hover_text(
+                "Command Palette: find a view, action, flow or session by typing (Ctrl+Shift+P)",
+            )
+            .clicked()
+        {
+            self.open_palette(ui.ctx());
+        }
         if ui
             .selectable_label(self.appearance.open, "Aa")
             .on_hover_text("Appearance: theme, colours, fonts and text sizes (Ctrl+,)")
@@ -2690,6 +2710,18 @@ impl App {
         }
     }
 
+    /// Open the managed browser with the path and URL given in the Project
+    /// view (empty: the browser found, and its start page).
+    fn open_managed_browser(&self) {
+        let path = self.browser_input.trim();
+        let url = self.browser_url_input.trim();
+        self.backend.open_browser(
+            (!path.is_empty()).then(|| PathBuf::from(path)),
+            (!url.is_empty()).then(|| url.to_string()),
+            self.project.as_ref(),
+        );
+    }
+
     fn browser_section(&mut self, ui: &mut egui::Ui) {
         ui.heading("Managed browser");
         ui.label(
@@ -2709,13 +2741,7 @@ impl App {
                 )
                 .on_hover_text("Starts the proxy on a free loopback port if it is not running");
             if open.clicked() {
-                let path = self.browser_input.trim();
-                let url = self.browser_url_input.trim();
-                self.backend.open_browser(
-                    (!path.is_empty()).then(|| PathBuf::from(path)),
-                    (!url.is_empty()).then(|| url.to_string()),
-                    self.project.as_ref(),
-                );
+                self.open_managed_browser();
             }
             ui.label("URL");
             ui.add(
@@ -5356,10 +5382,16 @@ impl eframe::App for App {
         }
         // Navigation keys scroll the pane under the pointer, unless it holds
         // a keyboard list (the shortcuts below move those).
-        crate::nav::scroll_hovered(&ctx);
         self.places.visit(self.place());
-        self.shortcuts(&ctx);
-        self.nav_shortcuts(&ctx);
+        self.palette_shortcut(&ctx);
+        if self.palette.is_open() {
+            // The palette has the keyboard; only the kill switch still acts.
+            self.agent_global_shortcuts(&ctx);
+        } else {
+            crate::nav::scroll_hovered(&ctx);
+            self.shortcuts(&ctx);
+            self.nav_shortcuts(&ctx);
+        }
         // History and the Site map share one flow list, each with its own
         // query: load the new view's query when moving between them.
         self.sync_flow_list_view();
@@ -5463,6 +5495,8 @@ impl App {
 
     fn after_views(&mut self, ctx: &egui::Context) {
         let ctx = ctx.clone();
+        // First, so a dialog a command opens is drawn in this frame.
+        self.palette_window(&ctx);
         self.decoder_pickup();
         self.verify_poll();
         self.verify_dialogs(&ctx);

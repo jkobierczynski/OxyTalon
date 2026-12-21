@@ -1340,6 +1340,7 @@ Limits are enforced by the host: fuel per call, memory, output sizes. A faulting
 - **Syntax colours** in every message editor: the HTTP head, and HTML, JavaScript, JSON and CSS bodies, with 18 colour schemes (or the theme's own).
 - **Layout**: request and response side by side, stacked or in tabs, with a split you drag (Replay has its own Rows/Columns switch); Normal, Compact or Dense rows in History and the Site map; the view menu as a top row or a left column with the status at its foot, with or without icons; resizable Decoder panes.
 - **Pane zoom**: Ctrl+wheel over a pane zooms only that pane (50% to 300%); Ctrl+middle-click resets it.
+- **Command Palette** (Ctrl+Shift+P, Cmd+Shift+P on macOS, or the magnifier beside **Aa**): type to find and run a view, an action on the selected flow, a setting, a theme, a Replay session, a job or a recent project; a number opens that flow, and other text can be searched for in History.
 - **Keyboard**: arrows, Page Up/Down and Home/End move through every list or scroll the pane under the pointer.
 
 Screenshots of every view are in [screenshots/desktop/](screenshots/desktop/).
