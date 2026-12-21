@@ -671,6 +671,15 @@ service OxyTalon {
   rpc WorkflowHooksGet(WorkflowListRequest) returns (OrganizerJsonReply);
   // Replace the passive hooks (person-only; audited workflow.hooks.set).
   rpc WorkflowHooksSet(WorkflowHooksSetRequest) returns (OrganizerJsonReply);
+  // Debug a workflow: start a session (a run that pauses before steps,
+  // at breakpoints or one at a time, or a run with live status), act on
+  // it (step, continue, pause, stop, breakpoints) and read its state
+  // (variables, trace from a position, result). JSON in `json`: see
+  // oxytalon_core::workflow_debug. Agents debug only workflows that never
+  // send or run commands.
+  rpc WorkflowDebugStart(WorkflowDebugRequest) returns (OrganizerJsonReply);
+  rpc WorkflowDebugControl(WorkflowDebugRequest) returns (OrganizerJsonReply);
+  rpc WorkflowDebugState(WorkflowDebugRequest) returns (OrganizerJsonReply);
 
   // Auth workbench (SAML / OAuth2 / OIDC). All read-only compute: nothing is
   // sent to a target, stored or audited. The request is a JSON string shaped
@@ -4509,6 +4518,7 @@ message WorkflowRunRequest { string spec_json = 1; }
 message WorkflowCopyRequest { string name = 1; string save_as = 2; }
 // A JSON array of {"workflow": NAME, "filter": QUERY}.
 message WorkflowHooksSetRequest { string hooks_json = 1; }
+message WorkflowDebugRequest { string json = 1; }
 
 // Every Auth workbench op takes its parameters as one JSON object; the RPC
 // name says which op (see crates/core/src/auth.rs for each shape).

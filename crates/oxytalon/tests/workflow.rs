@@ -171,6 +171,33 @@ async fn workflows_from_the_cli() {
         assert_eq!(r["findings"].as_array().unwrap().len(), 0, "{r}");
         assert_eq!(r["report"]["log"][0], "#4: status 200", "{r}");
 
+        // A trace names every step with what it wrote.
+        let r = ok(&["workflow", "run", "debug-banner", "--url", &url, "--trace"]);
+        let trace = r["report"]["trace"].as_array().unwrap();
+        assert_eq!(
+            trace.len() as u64,
+            r["report"]["steps_run"].as_u64().unwrap(),
+            "{r}"
+        );
+        assert!(
+            trace.iter().any(|t| t["op"] == "send" && t["send"] == 0),
+            "{r}"
+        );
+
+        // Step by step: paused before the first step, one step, then on
+        // to the end.
+        let d = ok(&["workflow", "debug", "start", "debug-banner", "--url", &url]);
+        assert_eq!(d["status"], "paused", "{d}");
+        let id = d["id"].to_string();
+        let d = ok(&["workflow", "debug", "step", &id]);
+        assert_eq!(d["at"]["step"], 1, "{d}");
+        assert_eq!(d["trace"].as_array().unwrap().len(), 1, "{d}");
+        let d = ok(&["workflow", "debug", "continue", &id]);
+        assert_eq!(d["status"], "finished", "{d}");
+        assert_eq!(d["result"]["report"]["status"]["state"], "completed", "{d}");
+        let d = ok(&["workflow", "debug", "state", &id, "--since", "1"]);
+        assert_eq!(d["trace_from"], 1, "{d}");
+
         // The admin page, through a parameter: a finding.
         let r = ok(&[
             "workflow",

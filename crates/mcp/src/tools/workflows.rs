@@ -114,6 +114,7 @@ pub(super) fn tools() -> Vec<Tool> {
                     "url": { "type": "string", "description": "https://host[:port], when there is no flow." },
                     "params": { "type": "object", "additionalProperties": { "type": "string" } },
                     "payload": { "type": "string" },
+                    "trace": { "type": "boolean", "description": "Return a trace: every executed step with the values it read and wrote and where it went next." },
                     "wait_s": { "type": "integer", "minimum": 0, "description": WAIT_S }
                 }),
                 &[],
@@ -122,6 +123,31 @@ pub(super) fn tools() -> Vec<Tool> {
             destructive: true,
             idempotent: false,
             open_world: true,
+        },
+        Tool {
+            name: "workflow_debug",
+            title: "Debug a workflow step by step",
+            description: "Debug a workflow that never sends or runs commands (a sending one: workflow_run with trace). action start (name or definition, flow_id or url, params, payload, breakpoints: step ids or #N, pause: before the first step, default true) starts a session and returns it paused; step runs one step, continue runs to the next breakpoint or the end, pause, stop, breakpoints replaces them, state reads it (since: trace entries from that position). Every answer has the status (running, paused, finished), the step it is paused before, the variables, the trace and, when finished, the run's result (findings are stored as for workflow_run).",
+            input_schema: obj(
+                json!({
+                    "action": { "type": "string", "enum": ["start", "step", "continue", "pause", "stop", "breakpoints", "state"] },
+                    "id": { "type": "integer", "description": "The session (from start)." },
+                    "name": { "type": "string", "description": "A saved or built-in workflow (start)." },
+                    "definition": definition_schema(),
+                    "flow_id": { "type": "integer" },
+                    "url": { "type": "string" },
+                    "params": { "type": "object", "additionalProperties": { "type": "string" } },
+                    "payload": { "type": "string" },
+                    "breakpoints": { "type": "array", "items": { "type": "string" } },
+                    "pause": { "type": "boolean" },
+                    "since": { "type": "integer", "minimum": 0 }
+                }),
+                &["action"],
+            ),
+            read_only: false,
+            destructive: false,
+            idempotent: false,
+            open_world: false,
         },
     ]
 }
@@ -137,6 +163,7 @@ pub(super) async fn call(ctx: &Ctx, name: &str, a: &Args<'_>) -> Option<R> {
         "workflow_save" => save(ctx, a).await,
         "workflow_delete" => delete(ctx, a).await,
         "workflow_run" => run(ctx, a).await,
+        "workflow_debug" => debug(ctx, a).await,
         _ => return None,
     })
 }
@@ -241,7 +268,7 @@ async fn delete(ctx: &Ctx, a: &Args<'_>) -> R {
     }
 }
 
-async fn run(ctx: &Ctx, a: &Args<'_>) -> R {
+fn run_spec(a: &Args<'_>) -> Result<Map<String, Value>, ToolError> {
     let mut spec = Map::new();
     if let Some(n) = a.str("name")? {
         spec.insert("workflow".into(), json!(n));
@@ -267,6 +294,14 @@ async fn run(ctx: &Ctx, a: &Args<'_>) -> R {
     if let Some(p) = a.str("payload")? {
         spec.insert("payload".into(), json!(p));
     }
+    Ok(spec)
+}
+
+async fn run(ctx: &Ctx, a: &Args<'_>) -> R {
+    let mut spec = run_spec(a)?;
+    if a.bool("trace")?.unwrap_or(false) {
+        spec.insert("trace".into(), json!(true));
+    }
     let r = ctx
         .client()
         .workflow_run(ctx.req(pb::WorkflowRunRequest {
@@ -281,4 +316,48 @@ async fn run(ctx: &Ctx, a: &Args<'_>) -> R {
         }
         Err(s) => super::pending_or(ctx, a, s, super::DEFAULT_PART_BYTES).await,
     }
+}
+
+async fn debug(ctx: &Ctx, a: &Args<'_>) -> R {
+    let action = a.str("action")?.unwrap_or_default();
+    let id = || {
+        a.int("id")?
+            .ok_or_else(|| ToolError::invalid("id is required (the session from start)"))
+    };
+    let (kind, req) = match action.as_str() {
+        "start" => (
+            0,
+            json!({
+                "run": Value::Object(run_spec(a)?),
+                "breakpoints": a.strs("breakpoints")?,
+                "pause": a.bool("pause")?.unwrap_or(true),
+            }),
+        ),
+        "step" | "continue" | "pause" | "stop" => (1, json!({"id": id()?, "op": action})),
+        "breakpoints" => (
+            1,
+            json!({"id": id()?, "op": "breakpoints", "breakpoints": a.strs("breakpoints")?}),
+        ),
+        "state" => (
+            2,
+            json!({"id": id()?, "since": a.int("since")?.unwrap_or(0).max(0)}),
+        ),
+        other => {
+            return Err(ToolError::invalid(format!(
+                "unknown action {other:?}: start, step, continue, pause, stop, breakpoints or state"
+            )));
+        }
+    };
+    let r = pb::WorkflowDebugRequest {
+        json: req.to_string(),
+    };
+    let mut c = ctx.client();
+    let reply = match kind {
+        0 => c.workflow_debug_start(ctx.req(r)).await,
+        1 => c.workflow_debug_control(ctx.req(r)).await,
+        _ => c.workflow_debug_state(ctx.req(r)).await,
+    }?;
+    let mut v = super::json_or_text(&reply.into_inner().json);
+    v["note"] = json!(NOTE);
+    Ok(v)
 }

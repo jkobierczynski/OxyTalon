@@ -3371,6 +3371,50 @@ impl OxyTalon for Service {
         ))
     }
 
+    async fn workflow_debug_start(
+        &self,
+        req: Request<pb::WorkflowDebugRequest>,
+    ) -> Result<Response<pb::OrganizerJsonReply>, Status> {
+        let actor = self.actor(&req);
+        let r: oxytalon_core::workflow_debug::DebugStartReq =
+            from_json(&req.into_inner().json, "workflow debug start")?;
+        let v = self
+            .engine
+            .workflow_debug_start(&actor, r)
+            .await
+            .map_err(to_status)?;
+        Ok(json_reply(&v))
+    }
+
+    async fn workflow_debug_control(
+        &self,
+        req: Request<pb::WorkflowDebugRequest>,
+    ) -> Result<Response<pb::OrganizerJsonReply>, Status> {
+        let actor = self.actor(&req);
+        let r: oxytalon_core::workflow_debug::DebugControlReq =
+            from_json(&req.into_inner().json, "workflow debug control")?;
+        let v = self
+            .engine
+            .workflow_debug_control(&actor, r)
+            .await
+            .map_err(to_status)?;
+        Ok(json_reply(&v))
+    }
+
+    async fn workflow_debug_state(
+        &self,
+        req: Request<pb::WorkflowDebugRequest>,
+    ) -> Result<Response<pb::OrganizerJsonReply>, Status> {
+        let actor = self.actor(&req);
+        let r: oxytalon_core::workflow_debug::DebugStateReq =
+            from_json(&req.into_inner().json, "workflow debug state")?;
+        let v = self
+            .engine
+            .workflow_debug_state(&actor, r)
+            .map_err(to_status)?;
+        Ok(json_reply(&v))
+    }
+
     async fn workflow_run(
         &self,
         req: Request<pb::WorkflowRunRequest>,

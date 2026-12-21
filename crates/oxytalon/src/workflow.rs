@@ -63,7 +63,98 @@ pub(crate) enum WorkflowCmd {
         /// The `payload` variable.
         #[arg(long)]
         payload: Option<String>,
+        /// Print every executed step: what it read and wrote, and where it
+        /// went next.
+        #[arg(long)]
+        trace: bool,
     },
+    /// Debug a workflow step by step: start a session paused before the
+    /// first step (or at breakpoints), then step, continue or stop it and
+    /// read its variables. Agents debug only workflows that never send.
+    #[command(subcommand)]
+    Debug(DebugCmd),
+}
+
+#[derive(Subcommand)]
+pub(crate) enum DebugCmd {
+    /// Start a session and print where it paused.
+    Start {
+        /// A saved workflow's name.
+        #[arg(required_unless_present = "file", conflicts_with = "file")]
+        name: Option<String>,
+        /// Debug this definition file without saving it.
+        #[arg(long, value_name = "FILE")]
+        file: Option<PathBuf>,
+        #[arg(long, value_name = "ID", conflicts_with = "url")]
+        flow: Option<i64>,
+        #[arg(long)]
+        url: Option<String>,
+        #[arg(long = "var", value_name = "NAME=VALUE", value_parser = parse_var)]
+        vars: Vec<(String, String)>,
+        #[arg(long)]
+        payload: Option<String>,
+        /// Pause before this step (an id, or #N). Repeatable.
+        #[arg(long = "break", value_name = "STEP")]
+        breakpoints: Vec<String>,
+        /// Do not pause before the first step (only at breakpoints).
+        #[arg(long)]
+        no_pause: bool,
+    },
+    /// Run one step and pause again.
+    Step { id: u64 },
+    /// Run to the next breakpoint or the end.
+    Continue { id: u64 },
+    /// Pause before the next step.
+    Pause { id: u64 },
+    /// Stop the run.
+    Stop { id: u64 },
+    /// Where the session is, its variables and the trace.
+    State {
+        id: u64,
+        /// The trace from this entry on.
+        #[arg(long, default_value_t = 0)]
+        since: usize,
+    },
+    /// Replace the breakpoints (none clears them).
+    Break { id: u64, steps: Vec<String> },
+}
+
+/// A run spec from the command line.
+fn spec_of(
+    name: Option<String>,
+    file: Option<PathBuf>,
+    flow: Option<i64>,
+    url: Option<String>,
+    vars: Vec<(String, String)>,
+    payload: Option<String>,
+) -> Result<Value, Error> {
+    let mut spec = json!({});
+    if let Some(n) = name {
+        spec["workflow"] = json!(n);
+    }
+    if let Some(f) = file {
+        let text = read_text(&f)?;
+        let def: Value = serde_json::from_str(&text)
+            .map_err(|e| Error::invalid(format!("{}: {e}", f.display())))?;
+        spec["definition"] = def;
+    }
+    if let Some(f) = flow {
+        spec["flow"] = json!(f);
+    }
+    if let Some(u) = url {
+        spec["url"] = json!(u);
+    }
+    if !vars.is_empty() {
+        spec["params"] = Value::Object(
+            vars.into_iter()
+                .map(|(k, v)| (k, Value::String(v)))
+                .collect(),
+        );
+    }
+    if let Some(p) = payload {
+        spec["payload"] = json!(p);
+    }
+    Ok(spec)
 }
 
 #[derive(Subcommand)]
@@ -211,32 +302,11 @@ pub(crate) async fn workflow(cmd: WorkflowCmd, c: &mut Client, out: &Output) -> 
             url,
             vars,
             payload,
+            trace,
         } => {
-            let mut spec = json!({});
-            if let Some(n) = name {
-                spec["workflow"] = json!(n);
-            }
-            if let Some(f) = file {
-                let text = read_text(&f)?;
-                let def: Value = serde_json::from_str(&text)
-                    .map_err(|e| Error::invalid(format!("{}: {e}", f.display())))?;
-                spec["definition"] = def;
-            }
-            if let Some(f) = flow {
-                spec["flow"] = json!(f);
-            }
-            if let Some(u) = url {
-                spec["url"] = json!(u);
-            }
-            if !vars.is_empty() {
-                spec["params"] = Value::Object(
-                    vars.into_iter()
-                        .map(|(k, v)| (k, Value::String(v)))
-                        .collect(),
-                );
-            }
-            if let Some(p) = payload {
-                spec["payload"] = json!(p);
+            let mut spec = spec_of(name, file, flow, url, vars, payload)?;
+            if trace {
+                spec["trace"] = json!(true);
             }
             let v = parse(
                 c.workflow_run(pb::WorkflowRunRequest {
@@ -248,8 +318,152 @@ pub(crate) async fn workflow(cmd: WorkflowCmd, c: &mut Client, out: &Output) -> 
             )?;
             out.ok(&v, || run_text(&v));
         }
+        WorkflowCmd::Debug(cmd) => debug(cmd, c, out).await?,
     }
     Ok(())
+}
+
+async fn debug(cmd: DebugCmd, c: &mut Client, out: &Output) -> Result<(), Error> {
+    let control = |id: u64, op: &str| json!({"id": id, "op": op});
+    let (call, req) = match cmd {
+        DebugCmd::Start {
+            name,
+            file,
+            flow,
+            url,
+            vars,
+            payload,
+            breakpoints,
+            no_pause,
+        } => (
+            "start",
+            json!({
+                "run": spec_of(name, file, flow, url, vars, payload)?,
+                "breakpoints": breakpoints,
+                "pause": !no_pause,
+            }),
+        ),
+        DebugCmd::Step { id } => ("control", control(id, "step")),
+        DebugCmd::Continue { id } => ("control", control(id, "continue")),
+        DebugCmd::Pause { id } => ("control", control(id, "pause")),
+        DebugCmd::Stop { id } => ("control", control(id, "stop")),
+        DebugCmd::Break { id, steps } => (
+            "control",
+            json!({"id": id, "op": "breakpoints", "breakpoints": steps}),
+        ),
+        DebugCmd::State { id, since } => ("state", json!({"id": id, "since": since})),
+    };
+    let r = pb::WorkflowDebugRequest {
+        json: req.to_string(),
+    };
+    let reply = match call {
+        "start" => c.workflow_debug_start(r).await,
+        "control" => c.workflow_debug_control(r).await,
+        _ => c.workflow_debug_state(r).await,
+    }
+    .map_err(st)?
+    .into_inner();
+    let v = parse(reply)?;
+    out.ok(&v, || debug_text(&v));
+    Ok(())
+}
+
+/// A debug session: where it is, the trace, the variables and how it ended.
+fn debug_text(v: &Value) -> String {
+    let mut t = vec![format!(
+        "debug session {}  {}  {}{}  ({} step(s) run)",
+        v["id"],
+        v["workflow"].as_str().unwrap_or_default(),
+        v["status"].as_str().unwrap_or_default(),
+        v["at"]["label"]
+            .as_str()
+            .map(|l| format!(" before {l}"))
+            .unwrap_or_default(),
+        v["steps_run"]
+    )];
+    let bps: Vec<&str> = v["breakpoints"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_str)
+        .collect();
+    if !bps.is_empty() {
+        t.push(format!("breakpoints: {}", bps.join(", ")));
+    }
+    t.extend(trace_lines(&v["trace"]));
+    let vars = v["vars"].as_array().cloned().unwrap_or_default();
+    if !vars.is_empty() && v["status"] != "finished" {
+        t.push("variables:".into());
+        for x in vars {
+            t.push(format!(
+                "  {} = {}",
+                x["name"].as_str().unwrap_or_default(),
+                clip(
+                    &x["value"].as_str().unwrap_or_default().replace("\r\n", "⏎"),
+                    100
+                )
+            ));
+        }
+    }
+    if !v["result"].is_null() {
+        t.push(run_text(&v["result"]));
+    }
+    t.join("\n")
+}
+
+/// One line per traced step, with what it read and wrote.
+fn trace_lines(trace: &Value) -> Vec<String> {
+    let show = |x: &Value| {
+        format!(
+            "{}={}",
+            x["name"].as_str().unwrap_or_default(),
+            match x["value"].as_str() {
+                Some(v) => clip(&v.replace("\r\n", "⏎"), 40),
+                None => "(unset)".into(),
+            }
+        )
+    };
+    let mut t = Vec::new();
+    for s in trace.as_array().into_iter().flatten() {
+        let ins: Vec<String> = s["inputs"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .map(show)
+            .collect();
+        let outs: Vec<String> = s["outputs"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .map(show)
+            .collect();
+        t.push(format!(
+            "  {:>3}. {:<10} {:<8}{}{}{}{}",
+            s["seq"],
+            s["label"].as_str().unwrap_or_default(),
+            s["op"].as_str().unwrap_or_default(),
+            if s["skipped"].as_bool().unwrap_or(false) {
+                "  skipped".to_string()
+            } else {
+                String::new()
+            },
+            if ins.is_empty() {
+                String::new()
+            } else {
+                format!("  in: {}", ins.join(" "))
+            },
+            if outs.is_empty() {
+                String::new()
+            } else {
+                format!("  out: {}", outs.join(" "))
+            },
+            s["error"]
+                .as_str()
+                .map(|e| format!("  error: {e}"))
+                .unwrap_or_default()
+        ));
+    }
+    t
 }
 
 fn sends_text(v: &Value) -> String {
@@ -340,6 +554,10 @@ fn run_text(v: &Value) -> String {
     }
     if let Some(o) = r["output"].as_str() {
         t.push(format!("  output {o}"));
+    }
+    if r["trace"].is_array() {
+        t.push("  trace:".into());
+        t.extend(trace_lines(&r["trace"]));
     }
     t.join("\n")
 }
