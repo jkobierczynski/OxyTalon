@@ -506,6 +506,8 @@ pub struct App {
     held_selected: Option<u64>,
     held_item: Option<pb::InterceptedItem>,
     held_editor: ByteEditor,
+    /// The Inspector beside the held message.
+    held_inspector: flow_view::EditorInspector,
     /// Edit as JSON for a held gRPC message, and the item it was opened on.
     held_grpc: grpc_view::GrpcEdit,
     held_grpc_for: Option<u64>,
@@ -529,6 +531,8 @@ pub struct App {
     replay_selected: Option<i64>,
     replay: Option<pb::GetReplaySessionReply>,
     replay_editor: ByteEditor,
+    /// The Inspector beside Replay's request and response.
+    replay_inspector: flow_view::EditorInspector,
     /// Edit as JSON for a gRPC request, and the session it was opened on.
     replay_grpc: grpc_view::GrpcEdit,
     replay_grpc_for: Option<i64>,
@@ -670,6 +674,7 @@ impl App {
             held_selected: None,
             held_item: None,
             held_editor: ByteEditor::new("held", false).with_decoder_button(),
+            held_inspector: Default::default(),
             held_grpc: Default::default(),
             held_grpc_for: None,
             held_update_cl: true,
@@ -688,7 +693,9 @@ impl App {
             replay_editor: ByteEditor::new("replay", false)
                 .with_pane(crate::theme::MessagePane::Request)
                 .with_decoder_button()
-                .with_tags_button(),
+                .with_tags_button()
+                .with_method_change(),
+            replay_inspector: Default::default(),
             replay_grpc: Default::default(),
             replay_grpc_for: None,
             replay_versions: Default::default(),
@@ -3816,6 +3823,7 @@ impl App {
                 ui.label("Loading…");
             }
         });
+        let mut toggled = false;
         ui.horizontal(|ui| {
             let ready = self.held_item.is_some();
             let modified = self.held_editor.is_modified();
@@ -3884,7 +3892,13 @@ impl App {
             if modified {
                 ui.label(RichText::new("edited: plain Forward discards the edits").color(AMBER));
             }
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                toggled = inspector_toggle(ui, &mut self.config.inspector_hidden);
+            });
         });
+        if toggled {
+            self.save_config();
+        }
         if self.held_grpc_for != self.held_selected {
             self.held_grpc = Default::default();
             self.held_grpc_for = self.held_selected;
@@ -3935,10 +3949,25 @@ impl App {
                 AMBER
             }));
         }
-        self.held_editor.pane = Some(match self.held_item.as_ref() {
-            Some(i) if i.direction == "response" => crate::theme::MessagePane::Response,
-            _ => crate::theme::MessagePane::Request,
+        let response = self
+            .held_item
+            .as_ref()
+            .is_some_and(|i| i.direction == "response");
+        let websocket = self.held_item.as_ref().is_some_and(|i| i.websocket);
+        self.held_editor.pane = Some(if response {
+            crate::theme::MessagePane::Response
+        } else {
+            crate::theme::MessagePane::Request
         });
+        self.held_editor.method_change = self.held_item.is_some() && !response && !websocket;
+        if !self.config.inspector_hidden && !websocket {
+            let (req, resp) = if response {
+                (None, Some(&mut self.held_editor))
+            } else {
+                (Some(&mut self.held_editor), None)
+            };
+            self.held_inspector.show(ui, "held-inspector", req, resp);
+        }
         self.held_editor.show(ui);
     }
 
@@ -4740,7 +4769,22 @@ impl App {
             if self.config.replay_columns != before {
                 self.save_config();
             }
+            ui.separator();
+            if inspector_toggle(ui, &mut self.config.inspector_hidden) {
+                self.save_config();
+            }
         });
+        if !self.config.inspector_hidden {
+            let response = (self.replay_tab == ReplayTab::Response
+                && self.response_shown.is_some())
+            .then_some(&mut self.response_view);
+            self.replay_inspector.show(
+                ui,
+                "replay-inspector",
+                Some(&mut self.replay_editor),
+                response,
+            );
+        }
         if self.config.replay_columns {
             // Request left, response right, split by a handle the person
             // drags.
@@ -4859,6 +4903,18 @@ impl App {
         ui.label(RichText::new(&self.diff_title).strong());
         diff_rows_ui(ui, &self.diff_rows);
     }
+}
+
+/// The **Inspector** switch of Intercept and Replay (shared with the flow
+/// detail's). Returns true when it was flipped.
+fn inspector_toggle(ui: &mut egui::Ui, hidden: &mut bool) -> bool {
+    let mut shown = !*hidden;
+    let r = ui.toggle_value(&mut shown, "Inspector").on_hover_text(
+        "The message's values in one list (query and body parameters, cookies, headers) \
+         and the selection decoded",
+    );
+    *hidden = !shown;
+    r.changed()
 }
 
 fn scope_layer(

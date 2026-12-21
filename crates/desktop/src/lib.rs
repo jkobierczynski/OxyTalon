@@ -18,6 +18,7 @@ pub mod history_filter;
 pub mod inspector;
 pub mod layout;
 pub mod logo;
+pub mod method;
 pub mod modules;
 pub mod nav;
 pub mod panes;

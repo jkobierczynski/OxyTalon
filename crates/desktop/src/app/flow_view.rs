@@ -220,7 +220,8 @@ impl FlowView {
             let salt = self.req.view.salt();
             let extracted = self.extracted.take().filter(|(id, _)| *id == f.id);
             self.ensure_sections(f);
-            self.selection.track(&self.req, &self.resp);
+            self.selection
+                .track([Some(&self.req.view), Some(&self.resp.view)]);
             let sections = self
                 .inspector
                 .as_ref()
@@ -238,7 +239,7 @@ impl FlowView {
                         salt,
                         sections,
                         extracted.as_ref().map(|(_, s)| s),
-                        |ui| selection.show(ui, salt, req, resp),
+                        |ui| selection.show(ui, salt, [Some(&mut req.view), Some(&mut resp.view)]),
                     );
                 });
             if extracted.is_some() {
@@ -527,6 +528,84 @@ fn pane_bytes(m: &mut pb::FlowMessage, mode: DetailMode) -> Vec<u8> {
     }
 }
 
+/// The Inspector beside editable messages (Intercept's held message,
+/// Replay's request and response): the same sections and Selection
+/// section as the flow detail's, read from the editors' bytes as they are
+/// now, so an edit shows at once. A body is read with its chunked framing
+/// and content codings undone.
+#[derive(Default)]
+pub(super) struct EditorInspector {
+    /// The sections and what they were read from (each side's generation).
+    sections: Option<([Option<u64>; 2], Vec<Section>)>,
+    selection: SelectionUi,
+}
+
+impl EditorInspector {
+    /// Draw the Inspector as a resizable pane on the right of `ui`, keyed
+    /// by `salt`. `request` and `response` are the editors shown (either
+    /// may be missing: a held response has no request).
+    pub fn show(
+        &mut self,
+        ui: &mut egui::Ui,
+        salt: &'static str,
+        request: Option<&mut ByteEditor>,
+        response: Option<&mut ByteEditor>,
+    ) {
+        let key = [
+            request.as_ref().map(|e| e.generation()),
+            response.as_ref().map(|e| e.generation()),
+        ];
+        if self.sections.as_ref().map(|(k, _)| *k) != Some(key) {
+            let req = request.as_ref().map(|e| decoded_raw(e.bytes()));
+            let resp = response.as_ref().map(|e| decoded_raw(e.bytes()));
+            self.sections = Some((key, inspector::inspect(req.as_deref(), resp.as_deref())));
+        }
+        self.selection
+            .track([request.as_deref(), response.as_deref()]);
+        let sections = self
+            .sections
+            .as_ref()
+            .map(|(_, s)| s.as_slice())
+            .unwrap_or_default();
+        // Nothing to read yet (a held message still loading): no sections,
+        // so they are not drawn closed and remembered that way.
+        let empty = [&request, &response]
+            .iter()
+            .all(|e| e.as_ref().is_none_or(|e| e.bytes().is_empty()));
+        let sections = if empty { &[][..] } else { sections };
+        let selection = &mut self.selection;
+        crate::panes::Pane::right(salt)
+            .resizable(true)
+            .default_size(320.0)
+            .min_size(160.0)
+            .show(ui, |ui| {
+                ui.set_min_size(ui.available_size());
+                inspector_ui(ui, salt, sections, None, |ui| {
+                    selection.show(ui, salt, [request, response])
+                });
+            });
+    }
+}
+
+/// A message as the Inspector reads it: the head as it is and the body
+/// with chunked framing and content codings undone (when they can be).
+fn decoded_raw(raw: &[u8]) -> Vec<u8> {
+    let split = find(raw, b"\r\n\r\n")
+        .map(|i| i + 4)
+        .or_else(|| find(raw, b"\n\n").map(|i| i + 2));
+    let Some(at) = split else {
+        return raw.to_vec();
+    };
+    let (head, body) = raw.split_at(at);
+    let limits = oxytalon_http::decode::DecodeLimits::default();
+    let d = oxytalon_http::decode::decode_message(head, body, false, &limits);
+    [head, &d.body[..]].concat()
+}
+
+fn find(hay: &[u8], needle: &[u8]) -> Option<usize> {
+    hay.windows(needle.len()).position(|w| w == needle)
+}
+
 /// The Inspector: one collapsible section per kind of value, a name and a
 /// value per row. A value shows URL-decoded when it was encoded; hovering
 /// shows it whole, clicking copies it, right-click offers more.
@@ -547,7 +626,9 @@ fn inspector_ui(
                 let n = s.rows.len() + s.more;
                 let title = RichText::new(format!("{}  {n}", s.title));
                 egui::CollapsingHeader::new(if n == 0 { title.weak() } else { title })
-                    .id_salt(("inspector", salt, s.key))
+                    // Empty and filled are kept apart, so a section that was
+                    // empty (closed) opens once it has rows.
+                    .id_salt(("inspector", salt, s.key, n > 0))
                     .default_open(n > 0 && !s.key.ends_with("headers"))
                     .show(ui, |ui| section_rows(ui, s));
             }
@@ -649,8 +730,8 @@ struct Selected {
 }
 
 /// What a [`Selected`] was computed for: side, range, the side's content
-/// and the decoding picked.
-type SelKey = (bool, Range<usize>, Option<PaneKey>, Option<Codec>);
+/// (its editor's generation) and the decoding picked.
+type SelKey = (bool, Range<usize>, u64, Option<Codec>);
 
 /// The Inspector's **Selection** section, like Burp's: the bytes selected
 /// in the request or response (the side selected last), and them decoded
@@ -670,8 +751,10 @@ struct SelectionUi {
 
 impl SelectionUi {
     /// Follow the side whose selection changed last to a non-empty one.
-    fn track(&mut self, req: &DetailPane, resp: &DetailPane) {
-        let now = [req.view.selection(), resp.view.selection()];
+    /// The sides are the request and the response editor (either may be
+    /// missing).
+    fn track(&mut self, sides: [Option<&ByteEditor>; 2]) {
+        let now = sides.map(|e| e.map(|e| e.selection()).unwrap_or(0..0));
         for (i, r) in now.iter().enumerate() {
             if *r != self.last[i] {
                 if !r.is_empty() {
@@ -682,21 +765,26 @@ impl SelectionUi {
                 self.more_decoded = false;
             }
         }
+        if sides[usize::from(self.response)].is_none() {
+            self.response = sides[0].is_none();
+        }
         self.last = now;
     }
 
-    fn show(
-        &mut self,
-        ui: &mut egui::Ui,
-        salt: &'static str,
-        req: &mut DetailPane,
-        resp: &mut DetailPane,
-    ) {
-        let pane = if self.response { resp } else { req };
-        let Some(bytes) = pane.view.selected() else {
+    fn show(&mut self, ui: &mut egui::Ui, salt: &'static str, sides: [Option<&mut ByteEditor>; 2]) {
+        let [req, resp] = sides;
+        let Some(pane) = (if self.response { resp } else { req }) else {
             return;
         };
-        let key: SelKey = (self.response, pane.view.selection(), pane.key, self.pick);
+        let Some(bytes) = pane.selected() else {
+            return;
+        };
+        let key: SelKey = (
+            self.response,
+            pane.selection(),
+            pane.generation(),
+            self.pick,
+        );
         if self.cache.as_ref().map(|(k, _)| k) != Some(&key) {
             self.cache = Some((key, selected(bytes, self.pick)));
         }
@@ -774,16 +862,15 @@ impl SelectionUi {
                         .on_hover_text("The selected bytes, as text")
                         .clicked()
                     {
-                        ui.ctx().copy_text(crate::bytes::lossy(
-                            pane.view.selected().unwrap_or_default(),
-                        ));
+                        ui.ctx()
+                            .copy_text(crate::bytes::lossy(pane.selected().unwrap_or_default()));
                     }
                     if let Some(Ok(d)) = &sel.decoded
                         && ui.button("Copy decoded").clicked()
                     {
                         ui.ctx().copy_text(crate::bytes::lossy(d));
                     }
-                    if pane.view.decoder_button
+                    if pane.decoder_button
                         && ui
                             .button("→ Decoder")
                             .on_hover_text("Open the selection in the Decoder, for more steps")
@@ -799,7 +886,7 @@ impl SelectionUi {
             self.more_decoded = false;
         }
         if send_to_decoder {
-            pane.view.send_to_decoder();
+            pane.send_to_decoder();
         }
     }
 }
@@ -920,6 +1007,62 @@ mod tests {
 #[cfg(test)]
 mod selection_tests {
     use super::*;
+
+    #[test]
+    fn editors_are_inspected_with_their_bodies_decoded() {
+        // A chunked form body: its parameters are read once the framing is undone.
+        let raw = b"POST /a?x=1 HTTP/1.1\r\nHost: h\r\nContent-Type: application/x-www-form-urlencoded\r\nTransfer-Encoding: chunked\r\nCookie: s=2\r\n\r\n3\r\ny=3\r\n0\r\n\r\n";
+        let d = decoded_raw(raw);
+        assert!(
+            d.ends_with(b"\r\n\r\ny=3"),
+            "{}",
+            String::from_utf8_lossy(&d)
+        );
+        let sections = inspector::inspect(Some(&d), None);
+        let rows = |key: &str| -> Vec<(String, String)> {
+            sections
+                .iter()
+                .find(|s| s.key == key)
+                .unwrap()
+                .rows
+                .iter()
+                .map(|r| (r.name.clone(), r.value.clone()))
+                .collect()
+        };
+        assert_eq!(rows("req.query"), [("x".to_string(), "1".to_string())]);
+        assert_eq!(rows("req.body"), [("y".to_string(), "3".to_string())]);
+        assert_eq!(rows("req.cookies"), [("s".to_string(), "2".to_string())]);
+        // No blank line yet: the bytes as they are.
+        assert_eq!(
+            decoded_raw(b"GET / HTTP/1.1\r\nHost"),
+            b"GET / HTTP/1.1\r\nHost"
+        );
+    }
+
+    #[test]
+    fn the_selection_follows_the_editor_selected_last() {
+        let mut req = ByteEditor::new("t-req", false);
+        req.set(b"GET /?a=YWJj HTTP/1.1\r\n\r\n".to_vec());
+        let mut resp = ByteEditor::new("t-resp", true);
+        resp.set(b"HTTP/1.1 200 OK\r\n\r\nhi".to_vec());
+        let mut sel = SelectionUi::default();
+        req.select(8..12);
+        sel.track([Some(&req), Some(&resp)]);
+        assert!(!sel.response);
+        resp.select(19..21);
+        sel.track([Some(&req), Some(&resp)]);
+        assert!(sel.response);
+        // A held response alone: its side is shown.
+        let mut alone = SelectionUi::default();
+        alone.track([None, Some(&resp)]);
+        assert!(alone.response);
+        let mut only_req = SelectionUi {
+            response: true,
+            ..Default::default()
+        };
+        only_req.track([Some(&req), None]);
+        assert!(!only_req.response);
+    }
 
     #[test]
     fn the_selection_is_decoded_from_the_guess_or_the_pick() {
