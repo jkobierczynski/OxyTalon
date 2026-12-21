@@ -36,6 +36,10 @@ pub struct SiteMapUi {
     /// flows within [`Self::applied`], or the applied filter when no node
     /// is selected. Separate from History's own filter input.
     pub(super) flow_filter: String,
+    /// Clauses added with a row's **Filter** menu in the Site map, kept
+    /// on top of the node's query until cleared or another node is chosen,
+    /// so sorting, reconnecting or a view switch does not drop them.
+    row_filter: String,
     applied: String,
     generation: u64,
     hosts: Vec<pb::SiteNode>,
@@ -209,14 +213,23 @@ fn classes(n: &pb::SiteNode) -> Vec<(&'static str, u64)> {
 
 /// The flow-pane query for the Site map: `applied` narrowed to the selected
 /// node, plus scope refusals when **Hide out of scope** is on.
-fn sitemap_flow_query(applied: &str, selected: Option<&str>, in_scope_only: bool) -> String {
+fn sitemap_flow_query(
+    applied: &str,
+    selected: Option<&str>,
+    row_filter: &str,
+    in_scope_only: bool,
+) -> String {
     let applied = applied.trim();
     let node = selected.map(str::trim).filter(|q| !q.is_empty());
-    let base = match node {
+    let mut base = match node {
         Some(q) if applied.is_empty() => q.to_string(),
         Some(q) => format!("({applied}) AND {q}"),
         None => applied.to_string(),
     };
+    let row = row_filter.trim();
+    if !row.is_empty() {
+        base = super::history::and_filter(&base, &format!("({row})"));
+    }
     if in_scope_only {
         crate::history_filter::combine(&base, super::IN_SCOPE_ONLY)
     } else {
@@ -301,8 +314,21 @@ impl App {
         self.sitemap.flow_filter = sitemap_flow_query(
             &self.sitemap.applied,
             q.as_deref(),
+            &self.sitemap.row_filter,
             self.config.sitemap_in_scope_only,
         );
+    }
+
+    /// Narrow the Site map's flow list by a row menu's clause. Kept until
+    /// cleared or another node is chosen.
+    pub(super) fn sitemap_add_row_filter(&mut self, clause: &str) {
+        self.sitemap.row_filter = super::history::and_filter(&self.sitemap.row_filter, clause);
+        self.sitemap_refresh_flow_query();
+    }
+
+    fn sitemap_clear_row_filter(&mut self) {
+        self.sitemap.row_filter.clear();
+        self.sitemap_refresh_flow_query();
     }
 
     /// Rebuild the flow-pane query from the applied filter, selected node
@@ -658,6 +684,7 @@ impl App {
         }
         self.sitemap.selected = Some(k.clone());
         self.sitemap.selected_query = Some(format!("host:\"{}\"", k.0));
+        self.sitemap.row_filter.clear();
         self.sitemap_refresh_flow_query();
         if !self.sitemap.loaded {
             self.sitemap_reload();
@@ -668,6 +695,7 @@ impl App {
         self.sitemap_ensure_applied();
         self.sitemap.selected = Some(key(n));
         self.sitemap.selected_query = Some(n.query.clone());
+        self.sitemap.row_filter.clear();
         self.sitemap_refresh_flow_query();
     }
 
@@ -699,6 +727,11 @@ impl App {
             return false;
         }
         let port = n.ports.first().map_or(443, |p| *p as u16);
+        if n.host.is_empty() || port == 0 {
+            // No scope check can be asked for it, so it can never be shown
+            // as in scope; count it as hidden, not as still checking.
+            return true;
+        }
         match self.host_scope(&n.host, port) {
             HostScope::Done(a) => !matches!(a, Advice::InScope),
             HostScope::Checking => true,
@@ -715,7 +748,10 @@ impl App {
             if self.sitemap_hidden(&h) {
                 hidden += 1;
                 let port = h.ports.first().map_or(443, |p| *p as u16);
-                if matches!(self.host_scope(&h.host, port), HostScope::Checking) {
+                if !h.host.is_empty()
+                    && port != 0
+                    && matches!(self.host_scope(&h.host, port), HostScope::Checking)
+                {
                     checking += 1;
                 }
             } else {
@@ -1073,6 +1109,21 @@ impl App {
                     self.filter_input = self.sitemap.flow_filter.clone();
                     self.view = View::History;
                 }
+                if !self.sitemap.row_filter.is_empty() {
+                    ui.label(
+                        RichText::new(format!("and {}", self.sitemap.row_filter))
+                            .monospace()
+                            .weak(),
+                    )
+                    .on_hover_text("Added with a row's Filter menu");
+                    if ui
+                        .small_button("Clear filter")
+                        .on_hover_text("Show every flow of this node again")
+                        .clicked()
+                    {
+                        self.sitemap_clear_row_filter();
+                    }
+                }
                 if ui
                     .button("Send to Intruder")
                     .on_hover_text("Load the newest request under this node into Intruder")
@@ -1206,14 +1257,32 @@ mod tests {
         let mut f = HistoryFilter::default();
         f.status[2] = false; // 4xx off
         let applied = crate::history_filter::combine("", &f.query_for(Target::SiteMap).unwrap());
-        let q = sitemap_flow_query(&applied, Some("host:\"acme.test\""), true);
+        let q = sitemap_flow_query(&applied, Some("host:\"acme.test\""), "", true);
         assert!(q.contains("status!=400-499"), "{q}");
         assert!(q.ends_with(r#"AND NOT error~"out of scope""#), "{q}");
         assert!(Query::parse(&q).unwrap().is_exact(), "{q}");
         assert_eq!(
-            sitemap_flow_query("", None, true),
+            sitemap_flow_query("", None, "", true),
             r#"NOT error~"out of scope""#
         );
-        assert_eq!(sitemap_flow_query("", None, false), "");
+        assert_eq!(sitemap_flow_query("", None, "", false), "");
+    }
+
+    #[test]
+    fn a_row_filter_stays_on_top_of_the_node_query() {
+        let q = sitemap_flow_query(
+            "status!=400-499",
+            Some("host:\"acme.test\""),
+            "method=POST",
+            true,
+        );
+        assert!(q.contains("host:\"acme.test\""), "{q}");
+        assert!(q.contains("(method=POST)"), "{q}");
+        assert!(q.ends_with(r#"AND NOT error~"out of scope""#), "{q}");
+        assert!(Query::parse(&q).unwrap().is_exact(), "{q}");
+        assert_eq!(
+            sitemap_flow_query("", None, "method=POST", false),
+            "(method=POST)"
+        );
     }
 }

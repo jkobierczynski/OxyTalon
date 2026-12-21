@@ -467,7 +467,7 @@ fn quoted(v: &str) -> String {
 }
 
 /// `filter` narrowed by `clause` (ANDed).
-fn and_filter(filter: &str, clause: &str) -> String {
+pub(super) fn and_filter(filter: &str, clause: &str) -> String {
     match filter.trim() {
         "" => clause.to_string(),
         f => format!("({f}) AND {clause}"),
@@ -840,7 +840,9 @@ impl App {
         self.config.history_header_columns = self.hist.header_cols.clone();
         self.save_config();
         self.history.headers = self.hist.header_cols.clone();
-        self.apply_filter();
+        // The shared list asks for header values: reload it with the query
+        // of the view on screen (History's filter, or the Site map's).
+        self.restart_history(self.history.oldest_first);
     }
 
     fn ext_columns_changed(&mut self) {
@@ -1139,8 +1141,7 @@ impl App {
                     .clicked()
                 {
                     if self.view == super::View::SiteMap {
-                        self.sitemap.flow_filter = and_filter(&self.sitemap.flow_filter, &clause);
-                        self.apply_sitemap_filter();
+                        self.sitemap_add_row_filter(&clause);
                     } else {
                         self.filter_input = and_filter(&self.filter_input, &clause);
                         self.apply_filter();
