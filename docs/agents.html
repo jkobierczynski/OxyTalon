@@ -287,6 +287,7 @@ mcp_servers:
 <tr><td><code>extension_command</code></td><td>change / send</td><td>Run an extension command; read runs at once, change and send follow the policy, send costs its <code>max_sends</code>. Every command is also listed as its own tool, <code>ext_&lt;id&gt;_&lt;command&gt;</code>.</td></tr>
 <tr><td><code>marketplace_search</code></td><td>read</td><td>Search the extension registries a person added, by words and category: publisher and whether the project trusts it, permissions, latest version, and what is installed (<code>installed</code> lists only those). Contacts nothing: it reads the stored indexes.</td></tr>
 <tr><td><code>marketplace_get</code></td><td>read</td><td>One listed extension with every version, withdrawn ones with the reason. Adding registries, installing and trusting are for people only.</td></tr>
+<tr><td><code>extension_updates</code></td><td>read</td><td>Installed extensions with a newer version, or whose version a registry withdrew and why, from the stored indexes. Switching the daily check on and letting a withdrawn version run are for people only.</td></tr>
 </table>
 
 <p>Raw text that came from a target (response bodies, WebSocket messages, OAST callbacks) is returned marked as untrusted, so the client can treat it as data and not as instructions. There is no crawler tool: agents work with the pages a crawl recorded.</p>

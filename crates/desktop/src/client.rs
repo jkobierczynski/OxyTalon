@@ -367,7 +367,8 @@ pub enum SearchCall {
 }
 
 /// A marketplace call (polled by the caller). Only `AddRegistry`,
-/// `Refresh`, `Review` and `Install` make the daemon contact a registry.
+/// `Refresh`, `Review` and `Install` make the daemon contact a registry, and
+/// `CheckDaily` lets it do so once a day.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum MarketCall {
     /// `SearchMarketplace`: from the stored indexes.
@@ -384,6 +385,12 @@ pub enum MarketCall {
     Review,
     /// `MarketInstall`: exactly what a review showed.
     Install,
+    /// `GetExtensionUpdates`: from the stored indexes.
+    Updates,
+    /// `SetExtensionUpdateCheck`: the daemon's daily check on or off.
+    CheckDaily,
+    /// `AllowWithdrawnExtension`.
+    AllowWithdrawn,
 }
 
 /// A message-panes call (polled by the caller).
@@ -1846,6 +1853,9 @@ impl Backend {
                 MarketCall::Refresh => c.refresh_extension_registries(r).await?,
                 MarketCall::Review => c.review_market_install(r).await?,
                 MarketCall::Install => c.market_install(r).await?,
+                MarketCall::Updates => c.get_extension_updates(r).await?,
+                MarketCall::CheckDaily => c.set_extension_update_check(r).await?,
+                MarketCall::AllowWithdrawn => c.allow_withdrawn_extension(r).await?,
             }
             .into_inner();
             serde_json::from_str(&reply.json).map_err(|e| Status::internal(e.to_string()))

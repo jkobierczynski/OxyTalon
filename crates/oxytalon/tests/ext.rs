@@ -543,6 +543,11 @@ fn a_registry_from_the_cli() {
     assert_eq!((code, v["data"]["total"].as_u64()), (0, Some(1)), "{v}");
     let x = &v["data"]["extensions"][0]["installed"];
     assert_eq!(x["update"], true, "{v}");
+    let (code, v) = oxy(&p, &["ext", "updates"]);
+    assert_eq!((code, v["data"]["daily"].as_bool()), (0, Some(false)));
+    assert_eq!(v["data"]["updates"][0]["version"], "1.1.0", "{v}");
+    let (code, v) = oxy(&p, &["ext", "updates", "on"]);
+    assert_eq!((code, v["data"]["daily"].as_bool()), (0, Some(true)), "{v}");
     let (code, v) = oxy(&p, &["ext", "update", "loud"]);
     assert_eq!(code, 0, "{v}");
     assert_eq!(v["data"]["items"][0]["change"], "update", "{v}");
@@ -575,6 +580,25 @@ fn a_registry_from_the_cli() {
     let x = &v["data"]["extensions"][0];
     assert_eq!(x["versions"][1]["withdrawn"], "leaks tokens", "{v}");
     assert!(x["latest"].is_null(), "{v}");
+
+    // The installed version stops, until a person lets it run.
+    let is_loaded = || {
+        let (_, v) = oxy(&p, &["ext", "show", "loud"]);
+        v["data"]["loaded"].as_bool().unwrap()
+    };
+    let (_, v) = oxy(&p, &["ext", "updates"]);
+    assert_eq!(v["data"]["withdrawn"][0]["reason"], "leaks tokens", "{v}");
+    assert!(!is_loaded());
+    assert_eq!(
+        oxy(&p, &["ext", "allow-withdrawn", "loud", "1.1.0"]).0,
+        1,
+        "not the installed one"
+    );
+    assert_eq!(oxy(&p, &["ext", "allow-withdrawn", "loud", "1.0.0"]).0, 0);
+    assert!(is_loaded());
+    let undo = ["ext", "allow-withdrawn", "loud", "1.0.0", "--undo"];
+    assert_eq!(oxy(&p, &undo).0, 0);
+    assert!(!is_loaded());
 
     let (code, v) = oxy(&p, &["ext", "registry", "rm", "lab"]);
     assert_eq!((code, v["data"].as_array().map(Vec::len)), (0, Some(0)));

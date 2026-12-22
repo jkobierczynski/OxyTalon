@@ -1,6 +1,7 @@
-//! Installing from a registry (marketplace X3): each test tries to get
-//! something installed that the person was not shown, or something running
-//! that lacks what it needs.
+//! Installing from a registry (marketplace X3) and its news afterwards (X5):
+//! each test tries to get something installed that the person was not shown,
+//! something running that lacks what it needs or was withdrawn, or a
+//! registry contacted that nobody asked for.
 
 use std::path::Path;
 use std::sync::Arc;
@@ -8,6 +9,7 @@ use std::sync::Arc;
 use oxytalon_core::ext_install::{InstallPlan, MarketInstallReq};
 use oxytalon_core::ext_registry::{AddRegistryReq, RefreshReq, SearchReq};
 use oxytalon_core::ext_trust::InstallOptions;
+use oxytalon_core::ext_updates::{AllowWithdrawnReq, UpdateCheckReq};
 use oxytalon_core::{Engine, SystemScopeSource};
 use oxytalon_ext::{Manifest, samples};
 use oxytalon_market::index::{Candidate, INDEX_FILE, Index, Publisher, Release, Withdraw, build};
@@ -296,13 +298,19 @@ async fn a_listing_is_not_trust_and_must_tell_the_truth() {
 async fn an_expired_index_installs_nothing() {
     let mut lab = Lab::new();
     lab.put("loud", "1.0.0", "");
-    let day = 86_400_000;
-    let soon = now_ms() - day + 1500;
-    let i = build(None, "Lab", lab.all.clone(), &[], soon, 1).unwrap();
-    lab.write(&i);
+    lab.publish(&[]);
     let dir = tempfile::tempdir().unwrap();
     let e = project(&lab, dir.path()).await;
-    tokio::time::sleep(std::time::Duration::from_millis(1600)).await;
+    review(&e, &ask("loud")).await.unwrap();
+    // Time passes: what the project holds was good for one day, two days ago.
+    let two_days_ago = now_ms() - 2 * 86_400_000;
+    let old = build(None, "Lab", lab.all.clone(), &[], two_days_ago, 1).unwrap();
+    let mut store = Store::open(dir.path()).unwrap();
+    let mut kept = store.extension_registry("lab").unwrap();
+    kept.index = old.sign(&lab.key).unwrap();
+    store
+        .save_extension_registry(&person(), &kept, "test.age", &serde_json::json!({}))
+        .unwrap();
     let why = denied(review(&e, &ask("loud")).await, ErrorCode::Conflict);
     assert!(why.contains("expired"), "{why}");
 }
@@ -545,4 +553,162 @@ async fn a_kept_version_changed_in_the_database_does_not_come_back() {
         ErrorCode::PermissionDenied,
     );
     assert_eq!(installed(&e), [("loud".into(), "1.1.0".into())]);
+}
+
+fn withdraw(id: &str, version: &str) -> Withdraw {
+    Withdraw {
+        id: id.into(),
+        version: version.into(),
+        reason: "leaks tokens".into(),
+    }
+}
+
+fn allow(version: &str, allow: bool) -> AllowWithdrawnReq {
+    AllowWithdrawnReq {
+        id: "loud".into(),
+        version: version.into(),
+        allow,
+    }
+}
+
+const HOUR: i64 = 3_600_000;
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_withdrawn_version_stops_and_stays_stopped() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut lab = Lab::new();
+    lab.put("loud", "1.0.0", "");
+    lab.publish(&[]);
+    let e = project(&lab, dir.path()).await;
+    get(&e, ask("loud")).await;
+    assert!(loaded(&e, "loud"));
+
+    lab.update(&e, &[withdraw("loud", "1.0.0")]).await;
+    let x = e.extension("loud").unwrap();
+    assert!(!x.loaded && x.stored.enabled, "it keeps its switch");
+    let why = x.blocked.unwrap();
+    assert!(why.contains("lab") && why.contains("leaks tokens"), "{why}");
+    let log = e.extension_log("loud", 10).unwrap();
+    assert!(log.iter().any(|l| l.message.contains("leaks tokens")));
+    assert!(actions(&e).contains(&"extension.withdrawn".to_string()));
+    // Neither the switch nor the same bundle from a file starts it.
+    let r = e.set_extension_enabled(&person(), "loud", true);
+    assert_eq!(r.unwrap_err().code, ErrorCode::PermissionDenied);
+    let at = lab.dir.path().join("loud/1.0.0");
+    let read = |f: &str| std::fs::read_to_string(at.join(f)).unwrap();
+    let opts = InstallOptions {
+        grant: true,
+        signature: Some(read("oxytalon-extension.sig")),
+        ..Default::default()
+    };
+    let text = read("oxytalon-extension.toml");
+    let r = e.install_bundle(&person(), &text, component().into(), &opts);
+    assert_eq!(r.unwrap_err().code, ErrorCode::PermissionDenied);
+    // Nor a restart.
+    drop(e);
+    let e = Engine::open(
+        dir.path(),
+        SystemScopeSource::Fixed(SystemScope::Absent),
+        Resolver::System,
+        "test",
+    )
+    .unwrap();
+    assert!(!loaded(&e, "loud"));
+
+    // Only a person lets it run, for the version they saw.
+    let bot = Origin::Agent("bot".into());
+    let r = e.allow_withdrawn_extension(&bot, &allow("1.0.0", true));
+    assert_eq!(r.unwrap_err().code, ErrorCode::PermissionDenied);
+    let r = e.allow_withdrawn_extension(&person(), &allow("0.9.0", true));
+    assert_eq!(r.unwrap_err().code, ErrorCode::Conflict);
+    assert_eq!(e.extension_updates().unwrap().attention, 1);
+    let v = e
+        .allow_withdrawn_extension(&person(), &allow("1.0.0", true))
+        .unwrap();
+    assert!(v.withdrawn[0].allowed && v.attention == 0 && loaded(&e, "loud"));
+    e.allow_withdrawn_extension(&person(), &allow("1.0.0", false))
+        .unwrap();
+    assert!(!loaded(&e, "loud"));
+
+    // A fixed version runs, and the old one cannot come back.
+    lab.put("loud", "1.1.0", "");
+    lab.update(&e, &[]).await;
+    let v = e.extension_updates().unwrap();
+    assert_eq!((v.attention, v.updates[0].version.as_str()), (1, "1.1.0"));
+    get(&e, ask("loud")).await;
+    assert!(loaded(&e, "loud"));
+    let r = e.roll_back_extension(&person(), "loud", "1.0.0", false);
+    assert_eq!(r.unwrap_err().code, ErrorCode::PermissionDenied);
+    assert_eq!(e.extension_updates().unwrap().attention, 0);
+}
+
+/// Permission to run a withdrawn bundle is for its bytes, not its number,
+/// and a registry can only withdraw what its publisher's key signed.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_withdrawal_is_for_one_publisher_and_a_permission_for_one_bundle() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut lab = Lab::new();
+    lab.put("loud", "1.0.0", "");
+    lab.publish(&[]);
+    let e = project(&lab, dir.path()).await;
+    get(&e, ask("loud")).await;
+    let mut other = Lab::new();
+    other.put("loud", "1.0.0", "");
+    other.publish(&[]);
+    other.publish(&[withdraw("loud", "1.0.0")]);
+    other.add_to(&e, "other").await;
+    assert!(loaded(&e, "loud"), "another publisher's loud");
+
+    lab.update(&e, &[withdraw("loud", "1.0.0")]).await;
+    e.allow_withdrawn_extension(&person(), &allow("1.0.0", true))
+        .unwrap();
+    assert!(loaded(&e, "loud"));
+    let db = rusqlite::Connection::open(dir.path().join("project.db")).unwrap();
+    db.execute("UPDATE extensions SET sha256 = 'other'", [])
+        .unwrap();
+    assert!(e.extension("loud").unwrap().blocked.is_some());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_daily_check_is_a_persons_choice_and_installs_nothing() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut lab = Lab::new();
+    lab.put("loud", "1.0.0", "");
+    lab.publish(&[]);
+    let e = project(&lab, dir.path()).await;
+    get(&e, ask("loud")).await;
+    lab.put("loud", "1.1.0", "");
+    lab.publish(&[]);
+
+    let later = || now_ms() + 25 * HOUR;
+    let none = Vec::<String>::new();
+    assert_eq!(e.check_extension_updates(later()).await.unwrap(), none);
+    assert!(e.extension_updates().unwrap().updates.is_empty());
+    let on = UpdateCheckReq { daily: true };
+    let r = e.set_extension_update_check(&Origin::Agent("bot".into()), &on);
+    assert_eq!(r.unwrap_err().code, ErrorCode::PermissionDenied);
+    assert!(e.set_extension_update_check(&person(), &on).unwrap().daily);
+    // Read today already.
+    assert_eq!(e.check_extension_updates(now_ms()).await.unwrap(), none);
+    assert_eq!(e.check_extension_updates(later()).await.unwrap(), ["lab"]);
+    let v = e.extension_updates().unwrap();
+    let u = &v.updates[0];
+    assert_eq!((v.attention, u.installed.as_str()), (1, "1.0.0"));
+    assert_eq!((u.version.as_str(), u.new_permissions.len()), ("1.1.0", 0));
+    assert_eq!(installed(&e), [("loud".into(), "1.0.0".into())]);
+    e.pin_extension(&person(), "loud", true).unwrap();
+    let v = e.extension_updates().unwrap();
+    assert_eq!((v.attention, v.updates[0].pinned), (0, true));
+
+    // A registry that fails is said so, and not asked again at once.
+    std::fs::remove_file(lab.dir.path().join(INDEX_FILE)).unwrap();
+    assert_eq!(e.check_extension_updates(later()).await.unwrap(), ["lab"]);
+    assert_eq!(e.extension_updates().unwrap().failed[0].registry, "lab");
+    let db = rusqlite::Connection::open(dir.path().join("project.db")).unwrap();
+    db.execute("UPDATE extension_registries SET fetched_ms = 1", [])
+        .unwrap();
+    assert_eq!(e.check_extension_updates(now_ms()).await.unwrap(), none);
+    e.set_extension_update_check(&person(), &UpdateCheckReq { daily: false })
+        .unwrap();
+    assert_eq!(e.check_extension_updates(later()).await.unwrap(), none);
 }

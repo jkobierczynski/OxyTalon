@@ -38,8 +38,8 @@ service OxyTalon {
   rpc RemoveExtensionPublisher(RemoveExtensionPublisherRequest) returns (ListExtensionPublishersReply);
   // Extension registries and what they list. Each takes and gives JSON
   // (crates/core/src/ext_registry.rs). Only adding, refreshing, reviewing
-  // and installing contact a registry; all are for people only, like
-  // removing.
+  // and installing contact a registry, and the daily check once a person
+  // switched it on; all are for people only, like removing.
   rpc ListExtensionRegistries(MarketJsonRequest) returns (OrganizerJsonReply);
   // {"name", "location", "key"?}: without the key nothing is added, and the
   // reply says which key the registry shows. Audited
@@ -62,6 +62,17 @@ service OxyTalon {
   // extension.install, one entry per extension.
   rpc ReviewMarketInstall(MarketJsonRequest) returns (OrganizerJsonReply);
   rpc MarketInstall(MarketJsonRequest) returns (OrganizerJsonReply);
+  // Updates and withdrawn versions of what is installed, from the stored
+  // indexes (crates/core/src/ext_updates.rs); {}. ModulesChanged says when
+  // to ask again.
+  rpc GetExtensionUpdates(MarketJsonRequest) returns (OrganizerJsonReply);
+  // {"daily"}: read every registry's index again once a day (people only;
+  // off by default). Installs nothing. Audited extension.updates.set.
+  rpc SetExtensionUpdateCheck(MarketJsonRequest) returns (OrganizerJsonReply);
+  // {"id", "version", "allow"}: let the installed, withdrawn version run
+  // anyway, or stop it again (people only). Audited
+  // extension.withdrawn.allow.
+  rpc AllowWithdrawnExtension(MarketJsonRequest) returns (OrganizerJsonReply);
   // Keep an extension at its version, or stop doing so (people only).
   // Audited extension.pin and extension.unpin.
   rpc PinExtension(PinExtensionRequest) returns (ExtensionInfo);

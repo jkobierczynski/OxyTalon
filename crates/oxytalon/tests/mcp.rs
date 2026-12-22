@@ -2655,7 +2655,9 @@ async fn an_agent_calls_extension_commands_as_tools() {
                 json!({ "name": "marketplace_get", "arguments": { "id": "jwt" } }),
             );
             assert_eq!(r["result"]["isError"], true, "{r}");
-            for word in ["registry", "install", "publisher"] {
+            let x = m.ok("extension_updates", json!({}));
+            assert_eq!((&x["daily"], &x["attention"]), (&json!(false), &json!(0)), "{x}");
+            for word in ["registry", "install", "publisher", "withdrawn"] {
                 assert!(
                     tools.iter().all(|t| !t["name"].as_str().unwrap().contains(word)),
                     "a tool named after {word}"

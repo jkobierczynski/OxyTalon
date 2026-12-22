@@ -1,4 +1,4 @@
-//! `oxytalon ext registry|search|info|get`: the registries a project looks
+//! `oxytalon ext registry|search|info|get|updates`: the registries a project looks
 //! extensions up in, and making the index of one.
 
 use std::path::{Path, PathBuf};
@@ -139,6 +139,80 @@ pub(super) async fn run(cmd: RegistryCmd, c: &mut Client, out: &Output) -> Resul
         }
         RegistryCmd::Build { .. } => {}
     }
+    Ok(())
+}
+
+fn updates_text(v: &Value) -> String {
+    let mut l = Vec::new();
+    for w in rows(&v["withdrawn"]) {
+        let (id, version) = (s(&w["id"]), s(&w["version"]));
+        l.push(format!(
+            "WITHDRAWN {id} {version} by registry {}: {}",
+            s(&w["registry"]),
+            s(&w["reason"])
+        ));
+        l.push(if w["allowed"] == true {
+            format!("  runs anyway (undo: oxytalon ext allow-withdrawn {id} {version} --undo)")
+        } else {
+            format!("  stopped (run it anyway: oxytalon ext allow-withdrawn {id} {version})")
+        });
+    }
+    for u in rows(&v["updates"]) {
+        let pinned = if u["pinned"] == true { ", pinned" } else { "" };
+        l.push(format!(
+            "{} {} -> {} in registry {}{pinned} (oxytalon ext update {})",
+            s(&u["id"]),
+            s(&u["installed"]),
+            s(&u["version"]),
+            s(&u["registry"]),
+            s(&u["id"])
+        ));
+        let new: Vec<&str> = rows(&u["new_permissions"]).iter().map(s).collect();
+        if !new.is_empty() {
+            l.push(format!("  asks for more: {}", new.join(", ")));
+        }
+    }
+    if l.is_empty() {
+        l.push("no updates in the stored indexes".into());
+    }
+    for f in rows(&v["failed"]) {
+        l.push(format!(
+            "registry {} could not be checked: {}",
+            s(&f["registry"]),
+            s(&f["error"])
+        ));
+    }
+    l.push(if v["daily"] == true {
+        "the registries are checked once a day (oxytalon ext updates off)".into()
+    } else {
+        "the registries are checked only when you ask (oxytalon ext registry refresh; daily: \
+         oxytalon ext updates on)"
+            .into()
+    });
+    plain(&l.join("\n"))
+}
+
+/// Show the news, after switching the daily check when `daily` is given.
+pub(super) async fn updates(
+    daily: Option<bool>,
+    c: &mut Client,
+    out: &Output,
+) -> Result<(), Error> {
+    let r = match daily {
+        Some(on) => {
+            c.set_extension_update_check(req(&json!({ "daily": on })))
+                .await
+        }
+        None => c.get_extension_updates(req(&json!({}))).await,
+    };
+    let v = reply(r.map_err(st)?)?;
+    out.ok(&v, || updates_text(&v));
+    Ok(())
+}
+
+pub(super) async fn allow_withdrawn(r: &Value, c: &mut Client, out: &Output) -> Result<(), Error> {
+    let v = reply(c.allow_withdrawn_extension(req(r)).await.map_err(st)?)?;
+    out.ok(&v, || updates_text(&v));
     Ok(())
 }
 

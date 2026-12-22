@@ -7,7 +7,9 @@
 //! - signed by a publisher this project trusts: allowed;
 //! - signed by anyone else, or not signed: only while the loadable list
 //!   allows unsigned bundles;
-//! - carrying a signature that does not match: never.
+//! - carrying a signature that does not match: never;
+//! - a version its registry withdrew: not until a person allows that exact
+//!   bundle ([`crate::ext_updates`]).
 //!
 //! Trust says where code came from, not what it may do. A trusted
 //! publisher's extension still asks for its capabilities, a person still
@@ -25,6 +27,8 @@
 //! older version is refused unless asked for, so an old release with a
 //! known flaw cannot be passed off as an update.
 
+use std::sync::Arc;
+
 use oxytalon_ext::manifest::Risk;
 use oxytalon_ext::{Capability, Manifest};
 use oxytalon_market::{PublicKey, Signature, Version};
@@ -33,6 +37,7 @@ use oxytalon_store::extensions::StoredExtension;
 use serde::{Deserialize, Serialize};
 
 use crate::agent::human_only;
+use crate::ext_updates::{Allowed, Withdrawal, Withdrawn};
 use crate::extensions::{MAX_COMPONENT, sha256_hex};
 use crate::{Engine, EventKind};
 
@@ -90,6 +95,8 @@ pub struct InstallOptions {
 pub(crate) struct Trust {
     unsigned: bool,
     publishers: Vec<Publisher>,
+    withdrawn: Arc<Withdrawn>,
+    allowed: Vec<Allowed>,
 }
 
 impl Trust {
@@ -120,7 +127,35 @@ impl Trust {
 
     /// Whether an installed extension may run here.
     pub(crate) fn gate(&self, x: &StoredExtension) -> Result<(), Error> {
-        self.allows(x.signer.as_deref())
+        self.allows(x.signer.as_deref())?;
+        match self.stopped(x) {
+            None => Ok(()),
+            Some(w) => Err(Error::permission_denied(format!(
+                "{}; a person can let it run anyway (oxytalon ext allow-withdrawn {} {})",
+                withdrawn_text(&x.version, w),
+                x.id,
+                x.version
+            ))),
+        }
+    }
+
+    /// What a registry said when it withdrew the installed version.
+    pub(crate) fn withdrawal(&self, x: &StoredExtension) -> Option<&Withdrawal> {
+        self.withdrawn_version(&x.id, x.signer.as_deref()?, &x.version)
+    }
+
+    fn withdrawn_version(&self, id: &str, key: &str, version: &str) -> Option<&Withdrawal> {
+        self.withdrawn.get(&(id.into(), key.into(), version.into()))
+    }
+
+    /// The same, unless a person lets this bundle run.
+    pub(crate) fn stopped(&self, x: &StoredExtension) -> Option<&Withdrawal> {
+        self.withdrawal(x).filter(|_| {
+            !self
+                .allowed
+                .iter()
+                .any(|a| (&a.id, &a.version, &a.sha256) == (&x.id, &x.version, &x.sha256))
+        })
     }
 
     fn allows(&self, signer: Option<&str>) -> Result<(), Error> {
@@ -213,6 +248,13 @@ pub struct InstalledReview {
     pub signature: Option<SignatureView>,
 }
 
+fn withdrawn_text(version: &str, w: &Withdrawal) -> String {
+    format!(
+        "version {version} was withdrawn by registry {}: {}",
+        w.registry, w.reason
+    )
+}
+
 /// Why an install is refused.
 struct Refusal {
     confirm: Option<&'static str>,
@@ -248,6 +290,16 @@ fn refusal(
             error,
         });
     }
+    let (id, version) = (&b.manifest.id, &b.manifest.version);
+    if let Some(w) = key
+        .as_deref()
+        .and_then(|k| trust.withdrawn_version(id, k, version))
+    {
+        return Some(Refusal {
+            confirm: None,
+            error: Error::permission_denied(format!("{id}: {}", withdrawn_text(version, w))),
+        });
+    }
     if let Some(o) = old.filter(|o| o.pinned) {
         return Some(Refusal {
             confirm: None,
@@ -274,7 +326,6 @@ fn refusal(
             },
         )
     };
-    let (id, version) = (&b.manifest.id, &b.manifest.version);
     if publisher_changed(b, old) {
         return (!accept_publisher_change).then(|| Refusal {
             confirm: Some("publisher_change"),
@@ -311,6 +362,8 @@ impl Engine {
         Trust {
             unsigned: self.module_loadable().allow_unsigned,
             publishers,
+            withdrawn: self.withdrawn_versions(),
+            allowed: self.withdrawn_allowed(),
         }
     }
 

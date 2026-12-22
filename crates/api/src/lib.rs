@@ -3873,6 +3873,43 @@ impl OxyTalon for Service {
         ))
     }
 
+    async fn get_extension_updates(
+        &self,
+        _req: Request<pb::MarketJsonRequest>,
+    ) -> Result<Response<pb::OrganizerJsonReply>, Status> {
+        Ok(json_reply(
+            &blocking(&self.engine, |e| e.extension_updates()).await?,
+        ))
+    }
+
+    async fn set_extension_update_check(
+        &self,
+        req: Request<pb::MarketJsonRequest>,
+    ) -> Result<Response<pb::OrganizerJsonReply>, Status> {
+        let actor = self.actor(&req);
+        let r: oxytalon_core::ext_updates::UpdateCheckReq =
+            from_json(&req.into_inner().json, "update check")?;
+        let v = blocking(&self.engine, move |e| {
+            e.set_extension_update_check(&actor, &r)
+        })
+        .await?;
+        Ok(json_reply(&v))
+    }
+
+    async fn allow_withdrawn_extension(
+        &self,
+        req: Request<pb::MarketJsonRequest>,
+    ) -> Result<Response<pb::OrganizerJsonReply>, Status> {
+        let actor = self.actor(&req);
+        let r: oxytalon_core::ext_updates::AllowWithdrawnReq =
+            from_json(&req.into_inner().json, "withdrawn extension")?;
+        let v = blocking(&self.engine, move |e| {
+            e.allow_withdrawn_extension(&actor, &r)
+        })
+        .await?;
+        Ok(json_reply(&v))
+    }
+
     async fn review_market_install(
         &self,
         req: Request<pb::MarketJsonRequest>,
