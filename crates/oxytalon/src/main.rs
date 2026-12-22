@@ -1418,6 +1418,7 @@ fn uses_project(cmd: &Command) -> bool {
         Command::Decode(_) | Command::Encode(_) => true,
         Command::Sequencer(c) => c.is_local(),
         Command::Compare(c) => c.is_local(),
+        Command::Ext(c) => c.is_local(),
         _ => false,
     }
 }
@@ -1582,6 +1583,10 @@ async fn run(cli: Cli, out: &Output) -> Result<ExitCode, Error> {
         }
         Command::Compare(cmd) if cmd.is_local() => {
             compare::compare_local(cmd, out)?;
+            return Ok(ExitCode::SUCCESS);
+        }
+        Command::Ext(cmd) if cmd.is_local() => {
+            ext::ext_local(cmd, out)?;
             return Ok(ExitCode::SUCCESS);
         }
         _ => cli,

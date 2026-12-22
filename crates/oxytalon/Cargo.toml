@@ -17,6 +17,7 @@ oxytalon-codec.workspace = true
 oxytalon-compare.workspace = true
 oxytalon-core.workspace = true
 oxytalon-ext.workspace = true
+oxytalon-market.workspace = true
 oxytalon-mcp.workspace = true
 oxytalon-model.workspace = true
 oxytalon-sequencer.workspace = true

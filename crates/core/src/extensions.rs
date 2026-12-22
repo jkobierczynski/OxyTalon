@@ -3,10 +3,10 @@
 //! Installing, granting and uninstalling are person-only (the admin role
 //! once tokens have roles), audited by the store. Loading and unloading
 //! (enable, disable) is a normal action: agents go through
-//! [`Engine::perform`]. Every bundle is unsigned until signed bundles
-//! exist, so the project's loadable list must allow unsigned bundles
-//! (`oxytalon modules loadable --allow-unsigned`) before anything installs
-//! or loads; turning that off unloads every extension.
+//! [`Engine::perform`]. Who made a bundle decides whether it may install
+//! and load at all ([`crate::ext_trust`]): one signed by a publisher this
+//! project trusts may, anything else needs the loadable list to allow
+//! unsigned bundles (`oxytalon modules loadable --allow-unsigned`).
 //!
 //! A loaded extension runs inside the daemon with the limits of
 //! [`oxytalon_ext::Limits`]: its passive check sees each scanned flow's
@@ -33,7 +33,7 @@ use oxytalon_ext::{
     Capability, Export, Grants, Host, HttpResponse, Level, Limits, Manifest, Sender, Services,
 };
 use oxytalon_model::{Dedup, Error, Evidence, Issue, Location, Origin};
-use oxytalon_store::extensions::{ExtensionLogLine, NewExtension, StoredExtension};
+use oxytalon_store::extensions::{ExtensionLogLine, NewExtension, SignedBundle, StoredExtension};
 use oxytalon_store::{FindingFlow, Store};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -41,6 +41,7 @@ use sha2::{Digest, Sha256};
 use crate::agent::human_only;
 use crate::ext_hooks::{HookCfg, HookSlot, ServicesFn};
 use crate::ext_rules::{ExtActiveRule, RuleSlot};
+use crate::ext_trust::{InstallOptions, SignatureView, Trust};
 use crate::replay::{ReplaySource, target_of};
 use crate::{Engine, EventKind};
 
@@ -104,6 +105,36 @@ pub struct ExtensionView {
     pub columns: Vec<oxytalon_ext::manifest::ColumnDef>,
     /// Its status-bar items (`[[status]]` tables).
     pub statuses: Vec<oxytalon_ext::manifest::StatusDef>,
+    /// Who signed it; `None` for an unsigned bundle.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub signature: Option<SignatureView>,
+    /// Why this project does not let it run, whatever its switch says.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub blocked: Option<String>,
+}
+
+impl ExtensionView {
+    /// An extension that was just removed.
+    pub fn removed(stored: StoredExtension) -> Self {
+        Self {
+            missing_grants: stored.missing_grants(),
+            stored,
+            loaded: false,
+            fault: None,
+            provides: Vec::new(),
+            commands: Vec::new(),
+            hook: None,
+            rules: Vec::new(),
+            hook_suspended: None,
+            views: Vec::new(),
+            actions: Vec::new(),
+            transforms: Vec::new(),
+            columns: Vec::new(),
+            statuses: Vec::new(),
+            signature: None,
+            blocked: None,
+        }
+    }
 }
 
 /// Services backed by the extensions' store connection.
@@ -151,18 +182,11 @@ impl Services for StoreServices {
     }
 }
 
-fn sha256_hex(b: &[u8]) -> String {
+pub(crate) fn sha256_hex(b: &[u8]) -> String {
     Sha256::digest(b)
         .iter()
         .map(|x| format!("{x:02x}"))
         .collect()
-}
-
-fn unsigned_refused() -> Error {
-    Error::permission_denied(
-        "extension bundles are unsigned, and this project does not allow unsigned bundles; \
-         the project administrator can allow them (oxytalon modules loadable --allow-unsigned)",
-    )
 }
 
 impl Engine {
@@ -170,7 +194,7 @@ impl Engine {
         self.extensions.lock().unwrap_or_else(|p| p.into_inner())
     }
 
-    fn ext_host(&self) -> Result<Host, Error> {
+    pub(crate) fn ext_host(&self) -> Result<Host, Error> {
         let mut rt = self.ext_rt();
         if let Some(h) = &rt.host {
             return Ok(h.clone());
@@ -190,22 +214,22 @@ impl Engine {
         Ok(d)
     }
 
-    fn unsigned_allowed(&self) -> bool {
-        self.module_loadable().allow_unsigned
-    }
-
     /// Installed extensions, with whether each runs.
     pub fn extensions(&self) -> Result<Vec<ExtensionView>, Error> {
         let stored = self.store().extensions()?;
-        Ok(stored.into_iter().map(|s| self.ext_view(s)).collect())
+        let trust = self.ext_trust();
+        Ok(stored
+            .into_iter()
+            .map(|s| self.ext_view(s, &trust))
+            .collect())
     }
 
     pub fn extension(&self, id: &str) -> Result<ExtensionView, Error> {
         let s = self.store().extension(id)?;
-        Ok(self.ext_view(s))
+        Ok(self.ext_view(s, &self.ext_trust()))
     }
 
-    fn ext_view(&self, stored: StoredExtension) -> ExtensionView {
+    fn ext_view(&self, stored: StoredExtension, trust: &Trust) -> ExtensionView {
         let rt = self.ext_rt();
         let live = rt.loaded.get(&stored.id).cloned();
         let failed = rt.failed.get(&stored.id).cloned();
@@ -239,6 +263,8 @@ impl Engine {
                 .unwrap_or_default();
         ExtensionView {
             missing_grants: stored.missing_grants(),
+            signature: trust.view_stored(&stored),
+            blocked: trust.gate(&stored).err().map(|e| e.message),
             stored,
             loaded,
             fault,
@@ -255,9 +281,8 @@ impl Engine {
         }
     }
 
-    /// Install (or update) an extension from its manifest text and
-    /// component bytes. Person only; needs unsigned bundles allowed.
-    /// `grant` grants every capability the manifest asks for.
+    /// Install (or update) an unsigned extension from its manifest text and
+    /// component bytes; see [`Engine::install_bundle`].
     pub fn install_extension(
         &self,
         actor: &Origin,
@@ -265,19 +290,65 @@ impl Engine {
         component: Vec<u8>,
         grant: bool,
     ) -> Result<ExtensionView, Error> {
+        let opts = InstallOptions {
+            grant,
+            ..Default::default()
+        };
+        self.install_bundle(actor, manifest, component, &opts)
+    }
+
+    /// Install (or update) an extension from its manifest text, component
+    /// bytes and signature. Person only. The signature, when there is one,
+    /// is checked before anything else looks at the component, and
+    /// [`crate::ext_trust`] decides whether the bundle may be installed.
+    pub fn install_bundle(
+        &self,
+        actor: &Origin,
+        manifest: &str,
+        component: Vec<u8>,
+        opts: &InstallOptions,
+    ) -> Result<ExtensionView, Error> {
         human_only(actor, "install extensions")?;
-        if !self.unsigned_allowed() {
-            return Err(unsigned_refused());
+        let b = self.check_bundle(manifest, &component, opts.signature.as_deref())?;
+        self.may_install(&b, opts)?;
+        self.check_component(&b.manifest, &component)?;
+        let m = b.manifest;
+        let requested: Vec<String> = m.capabilities().iter().map(|c| c.as_str().into()).collect();
+        let x = NewExtension {
+            id: m.id.clone(),
+            name: m.name.clone(),
+            version: m.version.clone(),
+            description: m.description.clone(),
+            manifest: serde_json::to_value(&m).map_err(|e| Error::internal(e.to_string()))?,
+            sha256: sha256_hex(&component),
+            component,
+            granted: if opts.grant {
+                requested.clone()
+            } else {
+                Vec::new()
+            },
+            requested,
+            signed: b.signature.map(|s| SignedBundle {
+                manifest_text: manifest.into(),
+                signature: s.to_text(),
+                signer: s.key.to_string(),
+            }),
+        };
+        let stored = self.store().install_extension(actor, &x)?;
+        // An update replaces the running instance (or stops it when it now
+        // asks for more than is granted).
+        self.unload_extension(&stored.id);
+        if stored.enabled {
+            self.load_extension(&stored);
         }
-        if component.len() > MAX_COMPONENT {
-            return Err(Error::invalid(format!(
-                "the component is {} bytes; at most {MAX_COMPONENT}",
-                component.len()
-            )));
-        }
-        let m = Manifest::parse(manifest)?;
+        self.publish(actor, EventKind::ModulesChanged);
+        self.extension(&stored.id)
+    }
+
+    /// Compile the component and check it against its manifest.
+    pub(crate) fn check_component(&self, m: &Manifest, component: &[u8]) -> Result<(), Error> {
         let host = self.ext_host()?;
-        let compiled = host.compile(&component)?;
+        let compiled = host.compile(component)?;
         let shape = host.shape(&compiled)?;
         m.check_shape(&shape)?;
         if let Some(h) = &m.hook {
@@ -293,27 +364,7 @@ impl Engine {
                     .map_err(|e| Error::invalid(format!("view {}: when: {}", v.name, e.message)))?;
             }
         }
-        let requested: Vec<String> = m.capabilities().iter().map(|c| c.as_str().into()).collect();
-        let x = NewExtension {
-            id: m.id.clone(),
-            name: m.name.clone(),
-            version: m.version.clone(),
-            description: m.description.clone(),
-            manifest: serde_json::to_value(&m).map_err(|e| Error::internal(e.to_string()))?,
-            sha256: sha256_hex(&component),
-            component,
-            granted: if grant { requested.clone() } else { Vec::new() },
-            requested,
-        };
-        let stored = self.store().install_extension(actor, &x)?;
-        // An update replaces the running instance (or stops it when it now
-        // asks for more than is granted).
-        self.unload_extension(&stored.id);
-        if stored.enabled {
-            self.load_extension(&stored);
-        }
-        self.publish(actor, EventKind::ModulesChanged);
-        self.extension(&stored.id)
+        Ok(())
     }
 
     /// Replace an extension's grants. Person only.
@@ -349,10 +400,8 @@ impl Engine {
         enabled: bool,
     ) -> Result<ExtensionView, Error> {
         if enabled {
-            if !self.unsigned_allowed() {
-                return Err(unsigned_refused());
-            }
             let stored = self.store().extension(id)?;
+            self.ext_trust().gate(&stored)?;
             if !stored.missing_grants().is_empty() {
                 // The store refuses with the details.
                 self.store().set_extension_enabled(actor, id, true)?;
@@ -460,6 +509,7 @@ impl Engine {
 
     /// Compile and instantiate `stored` with its grants.
     fn try_load(&self, stored: &StoredExtension) -> Result<(), Error> {
+        self.ext_trust().gate(stored)?;
         let m = Manifest::parse_value(&stored.manifest)?;
         let host = self.ext_host()?;
         let bytes = self.store().extension_component(&stored.id)?;
@@ -469,6 +519,7 @@ impl Engine {
                 stored.id
             )));
         }
+        self.verify_stored(stored, &m, &bytes)?;
         let compiled = host.compile(&bytes)?;
         let grants: Grants = stored
             .granted
@@ -548,8 +599,12 @@ impl Engine {
         Ok(())
     }
 
-    /// Load `stored`, recording why when it fails.
+    /// Load `stored`, recording why when it fails. One this project does
+    /// not trust stays off; its view says so.
     fn load_extension(&self, stored: &StoredExtension) {
+        if self.ext_trust().gate(stored).is_err() {
+            return;
+        }
         if let Err(e) = self.try_load(stored) {
             tracing::warn!(extension = %stored.id, error = %e, "extension failed to load");
             self.ext_log_line(
@@ -563,29 +618,26 @@ impl Engine {
         }
     }
 
-    /// Load every enabled extension (engine start), or unload them all when
-    /// unsigned bundles are not allowed (any more).
+    /// Make the running extensions match the switches and what this project
+    /// trusts: at engine start, and when the loadable list or the trusted
+    /// publishers change. Each extension is judged by itself.
     pub(crate) fn sync_extensions(&self) {
-        if !self.unsigned_allowed() {
-            let mut rt = self.ext_rt();
-            rt.loaded.clear();
-            rt.failed.clear();
-            rt.passive.clear();
-            rt.hooks.clear();
-            rt.rules.clear();
-            return;
-        }
         let stored = match self.store().extensions() {
             Ok(s) => s,
             Err(e) => {
-                tracing::warn!(error = %e, "cannot list extensions");
+                // Without the list nothing says what may run.
+                tracing::warn!(error = %e, "cannot list extensions; unloading them");
+                let running: Vec<String> = self.ext_rt().loaded.keys().cloned().collect();
+                running.iter().for_each(|id| self.unload_extension(id));
                 return;
             }
         };
-        for s in stored.iter().filter(|s| s.enabled) {
-            let running = self.ext_rt().loaded.contains_key(&s.id);
-            if !running {
-                self.load_extension(s);
+        let trust = self.ext_trust();
+        for s in stored {
+            if !s.enabled || trust.gate(&s).is_err() {
+                self.unload_extension(&s.id);
+            } else if !self.ext_rt().loaded.contains_key(&s.id) {
+                self.load_extension(&s);
             }
         }
     }
@@ -693,7 +745,7 @@ impl Engine {
                 description: x.stored.description.clone(),
                 requires: Vec::new(),
                 enabled: x.loaded,
-                loadable: self.unsigned_allowed(),
+                loadable: x.blocked.is_none(),
                 views: x
                     .views
                     .iter()

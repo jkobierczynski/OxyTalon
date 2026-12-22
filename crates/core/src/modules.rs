@@ -1119,7 +1119,7 @@ impl Engine {
             &serde_json::json!({ "denied": next.denied, "allow_unsigned": next.allow_unsigned }),
         )?;
         self.module_state().loadable = next.clone();
-        // Every bundle is unsigned for now: load or unload them to match.
+        // Extensions no trusted publisher signed load or unload to match.
         self.sync_extensions();
         for m in self.registry.module_impls() {
             if next.denied.contains(m.id()) {

@@ -3833,6 +3833,7 @@ dependencies = [
  "oxytalon-ext",
  "oxytalon-highlight",
  "oxytalon-http",
+ "oxytalon-market",
  "oxytalon-mcp",
  "oxytalon-model",
  "oxytalon-net",
@@ -4006,6 +4007,7 @@ dependencies = [
  "oxytalon-http",
  "oxytalon-import",
  "oxytalon-jsminer",
+ "oxytalon-market",
  "oxytalon-miner",
  "oxytalon-model",
  "oxytalon-net",
@@ -4026,6 +4028,7 @@ dependencies = [
  "rand",
  "rcgen",
  "regex",
+ "rusqlite",
  "rustls",
  "serde",
  "serde_json",
@@ -4061,6 +4064,7 @@ dependencies = [
  "oxytalon-core",
  "oxytalon-ext",
  "oxytalon-http",
+ "oxytalon-market",
  "oxytalon-model",
  "oxytalon-proxy",
  "oxytalon-sequencer",
@@ -4182,6 +4186,19 @@ dependencies = [
  "regex",
  "serde",
  "serde_json",
+]
+
+[[package]]
+name = "oxytalon-market"
+version = "0.7.1"
+dependencies = [
+ "base64 0.23.1",
+ "oxytalon-model",
+ "rcgen",
+ "rustls",
+ "serde",
+ "serde_json",
+ "sha2 0.11.3",
 ]
 
 [[package]]

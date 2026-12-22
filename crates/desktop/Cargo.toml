@@ -37,6 +37,7 @@ tonic.workspace = true
 oxytalon-winsec.workspace = true
 
 [dev-dependencies]
+oxytalon-market.workspace = true
 oxytalon-core.workspace = true
 oxytalon-ext.workspace = true
 oxytalon-proxy.workspace = true

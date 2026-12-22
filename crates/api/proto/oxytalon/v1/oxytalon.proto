@@ -20,9 +20,22 @@ service OxyTalon {
   rpc SetModuleLoadable(ModuleLoadable) returns (ModuleLoadable);
   // WebAssembly extensions installed in this project.
   rpc ListExtensions(ListExtensionsRequest) returns (ListExtensionsReply);
-  // Install or update one from its manifest and component (people only;
-  // needs unsigned bundles allowed). Audited extension.install.
+  // Install or update one from its manifest, component and signature
+  // (people only). It must be signed by a publisher this project trusts,
+  // or unsigned bundles must be allowed. Audited extension.install.
   rpc InstallExtension(InstallExtensionRequest) returns (ExtensionInfo);
+  // What that install would do: who signed the bundle, the capabilities it
+  // asks for, what changes, and why it would be refused. People only;
+  // stores nothing. The request's confirmations and grant are not used.
+  rpc ReviewExtension(InstallExtensionRequest) returns (OrganizerJsonReply);
+  // The extension publishers this project trusts.
+  rpc ListExtensionPublishers(ListExtensionPublishersRequest) returns (ListExtensionPublishersReply);
+  // Trust a publisher's key (people only). Audited
+  // extension.publisher.trust.
+  rpc TrustExtensionPublisher(TrustExtensionPublisherRequest) returns (ListExtensionPublishersReply);
+  // Stop trusting one (people only): its extensions stop and stay
+  // installed. Audited extension.publisher.remove.
+  rpc RemoveExtensionPublisher(RemoveExtensionPublisherRequest) returns (ListExtensionPublishersReply);
   // Replace its granted capabilities (people only). Audited extension.grant.
   rpc GrantExtension(GrantExtensionRequest) returns (ExtensionInfo);
   // Load or unload it (agents under their approval policy). Data is kept.
@@ -2278,6 +2291,39 @@ message ExtensionInfo {
   repeated ExtensionColumnInfo columns = 22;
   // Its status-bar items ([[status]] tables).
   repeated ExtensionStatusInfo statuses = 23;
+  // Who signed it; unset for an unsigned bundle.
+  ExtensionSignatureInfo signature = 24;
+  // Why this project does not let it run, whatever its switch says; empty
+  // when it may.
+  string blocked = 25;
+}
+message ExtensionSignatureInfo {
+  // This project's name for a trusted key; what the signer calls
+  // themselves otherwise.
+  string publisher = 1;
+  bool trusted = 2;
+  // ed25519:<base64>.
+  string key = 3;
+  // SHA-256 of the key, hex.
+  string fingerprint = 4;
+}
+message ListExtensionPublishersRequest {}
+message ListExtensionPublishersReply { repeated ExtensionPublisher publishers = 1; }
+message ExtensionPublisher {
+  string name = 1;
+  string key = 2;
+  string fingerprint = 3;
+  int64 added_ms = 4;
+  // Installed extensions signed with the key.
+  repeated string extensions = 5;
+}
+message TrustExtensionPublisherRequest {
+  string name = 1;
+  string key = 2;
+}
+message RemoveExtensionPublisherRequest {
+  // Its name or its key.
+  string publisher = 1;
 }
 // An extension's History column: an extra column in the flow table, filled
 // per row by running one of the extension's (read) commands.
@@ -2448,6 +2494,13 @@ message InstallExtensionRequest {
   bytes component = 2;
   // Grant every capability the manifest asks for.
   bool grant = 3;
+  // The text of oxytalon-extension.sig; empty for an unsigned bundle.
+  string signature = 4;
+  // Accept an update the installed version's publisher did not sign. Its
+  // grants do not carry over.
+  bool accept_publisher_change = 5;
+  // Accept a version older than the installed one.
+  bool allow_downgrade = 6;
 }
 message GrantExtensionRequest {
   string id = 1;

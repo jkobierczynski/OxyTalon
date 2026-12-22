@@ -371,3 +371,80 @@ fn extension_views_from_the_cli() {
     let (code, v) = oxy(&p, &["ext", "cell", "echo", "nope", "--flow", "1"]);
     assert_ne!(code, 0, "{v}");
 }
+
+#[test]
+fn signed_bundles_and_publishers_from_the_cli() {
+    let dir = tempdir();
+    let p = dir.path().join("p");
+    let bundle = dir.path().join("bundle");
+    std::fs::create_dir(&bundle).unwrap();
+    let write = |version: &str| {
+        let m =
+            samples::manifest("loud", &["payload-generator"], &["log"]).replace("0.1.0", version);
+        std::fs::write(bundle.join("oxytalon-extension.toml"), m).unwrap();
+    };
+    write("1.0.0");
+    std::fs::write(bundle.join("loud.wat"), samples::logging_generator()).unwrap();
+    let b = bundle.to_str().unwrap();
+    let keyfile = dir.path().join("acme.pem");
+    let k = keyfile.to_str().unwrap();
+
+    // Making a key and signing need no project: `p` does not exist yet.
+    assert_eq!(oxy(&p, &["ext", "verify", b]).0, 3, "not signed yet");
+    let (code, v) = oxy(&p, &["ext", "keygen", "--out", k]);
+    assert_eq!(code, 0, "{v}");
+    let key = v["data"]["key"].as_str().unwrap().to_owned();
+    assert_ne!(oxy(&p, &["ext", "keygen", "--out", k]).0, 0, "overwrites");
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = std::fs::metadata(&keyfile).unwrap().permissions().mode();
+        assert_eq!(mode & 0o777, 0o600);
+    }
+    let sign = || {
+        let (code, v) = oxy(
+            &p,
+            &["ext", "sign", b, "--key", k, "--publisher", "Acme Labs"],
+        );
+        assert_eq!(code, 0, "{v}");
+    };
+    sign();
+    let (code, v) = oxy(&p, &["ext", "verify", b]);
+    assert_eq!((code, v["data"]["key"].as_str()), (0, Some(&*key)), "{v}");
+    assert!(!p.exists());
+
+    assert_eq!(oxy(&p, &["init"]).0, 0);
+    let _stop = StopOnDrop(&p);
+    let (code, v) = oxy(&p, &["ext", "review", b]);
+    assert_eq!(code, 0, "{v}");
+    assert_eq!(v["data"]["permissions"][0]["capability"], "log", "{v}");
+    assert_eq!(v["data"]["signature"]["trusted"], false, "{v}");
+    assert!(v["data"]["refused"].is_string(), "{v}");
+    assert_eq!(oxy(&p, &["ext", "install", b]).0, 1);
+
+    let (code, v) = oxy(&p, &["ext", "publishers", "trust", "Acme", &key]);
+    assert_eq!((code, v["data"][0]["name"].as_str()), (0, Some("Acme")));
+    let (code, v) = oxy(&p, &["ext", "install", b, "--grant"]);
+    assert_eq!(code, 0, "{v}");
+    assert_eq!(v["data"]["signature"]["publisher"], "Acme", "{v}");
+    assert_eq!(oxy(&p, &["ext", "enable", "loud"]).0, 0);
+
+    // A manifest edited after signing fails before and in the project.
+    write("1.0.1");
+    assert_eq!(oxy(&p, &["ext", "verify", b]).0, 1);
+    assert_eq!(oxy(&p, &["ext", "install", b]).0, 1);
+    // Older versions need saying so.
+    write("0.9.0");
+    sign();
+    let (code, v) = oxy(&p, &["ext", "install", b]);
+    assert_ne!(code, 0, "{v}");
+    assert_eq!(v["error"]["code"], "conflict", "{v}");
+    let (code, v) = oxy(&p, &["ext", "install", b, "--allow-downgrade"]);
+    assert_eq!((code, v["data"]["version"].as_str()), (0, Some("0.9.0")));
+
+    let (code, v) = oxy(&p, &["ext", "publishers", "rm", "Acme"]);
+    assert_eq!((code, v["data"].as_array().map(Vec::len)), (0, Some(0)));
+    let (_, v) = oxy(&p, &["ext", "show", "loud"]);
+    assert_eq!(v["data"]["loaded"], false, "{v}");
+    assert!(v["data"]["blocked"].is_string(), "{v}");
+}

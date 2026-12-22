@@ -10,6 +10,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use oxytalon_core::agent::{Action, Outcome, Performed, PolicyMode};
+use oxytalon_core::ext_trust::InstallOptions;
 use oxytalon_core::replay::{DiffSide, ReplayEdit, ReplaySendOptions, ReplaySource};
 use oxytalon_core::session::SessionChange;
 use oxytalon_core::{Engine, EventKind, SystemScopeSource};
@@ -3670,10 +3671,64 @@ impl OxyTalon for Service {
         let actor = self.actor(&req);
         let r = req.into_inner();
         let x = blocking(&self.engine, move |e| {
-            e.install_extension(&actor, &r.manifest, r.component, r.grant)
+            let opts = InstallOptions {
+                grant: r.grant,
+                signature: (!r.signature.is_empty()).then_some(r.signature),
+                accept_publisher_change: r.accept_publisher_change,
+                allow_downgrade: r.allow_downgrade,
+            };
+            e.install_bundle(&actor, &r.manifest, r.component, &opts)
         })
         .await?;
         Ok(Response::new(convert::extension_to_pb(x)))
+    }
+
+    async fn review_extension(
+        &self,
+        req: Request<pb::InstallExtensionRequest>,
+    ) -> Result<Response<pb::OrganizerJsonReply>, Status> {
+        let actor = self.actor(&req);
+        let r = req.into_inner();
+        let review = blocking(&self.engine, move |e| {
+            let sig = (!r.signature.is_empty()).then_some(r.signature.as_str());
+            e.review_bundle(&actor, &r.manifest, &r.component, sig)
+        })
+        .await?;
+        Ok(json_reply(&review))
+    }
+
+    async fn list_extension_publishers(
+        &self,
+        _req: Request<pb::ListExtensionPublishersRequest>,
+    ) -> Result<Response<pb::ListExtensionPublishersReply>, Status> {
+        let list = blocking(&self.engine, |e| e.extension_publishers()).await?;
+        Ok(Response::new(convert::publishers_to_pb(list)))
+    }
+
+    async fn trust_extension_publisher(
+        &self,
+        req: Request<pb::TrustExtensionPublisherRequest>,
+    ) -> Result<Response<pb::ListExtensionPublishersReply>, Status> {
+        let actor = self.actor(&req);
+        let r = req.into_inner();
+        let list = blocking(&self.engine, move |e| {
+            e.trust_extension_publisher(&actor, &r.name, &r.key)
+        })
+        .await?;
+        Ok(Response::new(convert::publishers_to_pb(list)))
+    }
+
+    async fn remove_extension_publisher(
+        &self,
+        req: Request<pb::RemoveExtensionPublisherRequest>,
+    ) -> Result<Response<pb::ListExtensionPublishersReply>, Status> {
+        let actor = self.actor(&req);
+        let r = req.into_inner();
+        let list = blocking(&self.engine, move |e| {
+            e.remove_extension_publisher(&actor, &r.publisher)
+        })
+        .await?;
+        Ok(Response::new(convert::publishers_to_pb(list)))
     }
 
     async fn grant_extension(
@@ -3713,22 +3768,7 @@ impl OxyTalon for Service {
         let r = req.into_inner();
         let x = blocking(&self.engine, move |e| {
             let x = e.uninstall_extension(&actor, &r.id, r.purge)?;
-            Ok(oxytalon_core::extensions::ExtensionView {
-                missing_grants: x.missing_grants(),
-                provides: Vec::new(),
-                commands: Vec::new(),
-                hook: None,
-                rules: Vec::new(),
-                hook_suspended: None,
-                views: Vec::new(),
-                actions: Vec::new(),
-                transforms: Vec::new(),
-                columns: Vec::new(),
-                statuses: Vec::new(),
-                loaded: false,
-                fault: None,
-                stored: x,
-            })
+            Ok(oxytalon_core::extensions::ExtensionView::removed(x))
         })
         .await?;
         Ok(Response::new(convert::extension_to_pb(x)))

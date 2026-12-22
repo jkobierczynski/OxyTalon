@@ -1844,6 +1844,26 @@ fn extensions_through_the_client_layer() {
     };
     h.backend.list_extensions();
     assert!(list(&mut h, "empty list").is_empty());
+    // As the Project view installs: review the directory, then send the
+    // bytes reviewed.
+    use oxytalon_desktop::client::{BundleSource, PublisherCall};
+    let wait = Duration::from_secs(30);
+    let review = |h: &Harness, dir: &std::path::Path| {
+        h.backend
+            .review_extension(BundleSource::Directory(dir.to_path_buf()))
+            .recv_timeout(wait)
+            .unwrap()
+            .unwrap()
+    };
+    let install = |h: &Harness, dir: &std::path::Path, grant: bool| {
+        let (b, _) = review(h, dir);
+        let r = h.backend.install_extension(b, grant, None);
+        r.recv_timeout(wait).unwrap().map(|_| ())
+    };
+    let (_, v) = review(&h, &bundle);
+    assert_eq!(v["permissions"][0]["capability"], "log", "{v}");
+    assert!(v["refused"].is_string(), "unsigned: {v}");
+    assert!(install(&h, &bundle, true).is_err());
 
     h.backend
         .set_module_loadable(oxytalon_api::pb::ModuleLoadable {
@@ -1853,7 +1873,8 @@ fn extensions_through_the_client_layer() {
     h.wait("loadable", |_, m| {
         matches!(m, Msg::Reply(Reply::ModuleLoadable(_))).then_some(())
     });
-    h.backend.install_extension(bundle.clone(), false);
+    install(&h, &bundle, false).unwrap();
+    h.backend.list_extensions();
     let l = list(&mut h, "installed");
     assert_eq!(l.len(), 1);
     assert_eq!(l[0].id, "loud");
@@ -1866,7 +1887,8 @@ fn extensions_through_the_client_layer() {
     assert!(l[0].enabled && l[0].loaded, "{l:?}");
 
     // A command (risk read: it cannot send) through the client layer.
-    h.backend.install_extension(cmd_bundle.clone(), true);
+    install(&h, &cmd_bundle, true).unwrap();
+    h.backend.list_extensions();
     let l = list(&mut h, "command extension installed");
     let x = l.iter().find(|x| x.id == "reader").unwrap();
     assert_eq!(x.commands[0].risk, "read");
@@ -1895,6 +1917,43 @@ fn extensions_through_the_client_layer() {
     h.backend.uninstall_extension("loud".into(), true);
     assert_eq!(list(&mut h, "removed").len(), 1);
 
+    // Signed: not trusted at first, allowed once its key is, and what gets
+    // installed is what was reviewed even if the files change in between.
+    let signer = oxytalon_market::SecretKey::generate().unwrap();
+    let manifest = std::fs::read_to_string(bundle.join("oxytalon-extension.toml")).unwrap();
+    let component = std::fs::read(bundle.join("loud.wat")).unwrap();
+    let sig = oxytalon_market::sign(&signer, "Acme Labs", "loud", "0.1.0", &manifest, &component)
+        .unwrap();
+    std::fs::write(bundle.join("oxytalon-extension.sig"), sig.to_text()).unwrap();
+    let (_, v) = review(&h, &bundle);
+    assert_eq!(v["signature"]["trusted"], false, "{v}");
+    let trusted = h
+        .backend
+        .extension_publishers(PublisherCall::Trust {
+            name: "Acme".into(),
+            key: v["signature"]["key"].as_str().unwrap().into(),
+        })
+        .recv_timeout(wait)
+        .unwrap()
+        .unwrap();
+    assert_eq!(trusted[0].name, "Acme");
+    let (b, v) = review(&h, &bundle);
+    assert_eq!(v["signature"]["publisher"], "Acme", "{v}");
+    std::fs::write(bundle.join("loud.wat"), "changed").unwrap();
+    let x = h.backend.install_extension(b, false, None);
+    let x = x.recv_timeout(wait).unwrap().unwrap();
+    assert!(x.signature.unwrap().trusted);
+    assert_eq!(x.missing_grants, vec!["log".to_string()]);
+    let left = h
+        .backend
+        .extension_publishers(PublisherCall::Remove("Acme".into()))
+        .recv_timeout(wait)
+        .unwrap()
+        .unwrap();
+    assert!(left.is_empty());
+    h.backend.uninstall_extension("loud".into(), true);
+    assert_eq!(list(&mut h, "signed one removed").len(), 1);
+
     // A view (M5): rendered, then a button's command and the render
     // again with its result, as the app does.
     use oxytalon_desktop::app::ext_views::{ExtViews, ViewTarget, key};
@@ -1910,7 +1969,8 @@ fn extensions_through_the_client_layer() {
         oxytalon_ext::samples::view_sample(),
     )
     .unwrap();
-    h.backend.install_extension(view_bundle, true);
+    install(&h, &view_bundle, true).unwrap();
+    h.backend.list_extensions();
     let l = list(&mut h, "view extension installed");
     let x = l.iter().find(|x| x.id == "echo").unwrap();
     assert_eq!(x.views.len(), 5);

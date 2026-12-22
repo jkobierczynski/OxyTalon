@@ -625,13 +625,13 @@ fn base_tools() -> Vec<Tool> {
         ro(
             "extensions_list",
             "List extensions",
-            "WebAssembly extensions installed in this project: id, version, pinned SHA-256, capabilities asked for and granted, what each provides (passive-check, payload-generator, command, traffic-hook, active-rule), its active rules (rule ids for the active-scan policy), its traffic hook (directions, bodies, when, suspended), its commands (risk, params schema), whether it is loaded and why not. Installing and granting are for people only.",
+            "WebAssembly extensions installed in this project: id, version, pinned SHA-256, capabilities asked for and granted, what each provides (passive-check, payload-generator, command, traffic-hook, active-rule), its active rules (rule ids for the active-scan policy), its traffic hook (directions, bodies, when, suspended), its commands (risk, params schema), who signed it and whether this project trusts them (signature, null when unsigned), whether it is loaded and why not (blocked: this project does not let it run). Installing, granting and trusting a publisher are for people only.",
             obj(json!({}), &[]),
         ),
         Tool {
             name: "extension_set",
             title: "Load or unload an extension",
-            description: "Load (enabled: true) or unload an installed extension. It loads only when a person granted every capability it asks for and the project allows unsigned bundles. Its data is kept when unloaded. Audited. May need a person's approval (see wait_s).",
+            description: "Load (enabled: true) or unload an installed extension. It loads only when a person granted every capability it asks for and the project allows it (signed by a publisher it trusts, or unsigned bundles allowed). Its data is kept when unloaded. Audited. May need a person's approval (see wait_s).",
             input_schema: obj(
                 merge(
                     json!({
@@ -2868,6 +2868,10 @@ fn extension_row(x: &pb::ExtensionInfo) -> Value {
         "sha256": x.sha256, "requested": x.requested, "granted": x.granted,
         "missing_grants": x.missing_grants, "provides": x.provides,
         "enabled": x.enabled, "loaded": x.loaded,
+        "signature": x.signature.as_ref().map(|s| json!({
+            "publisher": s.publisher, "trusted": s.trusted, "fingerprint": s.fingerprint,
+        })),
+        "blocked": if x.blocked.is_empty() { Value::Null } else { json!(x.blocked) },
         "fault": if x.fault.is_empty() { Value::Null } else { json!(x.fault) },
         "commands": x.commands.iter().map(command_row).collect::<Vec<_>>(),
         "hook": x.hook.as_ref().map(|h| json!({

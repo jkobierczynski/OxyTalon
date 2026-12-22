@@ -46,6 +46,16 @@ CREATE TABLE extension_log (
 CREATE INDEX extension_log_ext ON extension_log (ext, id);
 "#;
 
+/// Migration 39: what a signed bundle's signature covers and who made it.
+/// `manifest_text` is the manifest file as signed (the `manifest` column is
+/// it parsed); `signer` is the publisher's key. NULL for unsigned bundles
+/// and those installed before signatures existed.
+pub(crate) const SIGNATURE_MIGRATION: &str = r#"
+ALTER TABLE extensions ADD COLUMN manifest_text TEXT;
+ALTER TABLE extensions ADD COLUMN signature TEXT;
+ALTER TABLE extensions ADD COLUMN signer TEXT;
+"#;
+
 /// Log lines kept per extension; older ones are dropped.
 pub const EXTENSION_LOG_KEEP: i64 = 1000;
 /// Keys one extension may store.
@@ -70,6 +80,23 @@ pub struct StoredExtension {
     pub enabled: bool,
     pub installed_ms: i64,
     pub updated_ms: i64,
+    /// The signature file it was installed with.
+    #[serde(skip)]
+    pub signature: Option<String>,
+    /// The key that signed it.
+    #[serde(skip)]
+    pub signer: Option<String>,
+}
+
+/// The manifest and signature of a signed bundle, kept as installed.
+#[derive(Debug, Clone, PartialEq)]
+pub struct SignedBundle {
+    /// The manifest file's text.
+    pub manifest_text: String,
+    /// The signature file's text.
+    pub signature: String,
+    /// The publisher's key.
+    pub signer: String,
 }
 
 impl StoredExtension {
@@ -96,6 +123,8 @@ pub struct NewExtension {
     pub requested: Vec<String>,
     /// Granted at install (a person may grant what the manifest asks).
     pub granted: Vec<String>,
+    /// Its signature, already checked; `None` for an unsigned bundle.
+    pub signed: Option<SignedBundle>,
 }
 
 /// One extension log line.
@@ -108,7 +137,7 @@ pub struct ExtensionLogLine {
 }
 
 const COLS: &str = "id, name, version, description, manifest, sha256, length(component), \
-                    requested, granted, enabled, installed_ms, updated_ms";
+                    requested, granted, enabled, installed_ms, updated_ms, signature, signer";
 
 fn json_col<T: serde::de::DeserializeOwned>(r: &Row<'_>, i: usize) -> rusqlite::Result<T> {
     let text: String = r.get(i)?;
@@ -131,6 +160,8 @@ fn extension(r: &Row<'_>) -> rusqlite::Result<StoredExtension> {
         enabled: r.get::<_, i64>(9)? != 0,
         installed_ms: r.get(10)?,
         updated_ms: r.get(11)?,
+        signature: r.get(12)?,
+        signer: r.get(13)?,
     })
 }
 
@@ -148,7 +179,10 @@ fn to_json<T: Serialize>(v: &T) -> Result<String, Error> {
 impl Store {
     /// Install an extension, or replace the one with that id (an update).
     /// Grants carry over to an update; an update that asks for a capability
-    /// not granted yet is stored disabled until a person grants it.
+    /// not granted yet is stored disabled until a person grants it. Grants
+    /// were given to whoever made the installed version: when the bundle
+    /// comes from another key (or gains or loses its signature) none carry
+    /// over and it is stored disabled.
     pub fn install_extension(
         &mut self,
         actor: &Origin,
@@ -156,17 +190,19 @@ impl Store {
     ) -> Result<StoredExtension, Error> {
         let now = now_ms();
         let tx = self.conn.transaction().map_err(db_err)?;
-        let old: Option<(Vec<String>, bool, String)> = tx
+        let old = tx
             .query_row(
-                "SELECT granted, enabled, version FROM extensions WHERE id = ?1",
+                &format!("SELECT {COLS} FROM extensions WHERE id = ?1"),
                 [&x.id],
-                |r| Ok((json_col(r, 0)?, r.get::<_, i64>(1)? != 0, r.get(2)?)),
+                extension,
             )
             .optional()
             .map_err(db_err)?;
+        let signer = x.signed.as_ref().map(|s| &s.signer);
+        let same_signer = old.as_ref().is_none_or(|o| o.signer.as_ref() == signer);
         let mut granted: Vec<String> = match &old {
-            Some((g, _, _)) => g.clone(),
-            None => Vec::new(),
+            Some(o) if same_signer => o.granted.clone(),
+            _ => Vec::new(),
         };
         for g in &x.granted {
             if !granted.contains(g) {
@@ -175,17 +211,20 @@ impl Store {
         }
         granted.retain(|g| x.requested.contains(g));
         let complete = x.requested.iter().all(|c| granted.contains(c));
-        let enabled = old.as_ref().is_some_and(|(_, e, _)| *e) && complete;
+        let enabled = old.as_ref().is_some_and(|o| o.enabled) && complete && same_signer;
         tx.execute(
             "INSERT INTO extensions (id, name, version, description, manifest, component, sha256,
-                                     requested, granted, enabled, installed_ms, updated_ms)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?11)
+                                     requested, granted, enabled, installed_ms, updated_ms,
+                                     manifest_text, signature, signer)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?11, ?12, ?13, ?14)
              ON CONFLICT(id) DO UPDATE SET
                 name = excluded.name, version = excluded.version,
                 description = excluded.description, manifest = excluded.manifest,
                 component = excluded.component, sha256 = excluded.sha256,
                 requested = excluded.requested, granted = excluded.granted,
-                enabled = excluded.enabled, updated_ms = excluded.updated_ms",
+                enabled = excluded.enabled, updated_ms = excluded.updated_ms,
+                manifest_text = excluded.manifest_text, signature = excluded.signature,
+                signer = excluded.signer",
             params![
                 x.id,
                 x.name,
@@ -198,6 +237,9 @@ impl Store {
                 to_json(&granted)?,
                 enabled as i64,
                 now,
+                x.signed.as_ref().map(|s| &s.manifest_text),
+                x.signed.as_ref().map(|s| &s.signature),
+                signer,
             ],
         )
         .map_err(db_err)?;
@@ -211,8 +253,10 @@ impl Store {
                 "sha256": x.sha256,
                 "requested": x.requested,
                 "granted": granted,
-                "replaced": old.as_ref().map(|(_, _, v)| v),
+                "replaced": old.as_ref().map(|o| &o.version),
                 "enabled": enabled,
+                "signer": signer,
+                "signer_changed": !same_signer,
             }),
             "ok",
         )?;
@@ -237,6 +281,19 @@ impl Store {
                 &format!("SELECT {COLS} FROM extensions WHERE id = ?1"),
                 [id],
                 extension,
+            )
+            .optional()
+            .map_err(db_err)?
+            .ok_or_else(|| not_found(id))
+    }
+
+    /// The manifest file's text a signed extension was installed with.
+    pub fn extension_manifest_text(&self, id: &str) -> Result<Option<String>, Error> {
+        self.conn
+            .query_row(
+                "SELECT manifest_text FROM extensions WHERE id = ?1",
+                [id],
+                |r| r.get(0),
             )
             .optional()
             .map_err(db_err)?
@@ -498,7 +555,54 @@ mod tests {
             sha256: "ab".repeat(32),
             requested: requested.iter().map(|s| s.to_string()).collect(),
             granted: granted.iter().map(|s| s.to_string()).collect(),
+            signed: None,
         }
+    }
+
+    fn signed(mut x: NewExtension, signer: &str) -> NewExtension {
+        x.signed = Some(SignedBundle {
+            manifest_text: "text".into(),
+            signature: "sig".into(),
+            signer: signer.into(),
+        });
+        x
+    }
+
+    #[test]
+    fn grants_never_pass_to_another_signer() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut s = Store::create(dir.path()).unwrap();
+        let me = Origin::User("t".into());
+        let base = new("jwt", &["log"], &[]);
+        let with_log = new("jwt", &["log"], &["log"]);
+        s.install_extension(&me, &signed(with_log, "a")).unwrap();
+        s.set_extension_enabled(&me, "jwt", true).unwrap();
+        // The same signer's update keeps both the grant and the switch.
+        let x = s
+            .install_extension(&me, &signed(base.clone(), "a"))
+            .unwrap();
+        assert!(x.enabled && x.missing_grants().is_empty());
+        assert_eq!(x.signer.as_deref(), Some("a"));
+        assert_eq!(
+            s.extension_manifest_text("jwt").unwrap().as_deref(),
+            Some("text")
+        );
+        // Another signer, no signature, then a signature again: neither.
+        for next in [
+            signed(base.clone(), "b"),
+            base.clone(),
+            signed(base.clone(), "b"),
+        ] {
+            let x = s.install_extension(&me, &next).unwrap();
+            assert!(!x.enabled && x.granted.is_empty(), "{next:?}");
+            s.set_extension_grants(&me, "jwt", &["log".into()]).unwrap();
+            s.set_extension_enabled(&me, "jwt", true).unwrap();
+        }
+        // Even one that asks for nothing does not start by itself.
+        let x = s
+            .install_extension(&me, &signed(new("jwt", &[], &[]), "c"))
+            .unwrap();
+        assert!(!x.enabled);
     }
 
     #[test]
