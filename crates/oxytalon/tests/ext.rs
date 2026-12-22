@@ -448,3 +448,76 @@ fn signed_bundles_and_publishers_from_the_cli() {
     assert_eq!(v["data"]["loaded"], false, "{v}");
     assert!(v["data"]["blocked"].is_string(), "{v}");
 }
+
+#[test]
+fn a_registry_from_the_cli() {
+    let dir = tempdir();
+    let p = dir.path().join("p");
+    let reg = dir.path().join("reg");
+    let bundle = reg.join("loud").join("1.0.0");
+    std::fs::create_dir_all(&bundle).unwrap();
+    let m = samples::manifest("loud", &["payload-generator"], &["log"]).replace("0.1.0", "1.0.0")
+        + "\ncategories = [\"fuzzing\"]\n";
+    std::fs::write(bundle.join("oxytalon-extension.toml"), m).unwrap();
+    std::fs::write(bundle.join("loud.wat"), samples::logging_generator()).unwrap();
+    let key = |name: &str| {
+        let f = dir.path().join(name).to_str().unwrap().to_owned();
+        let (code, v) = oxy(&p, &["ext", "keygen", "--out", &f]);
+        assert_eq!(code, 0, "{v}");
+        (f, v["data"]["key"].as_str().unwrap().to_owned())
+    };
+    let ((acme, _), (root, root_key)) = (key("acme.pem"), key("root.pem"));
+    let r = reg.to_str().unwrap();
+    let build = |more: &[&str]| {
+        let mut a = vec!["ext", "registry", "build", r, "--key", &root];
+        a.extend(more);
+        oxy(&p, &a)
+    };
+
+    // Making one needs no project, and lists signed bundles only.
+    let (code, v) = build(&["--name", "Lab"]);
+    assert_eq!(code, 2, "{v}");
+    let b = bundle.to_str().unwrap();
+    let (code, v) = oxy(
+        &p,
+        &["ext", "sign", b, "--key", &acme, "--publisher", "Acme Labs"],
+    );
+    assert_eq!(code, 0, "{v}");
+    let (code, v) = build(&["--name", "Lab"]);
+    assert_eq!((code, v["data"]["serial"].as_u64()), (0, Some(1)), "{v}");
+    assert_eq!(v["data"]["key"], root_key.as_str(), "{v}");
+    assert!(!p.exists());
+
+    assert_eq!(oxy(&p, &["init"]).0, 0);
+    let _stop = StopOnDrop(&p);
+    let (code, v) = oxy(&p, &["ext", "registry", "add", "lab", r]);
+    assert_eq!((code, v["data"]["added"].as_bool()), (0, Some(false)));
+    assert_eq!(v["data"]["registry"]["key"], root_key.as_str(), "{v}");
+    let (code, v) = oxy(
+        &p,
+        &["ext", "registry", "add", "lab", r, "--key", &root_key],
+    );
+    assert_eq!((code, v["data"]["added"].as_bool()), (0, Some(true)), "{v}");
+
+    let (code, v) = oxy(&p, &["ext", "search", "acme", "--category", "fuzzing"]);
+    assert_eq!((code, v["data"]["total"].as_u64()), (0, Some(1)), "{v}");
+    let x = &v["data"]["extensions"][0];
+    assert_eq!(x["latest"]["permissions"][0]["name"], "log", "{v}");
+    assert_eq!(x["publisher"]["trusted"], false, "{v}");
+
+    // A withdrawal reaches the project with the next refresh.
+    let (code, v) = build(&["--withdraw", "loud@1.0.0=leaks tokens"]);
+    assert_eq!((code, v["data"]["name"].as_str()), (0, Some("Lab")), "{v}");
+    let (code, v) = oxy(&p, &["ext", "registry", "refresh"]);
+    assert_eq!(code, 0, "{v}");
+    assert_eq!(v["data"]["results"][0]["state"], "updated", "{v}");
+    let (code, v) = oxy(&p, &["ext", "info", "loud"]);
+    assert_eq!(code, 0, "{v}");
+    let x = &v["data"]["extensions"][0];
+    assert_eq!(x["versions"][0]["withdrawn"], "leaks tokens", "{v}");
+    assert!(x["latest"].is_null(), "{v}");
+
+    let (code, v) = oxy(&p, &["ext", "registry", "rm", "lab"]);
+    assert_eq!((code, v["data"].as_array().map(Vec::len)), (0, Some(0)));
+    assert_eq!(oxy(&p, &["ext", "info", "loud"]).0, 3);
+}

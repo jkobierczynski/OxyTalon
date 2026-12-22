@@ -30,6 +30,7 @@ pub mod miner;
 mod oast;
 mod organizer;
 pub mod query;
+pub mod registries;
 mod replay;
 pub mod rules;
 mod sessions;
@@ -190,6 +191,7 @@ BEGIN SELECT RAISE(ABORT, 'the audit log is append-only'); END;
     dom::MIGRATION,
     attachments::MIGRATION,
     extensions::SIGNATURE_MIGRATION,
+    registries::MIGRATION,
 ];
 
 const GENESIS: &str = "0000000000000000000000000000000000000000000000000000000000000000";

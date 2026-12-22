@@ -37,8 +37,8 @@ mod listener;
 mod time;
 
 pub use config::{
-    Config, DEFAULT_SERVERS, DnsSettings, PUBLIC_SERVER_NOTE, Provider, ServerUrl, parse_server,
-    validate_public_url,
+    Config, DEFAULT_SERVERS, DnsSettings, PUBLIC_SERVER_NOTE, Provider, ServerUrl, parse_origin,
+    parse_server, validate_public_url,
 };
 pub use interactsh::{InteractshClient, MAX_PENDING_IDS, MAX_PENDING_PER_ID};
 pub use listener::{DnsCounters, DnsStatus, ListenerConfig, MAX_RAW, SelfHostedListener};

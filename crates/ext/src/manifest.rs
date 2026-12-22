@@ -32,6 +32,10 @@ pub struct Manifest {
     /// What it implements (`passive-check`, `payload-generator`,
     /// `command`).
     pub provides: Vec<String>,
+    /// What a marketplace lists it under, such as `auth` or `api`: at most
+    /// 5, lowercase letters, digits and `-`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub categories: Vec<String>,
     /// Its commands (`[[command]]` tables), when it provides `command`.
     #[serde(default, rename = "command", skip_serializing_if = "Vec::is_empty")]
     pub commands: Vec<CommandDef>,
@@ -427,6 +431,7 @@ impl Manifest {
                 )));
             }
         }
+        self.validate_categories()?;
         self.validate_hook()?;
         self.validate_rules()?;
         self.validate_views()?;
@@ -435,6 +440,22 @@ impl Manifest {
         self.validate_transforms()?;
         self.validate_columns()?;
         self.validate_statuses()
+    }
+
+    fn validate_categories(&self) -> Result<(), Error> {
+        let ok = |c: &String| {
+            c.len() <= 30
+                && c.starts_with(|c: char| c.is_ascii_lowercase())
+                && c.bytes()
+                    .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+                && self.categories.iter().filter(|o| *o == c).count() == 1
+        };
+        if self.categories.len() > 5 || !self.categories.iter().all(ok) {
+            return Err(Error::invalid(
+                "categories: at most 5, each once, of lowercase letters, digits and '-'",
+            ));
+        }
+        Ok(())
     }
 
     fn validate_columns(&self) -> Result<(), Error> {
@@ -1093,6 +1114,22 @@ provides = ["passive-check"]
         }
         // The probe capability without active rules.
         assert!(Manifest::parse(&with("capabilities", r#"["probe"]"#)).is_err());
+    }
+
+    #[test]
+    fn categories_are_a_few_slugs() {
+        let make = |list: &str| with("categories", list);
+        let m = Manifest::parse(&make(r#"["auth", "json-web-token"]"#)).unwrap();
+        assert_eq!(m.categories, ["auth", "json-web-token"]);
+        for bad in [
+            r#"["Auth"]"#,
+            r#"["a b"]"#,
+            r#"[""]"#,
+            r#"["a", "a"]"#,
+            r#"["a", "b", "c", "d", "e", "f"]"#,
+        ] {
+            assert!(Manifest::parse(&make(bad)).is_err(), "{bad}");
+        }
     }
 
     #[test]

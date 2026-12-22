@@ -1,12 +1,13 @@
-//! A minimal HTTP/1.1 client (hyper) for talking to an interactsh server.
+//! A minimal HTTP/1.1 client (hyper) for infrastructure: an interactsh
+//! server, and the extension registries a person added.
 //!
 //! **Deliberately not scope-checked.** Every target-bound request in
 //! OxyTalon leaves through `oxytalon-net`'s connector, which checks scope on
-//! the resolved address. An OAST server is not a target: it is
-//! infrastructure the tester chose (a public interactsh server or their
-//! own), like the managed browser's own connections, so traffic to it goes
-//! straight out with the system resolver. Nothing here can reach a host
-//! other than the configured OAST servers.
+//! the resolved address. An OAST server or a registry is not a target: it
+//! is infrastructure a person chose, like the managed browser's own
+//! connections, so traffic to it goes straight out with the system
+//! resolver. Callers pass only configured servers, never an address from
+//! traffic, an extension or a reply; redirects are not followed.
 //!
 //! HTTPS verifies the server against `SSL_CERT_FILE` when it is set, else the
 //! operating system's trust store (`rustls-native-certs`: the Windows
@@ -30,7 +31,7 @@ pub const TIMEOUT: Duration = Duration::from_secs(15);
 /// Largest reply body read (a poll with many interactions).
 pub const MAX_REPLY: usize = 16 << 20;
 
-/// The roots that verify an interactsh server: the PEM file in
+/// The roots that verify a server: the PEM file in
 /// `SSL_CERT_FILE` when set, else the operating system's trust store.
 fn load_roots() -> std::result::Result<rustls::RootCertStore, String> {
     let mut roots = rustls::RootCertStore::empty();
@@ -44,7 +45,7 @@ fn load_roots() -> std::result::Result<rustls::RootCertStore, String> {
     }
     if roots.is_empty() {
         return Err(
-            "no CA certificates found to verify the interactsh server (set SSL_CERT_FILE to a PEM bundle, or name the server with http://)"
+            "no CA certificates found to verify the server (set SSL_CERT_FILE to a PEM bundle, or name the server with http://)"
                 .into(),
         );
     }
@@ -74,6 +75,8 @@ fn tls_config() -> Result<Arc<rustls::ClientConfig>> {
 #[derive(Debug)]
 pub struct Reply {
     pub status: u16,
+    /// Where a redirect points. It is not followed.
+    pub location: Option<String>,
     pub body: Bytes,
 }
 
@@ -85,9 +88,22 @@ pub async fn request(
     headers: &[(&str, &str)],
     body: Option<Vec<u8>>,
 ) -> Result<Reply> {
-    tokio::time::timeout(TIMEOUT, send(server, method, path, headers, body))
-        .await
-        .map_err(|_| Error::internal(format!("{server}: timed out after {TIMEOUT:?}")))?
+    tokio::time::timeout(
+        TIMEOUT,
+        send(server, method, path, headers, body, MAX_REPLY),
+    )
+    .await
+    .map_err(|_| Error::internal(format!("{server}: timed out after {TIMEOUT:?}")))?
+}
+
+/// Download a file of at most `max` bytes.
+pub async fn get(server: &ServerUrl, path: &str, max: usize, timeout: Duration) -> Result<Reply> {
+    tokio::time::timeout(
+        timeout,
+        send(server, http::Method::GET, path, &[], None, max),
+    )
+    .await
+    .map_err(|_| Error::internal(format!("{server}: timed out after {timeout:?}")))?
 }
 
 async fn send(
@@ -96,6 +112,7 @@ async fn send(
     path: &str,
     headers: &[(&str, &str)],
     body: Option<Vec<u8>>,
+    max: usize,
 ) -> Result<Reply> {
     let err =
         |what: &str, e: &dyn std::fmt::Display| Error::internal(format!("{server}: {what}: {e}"));
@@ -124,13 +141,18 @@ async fn send(
             .connect(name, tcp)
             .await
             .map_err(|e| err("TLS", &e))?;
-        exchange(TokioIo::new(tls), req, server).await
+        exchange(TokioIo::new(tls), req, server, max).await
     } else {
-        exchange(TokioIo::new(tcp), req, server).await
+        exchange(TokioIo::new(tcp), req, server, max).await
     }
 }
 
-async fn exchange<I>(io: I, req: http::Request<Full<Bytes>>, server: &ServerUrl) -> Result<Reply>
+async fn exchange<I>(
+    io: I,
+    req: http::Request<Full<Bytes>>,
+    server: &ServerUrl,
+    max: usize,
+) -> Result<Reply>
 where
     I: hyper::rt::Read + hyper::rt::Write + Unpin + Send + 'static,
 {
@@ -145,13 +167,21 @@ where
         .await
         .map_err(|e| err("request", &e))?;
     let status = resp.status().as_u16();
-    let body = Limited::new(resp.into_body(), MAX_REPLY)
+    let location = resp
+        .headers()
+        .get(http::header::LOCATION)
+        .map(|v| String::from_utf8_lossy(v.as_bytes()).into_owned());
+    let body = Limited::new(resp.into_body(), max)
         .collect()
         .await
         .map_err(|e| err("reply", &e))?
         .to_bytes();
     conn.abort();
-    Ok(Reply { status, body })
+    Ok(Reply {
+        status,
+        location,
+        body,
+    })
 }
 
 #[cfg(test)]
