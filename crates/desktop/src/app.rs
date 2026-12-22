@@ -71,6 +71,7 @@ mod transform;
 pub mod verification;
 mod websockets;
 mod workflow_canvas;
+pub mod workflow_menu;
 mod workflow_triggers;
 pub mod workflows;
 
@@ -620,6 +621,8 @@ pub struct App {
     collab: collaborator::CollabUi,
     logger: logger::LoggerUi,
     workflows: workflows::WorkflowsUi,
+    /// The "Run workflow" right-click menu catalogue, loaded on connect.
+    workflow_menu: workflow_menu::Menu,
     extensions: extensions::ExtensionsUi,
     market: marketplace::MarketUi,
     ext_views: ext_views::ExtViews,
@@ -784,6 +787,7 @@ impl App {
             collab: collaborator::CollabUi::default(),
             logger: logger::LoggerUi::default(),
             workflows: workflows::WorkflowsUi::default(),
+            workflow_menu: workflow_menu::Menu::default(),
             extensions: extensions::ExtensionsUi::default(),
             market: marketplace::MarketUi::default(),
             ext_views: ext_views::ExtViews::default(),
@@ -971,6 +975,8 @@ impl App {
             self.sitemap_reload();
         }
         self.sessions_reload();
+        // The "Run workflow" right-click menus read this catalogue.
+        self.backend.workflow_menu();
     }
 
     fn on_event(&mut self, e: pb::Event) {
@@ -3529,6 +3535,7 @@ impl App {
                         self.organizer_save_form(organizer::SaveTarget::Flow(id));
                         ui.close();
                     }
+                    self.workflow_run_submenu(ui, workflow_menu::Target::Flow(id));
                     ui.separator();
                     self.history_row_menu(ui, &row);
                     ui.separator();

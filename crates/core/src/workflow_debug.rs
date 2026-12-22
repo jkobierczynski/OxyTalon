@@ -305,7 +305,8 @@ impl Engine {
         if matches!(actor, Origin::Agent(_)) && self.agents_stopped() {
             return Err(Error::permission_denied("agents are stopped (kill switch)"));
         }
-        let spec = req.run;
+        let mut spec = req.run;
+        self.resolve_workflow_target(&mut spec)?;
         let def = self.resolve_workflow(&spec)?;
         let compiled = def.compile()?;
         self.workflow_shell_gate(actor, &def, "debug")?;

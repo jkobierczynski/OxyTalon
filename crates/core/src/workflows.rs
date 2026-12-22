@@ -123,6 +123,16 @@ pub struct WorkflowRunSpec {
     /// The target (`https://host[:port]`) when there is no flow.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub url: Option<String>,
+    /// A finding to run on: its evidence flow (else last, else first).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub finding: Option<i64>,
+    /// A job result to run on: its flow.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub result: Option<ResultRef>,
+    /// A flow query; the run is on the newest matching flow (a proxy flow
+    /// with a response first). Used for a site-map node or an endpoint.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub filter: Option<String>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub params: BTreeMap<String, String>,
     /// A value for the `payload` variable (text).
@@ -140,6 +150,25 @@ pub struct WorkflowRunSpec {
     /// approval: the approved run is the one the person saw.
     #[serde(skip)]
     pub resolved: Option<Box<Workflow>>,
+    /// Context values a target supplies for declared parameters a caller
+    /// did not give (filled by [`Engine::resolve_workflow_target`]).
+    #[serde(skip)]
+    pub context: BTreeMap<String, String>,
+    /// A `payload` the target supplies when the caller gave none.
+    #[serde(skip)]
+    pub payload_ctx: Option<String>,
+    /// Set once the target (finding/result/filter) has been resolved to a
+    /// flow, so resolving again (cost then execute) is a no-op.
+    #[serde(skip)]
+    pub resolved_target: bool,
+}
+
+/// A job result named as a workflow target.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ResultRef {
+    pub job: i64,
+    pub seq: u64,
 }
 
 /// A built-in starter workflow, as listed.
@@ -509,6 +538,22 @@ impl Engine {
             payload: spec.payload.clone().map(String::into_bytes),
             ..RunInput::default()
         };
+        // Fill declared parameters the caller left blank from what the
+        // target (finding, result, flow) knows.
+        for (name, default) in &def.params {
+            let blank = default.as_deref().is_none_or(str::is_empty);
+            if blank
+                && !input.params.contains_key(name)
+                && let Some(v) = spec.context.get(name)
+            {
+                input.params.insert(name.clone(), v.clone());
+            }
+        }
+        if input.payload.is_none()
+            && let Some(p) = &spec.payload_ctx
+        {
+            input.payload = Some(p.clone().into_bytes());
+        }
         let mut input_target: Option<(String, SessionTarget)> = None;
         if let Some(id) = spec.flow {
             let (target, request, _, _) = self.replay_source(ReplaySource::Flow(id))?;

@@ -698,6 +698,16 @@ impl Store {
 }
 
 impl FlowReader {
+    /// One job result by its seq, if any.
+    pub fn job_result(&self, job_id: i64, seq: u64) -> Result<Option<JobResult>, Error> {
+        self.conn
+            .prepare(&format!(
+                "SELECT {RESULT_COLS} FROM job_results r WHERE r.job_id = ?1 AND r.seq = ?2"
+            ))
+            .and_then(|mut st| st.query_row(params![job_id, seq as i64], result).optional())
+            .map_err(db_err)
+    }
+
     /// A page of a job's results.
     pub fn job_results(&self, job_id: i64, q: &ResultQuery) -> Result<ResultPage, Error> {
         let compiled = q

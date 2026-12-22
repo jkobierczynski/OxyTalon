@@ -1313,3 +1313,32 @@ fn finding_evidence_fields_are_checked() {
         .contains("steps"),
     );
 }
+
+#[test]
+fn menu_entries_are_checked() {
+    let with = |menu: &str| {
+        Workflow::from_json(
+            format!(
+                r#"{{"name": "m", "max_sends": 0, "menu": {menu}, "steps": [{{"op": "stop"}}]}}"#
+            )
+            .as_bytes(),
+        )
+        .and_then(|w| w.compile().map(|_| w))
+    };
+    let w = with(r#"{"label": "Look", "on": ["request", "finding"]}"#).unwrap();
+    assert_eq!(
+        w.menu.unwrap().on,
+        vec![MenuTarget::Request, MenuTarget::Finding]
+    );
+    assert!(with(r#"{"on": ["result"]}"#).is_ok());
+    for bad in [
+        r#"{"on": []}"#,
+        r#"{"on": ["request", "request"]}"#,
+        r#"{"on": ["elsewhere"]}"#,
+        r#"{"label": " ", "on": ["request"]}"#,
+        r#"{"label": "a\nb", "on": ["request"]}"#,
+        r#"{"on": ["request"], "extra": 1}"#,
+    ] {
+        assert!(with(bad).is_err(), "{bad}");
+    }
+}

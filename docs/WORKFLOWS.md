@@ -42,6 +42,7 @@ oxytalon workflow run jwt-none --flow 1234
 | `max_sends` | Requests one run may send, 0-100000 (default 10), its own and those of the jobs its `job` steps start. 0 means the workflow never sends. For an agent this (capped by the policy's `max_requests`) is the run's cost against its budget. |
 | `policy` | The execution policy (see [Execution policy](#execution-policy)). Absent: the default policy. |
 | `params` | Parameters a caller sets with `--var name=value`, each with a default or `null` (must be given). |
+| `menu` | Where a right-click **Run workflow** menu offers it (see [Run from a right-click menu](#run-from-a-right-click-menu)). Optional. |
 | `steps` | 1-100 steps. |
 
 Unknown keys are refused, so a typo is an error instead of a silently ignored setting.
@@ -317,6 +318,7 @@ The passive ones (`max_sends` 0) read a flow and raise findings without sending;
 | `server-error-5xx` | passive | Flags any 5xx response (stability and error-rate monitoring). |
 | `open-redirect-reflected` | passive | Flags a 3xx whose `Location` echoes an off-site URL from a redirect-style query parameter (low confidence). |
 | `basic-auth-cleartext` | passive | Flags HTTP Basic credentials sent over cleartext `http://`. |
+| `inspect-jwt` | passive | Decodes a bearer JWT (request `Authorization`, else a token in the response) and flags `alg:none` or a token with no expiry. |
 | `verb-tampering` | active | Replays the request with other HTTP methods (`each` over a verb list) and flags one that is accepted where it should not be. |
 | `debug-params` | active | Adds common debug/trace parameters (`debug=1`, `test=1`, …) and flags a changed response. |
 | `cors-origin-reflection` | active | Sends an attacker `Origin` and flags a reflected `Access-Control-Allow-Origin` with credentials. |
@@ -324,6 +326,7 @@ The passive ones (`max_sends` 0) read a flow and raise findings without sending;
 | `jwt-none` | active | Re-signs a bearer JWT with `alg:none` and flags the request being accepted. |
 | `forbidden-bypass` | active | Retries a 401/403 path with bypass headers and path tricks (`each`) and flags one that succeeds. |
 | `idor-id-swap` | active | Swaps the `id` parameter to another value (`--var id=N`) and flags another object being returned (low confidence; copy and tune). |
+| `test-authorization` | active | Replays the request with the credentials stripped (`Authorization`, `Cookie`, API-key headers) and flags the same response coming back without them (missing access control, low confidence). |
 | `trace-method` | active | Sends the request as `TRACE` with a probe header and flags it echoed back (Cross-Site Tracing). |
 | `sensitive-files` | active | Requests commonly exposed files at the root (`.git/config`, `.env`, config backups, cloud creds, `server-status`) and flags any served. |
 | `backup-file-probe` | active | Appends backup/source suffixes (`~`, `.bak`, `.old`, …) to the path and flags one that is served. |
@@ -339,6 +342,29 @@ The passive ones (`max_sends` 0) read a flow and raise findings without sending;
 The **playbooks** are the playbook runner's four built-in playbooks rebuilt as workflows: every step is a `job` step, held by the workflow's own policy (tools listed, a 10/s rate, a request budget of 8,000 to 15,000, a daily cap and a few hours' wall clock). A step that finds nothing to do (no scripts referencing source maps, no captured routes under the seed) sets its `*_error` variable and the run goes on. To tune one (caps, rules, an `include_unsafe` authorization run), copy it and edit the copy. Unlike the runner's playbooks they end with a `findings` read, not a report: `oxytalon report` writes one when the run is over.
 
 The active starters are honest heuristics written to be copied and tuned to a target, not turnkey detectors; several raise low-confidence findings on purpose. `idor-id-swap` in particular needs the tester to pick the swapped id and confirm the result.
+
+## Run from a right-click menu
+
+The desktop offers **Run workflow ▸** on a right-click of a request (a History row or the flow detail), a finding (its detail), an endpoint (a Site map node or an API operation) and a Fuzzer result. The submenu lists the workflows that declare a `menu` block first, then **Custom workflows ▸** with the rest; picking one runs it on that target as a detached `workflow_run` job (it shows on the Dashboard).
+
+A workflow says where it appears with a top-level `menu` block:
+
+```json
+"menu": { "label": "Test authorization", "on": ["request", "finding", "endpoint", "result"] }
+```
+
+`label` (optional, at most 60 characters) is the menu text, the name otherwise; `on` lists the targets — `request`, `finding`, `endpoint`, `result` — and omitting or emptying it offers the workflow everywhere, under **Custom workflows**. A saved workflow with a `menu` block shadows a built-in of the same name. Both new starters carry one: `inspect-jwt` and `test-authorization` appear on all four targets.
+
+The target becomes the run's input. A finding resolves to its evidence flow (and supplies `host`, `path`, `url`, `check_id`, `title`, `severity`, `param`, `payload`); an endpoint or Site map node to the newest flow matching its query; a Fuzzer result to its flow; a request to that flow. Any parameter the workflow declares but leaves blank is filled from the target. It is the same run as `oxytalon workflow run`: scope-checked, audited, and for an agent held for approval — resolution happens before the approval, so the approval names (and the approved run uses) the very flow the person saw.
+
+Over the CLI and MCP the catalogue and target are explicit:
+
+```
+oxytalon workflow menu [--on request|finding|endpoint|result]
+oxytalon workflow run NAME --finding ID | --result JOB:SEQ | --filter QUERY
+```
+
+(`--flow` and `--url` still work.) MCP has `workflow_menu` and `workflow_run` with `finding_id`, `job_id` + `result_seq`, or `filter`.
 
 ## Background runs
 

@@ -137,7 +137,80 @@ pub struct Workflow {
     /// What a run may send (see [`policy`]). Absent: the default policy.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub policy: Option<Policy>,
+    /// Which right-click menus offer the workflow, and under what label.
+    /// Absent: clients list it under "Custom workflows".
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub menu: Option<Menu>,
     pub steps: Vec<Step>,
+}
+
+/// At most this many characters in a menu label.
+pub const MENU_LABEL_MAX: usize = 60;
+
+/// What a right-click menu was opened on.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum MenuTarget {
+    /// A recorded request (a flow).
+    Request,
+    Finding,
+    /// A route: a site map node or an API operation.
+    Endpoint,
+    /// A job's result, such as a Fuzzer row.
+    Result,
+}
+
+impl MenuTarget {
+    pub const ALL: [MenuTarget; 4] = [
+        MenuTarget::Request,
+        MenuTarget::Finding,
+        MenuTarget::Endpoint,
+        MenuTarget::Result,
+    ];
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            MenuTarget::Request => "request",
+            MenuTarget::Finding => "finding",
+            MenuTarget::Endpoint => "endpoint",
+            MenuTarget::Result => "result",
+        }
+    }
+}
+
+/// A workflow's place in the right-click menus.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Menu {
+    /// The menu text; absent means the workflow's name.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub label: Option<String>,
+    /// The menus that offer it.
+    pub on: Vec<MenuTarget>,
+}
+
+impl Menu {
+    fn check(&self) -> Result<(), Error> {
+        if let Some(l) = &self.label
+            && (l.trim().is_empty()
+                || l.chars().count() > MENU_LABEL_MAX
+                || l.chars().any(char::is_control))
+        {
+            return Err(Error::invalid(format!(
+                "menu label must be 1 to {MENU_LABEL_MAX} characters on one line"
+            )));
+        }
+        if self.on.is_empty() {
+            return Err(Error::invalid(
+                "menu.on names no menu: use request, finding, endpoint or result",
+            ));
+        }
+        let distinct: BTreeSet<_> = self.on.iter().collect();
+        if distinct.len() != self.on.len() {
+            return Err(Error::invalid("menu.on names a menu twice"));
+        }
+        Ok(())
+    }
 }
 
 fn format_default() -> u32 {
@@ -597,6 +670,10 @@ impl Workflow {
                     "parameter {p:?} clashes with the input variable of that name"
                 )));
             }
+        }
+
+        if let Some(m) = &self.menu {
+            m.check()?;
         }
 
         let mut ids = BTreeMap::new();

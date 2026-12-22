@@ -44,6 +44,15 @@ pub(super) fn tools() -> Vec<Tool> {
             "The ready-made starter workflows (read-only catalogue): each has a name, kind (passive = never sends, active = runs on a flow), description, whether it sends and parameters. Read a starter's full definition with workflow_get by name. Run one by name with workflow_run, or copy it into the saved set to edit with workflow_copy.",
             obj(json!({}), &[]),
         ),
+        ro(
+            "workflow_menu",
+            "Workflows for a right-click menu",
+            "The workflows a right-click 'Run workflow' menu offers (saved and built-in), for one menu or all. Each: name, label, on (request/finding/endpoint/result), source (saved/builtin), kind, acts (sends or starts a job), request_budget, tools, shell, and asks (parameters a run would still need). Run one with workflow_run and a finding_id, result (job_id+result_seq), filter or flow_id target.",
+            obj(
+                json!({ "on": { "type": "string", "enum": ["request", "finding", "endpoint", "result"], "description": "Only workflows offered in this menu; omit for all." } }),
+                &[],
+            ),
+        ),
         Tool {
             name: "workflow_copy",
             title: "Copy a built-in workflow",
@@ -118,6 +127,10 @@ pub(super) fn tools() -> Vec<Tool> {
                     "definition": definition_schema(),
                     "flow_id": { "type": "integer" },
                     "url": { "type": "string", "description": "https://host[:port], when there is no flow." },
+                    "finding_id": { "type": "integer", "description": "Run on a finding (its evidence flow)." },
+                    "job_id": { "type": "integer", "description": "With result_seq: run on a job result's flow." },
+                    "result_seq": { "type": "integer", "description": "The result's seq within job_id." },
+                    "filter": { "type": "string", "description": "A flow query; run on the newest matching flow." },
                     "params": { "type": "object", "additionalProperties": { "type": "string" } },
                     "payload": { "type": "string" },
                     "trace": { "type": "boolean", "description": "Return a trace: every executed step with the values it read and wrote and where it went next." },
@@ -165,6 +178,7 @@ pub(super) async fn call(ctx: &Ctx, name: &str, a: &Args<'_>) -> Option<R> {
         "workflow_hooks_list" => hooks(ctx).await,
         "workflow_triggers_list" => triggers(ctx).await,
         "workflows_builtins" => builtins(ctx).await,
+        "workflow_menu" => menu(ctx, a).await,
         "workflow_copy" => copy(ctx, a).await,
         "workflow_get" => get(ctx, a).await,
         "workflow_check" => check(ctx, a).await,
@@ -215,6 +229,17 @@ async fn list(ctx: &Ctx) -> R {
         .await?
         .into_inner();
     Ok(json!({ "workflows": super::json_or_text(&r.json) }))
+}
+
+async fn menu(ctx: &Ctx, a: &Args<'_>) -> R {
+    let r = ctx
+        .client()
+        .workflow_menu(ctx.req(pb::WorkflowMenuRequest {
+            on: a.str("on")?.unwrap_or_default(),
+        }))
+        .await?
+        .into_inner();
+    Ok(super::json_or_text(&r.json))
 }
 
 async fn builtins(ctx: &Ctx) -> R {
@@ -313,6 +338,18 @@ fn run_spec(a: &Args<'_>) -> Result<Map<String, Value>, ToolError> {
     }
     if let Some(u) = a.str("url")? {
         spec.insert("url".into(), json!(u));
+    }
+    if let Some(f) = a.int("finding_id")? {
+        spec.insert("finding".into(), json!(f));
+    }
+    if let Some(job) = a.int("job_id")? {
+        let seq = a
+            .int("result_seq")?
+            .ok_or_else(|| ToolError::invalid("job_id needs result_seq"))?;
+        spec.insert("result".into(), json!({ "job": job, "seq": seq }));
+    }
+    if let Some(q) = a.str("filter")? {
+        spec.insert("filter".into(), json!(q));
     }
     match a.0.get("params") {
         None | Some(Value::Null) => {}
