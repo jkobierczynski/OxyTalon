@@ -6,7 +6,8 @@ use std::path::{Path, PathBuf};
 use oxytalon_api::{Client, pb};
 use oxytalon_ext::{MANIFEST_FILE, Manifest};
 use oxytalon_market::index::{
-    Candidate, INDEX_FILE, Index, Publisher, Release, Withdraw, build as build_index,
+    Candidate, Change, INDEX_FILE, Index, Publisher, Release, Withdraw, build as build_index,
+    changes, claimed_key, parse_ratings,
 };
 use oxytalon_market::{SIGNATURE_FILE, SecretKey, Signature, sha256_hex};
 use oxytalon_model::{Error, ErrorCode};
@@ -137,7 +138,7 @@ pub(super) async fn run(cmd: RegistryCmd, c: &mut Client, out: &Output) -> Resul
                 plain(&l.join("\n"))
             });
         }
-        RegistryCmd::Build { .. } => {}
+        RegistryCmd::Build { .. } | RegistryCmd::Check { .. } => {}
     }
     Ok(())
 }
@@ -267,6 +268,19 @@ fn row_text(x: &Value) -> String {
             format!("; {}", categories.join(", "))
         },
         names(&x["latest"]["permissions"]),
+    ) + &rating_text(&x["rating"])
+}
+
+fn rating_text(r: &Value) -> String {
+    if r.is_null() {
+        return String::new();
+    }
+    format!(
+        "\n  rating: {} up, {} down, {} review(s): {}",
+        r["up"],
+        r["down"],
+        r["reviews"],
+        s(&r["url"])
     )
 }
 
@@ -499,9 +513,29 @@ fn bundle_dirs(dir: &Path) -> Result<Vec<String>, Error> {
     Ok(found)
 }
 
-fn candidate(dir: &Path, rel: String) -> Result<Candidate, Error> {
-    let b = read_bundle(&dir.join(&rel))?;
-    let m = Manifest::parse(&b.manifest)?;
+/// Refuse a link: whoever hands in a bundle must not choose which other file
+/// of the keeper's computer is read as part of it.
+fn no_links(at: &Path, below: &Path) -> Result<(), Error> {
+    let mut p = at.to_path_buf();
+    for part in below.components() {
+        p.push(part);
+        if std::fs::symlink_metadata(&p).is_ok_and(|m| m.is_symlink()) {
+            return Err(Error::invalid(format!("{} is a link", p.display())));
+        }
+    }
+    Ok(())
+}
+
+/// A bundle to list, checked, with its component.
+fn candidate(dir: &Path, rel: String) -> Result<(Candidate, Manifest, Vec<u8>), Error> {
+    let at = dir.join(&rel);
+    for f in [MANIFEST_FILE, SIGNATURE_FILE] {
+        no_links(&at, Path::new(f))?;
+    }
+    let m = Manifest::parse(&read_text(&at.join(MANIFEST_FILE))?)
+        .map_err(|e| Error::new(e.code, format!("{rel}: {}", e.message)))?;
+    no_links(&at, Path::new(&m.component))?;
+    let b = read_bundle(&at)?;
     if b.signature.is_empty() {
         return Err(Error::invalid(format!(
             "{rel} is not signed (no {SIGNATURE_FILE}); a registry lists signed bundles only"
@@ -510,7 +544,7 @@ fn candidate(dir: &Path, rel: String) -> Result<Candidate, Error> {
     let sig = Signature::parse(&b.signature)?;
     oxytalon_market::verify(&sig, &m.id, &m.version, &b.manifest, &b.component)
         .map_err(|e| Error::new(e.code, format!("{rel}: {}", e.message)))?;
-    Ok(Candidate {
+    let c = Candidate {
         publisher: Publisher {
             name: sig.publisher,
             key: sig.key,
@@ -521,18 +555,157 @@ fn candidate(dir: &Path, rel: String) -> Result<Candidate, Error> {
             manifest_sha256: sha256_hex(b.manifest.as_bytes()),
             sha256: sha256_hex(&b.component),
             size: b.component.len() as u64,
-            permissions: m.capabilities,
-            provides: m.provides,
-            requires: m.requires,
-            version: m.version,
+            permissions: m.capabilities.clone(),
+            provides: m.provides.clone(),
+            requires: m.requires.clone(),
+            version: m.version.clone(),
             released_ms: 0,
             withdrawn: None,
         },
-        id: m.id,
-        name: m.name,
-        description: m.description,
-        categories: m.categories,
-    })
+        id: m.id.clone(),
+        name: m.name.clone(),
+        description: m.description.clone(),
+        categories: m.categories.clone(),
+    };
+    Ok((c, m, b.component))
+}
+
+/// Every bundle below `dir`. One `prev` does not list is also compiled and
+/// held to its manifest, as an install does.
+fn candidates(dir: &Path, prev: Option<&Index>) -> Result<Vec<Candidate>, Error> {
+    let host = oxytalon_ext::Host::new()?;
+    let known = |c: &Candidate| {
+        prev.iter()
+            .flat_map(|p| &p.extensions)
+            .filter(|x| x.id == c.id)
+            .flat_map(|x| &x.versions)
+            .any(|r| r.version == c.release.version)
+    };
+    bundle_dirs(dir)?
+        .into_iter()
+        .map(|rel| {
+            let (c, m, component) = candidate(dir, rel)?;
+            if !known(&c) {
+                oxytalon_core::extensions::check_component(&host, &m, &component).map_err(|e| {
+                    Error::new(e.code, format!("{}: {}", c.release.path, e.message))
+                })?;
+            }
+            Ok(c)
+        })
+        .collect()
+}
+
+fn change_text(c: &Change) -> String {
+    let list = |l: &[String]| {
+        if l.is_empty() {
+            "none".to_owned()
+        } else {
+            l.join(", ")
+        }
+    };
+    match c {
+        Change::NewPublisher { name, key } => format!(
+            "NEW PUBLISHER {name} (its own claim)\n    {key}\n    fingerprint {}",
+            key.fingerprint()
+        ),
+        Change::RenamedPublisher { name, was, key } => {
+            format!("PUBLISHER {was} now calls itself {name}\n    {key}")
+        }
+        Change::NewExtension {
+            id,
+            version,
+            publisher,
+            permissions,
+        } => format!(
+            "new extension {id} {version} by {publisher}\n    permissions: {}",
+            list(permissions)
+        ),
+        Change::NewVersion {
+            id,
+            version,
+            new_permissions,
+            older,
+        } => format!(
+            "new version {id} {version}{}{}",
+            if *older {
+                " (older than one listed)"
+            } else {
+                ""
+            },
+            if new_permissions.is_empty() {
+                String::new()
+            } else {
+                format!("\n    NEW PERMISSIONS: {}", list(new_permissions))
+            }
+        ),
+        Change::Withdrawn {
+            id,
+            version,
+            reason,
+        } => format!("withdrawn {id} {version}: {reason}"),
+        Change::Removed { id, version } => format!(
+            "REMOVED {id} {version}: its files are gone, and those who have it are not told"
+        ),
+    }
+}
+
+fn changes_text(l: &[Change]) -> String {
+    if l.is_empty() {
+        return "no extension changes".into();
+    }
+    let l: Vec<String> = l.iter().map(change_text).collect();
+    plain(&l.join("\n"))
+}
+
+pub(super) fn check(dir: &Path, previous: Option<&Path>, out: &Output) -> Result<(), Error> {
+    let path = dir.join(INDEX_FILE);
+    no_links(dir, Path::new(INDEX_FILE))?;
+    let now = if path.exists() {
+        Some(read_text(&path)?)
+    } else {
+        None
+    };
+    let before = previous.map(read_text).transpose()?;
+    // Without an earlier index there is only the file's own word for its
+    // key, which is enough to compare the bundles with.
+    let index = match (&before, &now) {
+        (None, None) => None,
+        (None, Some(text)) => Some(Index::open(text, &claimed_key(text)?)?),
+        (Some(_), None) => {
+            return Err(Error::invalid(format!("{INDEX_FILE} is gone")));
+        }
+        (Some(before), Some(text)) => {
+            let key = claimed_key(before)?;
+            let old = Index::open(before, &key)?;
+            let new = Index::open(text, &key)?;
+            if text != before && new.serial <= old.serial {
+                return Err(Error::new(
+                    ErrorCode::Conflict,
+                    format!(
+                        "{INDEX_FILE} was changed and its serial ({}) is not above the last one \
+                         ({})",
+                        new.serial, old.serial
+                    ),
+                ));
+            }
+            Some(new)
+        }
+    };
+    let name = index.as_ref().map_or("registry", |i| i.name.as_str());
+    let bundles = candidates(dir, index.as_ref())?;
+    let next = build_index(index.as_ref(), name, bundles, &[], now_ms(), 90)?;
+    let l = changes(index.as_ref(), &next);
+    let text = format!(
+        "every bundle is signed and matches its manifest\n{}",
+        changes_text(&l)
+    );
+    // The text goes along for a check that runs without a terminal.
+    let v = json!({
+        "extensions": next.extensions.len(), "changes": l, "text": text,
+        "serial": index.as_ref().map(|i| i.serial),
+    });
+    out.ok(&v, || text);
+    Ok(())
 }
 
 pub(super) fn build(
@@ -541,6 +714,7 @@ pub(super) fn build(
     name: Option<String>,
     valid_days: u32,
     withdraw: &[String],
+    ratings: Option<&Path>,
     out: &Output,
 ) -> Result<(), Error> {
     let key = SecretKey::from_pem(&read_text(key)?)?;
@@ -568,11 +742,12 @@ pub(super) fn build(
         })
         .collect::<Option<Vec<_>>>()
         .ok_or_else(|| Error::invalid("--withdraw: write ID@VERSION=REASON"))?;
-    let bundles = bundle_dirs(dir)?
-        .into_iter()
-        .map(|rel| candidate(dir, rel))
-        .collect::<Result<Vec<_>, _>>()?;
-    let index = build_index(
+    let ratings = match ratings {
+        Some(f) => Some(parse_ratings(&read_text(f)?)?),
+        None => None,
+    };
+    let bundles = candidates(dir, prev.as_ref())?;
+    let mut index = build_index(
         prev.as_ref(),
         &name,
         bundles,
@@ -580,6 +755,10 @@ pub(super) fn build(
         now_ms(),
         valid_days,
     )?;
+    if let Some(r) = ratings {
+        index.rate(r);
+    }
+    let changed = changes(prev.as_ref(), &index);
     let text = index.sign(&key)?;
     // Never half an index: written beside it, then renamed over it.
     let tmp = dir.join(format!("{INDEX_FILE}.new"));
@@ -591,12 +770,13 @@ pub(super) fn build(
     let v = json!({
         "file": path.display().to_string(), "name": index.name, "serial": index.serial,
         "expires_ms": index.expires_ms, "extensions": index.extensions.len(),
-        "versions": versions, "key": public.to_string(), "fingerprint": public.fingerprint(),
+        "changes": changed, "versions": versions, "key": public.to_string(), "fingerprint": public.fingerprint(),
     });
     out.ok(&v, || {
         format!(
-            "wrote {} (serial {}): {} extension(s), {versions} version(s); renew it within \
+            "{}\nwrote {} (serial {}): {} extension(s), {versions} version(s); renew it within \
              {valid_days} day(s)\nregistry key: {public}\nfingerprint:  {}",
+            changes_text(&changed),
             path.display(),
             index.serial,
             index.extensions.len(),

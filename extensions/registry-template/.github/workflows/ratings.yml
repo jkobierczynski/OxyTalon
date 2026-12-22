@@ -1,0 +1,37 @@
+name: Ratings
+
+# Opens a discussion for each listed extension and counts the reactions, once
+# a week. The counts go to the branch `ratings`; the keeper takes them along
+# when signing the next index.
+
+on:
+  schedule:
+    - cron: "17 5 * * 1"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+  discussions: write
+
+concurrency: ratings
+
+jobs:
+  count:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - name: Count
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 tools/ratings.py oxytalon-registry.index "$RUNNER_TEMP/ratings.json"
+      - name: Put them on the branch `ratings`
+        run: |
+          set -eu
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git checkout --orphan ratings
+          git rm -rfq --cached .
+          cp "$RUNNER_TEMP/ratings.json" ratings.json
+          git add -f ratings.json
+          git commit -qm "Ratings"
+          git push -f origin ratings

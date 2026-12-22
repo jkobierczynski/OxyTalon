@@ -1,0 +1,40 @@
+name: Check
+
+# Checks submitted bundles. It holds no key and only reads: the index is
+# signed on the keeper's own computer. No extension is run.
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+env:
+  # An OxyTalon release that has `ext registry check`.
+  OXYTALON_VERSION: v0.8.0
+
+jobs:
+  bundles:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          # The commit before this one holds the index before the change.
+          fetch-depth: 2
+          persist-credentials: false
+      - name: Get OxyTalon
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -eu
+          mkdir "$RUNNER_TEMP/oxy"
+          cd "$RUNNER_TEMP/oxy"
+          name="oxytalon-${OXYTALON_VERSION#v}-linux-x86_64"
+          gh release download "$OXYTALON_VERSION" -R jkobierczynski/oxytalon -p "$name.tar.gz"
+          gh attestation verify "$name.tar.gz" -R jkobierczynski/oxytalon
+          tar -xzf "$name.tar.gz"
+          echo "$PWD/$name" >> "$GITHUB_PATH"
+      - name: Check the bundles
+        run: bash tools/check.sh

@@ -867,6 +867,7 @@ impl App {
         if !categories.is_empty() {
             ui.label(RichText::new(categories.join(", ")).weak());
         }
+        rating_ui(ui, &x["rating"]);
         let p = &x["publisher"];
         let (by, color) = if p["trusted"] == true {
             (format!("By {}, trusted here", text(&p["name"])), GREEN)
@@ -1189,6 +1190,9 @@ fn result_row(ui: &mut egui::Ui, x: &Value, selected: bool) -> egui::Response {
     if let Some((s, color)) = here(x) {
         job.append(&format!("  ·  {s}"), 0.0, format(12.0, color));
     }
+    if let Some(r) = rating_line(&x["rating"]) {
+        job.append(&format!("  ·  {r}"), 0.0, format(12.0, v.weak_text_color()));
+    }
     job.append(
         &format!("\n{}", clip(&text(&x["description"]), 110)),
         0.0,
@@ -1199,6 +1203,33 @@ fn result_row(ui: &mut egui::Ui, x: &Value, selected: bool) -> egui::Response {
             .wrap()
             .min_size(egui::vec2(ui.available_width(), 0.0)),
     )
+}
+
+/// The rating in a few words. It is weak text everywhere: an opinion, which
+/// must not look like the publisher or permission lines.
+fn rating_line(r: &Value) -> Option<String> {
+    let n = |k: &str| r[k].as_u64();
+    let (up, down) = (n("up")?, n("down")?);
+    Some(if up + down == 0 {
+        "no ratings yet".into()
+    } else {
+        format!("👍 {up}  👎 {down}")
+    })
+}
+
+fn rating_ui(ui: &mut egui::Ui, r: &Value) {
+    let Some(line) = rating_line(r) else { return };
+    ui.horizontal(|ui| {
+        ui.label(RichText::new(line).weak()).on_hover_text(format!(
+            "Opinions, counted by the registry on {}. OxyTalon checks nothing by them.",
+            day(&r["as_of_ms"])
+        ));
+        // The daemon passes on https addresses only.
+        let url = text(&r["url"]);
+        let n = r["reviews"].as_u64().unwrap_or(0);
+        ui.hyperlink_to(format!("Reviews ({n}) in the browser"), &url)
+            .on_hover_text(url);
+    });
 }
 
 /// One version as the registry lists it.
@@ -1453,6 +1484,14 @@ mod tests {
     fn plan(items: Value) -> Plan {
         let request = json!({ "id": "a", "registry": "lab", "version": "1.0.0" });
         Plan::new(request, json!({ "confirm": "c0ffee", "items": items }))
+    }
+
+    #[test]
+    fn a_rating_reads_in_a_few_words() {
+        assert_eq!(rating_line(&Value::Null), None);
+        let r = |up, down| json!({ "up": up, "down": down, "reviews": 0 });
+        assert_eq!(rating_line(&r(0, 0)).unwrap(), "no ratings yet");
+        assert_eq!(rating_line(&r(3, 1)).unwrap(), "👍 3  👎 1");
     }
 
     #[test]

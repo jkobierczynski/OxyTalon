@@ -216,6 +216,33 @@ pub(crate) fn sha256_hex(b: &[u8]) -> String {
         .collect()
 }
 
+/// Compile a component and check it against its manifest, without running any
+/// of it. What a registry's keeper checks is what an install checks.
+pub fn check_component(host: &Host, m: &Manifest, component: &[u8]) -> Result<(), Error> {
+    if component.len() > MAX_COMPONENT {
+        return Err(Error::invalid(format!(
+            "the component is {} bytes; at most {MAX_COMPONENT}",
+            component.len()
+        )));
+    }
+    let compiled = host.compile(component)?;
+    m.check_shape(&host.shape(&compiled)?)?;
+    if let Some(h) = &m.hook {
+        HookCfg::new(h)?;
+    }
+    for v in &m.views {
+        // A message view's `when` is a flow query (checked here); a
+        // finding view's is a check-id glob (any string is valid).
+        if v.kind == oxytalon_ext::manifest::ViewKind::Message
+            && let Some(w) = &v.when
+        {
+            oxytalon_store::Query::parse(w)
+                .map_err(|e| Error::invalid(format!("view {}: when: {}", v.name, e.message)))?;
+        }
+    }
+    Ok(())
+}
+
 impl Engine {
     fn ext_rt(&self) -> std::sync::MutexGuard<'_, ExtRuntime> {
         self.extensions.lock().unwrap_or_else(|p| p.into_inner())
@@ -445,24 +472,7 @@ impl Engine {
 
     /// Compile the component and check it against its manifest.
     pub(crate) fn check_component(&self, m: &Manifest, component: &[u8]) -> Result<(), Error> {
-        let host = self.ext_host()?;
-        let compiled = host.compile(component)?;
-        let shape = host.shape(&compiled)?;
-        m.check_shape(&shape)?;
-        if let Some(h) = &m.hook {
-            HookCfg::new(h)?;
-        }
-        for v in &m.views {
-            // A message view's `when` is a flow query (checked here); a
-            // finding view's is a check-id glob (any string is valid).
-            if v.kind == oxytalon_ext::manifest::ViewKind::Message
-                && let Some(w) = &v.when
-            {
-                oxytalon_store::Query::parse(w)
-                    .map_err(|e| Error::invalid(format!("view {}: when: {}", v.name, e.message)))?;
-            }
-        }
-        Ok(())
+        check_component(&self.ext_host()?, m, component)
     }
 
     /// Replace an extension's grants. Person only.

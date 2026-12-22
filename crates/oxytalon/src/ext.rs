@@ -309,6 +309,20 @@ pub(crate) enum RegistryCmd {
         /// Withdraw a version, as ID@VERSION=REASON. It stays withdrawn.
         #[arg(long)]
         withdraw: Vec<String>,
+        /// Ratings to list, a JSON file (docs/EXTENSION_SDK.md). Without
+        /// it the last ones are kept.
+        #[arg(long)]
+        ratings: Option<PathBuf>,
+    },
+    /// Check the bundles of a registry without its key, and show what the
+    /// next index would change (no project needed). Writes nothing and runs
+    /// no extension.
+    Check {
+        dir: PathBuf,
+        /// The index as it was before a proposed change. One in DIR that
+        /// differs must be signed with the same key and be newer.
+        #[arg(long)]
+        previous: Option<PathBuf>,
     },
 }
 
@@ -320,7 +334,7 @@ impl ExtCmd {
             ExtCmd::Keygen { .. }
                 | ExtCmd::Sign { .. }
                 | ExtCmd::Verify { .. }
-                | ExtCmd::Registry(RegistryCmd::Build { .. })
+                | ExtCmd::Registry(RegistryCmd::Build { .. } | RegistryCmd::Check { .. })
         )
     }
 }
@@ -718,7 +732,14 @@ pub(crate) fn ext_local(cmd: ExtCmd, out: &Output) -> Result<(), Error> {
             name,
             valid_days,
             withdraw,
-        }) => registry::build(&dir, &key, name, valid_days, &withdraw, out)?,
+            ratings,
+        }) => {
+            let ratings = ratings.as_deref();
+            registry::build(&dir, &key, name, valid_days, &withdraw, ratings, out)?;
+        }
+        ExtCmd::Registry(RegistryCmd::Check { dir, previous }) => {
+            registry::check(&dir, previous.as_deref(), out)?;
+        }
         _ => return Err(Error::invalid("this command needs a project")),
     }
     Ok(())
