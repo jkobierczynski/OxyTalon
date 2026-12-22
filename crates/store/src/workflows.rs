@@ -104,6 +104,7 @@ impl Store {
                 "name": name,
                 "sha256": sha256_hex(&text),
                 "replaced": existing.is_some(),
+                "policy": definition.get("policy"),
             }),
             "ok",
         )?;

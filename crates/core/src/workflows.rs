@@ -243,8 +243,15 @@ impl Engine {
 
     /// Check and save a definition (create or replace by name).
     pub fn save_workflow(&self, actor: &Origin, def: &Workflow) -> Result<StoredWorkflow, Error> {
-        def.compile()?;
+        let compiled = def.compile()?;
         self.workflow_shell_gate(actor, def, "save")?;
+        let widens = compiled.policy.widens();
+        if !widens.is_empty() {
+            crate::agent::human_only(
+                actor,
+                &format!("save a workflow whose policy allows {}", widens.join(", ")),
+            )?;
+        }
         let hooked = self.hooked(&def.name)?;
         if hooked {
             passive(def.clone(), "passive workflow").map_err(|e| {
@@ -504,11 +511,14 @@ impl Engine {
             input_target = Some((u, target));
         }
 
+        let mut policy = def.policy.clone().unwrap_or_default();
+        policy.check()?;
         let host = EngineHost {
             engine: self.clone(),
             actor: actor.clone(),
             workflow: def.name.clone(),
             input_target,
+            guard: crate::workflow_policy::Guard::new(&def.name, policy),
         };
         Ok((input, host))
     }
@@ -777,6 +787,8 @@ pub(crate) struct EngineHost {
     /// The input target, by URL: a send to that URL keeps its SNI and
     /// HTTP version.
     input_target: Option<(String, SessionTarget)>,
+    /// The workflow's execution policy, enforced on every send.
+    pub(crate) guard: crate::workflow_policy::Guard,
 }
 
 impl Host for EngineHost {
@@ -804,6 +816,9 @@ impl Host for EngineHost {
         if req.raw.is_empty() {
             return Err(HostError::Failed("the request is empty".into()));
         }
+        self.guard
+            .admit(&self.engine, &req.raw, &target.host)
+            .await?;
         let mut opts = SendOptions::new(self.actor.clone());
         opts.update_content_length = req.update_content_length;
         let sent = oxytalon_replay::send(

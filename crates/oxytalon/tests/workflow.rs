@@ -148,6 +148,13 @@ async fn workflows_from_the_cli() {
 
         let v = ok(&["workflow", "check", &file]);
         assert_eq!(v["sends"], true, "{v}");
+        // The default execution policy, which the check reports.
+        assert_eq!(
+            v["policy"]["methods"],
+            serde_json::json!(["GET", "HEAD", "OPTIONS"]),
+            "{v}"
+        );
+        assert_eq!(v["policy"]["approval"], "always", "{v}");
         let (code, v) = oxy(&p, &["--json", "workflow", "check", &bad]);
         assert_ne!(code, 0);
         assert!(

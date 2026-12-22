@@ -39,7 +39,8 @@ oxytalon workflow run jwt-none --flow 1234
 | `name` | 1-64 of `A-Z a-z 0-9 _ -`, not only digits. |
 | `description` | Free text. |
 | `format` | `1` (the default). |
-| `max_sends` | Requests one run may send, 0-1000 (default 10). 0 means the workflow never sends. For an agent this is the run's cost against its budget. |
+| `max_sends` | Requests one run may send, 0-1000 (default 10). 0 means the workflow never sends. For an agent this (capped by the policy's `max_requests`) is the run's cost against its budget. |
+| `policy` | The execution policy (see [Execution policy](#execution-policy)). Absent: the default policy. |
 | `params` | Parameters a caller sets with `--var name=value`, each with a default or `null` (must be given). |
 | `steps` | 1-100 steps. |
 
@@ -139,6 +140,41 @@ switch or out of scope ends `done` with the reason.
 `oxytalon fuzz status ID` and `fuzz results ID`. Debug sessions are not
 jobs.
 
+## Execution policy
+
+Every run follows a policy: the workflow's `policy` block, or the default when it has none. It is checked when the workflow is checked or saved, and the engine enforces it on every request the run sends. Scope is still checked first on every request; a policy only narrows what scope allows.
+
+```json
+"policy": {"max_requests": 200, "rate": 2, "hosts": ["*.example.com"],
+           "methods": ["GET", "POST"], "daily_cap": 1000,
+           "approval": "always", "max_minutes": 10, "stop_on_refusal": false}
+```
+
+| Field | Meaning | Default |
+|---|---|---|
+| `max_requests` | Requests per run, 1-100000. The run's budget is the smaller of this and `max_sends`. | 500 |
+| `rate` | Requests per second (above 0, at most 1000). | 5 |
+| `hosts` | Hosts the run may send to: `example.com`, `*.example.com` (the domain and every name below it), `*`. | every host in scope |
+| `methods` | Methods the run may send. | `GET`, `HEAD`, `OPTIONS` |
+| `tools` | Tools a `job` step may start (coming with the job step). | none |
+| `daily_cap` | Requests per UTC day, every run of this workflow (by name) together. Counted from the recorded flows, so a restarted daemon keeps counting. | 5000 |
+| `approval` | `always`: every agent run (and, later, every background run) waits for a person. `over_budget` or `never`: the agent policy decides (`ask` still holds it). | `always` |
+| `max_minutes` | Wall clock per run (1-1440). | 30 |
+| `stop_on_refusal` | End the run at the first request the policy refuses. | off |
+
+What happens:
+
+- A request with another method or to another host is **refused and counted**: nothing is sent, the send step's variable is left unset, the log and the job result say why (`refused by policy: ...`), and the run goes on. With `stop_on_refusal` the run stops there instead.
+- The budget, the daily cap and the wall clock **stop** the run (`stopped`, with the reason) when they are reached.
+- Requests are spaced by the rate.
+- Saving a workflow whose policy allows methods other than `GET`, `HEAD`, `OPTIONS`, or any tool, is for a person: an agent's save is refused naming what it widens. An agent's run of a definition it wrote itself whose policy widens is always held for a person.
+- An agent's run is approved once, for the whole budget; the approval names the policy's hosts, methods, tools, daily cap and time.
+- `workflow check` reports the policy, the run's budget (`requests`) and what it widens. Saves are audited with the policy.
+
+The active starter workflows carry a policy: `verb-tampering` allows `POST`, `PUT`, `DELETE` and `PATCH`; the others, which replay the flow they run on, allow `POST`.
+
+Gap: the sends an extension command makes inside a `command` step count against `max_sends` but are not checked against the policy's methods and hosts.
+
 ## Offline runs: passive workflows and payload processors
 
 A workflow with no `send` and no `command` step can also run offline, without network access, in two places. Either step makes it ineligible (saving one that is in use is refused).
@@ -182,7 +218,7 @@ The active starters are honest heuristics written to be copied and tuned to a ta
 
 ## Agents
 
-Saving and deleting a workflow are changes: an agent's call waits for approval under policy `ask`. Running a workflow that sends is one approval whose cost is its `max_sends`. The definition is fixed when the run is held, so the run that is approved is the one the person saw. A workflow that never sends only reads and raises findings, so it runs at once. A workflow with a `command` step always needs approval under `ask`, whatever the commands' risk, and the approval lists the commands (`ext/command`); `workflow_check` lists them too. The approval fixes the workflow, not the extension: the commands run as the extension is loaded when the run starts, and their sends still count against `max_sends`.
+Saving and deleting a workflow are changes: an agent's call waits for approval under policy `ask`. Running a workflow that sends is one approval whose cost is its `max_sends` capped by its policy's `max_requests`; under the default policy (`approval: always`) it is held even when the agent policy is `auto`. The definition is fixed when the run is held, so the run that is approved is the one the person saw. A workflow that never sends only reads and raises findings, so it runs at once. A workflow with a `command` step always needs approval under `ask`, whatever the commands' risk, and the approval lists the commands (`ext/command`); `workflow_check` lists them too. The approval fixes the workflow, not the extension: the commands run as the extension is loaded when the run starts, and their sends still count against `max_sends`.
 
 ## Interfaces
 

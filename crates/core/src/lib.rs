@@ -82,6 +82,7 @@ pub mod transform;
 pub mod wordlists;
 pub mod workflow_debug;
 pub mod workflow_job;
+pub(crate) mod workflow_policy;
 pub mod workflows;
 pub mod ws;
 
@@ -495,6 +496,8 @@ pub struct Engine {
     host_pauses: Mutex<fuzz_run::HostPauses>,
     /// Workflow debug sessions (paused or live runs).
     workflow_debug: Mutex<workflow_debug::Sessions>,
+    /// Requests each workflow sent today, for its policy's daily cap.
+    workflow_daily: Mutex<workflow_policy::DailyCounts>,
     /// Live shared budgets of the resource pools in use, by pool name, so
     /// every job on a pool draws from one concurrency and rate budget
     /// (`crate::pools`).
@@ -691,6 +694,7 @@ impl Engine {
             jobs: Mutex::new(jobs::LiveJobs::new()),
             host_pauses: Mutex::new(fuzz_run::HostPauses::new()),
             workflow_debug: Mutex::new(workflow_debug::Sessions::default()),
+            workflow_daily: Mutex::new(std::collections::HashMap::new()),
             pool_budgets: Mutex::new(std::collections::HashMap::new()),
             passive: scan::Passive::new(disabled_checks),
             workflow_hooks: Mutex::new(Arc::new(Vec::new())),
