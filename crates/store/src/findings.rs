@@ -1430,6 +1430,24 @@ impl Store {
 
     /// Keep how a finding is re-tested (`oxytalon-verify`'s proof, as JSON).
     /// Not audited (machine data, like the finding itself).
+    /// The stored finding an issue on `host` and `path` would be recorded
+    /// as (the same de-duplication key), if there is one.
+    pub fn finding_by_key(
+        &self,
+        issue: &Issue,
+        host: &str,
+        path: &str,
+    ) -> Result<Option<i64>, Error> {
+        self.conn
+            .query_row(
+                "SELECT id FROM findings WHERE dedup_key = ?1",
+                [dedup_key(issue, host, path)],
+                |r| r.get(0),
+            )
+            .optional()
+            .map_err(db_err)
+    }
+
     pub fn set_finding_proof(&self, finding_id: i64, proof_json: &str) -> Result<(), Error> {
         let n = self
             .conn

@@ -23,20 +23,21 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use oxytalon_ext::manifest::Risk;
-use oxytalon_model::{Dedup, Error, Evidence, Issue, Location, Origin};
+use oxytalon_model::{Error, Origin};
 use oxytalon_replay::SendOptions;
-use oxytalon_store::{FindingFlow, FlowReader, FlowSource, Query, StoredWorkflow};
+use oxytalon_store::{FlowReader, FlowSource, Query, StoredWorkflow};
 use oxytalon_workflow::{
-    CommandDone, CommandRequest, Compiled, Host, HostError, JobDone, JobRequest, ReadRequest,
-    Report, RunInput, RunStatus, SendRequest, Sent, ShellRequest, Workflow,
+    CommandDone, CommandRequest, Compiled, FindingDone, Host, HostError, JobDone, JobRequest,
+    RaisedFinding, ReadRequest, Report, RunInput, RunStatus, SendRequest, Sent, ShellRequest,
+    Workflow,
 };
 
 use crate::extensions::ExtCommandSpec;
 use serde::{Deserialize, Serialize};
 
+use crate::Engine;
 use crate::agent::human_only;
 use crate::replay::{ReplaySource, SessionTarget, target_of};
-use crate::{Engine, EventKind};
 
 /// The flows' component and the findings' source.
 pub const COMPONENT: &str = "workflow";
@@ -161,6 +162,12 @@ pub struct RunFinding {
     pub finding_id: i64,
     pub new: bool,
     pub flow_id: i64,
+    /// Attachments stored with it (screenshots).
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub attachments: Vec<i64>,
+    /// What the step could not do (a screenshot without a browser).
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub notes: Vec<String>,
 }
 
 /// The result of a run.
@@ -558,6 +565,7 @@ impl Engine {
                 "params": spec.params,
                 "sends": report.sends.iter().map(|s| s.flow_id).collect::<Vec<_>>(),
                 "findings": findings.iter().map(|f| f.finding_id).collect::<Vec<_>>(),
+                "attachments": findings.iter().flat_map(|f| f.attachments.iter().copied()).collect::<Vec<_>>(),
                 "colors": colored,
                 "status": report.status,
                 "debug": debug,
@@ -676,85 +684,21 @@ impl Engine {
         let mut stored = Vec::new();
         let mut skipped = Vec::new();
         for f in &report.findings {
-            let check_id = format!("{COMPONENT}/{workflow}/{}", f.check);
-            let Some(flow_id) = f.flow_id else {
-                skipped.push(format!(
-                    "{check_id} ({}): no flow to attach it to; run the workflow on a flow or send first",
-                    f.step
-                ));
+            // Recorded by the host as the run went on.
+            if let (Some(id), Some(flow_id)) = (f.recorded, f.flow_id) {
+                stored.push(RunFinding {
+                    check_id: format!("{COMPONENT}/{workflow}/{}", f.check),
+                    finding_id: id,
+                    new: f.new,
+                    flow_id,
+                    attachments: f.attachments.clone(),
+                    notes: Vec::new(),
+                });
                 continue;
-            };
-            let flow = match self.reader().flow(flow_id) {
-                Ok(flow) => flow,
-                Err(e) => {
-                    skipped.push(format!("{check_id}: flow {flow_id}: {}", e.message));
-                    continue;
-                }
-            };
-            let excerpt = f
-                .evidence
-                .as_deref()
-                .map(|e| {
-                    let mut e = oxytalon_scan::redact::redact_secrets(e).into_owned();
-                    cut(&mut e, oxytalon_model::EVIDENCE_MAX);
-                    e
-                })
-                .unwrap_or_default();
-            let issue = Issue {
-                check_id: check_id.clone(),
-                title: f.title.clone(),
-                severity: f.severity,
-                confidence: f.confidence,
-                dedup: Dedup::Path,
-                param: f.param.clone().filter(|p| !p.is_empty()),
-                description: f.detail.clone(),
-                remediation: String::new(),
-                evidence: Evidence {
-                    flow_id: Some(flow_id),
-                    location: Location::ResponseBody,
-                    start: None,
-                    end: None,
-                    excerpt,
-                },
-                taxonomy: Default::default(),
-            };
-            let ff = FindingFlow {
-                id: flow_id,
-                scheme: flow.scheme,
-                host: &flow.host,
-                port: flow.port,
-                path: &flow.path,
-                started_ms: flow.started_ms,
-            };
-            match self
-                .store()
-                .record_workflow_issues(&ff, std::slice::from_ref(&issue), actor)
-            {
-                Ok(r) => {
-                    for rec in r {
-                        if rec.new || rec.reopened {
-                            self.publish(
-                                actor,
-                                EventKind::FindingRaised {
-                                    id: rec.finding_id,
-                                    check_id: check_id.clone(),
-                                    title: crate::cut(issue.title.clone()),
-                                    severity: issue.severity.as_str().to_string(),
-                                    host: crate::cut(flow.host.clone()),
-                                    flow_id,
-                                    reopened: rec.reopened,
-                                },
-                            );
-                        }
-                        stored.push(RunFinding {
-                            check_id: check_id.clone(),
-                            finding_id: rec.finding_id,
-                            new: rec.new,
-                            flow_id,
-                        });
-                    }
-                }
-                Err(e) => skipped.push(format!("{check_id}: {}", e.message)),
+            }
+            match self.record_workflow_finding(actor, workflow, f, None) {
+                Ok(r) => stored.push(r.run),
+                Err(e) => skipped.push(e),
             }
         }
         (stored, skipped)
@@ -773,16 +717,6 @@ pub(crate) fn origin_url(scheme: &str, host: &str, port: u16) -> String {
         format!("{scheme}://[{host}]:{port}")
     } else {
         format!("{scheme}://{host}:{port}")
-    }
-}
-
-fn cut(s: &mut String, max: usize) {
-    if s.len() > max {
-        let mut end = max;
-        while !s.is_char_boundary(end) {
-            end -= 1;
-        }
-        s.truncate(end);
     }
 }
 
@@ -910,6 +844,29 @@ impl Host for EngineHost {
 
     async fn read(&mut self, req: ReadRequest) -> Result<String, HostError> {
         crate::workflow_reads::read_step(&self.engine, req).await
+    }
+
+    async fn finding(&mut self, f: RaisedFinding) -> Result<Option<FindingDone>, HostError> {
+        // Nothing to attach it to: the end of the run reports it as skipped.
+        if f.flow_id.is_none() {
+            return Ok(None);
+        }
+        let shot = crate::workflow_evidence::screenshot_for(&self.engine, &f).await;
+        let engine = self.engine.clone();
+        let actor = self.actor.clone();
+        let workflow = self.workflow.clone();
+        let rec = tokio::task::spawn_blocking(move || {
+            engine.record_workflow_finding(&actor, &workflow, &f, shot)
+        })
+        .await
+        .map_err(|e| HostError::Failed(format!("the finding task failed: {e}")))?
+        .map_err(HostError::Failed)?;
+        Ok(Some(FindingDone {
+            id: rec.run.finding_id,
+            new: rec.run.new,
+            attachments: rec.run.attachments,
+            json: rec.json.to_string(),
+        }))
     }
 
     async fn shell(&mut self, req: ShellRequest) -> Result<Result<Vec<u8>, String>, HostError> {

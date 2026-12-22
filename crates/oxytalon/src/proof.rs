@@ -93,6 +93,10 @@ fn text(v: &Value) -> String {
         }
         n += 1;
     }
+    for step in v["steps"].as_array().into_iter().flatten() {
+        s.push_str(&format!("\n\n{n}. {}", step.as_str().unwrap_or("")));
+        n += 1;
+    }
     s.push_str(&format!(
         "\n\n{n}. {}",
         v["look_for"].as_str().unwrap_or("")
@@ -100,6 +104,20 @@ fn text(v: &Value) -> String {
     n += 1;
     if let Some(c) = v["control"].as_str() {
         s.push_str(&format!("\n{n}. Control: {c}"));
+    }
+    for a in v["attachments"].as_array().into_iter().flatten() {
+        s.push_str(&format!(
+            "\n\n{} #{}: {} ({} bytes; findings attachment {} --out FILE)",
+            if a["kind"] == "screenshot" {
+                "screenshot"
+            } else {
+                "attachment"
+            },
+            a["id"],
+            a["caption"].as_str().unwrap_or(""),
+            a["size"],
+            a["id"]
+        ));
     }
     let l = &v["last_verification"];
     if l.is_object() {
@@ -123,4 +141,79 @@ fn text(v: &Value) -> String {
         }
     }
     s
+}
+
+/// `findings attachments ID`.
+pub(crate) async fn attachments(c: &mut Client, out: &Output, id: i64) -> Result<(), Error> {
+    let r = c
+        .list_finding_attachments(pb::FindingsJsonRequest {
+            json: json!({ "finding_id": id }).to_string(),
+        })
+        .await
+        .map_err(st)?
+        .into_inner();
+    let v: Value =
+        serde_json::from_str(&r.json).map_err(|e| Error::internal(format!("bad reply: {e}")))?;
+    out.ok(&v, || {
+        let list = v["attachments"].as_array().cloned().unwrap_or_default();
+        if list.is_empty() {
+            return format!("finding {id} has no attachments");
+        }
+        list.iter()
+            .map(|a| {
+                format!(
+                    "#{}  {}  {}  {} bytes{}  {}",
+                    a["id"],
+                    a["kind"].as_str().unwrap_or(""),
+                    a["media_type"].as_str().unwrap_or(""),
+                    a["size"],
+                    a["flow_id"]
+                        .as_i64()
+                        .map(|f| format!("  flow {f}"))
+                        .unwrap_or_default(),
+                    a["caption"].as_str().unwrap_or("")
+                )
+            })
+            .collect::<Vec<_>>()
+            .join("\n")
+    });
+    Ok(())
+}
+
+/// `findings attachment ID --out FILE`.
+pub(crate) async fn attachment(
+    c: &mut Client,
+    out: &Output,
+    id: i64,
+    file: &str,
+) -> Result<(), Error> {
+    let r = c
+        .get_finding_attachment(pb::FindingsJsonRequest {
+            json: json!({ "id": id }).to_string(),
+        })
+        .await
+        .map_err(st)?
+        .into_inner();
+    let v: Value =
+        serde_json::from_str(&r.json).map_err(|e| Error::internal(format!("bad reply: {e}")))?;
+    let bytes =
+        oxytalon_codec::text::base64_decode(v["data"].as_str().unwrap_or("").as_bytes(), false)
+            .map_err(|e| Error::internal(format!("bad attachment data: {e:?}")))?
+            .bytes;
+    if file == "-" {
+        use std::io::Write;
+        let mut so = std::io::stdout().lock();
+        return so
+            .write_all(&bytes)
+            .and_then(|()| so.flush())
+            .map_err(|e| Error::internal(e.to_string()));
+    }
+    std::fs::write(file, &bytes)
+        .map_err(|e| Error::invalid(format!("cannot write {file}: {e}")))?;
+    let a = &v["attachment"];
+    out.ok(
+        &json!({ "attachment": a, "out": file, "bytes": bytes.len() }),
+        || format!("attachment {id} ({} bytes) written to {file}", bytes.len()),
+    );
+    Ok(())
 }

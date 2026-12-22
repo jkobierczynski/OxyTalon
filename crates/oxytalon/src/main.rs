@@ -641,6 +641,15 @@ enum FindingsCmd {
         #[arg(long)]
         redact: bool,
     },
+    /// The attachments of a finding (screenshots a workflow stored).
+    Attachments { id: i64 },
+    /// Save one attachment's bytes to a file (`-` for stdout).
+    Attachment {
+        /// The attachment's id (from `findings attachments`).
+        id: i64,
+        #[arg(long)]
+        out: String,
+    },
 }
 
 #[derive(Subcommand)]
@@ -1493,6 +1502,10 @@ fn cli_main() -> ExitCode {
         || matches!(
             &cli.command,
             Command::Findings(FindingsCmd::Proof { format, .. }) if format == "raw" || format == "curl"
+        )
+        || matches!(
+            &cli.command,
+            Command::Findings(FindingsCmd::Attachment { out, .. }) if out == "-"
         )
         || matches!(
             &cli.command,
@@ -2963,6 +2976,8 @@ async fn findings(cmd: FindingsCmd, c: &mut Client, out: &Output) -> Result<(), 
             let filter = (ids.is_empty()).then(|| filter.to_pb());
             retest::retest(c, out, ids, filter, opts).await?;
         }
+        FindingsCmd::Attachments { id } => proof::attachments(c, out, id).await?,
+        FindingsCmd::Attachment { id, out: file } => proof::attachment(c, out, id, &file).await?,
         FindingsCmd::Proof { id, format, redact } => {
             let out = if format == "json" {
                 &Output {

@@ -177,6 +177,16 @@ pub trait Host {
         )))
     }
 
+    /// Record a finding now (checking its `mode` and keeping its evidence).
+    /// The default records nothing and leaves the finding in the report for
+    /// the engine to store when the run ends.
+    fn finding(
+        &mut self,
+        _f: RaisedFinding,
+    ) -> impl Future<Output = Result<Option<FindingDone>, HostError>> + Send {
+        std::future::ready(Ok(None))
+    }
+
     /// Whether the run should stop (cancel, kill switch), checked before
     /// every step.
     fn stopped(&self) -> bool {
@@ -345,6 +355,41 @@ pub struct RaisedFinding {
     /// The flow that shows it.
     pub flow_id: Option<i64>,
     pub step: String,
+    /// `upsert`, `create` or `update`.
+    pub mode: crate::FindingMode,
+    /// More flows that show it.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub flows: Vec<i64>,
+    /// The flow whose response page is drawn and attached.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub screenshot_flow: Option<i64>,
+    /// A proof as JSON, for the engine to check and keep.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reproduction: Option<String>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub steps: Vec<String>,
+    /// The workflow's own verification outcome.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub verified: Option<String>,
+    /// The finding the host recorded it as, when it records as it goes.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub recorded: Option<i64>,
+    /// Whether that was a new finding.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub new: bool,
+    /// Attachments the host stored with it (screenshots).
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub attachments: Vec<i64>,
+}
+
+/// A finding a host recorded while the run went on.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FindingDone {
+    pub id: i64,
+    pub new: bool,
+    pub attachments: Vec<i64>,
+    /// The finding as JSON, for the step's `into`.
+    pub json: String,
 }
 
 /// One send, as the run saw it.
@@ -465,6 +510,13 @@ pub(crate) enum COp {
         evidence: Option<Template>,
         flow: Option<String>,
         param: Option<Template>,
+        mode: crate::FindingMode,
+        flows: Option<Template>,
+        screenshot: Option<String>,
+        reproduction: Option<Template>,
+        steps: Vec<Template>,
+        verified: Option<Template>,
+        into: Option<String>,
     },
     Each {
         source: Items,
@@ -548,14 +600,25 @@ impl COp {
                 evidence,
                 param,
                 flow,
+                flows,
+                screenshot,
+                reproduction,
+                steps,
+                verified,
                 ..
             } => {
                 t(title);
                 t(detail);
-                for x in [evidence, param].into_iter().flatten() {
+                for x in [evidence, param, flows, reproduction, verified]
+                    .into_iter()
+                    .flatten()
+                {
                     t(x);
                 }
-                if let Some(f) = flow {
+                for x in steps {
+                    t(x);
+                }
+                for f in [flow, screenshot].into_iter().flatten() {
                     out.push(f.clone());
                 }
             }
@@ -653,10 +716,16 @@ impl Vars {
             Some((b, p)) => (b, Some(p)),
             None => (r, None),
         };
-        let v = &self.map.get(base)?.bytes;
+        let value = self.map.get(base)?;
+        let v = &value.bytes;
         let Some(part) = part else {
             return Some(v.clone());
         };
+        // The flow a message came from (`reply.flow`), unless the value is
+        // JSON with a field of that name.
+        if part == "flow" && json_of(v).is_none() {
+            return value.flow.map(|f| f.to_string().into_bytes());
+        }
         message_part(v, part)
     }
 
@@ -664,6 +733,28 @@ impl Vars {
         let base = r.split('.').next().unwrap_or(r);
         self.map.get(base)?.flow
     }
+}
+
+/// Flow ids from a template's text: a JSON array of numbers, or numbers
+/// separated by white space or commas.
+fn flow_ids(text: &str) -> Result<Vec<i64>, String> {
+    let text = text.trim();
+    let ids: Vec<i64> = if text.starts_with('[') {
+        serde_json::from_str::<Vec<i64>>(text)
+            .map_err(|e| format!("flows: not a list of flow ids: {e}"))?
+    } else {
+        text.split(|c: char| c.is_whitespace() || c == ',')
+            .filter(|x| !x.is_empty())
+            .map(|x| {
+                x.parse::<i64>()
+                    .map_err(|_| format!("flows: {x:?} is not a flow id"))
+            })
+            .collect::<Result<_, _>>()?
+    };
+    if ids.len() > crate::MAX_FINDING_FLOWS {
+        return Err(format!("flows: at most {} flows", crate::MAX_FINDING_FLOWS));
+    }
+    Ok(ids)
 }
 
 /// `head`, `body`, `status`, `method`, `target`, `path`, `header.NAME` of a
@@ -1243,6 +1334,13 @@ pub async fn run_with<H: Host>(
                 evidence,
                 flow,
                 param,
+                mode,
+                flows,
+                screenshot,
+                reproduction,
+                steps,
+                verified,
+                into,
             } => {
                 if r.findings.len() >= MAX_FINDINGS {
                     r.status = fail(format!("raised {MAX_FINDINGS} findings; stopping"));
@@ -1262,7 +1360,37 @@ pub async fn run_with<H: Host>(
                     Some(f) => vars.flow(f),
                     None => last_sent_flow.or(input.flow_id),
                 };
-                r.findings.push(RaisedFinding {
+                let evidence_of = || -> Result<_, String> {
+                    let flows = match flows {
+                        Some(t) => flow_ids(&lossy(&t.render(&get)?))?,
+                        None => Vec::new(),
+                    };
+                    let screenshot_flow = match screenshot {
+                        Some(v) => Some(vars.flow(v).ok_or_else(|| {
+                            format!("screenshot: {v} holds no flow (a sent response or the input)")
+                        })?),
+                        None => None,
+                    };
+                    let mut st = Vec::with_capacity(steps.len());
+                    for x in steps {
+                        st.push(lossy(&x.render(&get)?));
+                    }
+                    Ok((
+                        flows,
+                        screenshot_flow,
+                        opt(reproduction)?,
+                        st,
+                        opt(verified)?,
+                    ))
+                };
+                let (flows, screenshot_flow, reproduction, steps, verified) = match evidence_of() {
+                    Ok(e) => e,
+                    Err(e) => {
+                        r.status = fail(e);
+                        break;
+                    }
+                };
+                let mut raised = RaisedFinding {
                     check: check.clone(),
                     title,
                     severity: *severity,
@@ -1272,7 +1400,44 @@ pub async fn run_with<H: Host>(
                     param,
                     flow_id,
                     step: step.label.clone(),
-                });
+                    mode: *mode,
+                    flows,
+                    screenshot_flow,
+                    reproduction,
+                    steps,
+                    verified,
+                    recorded: None,
+                    new: false,
+                    attachments: Vec::new(),
+                };
+                match host.finding(raised.clone()).await {
+                    Ok(Some(done)) => {
+                        raised.recorded = Some(done.id);
+                        raised.new = done.new;
+                        raised.attachments = done.attachments;
+                        if let Some(into) = into
+                            && let Err(e) = vars.set(into, done.json.into_bytes(), flow_id)
+                        {
+                            r.status = fail(e);
+                            break;
+                        }
+                    }
+                    Ok(None) => {}
+                    Err(HostError::Stopped(reason)) => {
+                        r.status = RunStatus::Stopped {
+                            step: step.label.clone(),
+                            reason,
+                        };
+                        break;
+                    }
+                    Err(
+                        HostError::Failed(e) | HostError::Refused(e) | HostError::OutOfScope(e),
+                    ) => {
+                        r.status = fail(format!("finding: {e}"));
+                        break;
+                    }
+                }
+                r.findings.push(raised);
             }
             COp::Each {
                 source,

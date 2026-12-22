@@ -53,9 +53,10 @@ pub use cond::Condition;
 pub use library::{Builtin, builtin, builtins};
 pub use policy::{Approval, Policy};
 pub use run::{
-    Checkpoint, ColorMark, CommandDone, CommandRequest, Control, Host, HostError, JobDone,
-    JobRequest, ReadRequest, Report, RunInput, RunOptions, RunStatus, SendRecord, SendRequest,
-    Sent, ShellRequest, TraceStep, VarView, run, run_offline, run_sync, run_with,
+    Checkpoint, ColorMark, CommandDone, CommandRequest, Control, FindingDone, Host, HostError,
+    JobDone, JobRequest, RaisedFinding, ReadRequest, Report, RunInput, RunOptions, RunStatus,
+    SendRecord, SendRequest, Sent, ShellRequest, TraceStep, VarView, run, run_offline, run_sync,
+    run_with,
 };
 pub use template::Template;
 
@@ -318,8 +319,18 @@ pub enum Op {
         params: Option<String>,
         into: String,
     },
-    /// Raise a finding. `flow` names the message variable whose flow is the
+    /// Raise a finding, or update the one with the same key (check, host,
+    /// path, parameter). `flow` names the message variable whose flow is the
     /// evidence (default: the last response sent, else the input flow).
+    /// `mode`: `upsert` (default), `create` (an error when it exists) or
+    /// `update` (an error when it does not). Evidence: `flows` (a template
+    /// giving more flow ids), `screenshot` (a message variable whose
+    /// response page is drawn, offline, and attached), `reproduction` (a
+    /// template giving a proof as JSON), `steps` (numbered manual steps,
+    /// templates). `verified` (a template giving `confirmed`, `reproduced`,
+    /// `inconclusive` or `refuted`) records the workflow's own verification.
+    /// `into` gets the finding as JSON (`id`, `new`, `tier`, ...) in runs
+    /// that record findings as they go (active runs).
     Finding {
         check: String,
         title: String,
@@ -335,6 +346,20 @@ pub enum Op {
         flow: Option<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         param: Option<String>,
+        #[serde(default, skip_serializing_if = "FindingMode::is_upsert")]
+        mode: FindingMode,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        flows: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        screenshot: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        reproduction: Option<String>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        steps: Vec<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        verified: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        into: Option<String>,
     },
     /// Walk through a list, one item per pass: each time the step runs it
     /// sets `var` (and `index`, from 0) to the next item and goes on to the
@@ -408,6 +433,37 @@ fn yes() -> bool {
 fn is_true(b: &bool) -> bool {
     *b
 }
+
+/// How a `finding` step treats a finding that already exists.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum FindingMode {
+    /// Record it, new or not (a new occurrence of an existing one).
+    #[default]
+    Upsert,
+    /// Only a new finding: an existing one is a step error.
+    Create,
+    /// Only an existing finding: a missing one is a step error.
+    Update,
+}
+
+impl FindingMode {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            FindingMode::Upsert => "upsert",
+            FindingMode::Create => "create",
+            FindingMode::Update => "update",
+        }
+    }
+
+    fn is_upsert(&self) -> bool {
+        *self == FindingMode::Upsert
+    }
+}
+
+/// Most manual steps and extra flows a `finding` step may give.
+pub const MAX_FINDING_STEPS: usize = 50;
+pub const MAX_FINDING_FLOWS: usize = 100;
 
 fn severity_default() -> Severity {
     Severity::Info
@@ -646,6 +702,7 @@ impl Op {
             | Op::Shell { into, .. }
             | Op::Javascript { into, .. } => Some(into),
             Op::Each { var, .. } => Some(var),
+            Op::Finding { into, .. } => into.as_deref(),
             _ => None,
         }
     }
@@ -891,13 +948,25 @@ impl Op {
                 evidence,
                 flow,
                 param,
+                mode,
+                flows,
+                screenshot,
+                reproduction,
+                steps,
+                verified,
+                into,
             } => {
                 validate_name("check", check)?;
                 if title.trim().is_empty() {
                     return Err(Error::invalid("a finding needs a title"));
                 }
-                if let Some(f) = flow {
+                for f in [flow, screenshot].into_iter().flatten() {
                     check_ref(f, known)?;
+                }
+                if steps.len() > MAX_FINDING_STEPS {
+                    return Err(Error::invalid(format!(
+                        "a finding has at most {MAX_FINDING_STEPS} steps"
+                    )));
                 }
                 run::COp::Finding {
                     check: check.clone(),
@@ -908,6 +977,13 @@ impl Op {
                     evidence: evidence.as_deref().map(t).transpose()?,
                     flow: flow.clone(),
                     param: param.as_deref().map(t).transpose()?,
+                    mode: *mode,
+                    flows: flows.as_deref().map(t).transpose()?,
+                    screenshot: screenshot.clone(),
+                    reproduction: reproduction.as_deref().map(t).transpose()?,
+                    steps: steps.iter().map(|x| t(x)).collect::<Result<_, _>>()?,
+                    verified: verified.as_deref().map(t).transpose()?,
+                    into: into.clone(),
                 }
             }
             Op::Each {
