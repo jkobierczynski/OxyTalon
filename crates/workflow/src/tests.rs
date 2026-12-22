@@ -14,6 +14,8 @@ struct FakeHost {
     command_answers: Vec<Result<CommandDone, HostError>>,
     jobs: Vec<JobRequest>,
     job_answers: Vec<Result<JobDone, HostError>>,
+    reads: Vec<ReadRequest>,
+    read_answers: Vec<Result<String, HostError>>,
 }
 
 impl Host for FakeHost {
@@ -52,6 +54,19 @@ impl Host for FakeHost {
             Err(HostError::Failed("no answer".into()))
         } else {
             self.job_answers.remove(0)
+        };
+        async move { a }
+    }
+
+    fn read(
+        &mut self,
+        req: ReadRequest,
+    ) -> impl std::future::Future<Output = Result<String, HostError>> + Send {
+        self.reads.push(req);
+        let a = if self.read_answers.is_empty() {
+            Err(HostError::Failed("no answer".into()))
+        } else {
+            self.read_answers.remove(0)
         };
         async move { a }
     }
@@ -1119,4 +1134,68 @@ fn javascript_steps_compute_from_variables_and_input() {
         err(r#"{"name":"js","steps":[{"op":"javascript","code":"let = ;","into":"x"}]}"#)
             .contains("javascript step")
     );
+}
+
+#[test]
+fn read_steps_hand_findings_and_endpoints_on_without_acting() {
+    let c = wf(r#"{"name":"triage","steps":[
+        {"op":"findings","params":"{\"host\":\"app.test\",\"tiers\":[\"confirmed\"]}","into":"f"},
+        {"op":"each","id":"loop","list":"{{f.ids}}","var":"id","done":"ep"},
+        {"op":"log","message":"finding {{id}}","next":"loop"},
+        {"op":"endpoints","id":"ep","params":"{\"host\":\"app.test\"}","into":"e"},
+        {"op":"output","value":"{{f.count}} {{f.findings.0.check}} {{e.endpoints.0.method}} {{e.flows}}"}
+    ]}"#);
+    assert!(!c.def.acts(), "reads are not actions");
+    let mut host = FakeHost {
+        read_answers: vec![
+            Ok(serde_json::json!({
+                "count": 2, "ids": [7, 8],
+                "findings": [{"id": 7, "check": "active/xss-reflected"}]
+            })
+            .to_string()),
+            Ok(serde_json::json!({
+                "count": 1, "flows": [3],
+                "endpoints": [{"method": "GET", "url": "https://app.test/a"}]
+            })
+            .to_string()),
+        ],
+        ..Default::default()
+    };
+    let r = block_on(run(&c, RunInput::default(), &mut host));
+    assert_eq!(r.status, RunStatus::Completed, "{r:?}");
+    assert_eq!(host.reads[0].what, "findings");
+    assert_eq!(
+        host.reads[0].params,
+        r#"{"host":"app.test","tiers":["confirmed"]}"#
+    );
+    assert_eq!(host.reads[1].what, "endpoints");
+    assert!(
+        r.log.iter().any(|l| l.ends_with("finding 8")),
+        "{:?}",
+        r.log
+    );
+    assert_eq!(
+        r.output.as_deref(),
+        Some(&b"2 active/xss-reflected GET 3"[..])
+    );
+
+    // A read the host cannot answer fails the run; offline runs refuse reads.
+    let c = wf(r#"{"name":"bad","steps":[{"op":"findings","into":"f"}]}"#);
+    let mut host = FakeHost {
+        read_answers: vec![Err(HostError::Failed("bad filter".into()))],
+        ..Default::default()
+    };
+    let r = block_on(run(&c, RunInput::default(), &mut host));
+    assert!(
+        matches!(&r.status, RunStatus::Failed { error, .. } if error.contains("findings: bad filter")),
+        "{r:?}"
+    );
+    let r = run_offline(&c, RunInput::default());
+    assert!(matches!(r.status, RunStatus::Failed { .. }), "{r:?}");
+    // New job tools compile when the policy lists them.
+    let c = wf(r#"{"name":"more","max_sends":10,
+        "policy":{"tools":["fuzz","template_scan","smuggle","api_authz"]},
+        "steps":[{"op":"job","tool":"fuzz","into":"a"},{"op":"job","tool":"template_scan","into":"b"},
+                 {"op":"job","tool":"smuggle","into":"c"},{"op":"job","tool":"api_authz","into":"d"}]}"#);
+    assert_eq!(c.def.tools().len(), 4);
 }

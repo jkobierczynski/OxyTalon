@@ -69,6 +69,8 @@ Steps run in order. Every step may have:
 | `color` | `color`, `flow` | Colours a flow in History: one of `red`, `orange`, `yellow`, `green`, `cyan`, `blue`, `pink`, `magenta`, `gray`, `#rrggbb`, or `none` (clears it). `flow` names a message variable whose flow is coloured (default: the input flow, else the last response sent). The colour is the flow's automatic colour, like a Highlighter rule's (`auto_highlight`): a colour a person gave the flow still wins, and a later passive rescan gives the Highlighter's colour back. Colours are applied when the run ends, in active and passive runs alike; the run's audit entry lists them. |
 | `javascript` | `code`, `input`, `into`, `error` | Runs JavaScript in an embedded interpreter ([Boa](https://boajs.dev), pure Rust) that has no network, files, timers, modules or console: a script can only compute. It sees `vars`, every variable as text, and `input`, the rendered `input` template (`undefined` without one). The value of its last expression goes into `into`: a string as it is, any other value as JSON (`JSON.stringify`), and `undefined` or `null` leave `into` unset. An exception fails the run, unless `error` names a variable for its message. A script runs for at most 2 seconds and is at most 64 KiB; its syntax is checked when the workflow is. It runs everywhere a workflow runs, offline and for agents too. |
 | `job` | `tool`, `params`, `into`, `error` | Starts a tool as a job, waits for it and keeps its results as JSON in `into`. See [Job steps](#job-steps). |
+| `findings` | `params`, `into` | Reads stored findings into `into` as JSON. See [Read steps](#read-steps). |
+| `endpoints` | `params`, `into` | Reads the endpoint inventory of a host into `into` as JSON. See [Read steps](#read-steps). |
 | `shell` | `command`, `input`, `into`, `error` | Runs `command` with the shell of the daemon's host (`/bin/sh -c`, `cmd /C` on Windows) with `input` (a template, default nothing) on its standard input, and keeps its standard output in `into`. The command is fixed text: it may not hold `{{`, so values reach it only through its input. A non-zero exit or a run past 10 seconds fails the run, unless `error` names a variable for the reason. **Off unless a person switches shell steps on** (`oxytalon workflow shell on`, audited `workflows.shell.set`); while off, a workflow with a shell step cannot be saved or run, and a saved one's shell step fails. **Agents never save, run or debug workflows with shell steps.** Passive workflows may run them (as `system`); payload processors and message panes may not. |
 | `log` | `message` | Adds a line to the run's log. |
 | `output` | `value` | Sets the run's output. |
@@ -159,7 +161,7 @@ Every run follows a policy: the workflow's `policy` block, or the default when i
 | `rate` | Requests per second (above 0, at most 1000). | 5 |
 | `hosts` | Hosts the run may send to: `example.com`, `*.example.com` (the domain and every name below it), `*`. | every host in scope |
 | `methods` | Methods the run may send. | `GET`, `HEAD`, `OPTIONS` |
-| `tools` | Tools a `job` step may start: `crawl`, `browser_crawl`, `discover`, `mine`, `active_scan`, `dom_scan`. A workflow with a `job` step whose tool is not listed is refused when checked. | none |
+| `tools` | Tools a `job` step may start: `crawl`, `browser_crawl`, `discover`, `mine`, `active_scan`, `dom_scan`, `fuzz`, `template_scan`, `smuggle`, `api_authz`. A workflow with a `job` step whose tool is not listed is refused when checked. | none |
 | `daily_cap` | Requests per UTC day, every run of this workflow (by name) together. Counted from the recorded flows, so a restarted daemon keeps counting. | 5000 |
 | `approval` | `always`: every agent run (and, later, every background run) waits for a person. `over_budget` or `never`: the agent policy decides (`ask` still holds it). | `always` |
 | `max_minutes` | Wall clock per run (1-1440). | 30 |
@@ -201,19 +203,52 @@ A `job` step chains the workflow with OxyTalon's tools:
 | `mine` | `flows` or `url`, `max_requests`, `rate`, `per_endpoint`, `cache`, `max_duration_ms`, `session_profile` | `inputs` (endpoint, location, name, value, signal) |
 | `active_scan` | `flows` or `url` (its host and path), `max_requests`, `rate`, `found_inputs`, `intrusive`, `max_duration_ms`, `session_profile` | |
 | `dom_scan` | `urls`, `max_pages`, `max_requests`, `rate`, `max_duration_ms` | |
+| `fuzz` | `flow`, or `url` and `request` (the raw request), `points` (`markers`, the default `§`, or `auto`), `attack`, `payloads` (a list) or `sets` (payload sets as the API takes them), `max_requests`, `rate`, `concurrency`, `baseline` (default true), `grep_payloads`, `session_profile` | `results` (seq, payloads, status, length, time_ms, anomalies, outcome, error, flow), `anomalies` (flows of results with an anomaly, `reflected` included) |
+| `template_scan` | `urls`, `ids`, `tags`, `severities`, `max_requests`, `rate` (the project's template directories; a step names none) | |
+| `smuggle` | `flows` or `url`, `techniques`, `max_requests`, `rate`, `per_endpoint`, `max_duration_ms` | |
+| `api_authz` | `api` (a stored model's id), `identities`, `operations`, `tags`, `path`, `include_unsafe`, `max_requests`, `rate`, `max_duration_ms` | |
 
 Every result has `job`, `tool`, `state`, `message`, `sent`, `refused`, `errors`, `flows` (the job's flow ids, at most 1000), `findings` (id, check, title, severity, confidence, tier, url, host, path, param, status) and the job's `summary`.
 
 The policy holds the job:
 
 - The tool must be in the policy's `tools`, else the workflow is refused when checked (and the step is refused at run time).
-- Every seed, URL and flow host must be allowed by the policy's `hosts`, else the step is refused (`refused by policy: ...`) and nothing starts.
+- Every seed, URL and flow host (for `api_authz`, every server of the model) must be allowed by the policy's `hosts`, else the step is refused (`refused by policy: ...`) and nothing starts.
+- A `fuzz` base request must use one of the policy's `methods`, and `api_authz` with `include_unsafe` needs `POST`, `PUT`, `PATCH` and `DELETE` in them; otherwise the step is refused and nothing starts.
 - The job may send at most what is left of the run's budget and of the daily cap, at the policy's rate, within the time left; the requests it sent then count as the run's. When nothing is left the run stops (`budget is used`).
 - The job runs as the workflow's actor and checks its own module (`require_module`) and scope as when started directly.
 - Cancelling the workflow, the kill switch for an agent's run, or the run's time running out cancels the running job.
 - A failed job sets `error` (or fails the run); a cancelled one stops the run.
 
-Job steps run only in active runs (a run, a job, or a debug session); passive workflows and payload processors refuse them. Gaps: the job's own requests are not checked against the policy's `methods` (the tool decides them; listing the tool is the permission), its findings are found with `findings --job <child>`, not the workflow's job, and after a daemon restart the daily cap counts only the workflow's own flows.
+Job steps run only in active runs (a run, a job, or a debug session); passive workflows and payload processors refuse them. Gaps: apart from the two checks above, the job's own requests are not checked against the policy's `methods` (the tool decides them, the smuggler's probes are POSTs; listing the tool is the permission), its findings are found with `findings --job <child>`, not the workflow's job, and after a daemon restart the daily cap counts only the workflow's own flows.
+
+## Read steps
+
+Two steps read what the project already knows, so a workflow can triage
+and feed job steps without sending anything first. Both take `params`, a
+template giving a JSON object (default `{}`; an unknown key fails the run),
+and keep JSON in `into`. Reads send nothing, store nothing and are not
+audited; they run in active runs (and debug sessions), not in passive
+workflows or payload processors.
+
+```json
+{"op": "endpoints", "params": "{\"host\": \"app.test\", \"path\": \"/api\"}", "into": "ep"},
+{"op": "job", "tool": "active_scan", "params": "{\"flows\": \"{{ep.flows}}\"}", "into": "scan"},
+{"op": "findings", "params": "{\"job\": {{scan.job}}, \"tiers\": [\"confirmed\", \"likely\"]}", "into": "f"},
+{"op": "each", "id": "loop", "list": "{{f.findings}}", "var": "x", "done": "end"},
+{"op": "log", "message": "{{x.check}} on {{x.url}}", "next": "loop"}
+```
+
+| Step | Params | Result |
+|---|---|---|
+| `findings` | `host` (`app.test` or `*.app.test`), `check`, `source`, `severity` (the lowest), `tiers`, `statuses`, `job` (what that job found), `limit` (default 200, at most 1000) | `count`, `ids`, `findings` (id, check, title, severity, confidence, tier, url, host, path, param, status, source) |
+| `endpoints` | `host` (required), `path` (that path and below), `sources` (`sitemap`, `miner`, `jsminer`; default all), `limit` (default 200, at most 1000) | `count`, `urls`, `flows` (the site map's newest flow per route, for a scan's `flows`), `endpoints` (source, method, url, path, params, and per source `status`, `inputs` or `flow`) |
+
+`sitemap` lists answered routes of captured traffic (not the tools' own
+probes), one per method and route; `miner` the endpoints Param Miner found
+inputs on, with them; `jsminer` the endpoints JS Miner read in scripts on
+that host (a placeholder in the path leaves one out, one in the query drops
+the query; while the `jsminer` module is off this source gives nothing).
 
 ## Offline runs: passive workflows and payload processors
 

@@ -31,13 +31,19 @@ use serde_json::{Map, Value, json};
 
 use crate::Engine;
 use crate::active::{ActiveLimits, ActiveSpec, ActiveTargetSel, VerifyLevel};
+use crate::api_authz::ApiAuthzSpec;
+use crate::apis::ApiFilter;
 use crate::browser_crawl::BrowserCrawlSpec;
 use crate::crawl::CrawlSpec;
 use crate::discover::DiscoverSpec;
 use crate::dom_scan::DomScanSpec;
+use crate::jobs::{FollowRedirects, FuzzSpec, JobLimits, JobSource, PointSpec};
 use crate::mine::MineSpec;
 use crate::session::SessionSel;
+use crate::smuggle::SmuggleSpec;
+use crate::templates::{TemplateLimits, TemplateScanSpec, TemplateTargets};
 use crate::workflow_policy::Guard;
+use oxytalon_fuzz::{Attack, PayloadSet};
 
 /// How often a running child job is looked at.
 const POLL: Duration = Duration::from_millis(300);
@@ -97,7 +103,7 @@ pub(crate) async fn run_job_step(
             .unwrap_or(0),
     };
 
-    let started = match start(engine, actor, &req.tool, &params, &limits, guard) {
+    let started = match start(engine, actor, &req.tool, &params, &limits, guard).await {
         Ok(Started::Job(j)) => j,
         Ok(Started::Refused(why)) => {
             engine.refund_workflow_daily(&workflow, reserved);
@@ -280,6 +286,42 @@ fn allowed_keys(tool: &str) -> &'static [&'static str] {
             "rate",
             "max_duration_ms",
         ],
+        "fuzz" => &[
+            "flow",
+            "url",
+            "request",
+            "points",
+            "attack",
+            "payloads",
+            "sets",
+            "max_requests",
+            "rate",
+            "concurrency",
+            "baseline",
+            "grep_payloads",
+            "session_profile",
+        ],
+        "template_scan" => &["urls", "ids", "tags", "severities", "max_requests", "rate"],
+        "smuggle" => &[
+            "flows",
+            "url",
+            "techniques",
+            "max_requests",
+            "rate",
+            "per_endpoint",
+            "max_duration_ms",
+        ],
+        "api_authz" => &[
+            "api",
+            "identities",
+            "operations",
+            "tags",
+            "path",
+            "include_unsafe",
+            "max_requests",
+            "rate",
+            "max_duration_ms",
+        ],
         _ => &[],
     }
 }
@@ -341,6 +383,10 @@ impl P<'_> {
     /// A list given as a JSON array, or as text with one item per line (or
     /// separated by commas or spaces), as `{{job.urls}}` renders.
     fn list(&self, k: &str) -> Result<Vec<String>, Error> {
+        self.list_max(k, MAX_TARGETS)
+    }
+
+    fn list_max(&self, k: &str, max: usize) -> Result<Vec<String>, Error> {
         let items: Vec<String> = match self.m.get(k) {
             None | Some(Value::Null) => Vec::new(),
             Some(Value::String(s)) => s
@@ -366,9 +412,9 @@ impl P<'_> {
                 )));
             }
         };
-        if items.len() > MAX_TARGETS {
+        if items.len() > max {
             return Err(Error::invalid(format!(
-                "{k} names {} items; at most {MAX_TARGETS}",
+                "{k} names {} items; at most {max}",
                 items.len()
             )));
         }
@@ -381,7 +427,7 @@ impl P<'_> {
 }
 
 /// Start the tool's job, after checking its targets against the policy.
-fn start(
+async fn start(
     engine: &Arc<Engine>,
     actor: &Origin,
     tool: &str,
@@ -545,9 +591,217 @@ fn start(
             s.max_duration_ms = lim.duration(p.u64("max_duration_ms")?);
             engine.start_dom_scan(actor, s)?
         }
+        "fuzz" => match fuzz_spec(engine, &p, lim, guard)? {
+            Ok(s) => engine.start_fuzz(actor, s)?,
+            Err(why) => return Ok(Started::Refused(why)),
+        },
+        "template_scan" => {
+            let urls = p.list("urls")?;
+            if let Some(why) = check_urls(&urls)? {
+                return Ok(Started::Refused(why));
+            }
+            let severities = p
+                .list("severities")?
+                .iter()
+                .map(|s| {
+                    oxytalon_checks::Severity::parse(s)
+                        .ok_or_else(|| Error::invalid(format!("unknown severity {s:?}")))
+                })
+                .collect::<Result<_, _>>()?;
+            let mut limits = TemplateLimits::default();
+            limits.max_requests =
+                lim.requests(p.u64("max_requests")?.or(Some(limits.max_requests)));
+            limits.rate_per_s = lim.rate(p.f64("rate")?.or(Some(limits.rate_per_s)));
+            let s = TemplateScanSpec {
+                filter: oxytalon_checks::Filter {
+                    ids: p.list("ids")?,
+                    tags: p.list("tags")?,
+                    severities,
+                    ..Default::default()
+                },
+                targets: TemplateTargets {
+                    urls,
+                    ..Default::default()
+                },
+                limits,
+                ..Default::default()
+            };
+            engine.start_template_scan(actor, s).await?
+        }
+        "smuggle" => {
+            let targets = match targets(engine, tool, &p, guard)? {
+                Ok(t) => t,
+                Err(why) => return Ok(Started::Refused(why)),
+            };
+            let mut s = SmuggleSpec {
+                targets,
+                techniques: p.list("techniques")?,
+                ..SmuggleSpec::default()
+            };
+            if let Some(n) = p.u64("per_endpoint")? {
+                s.per_endpoint = n as usize;
+            }
+            s.max_requests = lim.requests(p.u64("max_requests")?.or(Some(s.max_requests)));
+            s.rate = lim.rate(p.f64("rate")?.or(Some(s.rate)));
+            s.max_duration_ms = lim.duration(p.u64("max_duration_ms")?);
+            engine.start_smuggle(actor, s)?
+        }
+        "api_authz" => {
+            let api = p
+                .u64("api")?
+                .ok_or_else(|| Error::invalid("api_authz needs api (a stored model's id)"))?
+                as i64;
+            for u in engine.api_base_urls(api)? {
+                if let Some(parsed) = Url::parse(&u)
+                    && !guard.policy.allows_host(&parsed.host)
+                {
+                    return Ok(Started::Refused(format!(
+                        "api_authz would test {}, which the policy's hosts do not allow",
+                        parsed.host
+                    )));
+                }
+            }
+            let include_unsafe = p.bool("include_unsafe", false)?;
+            if include_unsafe
+                && let Some(m) = UNSAFE_METHODS
+                    .iter()
+                    .find(|m| !guard.policy.methods.iter().any(|x| x == *m))
+            {
+                return Ok(Started::Refused(format!(
+                    "include_unsafe sends {m}, which the policy's methods do not allow"
+                )));
+            }
+            let mut s = ApiAuthzSpec {
+                api,
+                filter: ApiFilter {
+                    operations: p.list("operations")?,
+                    tags: p.list("tags")?,
+                    path: p.str("path")?.unwrap_or_default(),
+                    include_unsafe,
+                },
+                identities: p.list("identities")?,
+                include_unsafe,
+                ..Default::default()
+            };
+            s.max_requests = lim.requests(p.u64("max_requests")?);
+            s.rate = lim.rate(p.f64("rate")?);
+            s.max_duration_ms = lim.duration(p.u64("max_duration_ms")?);
+            engine.start_api_authz(actor, s)?
+        }
         other => return Err(Error::invalid(format!("unknown tool {other:?}"))),
     };
     Ok(Started::Job(Box::new(job)))
+}
+
+/// Methods an API authorization run with `include_unsafe` sends.
+const UNSAFE_METHODS: &[&str] = &["POST", "PUT", "PATCH", "DELETE"];
+/// Most payloads a `payloads` list may hold.
+const MAX_PAYLOADS: usize = 10_000;
+
+/// A fuzz job from a step's params: the base request (`flow`, or `url` and
+/// `request`) must be on one of the policy's hosts and use one of its
+/// methods. The inner error is a policy refusal.
+fn fuzz_spec(
+    engine: &Arc<Engine>,
+    p: &P<'_>,
+    lim: &Limits,
+    guard: &Guard,
+) -> Result<Result<FuzzSpec, String>, Error> {
+    // The raw request as given (not trimmed: its head ends with a blank line).
+    let raw = match p.m.get("request") {
+        None | Some(Value::Null) => None,
+        Some(Value::String(r)) if !r.trim().is_empty() => Some(r.clone()),
+        Some(_) => return Err(Error::invalid("request must be the raw request as text")),
+    };
+    let source = match (p.u64("flow")?, p.str("url")?, raw) {
+        (Some(id), None, None) => JobSource::Flow(id as i64),
+        (None, Some(url), Some(request)) => JobSource::Raw {
+            url,
+            request: request
+                .replace("\r\n", "\n")
+                .replace('\n', "\r\n")
+                .into_bytes(),
+            sni: None,
+            http_version: None,
+        },
+        _ => {
+            return Err(Error::invalid(
+                "fuzz needs flow (an id), or url and request (the raw request)",
+            ));
+        }
+    };
+    let (target, request) = engine.resolve_job_source(&source)?;
+    if !guard.policy.allows_host(&target.host) {
+        return Ok(Err(format!(
+            "fuzz would send to {}, which the policy's hosts do not allow",
+            target.host
+        )));
+    }
+    let method = oxytalon_workflow::policy::request_method(&request).unwrap_or_default();
+    if !guard
+        .policy
+        .methods
+        .iter()
+        .any(|m| m.eq_ignore_ascii_case(&method))
+    {
+        return Ok(Err(format!(
+            "fuzz would send {method}, which the policy's methods do not allow"
+        )));
+    }
+    let points = match p.str("points")?.as_deref() {
+        None | Some("markers") => PointSpec::Markers(Default::default()),
+        Some("auto") => PointSpec::Auto(Vec::new()),
+        Some(other) => {
+            return Err(Error::invalid(format!(
+                "points must be markers or auto, not {other:?}"
+            )));
+        }
+    };
+    let attack = match p.str("attack")? {
+        Some(a) => Attack::parse(&a)?,
+        None => Attack::Sniper,
+    };
+    let payloads = p.list_max("payloads", MAX_PAYLOADS)?;
+    let sets: Vec<PayloadSet> = match p.m.get("sets") {
+        None | Some(Value::Null) => Vec::new(),
+        Some(v) => {
+            serde_json::from_value(v.clone()).map_err(|e| Error::invalid(format!("sets: {e}")))?
+        }
+    };
+    let sets = match (payloads.is_empty(), sets.is_empty()) {
+        (false, true) => vec![PayloadSet::list(
+            payloads.into_iter().map(String::into_bytes),
+        )],
+        (true, false) => sets,
+        (true, true) => return Err(Error::invalid("fuzz needs payloads or sets")),
+        (false, false) => return Err(Error::invalid("fuzz takes payloads or sets, not both")),
+    };
+    let mut limits = JobLimits::default();
+    limits.max_requests = lim.requests(p.u64("max_requests")?.or(Some(limits.max_requests)));
+    limits.rate_per_s = lim.rate(p.f64("rate")?.or(Some(limits.rate_per_s)));
+    if let Some(c) = p.u64("concurrency")? {
+        limits.concurrency = c as u32;
+    }
+    Ok(Ok(FuzzSpec {
+        source: JobSource::Resolved { target, request },
+        points,
+        attack,
+        sets,
+        copies: Vec::new(),
+        limits,
+        grep: Vec::new(),
+        update_content_length: true,
+        baseline: p.bool("baseline", true)?,
+        session: p.session()?,
+        ws: None,
+        payload_workflow: None,
+        transform: false,
+        flag_reflected: p.bool("grep_payloads", false)?,
+        follow_redirects: FollowRedirects::Never,
+        redirect_cookies: false,
+        recursive: None,
+        pool: None,
+    }))
 }
 
 /// The targets of a mine or active scan: `flows` (ids) or `url` (a
@@ -701,6 +955,33 @@ fn result(engine: &Arc<Engine>, tool: &str, job: &JobRecord) -> Value {
             out["endpoints"] = json!(endpoints);
             out["dynamic"] = json!(dynamic);
             out["urls"] = json!(urls);
+        }
+        "fuzz" => {
+            let results: Vec<Value> = rows
+                .iter()
+                .take(MAX_LISTED)
+                .map(|r| {
+                    json!({
+                        "seq": r.seq,
+                        "payloads": r.payloads,
+                        "status": r.status,
+                        "length": r.length,
+                        "time_ms": r.time_ms,
+                        "anomalies": r.anomalies,
+                        "outcome": r.outcome,
+                        "error": r.error,
+                        "flow": r.flow_id,
+                    })
+                })
+                .collect();
+            let anomalous: Vec<i64> = rows
+                .iter()
+                .filter(|r| !r.anomalies.is_empty())
+                .filter_map(|r| r.flow_id)
+                .take(MAX_LISTED)
+                .collect();
+            out["results"] = json!(results);
+            out["anomalies"] = json!(anomalous);
         }
         "mine" => {
             let inputs: Vec<Value> = rows

@@ -90,6 +90,16 @@ pub struct JobDone {
     pub sent: u32,
 }
 
+/// What a `findings` or `endpoints` step asks to read.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ReadRequest {
+    pub step: String,
+    /// `findings` or `endpoints`.
+    pub what: String,
+    /// The filter, JSON text (an object).
+    pub params: String,
+}
+
 /// A shell command a step wants to run.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ShellRequest {
@@ -139,6 +149,18 @@ pub trait Host {
     fn job(&mut self, _req: JobRequest) -> impl Future<Output = Result<JobDone, HostError>> + Send {
         std::future::ready(Err(HostError::Failed(
             "job steps cannot run here (only active workflow runs start jobs)".into(),
+        )))
+    }
+
+    /// Read stored findings or the endpoint inventory (JSON text). The
+    /// default refuses: only the engine's hosts read the project.
+    fn read(
+        &mut self,
+        _req: ReadRequest,
+    ) -> impl Future<Output = Result<String, HostError>> + Send {
+        std::future::ready(Err(HostError::Failed(
+            "findings and endpoints steps cannot run here (only active workflow runs read the project)"
+                .into(),
         )))
     }
 
@@ -428,6 +450,12 @@ pub(crate) enum COp {
         into: String,
         error: Option<String>,
     },
+    /// A `findings` or `endpoints` read step.
+    Read {
+        what: &'static str,
+        params: Option<Template>,
+        into: String,
+    },
     Finding {
         check: String,
         title: Template,
@@ -476,6 +504,7 @@ impl COp {
             COp::Send { .. } => "send",
             COp::Command { .. } => "command",
             COp::Job { .. } => "job",
+            COp::Read { what, .. } => what,
             COp::Finding { .. } => "finding",
             COp::Each { .. } => "each",
             COp::Color { .. } => "color",
@@ -508,7 +537,7 @@ impl COp {
                     None => out.push("target".into()),
                 }
             }
-            COp::Command { params, .. } | COp::Job { params, .. } => {
+            COp::Command { params, .. } | COp::Job { params, .. } | COp::Read { params, .. } => {
                 if let Some(p) = params {
                     t(p);
                 }
@@ -1165,6 +1194,44 @@ pub async fn run_with<H: Host>(
                             break;
                         }
                     },
+                }
+            }
+            COp::Read { what, params, into } => {
+                let params = match params {
+                    Some(t) => match t.render(&get) {
+                        Ok(v) => lossy(&v),
+                        Err(e) => {
+                            r.status = fail(e);
+                            break;
+                        }
+                    },
+                    None => "{}".to_string(),
+                };
+                let req = ReadRequest {
+                    step: step.label.clone(),
+                    what: (*what).to_string(),
+                    params,
+                };
+                match host.read(req).await {
+                    Ok(out) => {
+                        if let Err(e) = vars.set(into, out.into_bytes(), None) {
+                            r.status = fail(e);
+                            break;
+                        }
+                    }
+                    Err(HostError::Stopped(reason)) => {
+                        r.status = RunStatus::Stopped {
+                            step: step.label.clone(),
+                            reason,
+                        };
+                        break;
+                    }
+                    Err(
+                        HostError::Failed(e) | HostError::Refused(e) | HostError::OutOfScope(e),
+                    ) => {
+                        r.status = fail(format!("{what}: {e}"));
+                        break;
+                    }
                 }
             }
             COp::Finding {
