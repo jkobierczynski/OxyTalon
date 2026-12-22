@@ -139,8 +139,49 @@ oxytalon ext enable mine
 oxytalon ext run mine echo --params '{"hi":1}'
 ```
 
-Installing an unsigned bundle needs the project to allow unsigned modules
-(`oxytalon modules loadable --allow-unsigned`); signing is not yet available.
+Installing an unsigned bundle needs the project to allow unsigned bundles
+(`oxytalon modules loadable --allow-unsigned`). Use that for your own work in
+progress, and sign what you give to others.
+
+## 5. Sign it
+
+A signature says that the holder of a key made exactly this bundle. A project
+that trusts the key can install it without allowing unsigned bundles; every
+capability still needs a person's grant.
+
+```sh
+oxytalon ext keygen --out my-key.pem     # once; prints the public key
+oxytalon ext sign path/to/bundle --key my-key.pem --publisher "Your name"
+oxytalon ext verify path/to/bundle       # checks it, shows key and fingerprint
+```
+
+None of these needs a project. `sign` writes `oxytalon-extension.sig` beside
+the manifest; ship it with the bundle. Things to know:
+
+* The signature covers the exact bytes of the manifest and the component.
+  Sign last, and again after every change. A line-ending conversion (git's
+  `autocrlf`, an editor) breaks it: mark the files `-text` in
+  `.gitattributes` if you keep a signed bundle in a repository.
+* The version must be `MAJOR.MINOR.PATCH`, so an update can be told from a
+  downgrade. Give every release a new version.
+* Keep the private key secret and backed up. Installed copies accept updates
+  from the same key only: with a new key, every user has to accept a change
+  of publisher and grant the permissions again.
+* Publish your public key and its fingerprint somewhere people already trust,
+  such as your website. The name in the signature is only your own claim.
+
+Someone who wants to use your extension runs:
+
+```sh
+oxytalon ext review path/to/bundle       # signer, permissions, what it does
+oxytalon ext publishers trust "Your name" ed25519:...
+oxytalon ext install path/to/bundle
+```
+
+`oxytalon ext publishers rm NAME` ends the trust: that publisher's extensions
+stop in the project, and stay installed with their data. Data kept after `ext
+rm` is given to a later extension with the same id, whoever signed it; use
+`ext rm ID --purge` when you change publisher and the data matters.
 
 ## Views
 

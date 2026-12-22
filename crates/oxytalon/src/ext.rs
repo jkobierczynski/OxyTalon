@@ -1,12 +1,15 @@
 //! `oxytalon ext`: WebAssembly extensions in the project (phase 7, M3).
 //! The bundle directory is read here, on the client: the manifest
-//! (`oxytalon-extension.toml`) and the component it names.
+//! (`oxytalon-extension.toml`), the component it names and its signature
+//! (`oxytalon-extension.sig`). Making a key, signing a bundle and checking
+//! one need no project.
 
 use std::path::{Component as PathPart, Path, PathBuf};
 
 use clap::Subcommand;
 use oxytalon_api::{Client, pb};
 use oxytalon_ext::{MANIFEST_FILE, Manifest};
+use oxytalon_market::{PublicKey, SIGNATURE_FILE, SecretKey, Signature};
 use oxytalon_model::{Error, ErrorCode};
 use serde_json::{Value, json};
 
@@ -18,15 +21,52 @@ pub(crate) enum ExtCmd {
     List,
     /// One extension.
     Show { id: String },
-    /// Install or update from a bundle directory (people only; the project
-    /// must allow unsigned bundles: `oxytalon modules loadable --allow-unsigned`).
+    /// Install or update from a bundle directory (people only). The bundle
+    /// must be signed by a publisher the project trusts (`ext publishers`),
+    /// or the project must allow unsigned bundles
+    /// (`oxytalon modules loadable --allow-unsigned`).
     Install {
         /// Directory holding oxytalon-extension.toml and the component.
         dir: PathBuf,
-        /// Grant every capability the manifest asks for.
+        /// Grant every capability the manifest asks for (`ext review` lists
+        /// them).
         #[arg(long)]
         grant: bool,
+        /// Install it although the installed version came from another
+        /// publisher. Its grants do not carry over.
+        #[arg(long)]
+        accept_publisher_change: bool,
+        /// Install it although a newer version is installed.
+        #[arg(long)]
+        allow_downgrade: bool,
     },
+    /// Show what installing a bundle directory would do: who signed it, the
+    /// permissions it asks for and whether the project allows it. Installs
+    /// nothing.
+    Review { dir: PathBuf },
+    /// The publishers whose signed extensions this project runs.
+    #[command(subcommand)]
+    Publishers(PublishersCmd),
+    /// Make a signing key (no project needed).
+    Keygen {
+        /// File for the private key; must not exist yet.
+        #[arg(long)]
+        out: PathBuf,
+    },
+    /// Sign a bundle directory: writes oxytalon-extension.sig (no project
+    /// needed). Sign again after any change.
+    Sign {
+        dir: PathBuf,
+        /// The private key file from `ext keygen`.
+        #[arg(long)]
+        key: PathBuf,
+        /// Your name as people should see it.
+        #[arg(long)]
+        publisher: String,
+    },
+    /// Check a bundle directory's signature and show who made it (no
+    /// project needed, so it says nothing about trust).
+    Verify { dir: PathBuf },
     /// Set the granted capabilities (people only), e.g. `grant ID log storage`.
     Grant {
         id: String,
@@ -99,6 +139,36 @@ pub(crate) enum ExtCmd {
     },
 }
 
+#[derive(Subcommand)]
+pub(crate) enum PublishersCmd {
+    /// Trusted publishers and their installed extensions.
+    List,
+    /// Trust a publisher's key (people only). Compare it with the one the
+    /// publisher gives somewhere you already trust.
+    Trust {
+        /// What to call them in this project.
+        name: String,
+        /// Their public key, `ed25519:...`.
+        key: String,
+    },
+    /// Stop trusting one (people only): its extensions stop, and stay
+    /// installed.
+    Rm {
+        /// Name or key.
+        publisher: String,
+    },
+}
+
+impl ExtCmd {
+    /// Whether it works on files alone, without a project.
+    pub(crate) fn is_local(&self) -> bool {
+        matches!(
+            self,
+            ExtCmd::Keygen { .. } | ExtCmd::Sign { .. } | ExtCmd::Verify { .. }
+        )
+    }
+}
+
 pub(crate) fn command_json(c: &pb::ExtensionCommandInfo) -> Value {
     json!({
         "name": c.name, "description": c.description, "risk": c.risk,
@@ -114,6 +184,11 @@ pub(crate) fn ext_json(x: &pb::ExtensionInfo) -> Value {
         "missing_grants": x.missing_grants, "provides": x.provides, "enabled": x.enabled,
         "loaded": x.loaded,
         "fault": if x.fault.is_empty() { Value::Null } else { json!(x.fault) },
+        "signature": x.signature.as_ref().map(|s| json!({
+            "publisher": s.publisher, "trusted": s.trusted, "key": s.key,
+            "fingerprint": s.fingerprint,
+        })),
+        "blocked": if x.blocked.is_empty() { Value::Null } else { json!(x.blocked) },
         "installed_ms": x.installed_ms, "updated_ms": x.updated_ms,
         "commands": x.commands.iter().map(command_json).collect::<Vec<_>>(),
         "hook": hook_json(x),
@@ -160,6 +235,8 @@ pub(crate) fn hook_json(x: &pb::ExtensionInfo) -> Value {
 fn line(x: &pb::ExtensionInfo) -> String {
     let state = if x.loaded {
         "loaded".to_string()
+    } else if !x.blocked.is_empty() {
+        format!("not allowed: {}", x.blocked)
     } else if !x.fault.is_empty() {
         format!("faulted: {}", x.fault)
     } else if !x.missing_grants.is_empty() {
@@ -170,10 +247,15 @@ fn line(x: &pb::ExtensionInfo) -> String {
         "off".into()
     };
     format!(
-        "{:<20} {:<10} {} [{}] {}",
+        "{:<20} {:<10} {} {} [{}] {}",
         x.id,
         x.version,
         &x.sha256[..x.sha256.len().min(12)],
+        match &x.signature {
+            None => "unsigned".to_string(),
+            Some(s) if s.trusted => format!("by {}", s.publisher),
+            Some(s) => format!("by {} (not trusted)", s.publisher),
+        },
         x.provides.join(", "),
         state
     ) + &commands_line(x)
@@ -287,15 +369,33 @@ fn commands_line(x: &pb::ExtensionInfo) -> String {
     format!("; commands: {}", list.join(", "))
 }
 
-/// Read a bundle directory: the manifest text and the component bytes.
-pub(crate) fn read_bundle(dir: &Path) -> Result<(String, Vec<u8>), Error> {
-    let mpath = dir.join(MANIFEST_FILE);
-    let manifest = std::fs::read_to_string(&mpath).map_err(|e| {
+/// A bundle directory's files.
+pub(crate) struct Bundle {
+    manifest: String,
+    component: Vec<u8>,
+    /// The text of `oxytalon-extension.sig`; empty when there is none.
+    signature: String,
+}
+
+impl Bundle {
+    /// Its id and version, from the manifest.
+    fn named(&self) -> Result<(String, String), Error> {
+        let m = Manifest::parse(&self.manifest)?;
+        Ok((m.id, m.version))
+    }
+}
+
+/// Read a bundle directory: the manifest, the component it names and, when
+/// there is one, the signature.
+pub(crate) fn read_bundle(dir: &Path) -> Result<Bundle, Error> {
+    let unreadable = |path: &Path, e: std::io::Error| {
         Error::new(
             ErrorCode::NotFound,
-            format!("cannot read {}: {e}", mpath.display()),
+            format!("cannot read {}: {e}", path.display()),
         )
-    })?;
+    };
+    let mpath = dir.join(MANIFEST_FILE);
+    let manifest = std::fs::read_to_string(&mpath).map_err(|e| unreadable(&mpath, e))?;
     let m = Manifest::parse(&manifest)?;
     let rel = Path::new(&m.component);
     if rel.components().any(|c| !matches!(c, PathPart::Normal(_))) {
@@ -305,13 +405,227 @@ pub(crate) fn read_bundle(dir: &Path) -> Result<(String, Vec<u8>), Error> {
         )));
     }
     let cpath = dir.join(rel);
-    let component = std::fs::read(&cpath).map_err(|e| {
+    let component = std::fs::read(&cpath).map_err(|e| unreadable(&cpath, e))?;
+    let spath = dir.join(SIGNATURE_FILE);
+    let signature = match std::fs::read_to_string(&spath) {
+        Ok(text) => text,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => String::new(),
+        // Never install as unsigned what came with a signature.
+        Err(e) => return Err(unreadable(&spath, e)),
+    };
+    Ok(Bundle {
+        manifest,
+        component,
+        signature,
+    })
+}
+
+fn read_text(path: &Path) -> Result<String, Error> {
+    std::fs::read_to_string(path).map_err(|e| {
         Error::new(
             ErrorCode::NotFound,
-            format!("cannot read {}: {e}", cpath.display()),
+            format!("cannot read {}: {e}", path.display()),
         )
-    })?;
-    Ok((manifest, component))
+    })
+}
+
+fn key_json(key: &PublicKey) -> Value {
+    json!({ "key": key.to_string(), "fingerprint": key.fingerprint() })
+}
+
+/// The commands that need no project and no daemon: keys and signatures.
+pub(crate) fn ext_local(cmd: ExtCmd, out: &Output) -> Result<(), Error> {
+    match cmd {
+        ExtCmd::Keygen { out: path } => {
+            let key = SecretKey::generate()?;
+            super::write_new_private(&path, key.to_pem().as_bytes())?;
+            let public = key.public();
+            let mut v = key_json(&public);
+            v["file"] = json!(path.display().to_string());
+            out.ok(&v, || {
+                format!(
+                    "wrote the private key to {} (keep it secret and backed up)\n\
+                     public key:  {public}\nfingerprint: {}",
+                    path.display(),
+                    public.fingerprint()
+                )
+            });
+        }
+        ExtCmd::Sign {
+            dir,
+            key,
+            publisher,
+        } => {
+            let b = read_bundle(&dir)?;
+            let (id, version) = b.named()?;
+            let key = SecretKey::from_pem(&read_text(&key)?)?;
+            let s =
+                oxytalon_market::sign(&key, &publisher, &id, &version, &b.manifest, &b.component)?;
+            let path = dir.join(SIGNATURE_FILE);
+            std::fs::write(&path, s.to_text())
+                .map_err(|e| Error::invalid(format!("{}: {e}", path.display())))?;
+            let mut v = key_json(&s.key);
+            v["id"] = json!(id);
+            v["version"] = json!(version);
+            v["publisher"] = json!(s.publisher);
+            v["file"] = json!(path.display().to_string());
+            out.ok(&v, || {
+                format!(
+                    "signed {id} {version} as {}: {}\nfingerprint: {}",
+                    s.publisher,
+                    path.display(),
+                    s.key.fingerprint()
+                )
+            });
+        }
+        ExtCmd::Verify { dir } => {
+            let b = read_bundle(&dir)?;
+            let (id, version) = b.named()?;
+            if b.signature.is_empty() {
+                return Err(Error::new(
+                    ErrorCode::NotFound,
+                    format!("{id} {version} is not signed (no {SIGNATURE_FILE})"),
+                ));
+            }
+            let s = Signature::parse(&b.signature)?;
+            oxytalon_market::verify(&s, &id, &version, &b.manifest, &b.component)?;
+            let mut v = key_json(&s.key);
+            v["id"] = json!(id);
+            v["version"] = json!(version);
+            v["publisher"] = json!(s.publisher);
+            out.ok(&v, || {
+                format!(
+                    "{id} {version} is unchanged since it was signed\n\
+                     signer (its own name, not proof of who it is): {}\n\
+                     key:         {}\nfingerprint: {}",
+                    s.publisher,
+                    s.key,
+                    s.key.fingerprint()
+                )
+            });
+        }
+        _ => return Err(Error::invalid("this command needs a project")),
+    }
+    Ok(())
+}
+
+fn signature_text(s: &Value) -> String {
+    match s["publisher"].as_str() {
+        None => "unsigned".into(),
+        Some(p) if s["trusted"] == true => format!("signed by {p} (trusted)"),
+        Some(p) => format!(
+            "signed by a key this project does not trust; it calls itself {p}\n  key {}\n  \
+             fingerprint {}",
+            s["key"].as_str().unwrap_or_default(),
+            s["fingerprint"].as_str().unwrap_or_default()
+        ),
+    }
+}
+
+/// What an install would do, for a person to read before it.
+fn review_text(r: &Value) -> String {
+    let s = |v: &Value| v.as_str().unwrap_or_default().to_owned();
+    let rows = |v: &Value| v.as_array().cloned().unwrap_or_default();
+    let mut l = vec![
+        format!("{} {} ({})", s(&r["name"]), s(&r["version"]), s(&r["id"])),
+        s(&r["description"]),
+        format!("sha256 {}", s(&r["sha256"])),
+        signature_text(&r["signature"]),
+    ];
+    if let Some(v) = r["installed"]["version"].as_str() {
+        l.push(format!("{} of the installed {v}", s(&r["change"])));
+    }
+    let permissions = rows(&r["permissions"]);
+    if permissions.is_empty() {
+        l.push("asks for no permissions".into());
+    } else {
+        l.push("permissions it asks for:".into());
+    }
+    for p in permissions {
+        l.push(format!(
+            "  {:<12} {}{}",
+            s(&p["capability"]),
+            s(&p["description"]),
+            if p["granted"] == true {
+                " (granted)"
+            } else {
+                ""
+            }
+        ));
+    }
+    l.push("what it does:".into());
+    for p in rows(&r["provides"]) {
+        l.push(format!("  {:<18} {}", s(&p["name"]), s(&p["description"])));
+    }
+    for c in rows(&r["commands"]) {
+        let sends = match c["max_sends"].as_u64() {
+            Some(n) if n > 0 => format!(", up to {n} request(s) a run"),
+            _ => String::new(),
+        };
+        l.push(format!(
+            "  command {}: {}{sends}",
+            s(&c["name"]),
+            s(&c["risk"])
+        ));
+    }
+    match r["refused"].as_str() {
+        None => l.push("this project allows installing it".into()),
+        Some(why) => l.push(format!("would be refused: {why}")),
+    }
+    // The bundle wrote some of this text: nothing in it may drive the
+    // terminal.
+    l.retain(|x| !x.is_empty());
+    l.join("\n")
+        .chars()
+        .map(|c| if c.is_control() && c != '\n' { ' ' } else { c })
+        .collect()
+}
+
+fn publisher_json(p: &pb::ExtensionPublisher) -> Value {
+    json!({
+        "name": p.name, "key": p.key, "fingerprint": p.fingerprint,
+        "added_ms": p.added_ms, "extensions": p.extensions,
+    })
+}
+
+async fn publishers(cmd: PublishersCmd, c: &mut Client, out: &Output) -> Result<(), Error> {
+    let r = match cmd {
+        PublishersCmd::List => {
+            c.list_extension_publishers(pb::ListExtensionPublishersRequest {})
+                .await
+        }
+        PublishersCmd::Trust { name, key } => {
+            c.trust_extension_publisher(pb::TrustExtensionPublisherRequest { name, key })
+                .await
+        }
+        PublishersCmd::Rm { publisher } => {
+            c.remove_extension_publisher(pb::RemoveExtensionPublisherRequest { publisher })
+                .await
+        }
+    };
+    let l = r.map_err(st)?.into_inner().publishers;
+    out.ok(&l.iter().map(publisher_json).collect::<Vec<_>>(), || {
+        if l.is_empty() {
+            return "no publisher is trusted".into();
+        }
+        l.iter()
+            .map(|p| {
+                format!(
+                    "{}\n  key {}\n  fingerprint {}\n  extensions: {}",
+                    p.name,
+                    p.key,
+                    p.fingerprint,
+                    if p.extensions.is_empty() {
+                        "none".into()
+                    } else {
+                        p.extensions.join(", ")
+                    }
+                )
+            })
+            .collect::<Vec<_>>()
+            .join("\n")
+    });
+    Ok(())
 }
 
 pub(crate) async fn ext(cmd: ExtCmd, c: &mut Client, out: &Output) -> Result<(), Error> {
@@ -350,13 +664,39 @@ pub(crate) async fn ext(cmd: ExtCmd, c: &mut Client, out: &Output) -> Result<(),
                 })?;
             one(x, out);
         }
-        ExtCmd::Install { dir, grant } => {
-            let (manifest, component) = read_bundle(&dir)?;
+        ExtCmd::Keygen { .. } | ExtCmd::Sign { .. } | ExtCmd::Verify { .. } => ext_local(cmd, out)?,
+        ExtCmd::Publishers(cmd) => publishers(cmd, c, out).await?,
+        ExtCmd::Review { dir } => {
+            let b = read_bundle(&dir)?;
+            let r = c
+                .review_extension(pb::InstallExtensionRequest {
+                    manifest: b.manifest,
+                    component: b.component,
+                    signature: b.signature,
+                    ..Default::default()
+                })
+                .await
+                .map_err(st)?
+                .into_inner();
+            let v: Value = serde_json::from_str(&r.json)
+                .map_err(|e| Error::new(ErrorCode::Internal, e.to_string()))?;
+            out.ok(&v, || review_text(&v));
+        }
+        ExtCmd::Install {
+            dir,
+            grant,
+            accept_publisher_change,
+            allow_downgrade,
+        } => {
+            let b = read_bundle(&dir)?;
             let x = c
                 .install_extension(pb::InstallExtensionRequest {
-                    manifest,
-                    component,
+                    manifest: b.manifest,
+                    component: b.component,
                     grant,
+                    signature: b.signature,
+                    accept_publisher_change,
+                    allow_downgrade,
                 })
                 .await
                 .map_err(st)?

@@ -2642,6 +2642,8 @@ async fn an_agent_calls_extension_commands_as_tools() {
             assert_eq!(r["error"], "send refused", "{r}");
             let x = m.ok("extensions_list", json!({}));
             assert_eq!(x["extensions"][1]["commands"][0]["risk"], "send", "{x}");
+            assert!(x["extensions"][1]["signature"].is_null(), "{x}");
+            assert!(x["extensions"][1]["blocked"].is_null(), "{x}");
             assert_eq!(x["extensions"][0]["views"][0]["name"], "main", "{x}");
 
             // Views render as text, a read an agent may do.

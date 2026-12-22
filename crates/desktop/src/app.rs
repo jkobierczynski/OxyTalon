@@ -2700,7 +2700,7 @@ impl App {
             let mut unsigned = l.allow_unsigned;
             if ui
                 .checkbox(&mut unsigned, "Allow unsigned extension bundles")
-                .on_hover_text("Used by the extension host; off by default")
+                .on_hover_text("Run extensions nobody signed, or signed by a publisher this project does not trust. Off by default.")
                 .changed()
             {
                 self.backend.set_module_loadable(pb::ModuleLoadable {

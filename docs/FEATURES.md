@@ -1315,12 +1315,16 @@ Steps by name: `crawl`, `crawl-roles`, `js-maps`, `discover`, `mine`, `active`, 
 Extensions are WebAssembly components (`oxytalon:extension` WIT interface) run in a sandbox with no WASI, no files and no network of their own. They can provide passive checks, payload generators, commands, traffic hooks, active scan rules and views (tool tabs, tabs on a flow or finding, settings panels), and add context actions, Decoder transforms, History columns and status-bar items to the existing views ([EXTENSION_UI.md](EXTENSION_UI.md)). They get only the capabilities a person grants (`log`, `storage`, `http-send`, `probe`, `traffic`).
 
 ```
-oxytalon modules loadable --allow-unsigned      # bundles are not signed yet
+oxytalon ext review ./dist/jwt                  # who signed it, the permissions it asks for
+oxytalon ext publishers trust Acme ed25519:...  # run what this publisher signs
+oxytalon modules loadable --allow-unsigned      # or allow unsigned bundles
 oxytalon ext install ./dist/jwt --grant
 oxytalon ext list
 oxytalon ext run jwt decode --params '{"token":"eyJ..."}'
 oxytalon ext view jwt editor
 ```
+
+A bundle runs only when a publisher the project trusts signed it, or while the project allows unsigned bundles; one changed after signing never does. Trust adds no permission: each still needs a person's grant. An update must come from the same publisher and must not be older, unless a person accepts it. `ext keygen`, `ext sign` and `ext verify` make and check signatures. The desktop's Project view shows the same review before its Install button.
 
 Limits are enforced by the host: fuel per call, memory, output sizes. A faulting extension stops alone, a traffic hook that is late or fails leaves the message unchanged, and every send goes through the connector and the agent policy. Each command is also an MCP tool. A Rust SDK and two examples (a JWT workbench and a payload library) are in `extensions/`; see [EXTENSION_SDK.md](EXTENSION_SDK.md). A TypeScript/JavaScript template is in `extensions/templates/typescript`.and [EXTENSION_UI.md](EXTENSION_UI.md).
 

@@ -94,6 +94,26 @@ impl Capability {
         }
     }
 
+    /// What granting it allows, for the person deciding.
+    pub fn describe(self) -> &'static str {
+        match self {
+            Capability::Log => "Write lines to its own log in this project.",
+            Capability::Storage => {
+                "Keep its own data in this project. It cannot read another extension's data."
+            }
+            Capability::HttpSend => {
+                "Send requests to targets inside this project's scope, only while one of its send \
+                 commands runs."
+            }
+            Capability::Traffic => {
+                "Read, change and drop the requests and responses that pass through the proxy."
+            }
+            Capability::Probe => {
+                "Send requests to an active scan's target while a scan runs one of its rules."
+            }
+        }
+    }
+
     /// Whether the capability is an interface the component imports
     /// (`traffic` is a right over an export instead).
     pub fn is_import(self) -> bool {
@@ -144,6 +164,24 @@ impl Export {
 
     pub fn parse(s: &str) -> Option<Self> {
         Self::ALL.into_iter().find(|c| c.as_str() == s)
+    }
+
+    /// What an extension that provides it is shown or does, for the person
+    /// deciding: these need no capability of their own.
+    pub fn describe(self) -> &'static str {
+        match self {
+            Export::PassiveCheck => {
+                "Reads every request and response the passive scanner checks, and raises findings."
+            }
+            Export::PayloadGenerator => "Makes payloads for the fuzzer.",
+            Export::Command => "Adds commands you and your agents can run.",
+            Export::TrafficHook => "Handles messages passing through the proxy.",
+            Export::ActiveRule => "Adds rules to active scans.",
+            Export::Ui => {
+                "Draws views in the app. A view on a message or finding is shown that message or \
+                 finding."
+            }
+        }
     }
 
     pub fn export_name(self) -> String {

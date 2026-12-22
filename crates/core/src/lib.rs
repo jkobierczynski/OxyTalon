@@ -34,6 +34,7 @@ pub mod discover;
 pub mod dom_scan;
 pub mod ext_hooks;
 pub mod ext_rules;
+pub mod ext_trust;
 pub mod ext_views;
 pub mod extensions;
 pub mod flow_search;

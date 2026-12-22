@@ -3627,6 +3627,30 @@ pub fn extension_to_pb(x: oxytalon_core::extensions::ExtensionView) -> pb::Exten
                 command: s.command,
             })
             .collect(),
+        signature: x.signature.map(|s| pb::ExtensionSignatureInfo {
+            publisher: s.publisher,
+            trusted: s.trusted,
+            key: s.key,
+            fingerprint: s.fingerprint,
+        }),
+        blocked: x.blocked.unwrap_or_default(),
+    }
+}
+
+pub fn publishers_to_pb(
+    list: Vec<oxytalon_core::ext_trust::PublisherView>,
+) -> pb::ListExtensionPublishersReply {
+    pb::ListExtensionPublishersReply {
+        publishers: list
+            .into_iter()
+            .map(|p| pb::ExtensionPublisher {
+                name: p.name,
+                key: p.key,
+                fingerprint: p.fingerprint,
+                added_ms: p.added_ms,
+                extensions: p.extensions,
+            })
+            .collect(),
     }
 }
 

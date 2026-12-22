@@ -3350,23 +3350,68 @@ impl Backend {
         });
     }
 
-    /// Install or update from a bundle directory on this machine: the
-    /// manifest and the component it names are read here and sent.
-    pub fn install_extension(&self, dir: PathBuf, grant: bool) {
-        self.call("InstallExtension", move |mut c| async move {
-            let (manifest, component) = read_bundle(&dir)?;
-            c.install_extension(pb::InstallExtensionRequest {
-                manifest,
-                component,
+    /// Read a bundle (from a directory on this machine, or one read before)
+    /// and ask the daemon what installing it would do. The bundle comes back
+    /// with the answer, so what a person then installs is what they were
+    /// shown, whatever happened to the files since.
+    pub fn review_extension(
+        &self,
+        source: BundleSource,
+    ) -> Receiver<Result<(ExtensionBundle, serde_json::Value), String>> {
+        self.polled(move |mut c| async move {
+            let bundle = match source {
+                BundleSource::Directory(dir) => {
+                    read_bundle(&dir).map_err(|e| Status::failed_precondition(e.message))?
+                }
+                BundleSource::Read(b) => b,
+            };
+            let r = c.review_extension(bundle.request()).await?.into_inner();
+            let v = serde_json::from_str(&r.json).map_err(|e| Status::internal(e.to_string()))?;
+            Ok((bundle, v))
+        })
+    }
+
+    /// Install or update from a reviewed bundle. `confirm` is the review's
+    /// confirmation the person gave (`publisher_change` or `downgrade`).
+    pub fn install_extension(
+        &self,
+        bundle: ExtensionBundle,
+        grant: bool,
+        confirm: Option<String>,
+    ) -> Receiver<Result<pb::ExtensionInfo, String>> {
+        self.polled(move |mut c| async move {
+            let request = pb::InstallExtensionRequest {
                 grant,
-            })
-            .await?;
-            let r = c
-                .list_extensions(pb::ListExtensionsRequest {})
-                .await?
-                .into_inner();
-            Ok(Reply::Extensions(r.extensions))
-        });
+                accept_publisher_change: confirm.as_deref() == Some("publisher_change"),
+                allow_downgrade: confirm.as_deref() == Some("downgrade"),
+                ..bundle.request()
+            };
+            Ok(c.install_extension(request).await?.into_inner())
+        })
+    }
+
+    /// The trusted extension publishers, after the change asked for.
+    pub fn extension_publishers(
+        &self,
+        call: PublisherCall,
+    ) -> Receiver<Result<Vec<pb::ExtensionPublisher>, String>> {
+        self.polled(move |mut c| async move {
+            let r = match call {
+                PublisherCall::List => {
+                    c.list_extension_publishers(pb::ListExtensionPublishersRequest {})
+                        .await?
+                }
+                PublisherCall::Trust { name, key } => {
+                    c.trust_extension_publisher(pb::TrustExtensionPublisherRequest { name, key })
+                        .await?
+                }
+                PublisherCall::Remove(publisher) => {
+                    c.remove_extension_publisher(pb::RemoveExtensionPublisherRequest { publisher })
+                        .await?
+                }
+            };
+            Ok(r.into_inner().publishers)
+        })
     }
 
     pub fn grant_extension(&self, id: String, granted: Vec<String>) {
@@ -4662,9 +4707,48 @@ pub fn fuzz_ws_base_of_flow(
     })
 }
 
-/// The manifest text and component bytes of a bundle directory. Only the
-/// manifest's `component` key is read here; the daemon checks the rest.
-pub fn read_bundle(dir: &std::path::Path) -> Result<(String, Vec<u8>), ApiError> {
+/// An extension bundle's files, held from its review to its install.
+#[derive(Debug, Clone, Default)]
+pub struct ExtensionBundle {
+    pub manifest: String,
+    pub component: Vec<u8>,
+    /// The text of `oxytalon-extension.sig`; empty when unsigned.
+    pub signature: String,
+}
+
+impl ExtensionBundle {
+    fn request(&self) -> pb::InstallExtensionRequest {
+        pb::InstallExtensionRequest {
+            manifest: self.manifest.clone(),
+            component: self.component.clone(),
+            signature: self.signature.clone(),
+            ..Default::default()
+        }
+    }
+}
+
+/// Where a bundle to review comes from.
+#[derive(Debug, Clone)]
+pub enum BundleSource {
+    Directory(PathBuf),
+    Read(ExtensionBundle),
+}
+
+/// A question about, or a change to, the trusted publishers.
+#[derive(Debug, Clone)]
+pub enum PublisherCall {
+    List,
+    Trust {
+        name: String,
+        key: String,
+    },
+    /// By name or key.
+    Remove(String),
+}
+
+/// The files of a bundle directory. Only the manifest's `component` key is
+/// read here; the daemon checks the rest.
+pub fn read_bundle(dir: &std::path::Path) -> Result<ExtensionBundle, ApiError> {
     let local = |code: &str, message: String| ApiError {
         code: code.into(),
         message,
@@ -4693,7 +4777,23 @@ pub fn read_bundle(dir: &std::path::Path) -> Result<(String, Vec<u8>), ApiError>
     let cpath = dir.join(rel);
     let bytes = std::fs::read(&cpath)
         .map_err(|e| local("not_found", format!("cannot read {}: {e}", cpath.display())))?;
-    Ok((manifest, bytes))
+    let spath = dir.join("oxytalon-extension.sig");
+    let signature = match std::fs::read_to_string(&spath) {
+        Ok(text) => text,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => String::new(),
+        // Never treat as unsigned what came with a signature.
+        Err(e) => {
+            return Err(local(
+                "not_found",
+                format!("cannot read {}: {e}", spath.display()),
+            ));
+        }
+    };
+    Ok(ExtensionBundle {
+        manifest,
+        component: bytes,
+        signature,
+    })
 }
 
 /// Write a new file only the owner can read (refuses to overwrite one).
