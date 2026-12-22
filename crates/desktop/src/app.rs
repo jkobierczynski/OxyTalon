@@ -86,6 +86,8 @@ pub(crate) const RED: Color32 = Color32::from_rgb(235, 90, 80);
 const GREEN: Color32 = Color32::from_rgb(90, 190, 110);
 const AMBER: Color32 = Color32::from_rgb(230, 170, 60);
 const BLUE: Color32 = Color32::from_rgb(110, 160, 230);
+/// The colours above; `crate::text_color` darkens text in them on light themes.
+pub(crate) const STATUS_COLORS: [Color32; 4] = [RED, GREEN, AMBER, BLUE];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum View {

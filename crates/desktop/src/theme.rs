@@ -67,6 +67,19 @@ pub enum Theme {
     Snow,
     Ivory,
     HighContrastLight,
+    // Soft light looks: dimmed backgrounds, no white surfaces.
+    Linen,
+    Parchment,
+    Oatmeal,
+    Clay,
+    RoseDust,
+    LavenderGrey,
+    DuskBlue,
+    SeaGlass,
+    Eucalyptus,
+    Lichen,
+    Fog,
+    Pebble,
     // Coloured text.
     GreenPhosphor,
     AmberTerminal,
@@ -117,10 +130,39 @@ pub const ALL: &[(Theme, &str)] = &[
     (Theme::Snow, "Snow"),
     (Theme::Ivory, "Ivory"),
     (Theme::HighContrastLight, "High contrast light"),
+    (Theme::Linen, "Linen"),
+    (Theme::Parchment, "Parchment"),
+    (Theme::Oatmeal, "Oatmeal"),
+    (Theme::Clay, "Clay"),
+    (Theme::RoseDust, "Rose dust"),
+    (Theme::LavenderGrey, "Lavender grey"),
+    (Theme::DuskBlue, "Dusk blue"),
+    (Theme::SeaGlass, "Sea glass"),
+    (Theme::Eucalyptus, "Eucalyptus"),
+    (Theme::Lichen, "Lichen"),
+    (Theme::Fog, "Fog"),
+    (Theme::Pebble, "Pebble"),
     (Theme::GreenPhosphor, "Green phosphor"),
     (Theme::AmberTerminal, "Amber terminal"),
     (Theme::Ocean, "Ocean"),
     (Theme::Matrix, "Matrix"),
+];
+
+/// Light themes that go easy on the eyes: backgrounds well below white, and
+/// edit boxes only a little lighter than the panels around them.
+pub const SOFT_LIGHT: &[Theme] = &[
+    Theme::Linen,
+    Theme::Parchment,
+    Theme::Oatmeal,
+    Theme::Clay,
+    Theme::RoseDust,
+    Theme::LavenderGrey,
+    Theme::DuskBlue,
+    Theme::SeaGlass,
+    Theme::Eucalyptus,
+    Theme::Lichen,
+    Theme::Fog,
+    Theme::Pebble,
 ];
 
 /// The themes as the Appearance window groups them.
@@ -157,6 +199,7 @@ pub const GROUPS: &[(&str, &[Theme])] = &[
         ],
     ),
     ("Clear light", &[Theme::Paper, Theme::Snow, Theme::Ivory]),
+    ("Soft light (less bright)", SOFT_LIGHT),
     (
         "Coloured text",
         &[
@@ -212,9 +255,15 @@ pub enum ColorSlot {
     Errors,
     RequestPane,
     ResponsePane,
+    ButtonText,
+    HeadingText,
+    SmallText,
+    CodeText,
+    EditorText,
 }
 
-/// Every slot, with its label and what it colours.
+/// Every pane colour, with its label and what it colours. The colours of
+/// one kind of text (`crate::text_color::slot`) are set beside its font.
 pub const SLOTS: &[(ColorSlot, &str, &str)] = &[
     (
         ColorSlot::Background,
@@ -334,9 +383,27 @@ pub fn readable_on(text: Color32, bg: Color32) -> bool {
 
 /// Colour overrides by slot, as `#rrggbb` (kept in the config file).
 /// Unset slots keep the theme's colour; unreadable values are ignored.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
 #[serde(transparent)]
 pub struct Colors(pub BTreeMap<ColorSlot, String>);
+
+/// Slots this version does not know are left out, so a config file or a
+/// shared theme from a newer one still loads.
+impl<'de> Deserialize<'de> for Colors {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        use serde::de::IntoDeserializer;
+        use serde::de::value::{Error, StrDeserializer};
+        let raw = BTreeMap::<String, String>::deserialize(d)?;
+        Ok(Colors(
+            raw.into_iter()
+                .filter_map(|(k, v)| {
+                    let k: StrDeserializer<'_, Error> = k.as_str().into_deserializer();
+                    Some((ColorSlot::deserialize(k).ok()?, v))
+                })
+                .collect(),
+        ))
+    }
+}
 
 impl Colors {
     pub fn is_empty(&self) -> bool {
@@ -358,15 +425,25 @@ impl Colors {
         }
     }
 
-    /// Lay the overrides over a theme's visuals, except a text colour that
-    /// could not be read on the background (it would make the whole window,
-    /// the Appearance window included, unreadable).
+    /// Lay the overrides over a theme's visuals so that text always stays
+    /// readable (the Appearance window included): a text colour too close to
+    /// the background is not used, a background that swallows the theme's
+    /// own text gets dark or light ink, and edit boxes and windows on which
+    /// that text could not be read keep a colour close to the background.
     pub fn apply_readable(&self, v: &mut Visuals) {
         let mut c = self.clone();
         if !self.text_readable(v) {
             c.set(ColorSlot::Text, None);
         }
         c.apply(v);
+        if !readable_on(v.text_color(), v.panel_fill) {
+            set_slot(v, ColorSlot::Text, ink_for(v.panel_fill));
+        }
+        for slot in [ColorSlot::EditBoxes, ColorSlot::Windows] {
+            if !readable_on(v.text_color(), slot_color(v, slot)) {
+                set_slot(v, slot, v.panel_fill);
+            }
+        }
     }
 
     /// Whether the text override (if any) stands off the background these
@@ -388,6 +465,15 @@ impl Colors {
     }
 }
 
+/// Dark or light ink, whichever stands out on `bg`.
+pub fn ink_for(bg: Color32) -> Color32 {
+    if luminance(bg) >= DARK_BELOW {
+        Color32::from_gray(0x16)
+    } else {
+        Color32::from_gray(0xEC)
+    }
+}
+
 /// The colour a slot has in the given visuals.
 pub fn slot_color(v: &Visuals, slot: ColorSlot) -> Color32 {
     match slot {
@@ -401,6 +487,11 @@ pub fn slot_color(v: &Visuals, slot: ColorSlot) -> Color32 {
         ColorSlot::Selection => v.selection.bg_fill,
         ColorSlot::Warnings => v.warn_fg_color,
         ColorSlot::Errors => v.error_fg_color,
+        ColorSlot::ButtonText
+        | ColorSlot::HeadingText
+        | ColorSlot::SmallText
+        | ColorSlot::CodeText
+        | ColorSlot::EditorText => v.text_color(),
         ColorSlot::RequestPane => default_pane_color(v, MessagePane::Request),
         ColorSlot::ResponsePane => default_pane_color(v, MessagePane::Response),
     }
@@ -449,6 +540,12 @@ fn set_slot(v: &mut Visuals, slot: ColorSlot, c: Color32) {
         // Not part of egui's visuals: kept in the context's memory
         // (`set_message_panes`) and laid on by the message editors.
         ColorSlot::RequestPane | ColorSlot::ResponsePane => {}
+        // One kind of text only: `crate::text_color` lays these on.
+        ColorSlot::ButtonText
+        | ColorSlot::HeadingText
+        | ColorSlot::SmallText
+        | ColorSlot::CodeText
+        | ColorSlot::EditorText => {}
     }
 }
 
@@ -464,6 +561,9 @@ pub fn parse_hex(s: &str) -> Option<Color32> {
 pub fn to_hex(c: Color32) -> String {
     format!("#{:02x}{:02x}{:02x}", c.r(), c.g(), c.b())
 }
+
+/// Backgrounds below this luminance make a dark theme.
+const DARK_BELOW: u16 = 140;
 
 /// Least luminance difference between text and the background for a text
 /// colour override to be used.
@@ -548,6 +648,18 @@ impl Theme {
             Theme::Snow => "snow",
             Theme::Ivory => "ivory",
             Theme::HighContrastLight => "high_contrast_light",
+            Theme::Linen => "linen",
+            Theme::Parchment => "parchment",
+            Theme::Oatmeal => "oatmeal",
+            Theme::Clay => "clay",
+            Theme::RoseDust => "rose_dust",
+            Theme::LavenderGrey => "lavender_grey",
+            Theme::DuskBlue => "dusk_blue",
+            Theme::SeaGlass => "sea_glass",
+            Theme::Eucalyptus => "eucalyptus",
+            Theme::Lichen => "lichen",
+            Theme::Fog => "fog",
+            Theme::Pebble => "pebble",
             Theme::GreenPhosphor => "green_phosphor",
             Theme::AmberTerminal => "amber_terminal",
             Theme::Ocean => "ocean",
@@ -724,6 +836,67 @@ impl Theme {
                 c(0x1A, 0x1A, 0x24),
                 c(0x7A, 0x3E, 0x9D),
             ),
+            // Soft light looks.
+            Theme::Linen => (
+                c(0xE0, 0xD9, 0xCB),
+                c(0x28, 0x23, 0x1B),
+                c(0x7D, 0x4F, 0x1A),
+            ),
+            Theme::Parchment => (
+                c(0xDA, 0xCF, 0xB2),
+                c(0x2B, 0x24, 0x13),
+                c(0x7A, 0x4A, 0x10),
+            ),
+            Theme::Oatmeal => (
+                c(0xD5, 0xCE, 0xC1),
+                c(0x25, 0x21, 0x1B),
+                c(0x5D, 0x4A, 0x8A),
+            ),
+            Theme::Clay => (
+                c(0xDC, 0xC9, 0xBC),
+                c(0x2C, 0x1F, 0x18),
+                c(0x8F, 0x3F, 0x1F),
+            ),
+            Theme::RoseDust => (
+                c(0xDC, 0xCD, 0xCF),
+                c(0x2C, 0x1D, 0x22),
+                c(0x8C, 0x2F, 0x55),
+            ),
+            Theme::LavenderGrey => (
+                c(0xD1, 0xCC, 0xDC),
+                c(0x22, 0x1E, 0x2E),
+                c(0x5B, 0x3F, 0xA0),
+            ),
+            Theme::DuskBlue => (
+                c(0xC6, 0xD0, 0xDC),
+                c(0x17, 0x21, 0x2D),
+                c(0x1F, 0x52, 0x88),
+            ),
+            Theme::SeaGlass => (
+                c(0xC5, 0xD6, 0xD3),
+                c(0x14, 0x25, 0x1F),
+                c(0x0F, 0x5F, 0x5C),
+            ),
+            Theme::Eucalyptus => (
+                c(0xC9, 0xD5, 0xC6),
+                c(0x1A, 0x26, 0x1A),
+                c(0x2D, 0x61, 0x37),
+            ),
+            Theme::Lichen => (
+                c(0xD1, 0xD3, 0xB8),
+                c(0x22, 0x24, 0x0F),
+                c(0x59, 0x61, 0x0F),
+            ),
+            Theme::Fog => (
+                c(0xD2, 0xD5, 0xD9),
+                c(0x1B, 0x1E, 0x22),
+                c(0x1F, 0x5A, 0x96),
+            ),
+            Theme::Pebble => (
+                c(0xC4, 0xC5, 0xC3),
+                c(0x16, 0x17, 0x16),
+                c(0x20, 0x5C, 0x8F),
+            ),
             // Coloured text on a dark ground.
             Theme::GreenPhosphor => (
                 c(0x0A, 0x14, 0x0A),
@@ -836,31 +1009,150 @@ impl Theme {
         }
     }
 
-    /// Apply to the context, with the colour overrides laid on top.
-    /// Called at start-up and on every change.
-    pub fn apply(self, ctx: &Context, colors: &Colors, weight: TextWeight) {
-        ctx.set_theme(self.preference());
-        for (theme, dark) in [(egui::Theme::Dark, true), (egui::Theme::Light, false)] {
-            let mut v = self.visuals(dark);
-            colors.apply_readable(&mut v);
-            weight.apply(&mut v);
-            ctx.set_visuals_of(theme, v);
-        }
-    }
-
     /// The visuals of a palette theme (`None` for the others).
     fn palette_visuals(self) -> Option<Visuals> {
         let (bg, text, accent) = self.palette()?;
-        let dark = luminance(bg) < 140;
+        let dark = luminance(bg) < DARK_BELOW;
         let mut v = if dark {
             Visuals::dark()
         } else {
             Visuals::light()
         };
         paint(&mut v, bg, text, accent, dark);
+        if SOFT_LIGHT.contains(&self) {
+            soften(&mut v, bg);
+        }
         Some(v)
     }
 }
+
+/// Most themes of the person's own, and the longest name.
+pub const MAX_CUSTOM: usize = 100;
+pub const MAX_NAME: usize = 40;
+
+/// A theme of the person's own: a built-in one to start from and the colours
+/// changed. A changed background, text or accent shades everything derived
+/// from it (controls, stripes, edit boxes), so three colours make a theme.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CustomTheme {
+    /// Unique, never shown; the config file's `theme` is `custom:<id>`.
+    #[serde(default)]
+    pub id: String,
+    #[serde(default)]
+    pub name: String,
+    /// The built-in theme below it ([`Theme::as_str`]).
+    #[serde(default)]
+    pub base: String,
+    #[serde(default)]
+    pub colors: Colors,
+}
+
+/// Set the window's visuals: `dark` while the desktop (or `pref`) says dark,
+/// `light` otherwise. Called at start-up and on every change.
+pub fn use_visuals(
+    ctx: &Context,
+    pref: ThemePreference,
+    dark: Visuals,
+    light: Visuals,
+    weight: TextWeight,
+) {
+    ctx.set_theme(pref);
+    for (theme, mut v) in [(egui::Theme::Dark, dark), (egui::Theme::Light, light)] {
+        weight.apply(&mut v);
+        ctx.set_visuals_of(theme, v);
+    }
+}
+
+impl CustomTheme {
+    /// Never `System`: a person's theme looks the same on every desktop.
+    pub fn base(&self) -> Theme {
+        match Theme::from_config(&self.base) {
+            Theme::System => match self.colors.get(ColorSlot::Background) {
+                Some(bg) if luminance(bg) < DARK_BELOW => Theme::Dark,
+                _ => Theme::Light,
+            },
+            t => t,
+        }
+    }
+
+    /// The theme before the colours of single surfaces are laid over it.
+    pub fn base_visuals(&self) -> Visuals {
+        let base = self.base().visuals(false);
+        let get = |s| self.colors.get(s);
+        let (bg, text, accent) = (
+            get(ColorSlot::Background),
+            get(ColorSlot::Text),
+            get(ColorSlot::Accent),
+        );
+        if bg.is_none() && text.is_none() && accent.is_none() {
+            return base;
+        }
+        let bg = bg.unwrap_or(base.panel_fill);
+        let dark = luminance(bg) < DARK_BELOW;
+        let text = text
+            .filter(|t| readable_on(*t, bg))
+            .or_else(|| Some(base.text_color()).filter(|t| readable_on(*t, bg)))
+            .unwrap_or_else(|| ink_for(bg));
+        let mut v = if dark {
+            Visuals::dark()
+        } else {
+            Visuals::light()
+        };
+        paint(
+            &mut v,
+            bg,
+            text,
+            accent.unwrap_or(base.hyperlink_color),
+            dark,
+        );
+        if !dark && luminance(bg) < SOFT_BELOW {
+            soften(&mut v, bg);
+        }
+        v
+    }
+
+    /// The theme as text to share.
+    pub fn export(&self) -> String {
+        let doc = serde_json::json!({
+            "oxytalon_theme": 1,
+            "name": self.name,
+            "base": self.base,
+            "colors": self.colors,
+        });
+        serde_json::to_string_pretty(&doc).unwrap_or_default()
+    }
+
+    /// Read a shared theme (it gets its id when it is added).
+    pub fn import(text: &str) -> Result<Self, String> {
+        let v: serde_json::Value =
+            serde_json::from_str(text.trim()).map_err(|e| format!("This is not a theme: {e}"))?;
+        if v.get("oxytalon_theme").and_then(|n| n.as_u64()) != Some(1) {
+            return Err("This is not an OxyTalon theme (no \"oxytalon_theme\": 1).".into());
+        }
+        let mut t: CustomTheme =
+            serde_json::from_value(v).map_err(|e| format!("This theme cannot be read: {e}"))?;
+        t.id = String::new();
+        t.base = t.base().as_str().into();
+        t.name = clean_name(&t.name).ok_or("This theme has no name.")?;
+        t.colors.0.retain(|_, c| parse_hex(c).is_some());
+        Ok(t)
+    }
+}
+
+/// A theme name as kept: trimmed, on one line, not too long; `None` when
+/// nothing is left.
+pub fn clean_name(name: &str) -> Option<String> {
+    let n: String = name
+        .chars()
+        .map(|c| if c.is_control() { ' ' } else { c })
+        .collect();
+    let n: String = n.trim().chars().take(MAX_NAME).collect();
+    let n = n.trim_end();
+    (!n.is_empty()).then(|| n.to_string())
+}
+
+/// Light backgrounds below this luminance get soft edit boxes too.
+const SOFT_BELOW: u16 = 222;
 
 /// Lay a (background, text, accent) palette over the base visuals. Shades for
 /// controls, the faint stripe and edit boxes are derived from the background
@@ -917,6 +1209,14 @@ fn paint(v: &mut Visuals, bg: Color32, text: Color32, accent: Color32, dark: boo
 
     v.selection.bg_fill = mix(bg, accent, 0.55);
     v.selection.stroke.color = text;
+}
+
+/// A soft light look: edit boxes a little lighter than the panel instead of
+/// near white, and warnings and errors dark enough for a dimmed background.
+fn soften(v: &mut Visuals, bg: Color32) {
+    v.extreme_bg_color = mix(bg, Color32::WHITE, 0.28);
+    v.warn_fg_color = Color32::from_rgb(0x8A, 0x3D, 0x00);
+    v.error_fg_color = Color32::from_rgb(0xA8, 0x14, 0x14);
 }
 
 /// egui's light base draws text in mid greys (80 and 60); a darker ink reads
@@ -1015,7 +1315,7 @@ impl TextWeight {
 }
 
 /// Mix two colors by `t` (0 keeps `a`, 1 gives `b`), per channel.
-fn mix(a: Color32, b: Color32, t: f32) -> Color32 {
+pub fn mix(a: Color32, b: Color32, t: f32) -> Color32 {
     let t = t.clamp(0.0, 1.0);
     let m = |x: u8, y: u8| (x as f32 + (y as f32 - x as f32) * t).round() as u8;
     Color32::from_rgb(m(a.r(), b.r()), m(a.g(), b.g()), m(a.b(), b.b()))
@@ -1150,6 +1450,28 @@ impl egui::theme::StyleProvider<egui::widget_style::TextEditStyle> for MutedHint
         s.hint_text_color = hint_color(v.text_color(), v.text_edit_bg_color());
         s
     }
+}
+
+/// egui's own button style, in the button font: egui 0.38 draws buttons in
+/// the body font, so the Appearance window's button font had no effect.
+struct ButtonFont(egui::theme::DefaultStyle);
+
+impl egui::theme::StyleProvider<egui::widget_style::ButtonStyle> for ButtonFont {
+    fn style(
+        &mut self,
+        args: &egui::widget_style::StyleArgs<'_>,
+    ) -> egui::widget_style::ButtonStyle {
+        let mut s: egui::widget_style::ButtonStyle = self.0.style(args);
+        let color = s.atom_layout.text_style.color;
+        s.atom_layout.text_style =
+            egui::widget_style::TextVisuals::new(args.style, egui::TextStyle::Button, color);
+        s
+    }
+}
+
+/// Draw every button in the button font.
+pub fn use_button_font(ctx: &Context) {
+    ctx.add_widget_theme::<egui::widget_style::ButtonStyle>(ButtonFont(egui::theme::DefaultStyle));
 }
 
 /// Draw every text field's placeholder muted, in every theme.

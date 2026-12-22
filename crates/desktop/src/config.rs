@@ -25,7 +25,8 @@ pub struct Config {
     /// History hides flows that scope refused.
     #[serde(default)]
     pub hide_out_of_scope: bool,
-    /// The color theme, one of `crate::theme::Theme::as_str()`.
+    /// The color theme: one of `crate::theme::Theme::as_str()`, or
+    /// `custom:<id>` for one of `custom_themes`.
     #[serde(default)]
     pub theme: String,
     /// Text size as a whole-UI zoom percentage (0 or unset means 100%).
@@ -52,6 +53,9 @@ pub struct Config {
     /// Colours set over a theme, per theme (`Theme::as_str`), by pane colour.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub theme_colors: BTreeMap<String, crate::theme::Colors>,
+    /// The person's own themes.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub custom_themes: Vec<crate::theme::CustomTheme>,
     /// Older files: overrides of the theme they were saved with (read only;
     /// moved into `theme_colors`).
     #[serde(default, skip_serializing)]

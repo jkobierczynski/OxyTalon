@@ -312,7 +312,7 @@ pub fn palette(ui: &egui::Ui) -> Option<Palette> {
     let v = ui.visuals();
     a.scheme
         .resolve(a.theme, v.dark_mode)
-        .map(|p| p.readable(v.text_edit_bg_color(), v.text_color()))
+        .map(|p| p.readable(v.text_edit_bg_color(), crate::text_color::editor(ui)))
 }
 
 // ---------------------------------------------------------------------------

@@ -60,6 +60,8 @@ enum Cmd {
     StopAgents,
     Appearance,
     Theme(crate::theme::Theme),
+    /// One of the person's own themes, by id.
+    MyTheme(String),
     Log,
     Project(PathBuf),
     Remote(String, Option<String>),
@@ -870,8 +872,19 @@ impl App {
         }
         // Apply in the Appearance window would undo a theme set beside it.
         if !self.appearance.open {
+            let look = &self.appearance.applied;
+            for t in look.customs() {
+                if look.custom() != Some(t) {
+                    l.add(
+                        Cmd::MyTheme(t.id.clone()),
+                        "",
+                        format!("Theme: {}", t.name),
+                        "appearance colours colors my own custom",
+                    );
+                }
+            }
             for (theme, label) in crate::theme::ALL {
-                if *theme != self.appearance.applied.theme {
+                if look.custom().is_some() || *theme != look.theme {
                     l.add(
                         Cmd::Theme(*theme),
                         "",
@@ -946,15 +959,24 @@ impl App {
             Cmd::StopAgents => self.stop_agents(),
             Cmd::Appearance => self.open_appearance(),
             Cmd::Theme(t) => {
-                self.appearance.applied.theme = t;
-                self.apply_look(ctx);
-                self.appearance.applied.store(&mut self.config);
-                self.save_config();
+                self.appearance.applied.use_theme(t);
+                self.keep_look(ctx);
+            }
+            Cmd::MyTheme(id) => {
+                if self.appearance.applied.use_custom(&id) {
+                    self.keep_look(ctx);
+                }
             }
             Cmd::Log => self.show_log = !self.show_log,
             Cmd::Project(p) => self.open_project(p),
             Cmd::Remote(url, bin) => self.open_remote(&url, bin.as_deref()),
         }
+    }
+
+    fn keep_look(&mut self, ctx: &egui::Context) {
+        self.apply_look(ctx);
+        self.appearance.applied.store(&mut self.config);
+        self.save_config();
     }
 
     fn run_flow_command(&mut self, cmd: FlowCmd, id: i64) {
