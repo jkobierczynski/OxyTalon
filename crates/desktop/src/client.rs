@@ -992,6 +992,9 @@ pub enum WorkflowReply {
     Shell(bool),
     /// A debug session's state (after a start, a command or a poll).
     Debug(Box<serde_json::Value>),
+    /// The background triggers with their stats (`{"triggers": [...]}`),
+    /// after a read or a change.
+    Triggers(Box<serde_json::Value>),
 }
 
 /// A workflow debug call.
@@ -1688,6 +1691,36 @@ impl Backend {
             serde_json::from_str(&reply.json)
                 .map_err(|e| Status::internal(format!("findings reply: {e}")))
         })
+    }
+
+    /// One attachment (`GetFindingAttachment`), a PNG decoded off the UI
+    /// thread into a picture at most `max_side` pixels each way.
+    pub fn finding_picture(&self, id: i64, max_side: usize) -> Receiver<Result<Rendered, String>> {
+        let (tx, rx) = channel();
+        let wake = self.wake.clone();
+        let client = self.client.lock().ok().and_then(|c| c.clone());
+        self.rt.spawn(async move {
+            let r = async {
+                let mut c = client.ok_or("not connected to a daemon")?;
+                let r = c
+                    .get_finding_attachment(pb::FindingsJsonRequest {
+                        json: serde_json::json!({ "id": id }).to_string(),
+                    })
+                    .await
+                    .map_err(|s| {
+                        let e = ApiError::from(s);
+                        format!("{}: {}", e.code, e.message)
+                    })?
+                    .into_inner();
+                let v: serde_json::Value =
+                    serde_json::from_str(&r.json).map_err(|e| format!("attachment: {e}"))?;
+                picture_of(&v, max_side)
+            }
+            .await;
+            let _ = tx.send(r);
+            wake();
+        });
+        rx
     }
 
     /// Preview a retest (`StartRetest` with `dry_run`): the plan as a job
@@ -3682,6 +3715,37 @@ impl Backend {
         });
     }
 
+    /// The background triggers and what they did.
+    pub fn workflow_triggers(&self) {
+        self.call("WorkflowTriggersGet", move |mut c| async move {
+            let r = c
+                .workflow_triggers_get(pb::WorkflowListRequest {})
+                .await?
+                .into_inner();
+            Ok(Reply::Workflow(WorkflowReply::Triggers(Box::new(json_of(
+                r,
+                "workflow triggers",
+            )?))))
+        });
+    }
+
+    /// Replace the background triggers (a person's call). Setting them
+    /// pins each workflow as it is saved now.
+    pub fn workflow_triggers_set(&self, triggers: Vec<serde_json::Value>) {
+        self.call("WorkflowTriggersSet", move |mut c| async move {
+            let r = c
+                .workflow_triggers_set(pb::WorkflowTriggersSetRequest {
+                    triggers_json: serde_json::Value::Array(triggers).to_string(),
+                })
+                .await?
+                .into_inner();
+            Ok(Reply::Workflow(WorkflowReply::Triggers(Box::new(json_of(
+                r,
+                "workflow triggers",
+            )?))))
+        });
+    }
+
     /// Replace the passive workflows (a person's call).
     pub fn workflow_hooks_set(&self, hooks: Vec<serde_json::Value>) {
         self.call("WorkflowHooksSet", move |mut c| async move {
@@ -4899,6 +4963,25 @@ pub fn fit_texture(
         out
     };
     (out, [nw, nh], true)
+}
+
+/// A `GetFindingAttachment` reply as a picture: only PNG images draw.
+pub fn picture_of(v: &serde_json::Value, max_side: usize) -> Result<Rendered, String> {
+    let media = v["attachment"]["media_type"].as_str().unwrap_or_default();
+    if media != "image/png" {
+        return Err(format!("{media} attachments are not drawn"));
+    }
+    let png = oxytalon_codec::run(
+        oxytalon_codec::Op::decode(oxytalon_codec::Codec::Base64),
+        v["data"].as_str().unwrap_or_default().as_bytes(),
+    )
+    .map_err(|e| format!("the attachment is not base64: {e}"))?
+    .bytes;
+    let icon = eframe::icon_data::from_png_bytes(&png)
+        .map_err(|e| format!("the picture does not decode: {e}"))?;
+    let size = [icon.width as usize, icon.height as usize];
+    let (rgba, size, cut) = fit_texture(icon.rgba, size, max_side);
+    Ok(Rendered { size, rgba, cut })
 }
 
 /// A drawn page: RGBA pixels, `[width, height]`, and whether the page went
