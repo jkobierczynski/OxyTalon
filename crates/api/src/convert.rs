@@ -3644,6 +3644,14 @@ pub fn extension_to_pb(x: oxytalon_core::extensions::ExtensionView) -> pb::Exten
             fingerprint: s.fingerprint,
         }),
         blocked: x.blocked.unwrap_or_default(),
+        pinned: x.stored.pinned,
+        previous_version: x.stored.previous.unwrap_or_default(),
+        source: x.stored.source.unwrap_or_default(),
+        requires: Some(pb::ExtensionRequires {
+            oxytalon: x.requires.oxytalon.unwrap_or_default(),
+            modules: x.requires.modules,
+            extensions: x.requires.extensions.into_iter().collect(),
+        }),
     }
 }
 

@@ -4105,6 +4105,7 @@ dependencies = [
 name = "oxytalon-ext"
 version = "0.7.1"
 dependencies = [
+ "oxytalon-market",
  "oxytalon-model",
  "serde",
  "serde_json",

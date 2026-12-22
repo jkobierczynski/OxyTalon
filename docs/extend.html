@@ -186,6 +186,8 @@ oxytalon ext rm payloads --purge</pre>
 <h4>Finding extensions</h4>
 <pre>oxytalon ext registry add lab https://example.org/ext                   <span class="c"># shows the registry's key, adds nothing</span>
 oxytalon ext registry add lab https://example.org/ext --key ed25519:...
+oxytalon ext get jwt                            <span class="c"># the review; run it again with --confirm to install exactly that</span>
+oxytalon ext rollback jwt 1.1.0                 <span class="c"># go back to the version before</span>
 oxytalon ext registry refresh
 oxytalon ext search jwt --category auth
 oxytalon ext info jwt                                                  <span class="c"># permissions and every version</span></pre>

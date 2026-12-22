@@ -21,7 +21,7 @@ use base64::engine::general_purpose::STANDARD;
 use oxytalon_model::{Error, ErrorCode};
 use serde::{Deserialize, Serialize};
 
-use crate::{PublicKey, SecretKey, Version, check_publisher};
+use crate::{PublicKey, Requires, SecretKey, Version, check_publisher};
 
 /// The index's file name, at the registry's root.
 pub const INDEX_FILE: &str = "oxytalon-registry.index";
@@ -90,6 +90,8 @@ pub struct Release {
     pub permissions: Vec<String>,
     #[serde(default)]
     pub provides: Vec<String>,
+    #[serde(default, skip_serializing_if = "Requires::is_empty")]
+    pub requires: Requires,
     /// When the registry first listed it.
     pub released_ms: i64,
     /// Why it was withdrawn. A withdrawn version stays listed, so that those
@@ -225,6 +227,9 @@ impl Index {
                 }
                 last = Some(v);
                 r.check().map_err(|w| bad(&format!("{}: {w}", r.version)))?;
+                r.requires
+                    .check(&x.id)
+                    .map_err(|e| bad(&format!("{}: {}", r.version, e.message)))?;
             }
         }
         Ok(())
@@ -260,7 +265,16 @@ impl Extension {
     /// The version to offer: the newest release, else the newest
     /// pre-release. `None` when every version was withdrawn.
     pub fn latest(&self) -> Option<&Release> {
-        let mut offered = self.versions.iter().filter(|r| r.withdrawn.is_none());
+        self.newest(|_| true)
+    }
+
+    /// The version to offer among those `fits` accepts, chosen like
+    /// [`Extension::latest`].
+    pub fn newest(&self, fits: impl Fn(&Release) -> bool) -> Option<&Release> {
+        let mut offered = self
+            .versions
+            .iter()
+            .filter(|r| r.withdrawn.is_none() && fits(r));
         let first = offered.clone().next();
         offered
             .find(|r| r.version.parse::<Version>().is_ok_and(|v| v.pre.is_empty()))
@@ -302,7 +316,7 @@ impl Extension {
 }
 
 /// Lower-case letters, digits and `-`, starting with a letter.
-fn slug(s: &str, max: usize) -> bool {
+pub(crate) fn slug(s: &str, max: usize) -> bool {
     s.len() <= max
         && s.starts_with(|c: char| c.is_ascii_lowercase())
         && s.bytes()
@@ -530,6 +544,7 @@ mod tests {
                 size: 4,
                 permissions: vec!["log".into()],
                 provides: vec!["command".into()],
+                requires: Requires::default(),
                 released_ms: 0,
                 withdrawn: None,
             },

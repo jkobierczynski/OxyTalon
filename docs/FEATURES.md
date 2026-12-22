@@ -1357,10 +1357,18 @@ oxytalon ext registry add lab https://example.org/ext --key ed25519:...
 oxytalon ext registry refresh                   # read the indexes again
 oxytalon ext search jwt --category auth
 oxytalon ext info jwt                           # permissions, every version, withdrawn ones
+oxytalon ext get jwt                            # the review: signer, permissions, what else it brings
+oxytalon ext get jwt@1.2.0 --registry lab --grant --enable --confirm 3f9a...   # install exactly that
+oxytalon ext pin jwt ; oxytalon ext unpin jwt   # stay at this version
+oxytalon ext rollback jwt 1.1.0                 # go back to the version before
 oxytalon ext registry build ./registry --key registry.pem --name "Lab"   # make one
 ```
 
-Only a person adds, refreshes or removes a registry. It is contacted at those moments and never in the background; searching reads the index stored in the project. An index counts only when the accepted key signed it, it has not expired and it is not older than the one already read. Being listed gives an extension nothing: its publisher still has to be trusted and its permissions granted. Installing straight from a registry is the next step of the marketplace; for now, get the bundle and use `ext install`.
+Only a person adds, refreshes or removes a registry. It is contacted at those moments and for a review or an install, never in the background; searching reads the index stored in the project. An index counts only when the accepted key signed it, it has not expired and it is not older than the one already read. Being listed gives an extension nothing: its publisher still has to be trusted and its permissions granted.
+
+**Installing from a registry** takes two steps. `ext get` downloads and checks the bundles and shows, for the extension and everything it needs, the signer, the permissions and what changes; it installs nothing and prints a hash. The same command with that hash installs exactly what was shown, or nothing: a changed file, a newer version or another state of the project is refused. Updating is the same command. Withdrawn versions and expired indexes are refused. One replaced version is kept to go back to; it gets the permissions granted now, not the ones it once had, and stored data is not rolled back. A pinned extension takes no other version, from anywhere.
+
+**Requirements.** An extension can require others, built-in modules or a minimum OxyTalon version. Required extensions are looked up in the same registry only, are reviewed and granted on their own, and share no permissions with the one that needs them. While a requirement is missing or off, the extension does not run (`ext list` says why); it starts again when the requirement is back.
 
 Limits are enforced by the host: fuel per call, memory, output sizes. A faulting extension stops alone, a traffic hook that is late or fails leaves the message unchanged, and every send goes through the connector and the agent policy. Each command is also an MCP tool. A Rust SDK and two examples (a JWT workbench and a payload library) are in `extensions/`; see [EXTENSION_SDK.md](EXTENSION_SDK.md). A TypeScript/JavaScript template is in `extensions/templates/typescript`.and [EXTENSION_UI.md](EXTENSION_UI.md).
 

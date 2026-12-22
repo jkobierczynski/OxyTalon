@@ -123,6 +123,21 @@ and parameters the host shows callers. A command of risk `send` is the only
 way an extension reaches the network, and only up to its `max_sends` per run,
 through the scope-checked connector.
 
+If it cannot work without something else being there, say so:
+
+```toml
+[requires]
+oxytalon = "0.8.0"          # the oldest version it works with
+modules = ["jsminer"]       # built-in modules that must be on
+
+[requires.extensions]
+jwt = "1.2.0"               # this version or a later compatible one (1.x)
+```
+
+It then runs only while all of that is there. A requirement gives it no access:
+it cannot call the extensions it names, and shares none of their permissions.
+They must be listed in the same registry as yours.
+
 ## 4. Build and install
 
 ```sh
@@ -178,6 +193,8 @@ oxytalon ext review path/to/bundle       # signer, permissions, what it does
 oxytalon ext publishers trust "Your name" ed25519:...
 oxytalon ext install path/to/bundle
 ```
+
+or, from a registry, `oxytalon ext get mine`, which reviews first.
 
 `oxytalon ext publishers rm NAME` ends the trust: that publisher's extensions
 stop in the project, and stay installed with their data. Data kept after `ext

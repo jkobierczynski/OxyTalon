@@ -466,7 +466,7 @@ fn a_registry_from_the_cli() {
         assert_eq!(code, 0, "{v}");
         (f, v["data"]["key"].as_str().unwrap().to_owned())
     };
-    let ((acme, _), (root, root_key)) = (key("acme.pem"), key("root.pem"));
+    let ((acme, acme_key), (root, root_key)) = (key("acme.pem"), key("root.pem"));
     let r = reg.to_str().unwrap();
     let build = |more: &[&str]| {
         let mut a = vec!["ext", "registry", "build", r, "--key", &root];
@@ -505,8 +505,60 @@ fn a_registry_from_the_cli() {
     assert_eq!(x["latest"]["permissions"][0]["name"], "log", "{v}");
     assert_eq!(x["publisher"]["trusted"], false, "{v}");
 
+    // Installing: the review names what the install is held to.
+    let (code, v) = oxy(&p, &["ext", "get", "loud"]);
+    assert_eq!(code, 0, "{v}");
+    assert!(v["data"]["refused"].is_string(), "{v}");
+    let (code, v) = oxy(&p, &["ext", "publishers", "trust", "Acme", &acme_key]);
+    assert_eq!(code, 0, "{v}");
+    let (code, v) = oxy(&p, &["ext", "get", "loud@1.0.0", "--registry", "lab"]);
+    assert_eq!(code, 0, "{v}");
+    let item = &v["data"]["items"][0];
+    assert_eq!(item["permissions"][0]["capability"], "log", "{v}");
+    let hash = v["data"]["confirm"].as_str().unwrap().to_owned();
+    let install = |hash: &str| {
+        let a = ["ext", "get", "loud", "--grant", "--enable", "--confirm"];
+        oxy(&p, &[&a[..], &[hash]].concat())
+    };
+    assert_eq!(install("not-it").0, 1);
+    let (code, v) = install(&hash);
+    assert_eq!(code, 0, "{v}");
+    assert_eq!(v["data"]["installed"][0]["loaded"], true, "{v}");
+
+    // An update keeps the version it replaces; a pin holds either.
+    let next = reg.join("loud").join("1.1.0");
+    std::fs::create_dir_all(&next).unwrap();
+    let m = samples::manifest("loud", &["payload-generator"], &["log"]).replace("0.1.0", "1.1.0");
+    std::fs::write(next.join("oxytalon-extension.toml"), m).unwrap();
+    std::fs::write(next.join("loud.wat"), samples::logging_generator()).unwrap();
+    let n = next.to_str().unwrap();
+    let sign = ["ext", "sign", n, "--key", &acme, "--publisher", "Acme Labs"];
+    assert_eq!(oxy(&p, &sign).0, 0);
+    assert_eq!(build(&[]).0, 0);
+    assert_eq!(oxy(&p, &["ext", "registry", "refresh"]).0, 0);
+    let (code, v) = oxy(&p, &["ext", "update", "loud"]);
+    assert_eq!(code, 0, "{v}");
+    assert_eq!(v["data"]["items"][0]["change"], "update", "{v}");
+    let hash = v["data"]["confirm"].as_str().unwrap().to_owned();
+    assert_eq!(oxy(&p, &["ext", "pin", "loud"]).1["data"]["pinned"], true);
+    assert_ne!(install(&hash).0, 0);
+    assert_eq!(oxy(&p, &["ext", "unpin", "loud"]).0, 0);
+    let (code, v) = install(&hash);
+    assert_eq!(code, 0, "{v}");
+    let (code, v) = oxy(&p, &["ext", "show", "loud"]);
+    assert_eq!(code, 0, "{v}");
+    assert_eq!(v["data"]["previous_version"], "1.0.0", "{v}");
+    assert_eq!(v["data"]["source"], "lab", "{v}");
+    let (code, v) = oxy(&p, &["ext", "rollback", "loud", "1.0.0"]);
+    assert_eq!((code, v["data"]["version"].as_str()), (0, Some("1.0.0")));
+
     // A withdrawal reaches the project with the next refresh.
-    let (code, v) = build(&["--withdraw", "loud@1.0.0=leaks tokens"]);
+    let (code, v) = build(&[
+        "--withdraw",
+        "loud@1.0.0=leaks tokens",
+        "--withdraw",
+        "loud@1.1.0=leaks more",
+    ]);
     assert_eq!((code, v["data"]["name"].as_str()), (0, Some("Lab")), "{v}");
     let (code, v) = oxy(&p, &["ext", "registry", "refresh"]);
     assert_eq!(code, 0, "{v}");
@@ -514,7 +566,7 @@ fn a_registry_from_the_cli() {
     let (code, v) = oxy(&p, &["ext", "info", "loud"]);
     assert_eq!(code, 0, "{v}");
     let x = &v["data"]["extensions"][0];
-    assert_eq!(x["versions"][0]["withdrawn"], "leaks tokens", "{v}");
+    assert_eq!(x["versions"][1]["withdrawn"], "leaks tokens", "{v}");
     assert!(x["latest"].is_null(), "{v}");
 
     let (code, v) = oxy(&p, &["ext", "registry", "rm", "lab"]);

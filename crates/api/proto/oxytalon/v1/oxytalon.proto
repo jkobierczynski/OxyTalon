@@ -37,8 +37,9 @@ service OxyTalon {
   // installed. Audited extension.publisher.remove.
   rpc RemoveExtensionPublisher(RemoveExtensionPublisherRequest) returns (ListExtensionPublishersReply);
   // Extension registries and what they list. Each takes and gives JSON
-  // (crates/core/src/ext_registry.rs). Only adding and refreshing contact a
-  // registry; both are for people only, like removing.
+  // (crates/core/src/ext_registry.rs). Only adding, refreshing, reviewing
+  // and installing contact a registry; all are for people only, like
+  // removing.
   rpc ListExtensionRegistries(MarketJsonRequest) returns (OrganizerJsonReply);
   // {"name", "location", "key"?}: without the key nothing is added, and the
   // reply says which key the registry shows. Audited
@@ -52,6 +53,21 @@ service OxyTalon {
   rpc SearchMarketplace(MarketJsonRequest) returns (OrganizerJsonReply);
   // {"id", "registry"?}: every version.
   rpc GetMarketplaceExtension(MarketJsonRequest) returns (OrganizerJsonReply);
+  // Installing or updating from a registry (crates/core/src/ext_install.rs),
+  // in two steps, for people only. The review, {"id", "registry"?,
+  // "version"?}, stores nothing and gives "confirm"; the install takes the
+  // same with that "confirm", "grant"?, "enable"?,
+  // "accept_publisher_change"? and "allow_downgrade"?, and is refused when
+  // it would do anything else than the review showed. Audited
+  // extension.install, one entry per extension.
+  rpc ReviewMarketInstall(MarketJsonRequest) returns (OrganizerJsonReply);
+  rpc MarketInstall(MarketJsonRequest) returns (OrganizerJsonReply);
+  // Keep an extension at its version, or stop doing so (people only).
+  // Audited extension.pin and extension.unpin.
+  rpc PinExtension(PinExtensionRequest) returns (ExtensionInfo);
+  // Go back to the version an extension had before (people only). Audited
+  // extension.rollback.
+  rpc RollBackExtension(RollBackExtensionRequest) returns (ExtensionInfo);
   // Replace its granted capabilities (people only). Audited extension.grant.
   rpc GrantExtension(GrantExtensionRequest) returns (ExtensionInfo);
   // Load or unload it (agents under their approval policy). Data is kept.
@@ -2335,6 +2351,33 @@ message ExtensionInfo {
   // Why this project does not let it run, whatever its switch says; empty
   // when it may.
   string blocked = 25;
+  // A person keeps it at this version.
+  bool pinned = 26;
+  // The version it had before, which RollBackExtension goes back to; empty
+  // when none is kept.
+  string previous_version = 27;
+  // The registry it came from; empty for a bundle installed from files.
+  string source = 28;
+  ExtensionRequires requires = 29;
+}
+// What an extension needs to run ([requires] table).
+message ExtensionRequires {
+  // The oldest version of OxyTalon; empty for any.
+  string oxytalon = 1;
+  repeated string modules = 2;
+  // Extension id to the oldest version that will do.
+  map<string, string> extensions = 3;
+}
+message PinExtensionRequest {
+  string id = 1;
+  bool pinned = 2;
+}
+message RollBackExtensionRequest {
+  string id = 1;
+  // Must be the version kept.
+  string version = 2;
+  // Its publisher is another than the installed version's.
+  bool accept_publisher_change = 3;
 }
 message ExtensionSignatureInfo {
   // This project's name for a trusted key; what the signer calls

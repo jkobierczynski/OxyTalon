@@ -3797,6 +3797,7 @@ impl OxyTalon for Service {
                 signature: (!r.signature.is_empty()).then_some(r.signature),
                 accept_publisher_change: r.accept_publisher_change,
                 allow_downgrade: r.allow_downgrade,
+                source: None,
             };
             e.install_bundle(&actor, &r.manifest, r.component, &opts)
         })
@@ -3870,6 +3871,52 @@ impl OxyTalon for Service {
         Ok(json_reply(
             &blocking(&self.engine, move |e| e.search_marketplace(&r)).await?,
         ))
+    }
+
+    async fn review_market_install(
+        &self,
+        req: Request<pb::MarketJsonRequest>,
+    ) -> Result<Response<pb::OrganizerJsonReply>, Status> {
+        let actor = self.actor(&req);
+        let r = from_json(&req.into_inner().json, "marketplace install")?;
+        let plan = self.engine.review_market_install(&actor, &r).await;
+        Ok(json_reply(&plan.map_err(to_status)?))
+    }
+
+    async fn market_install(
+        &self,
+        req: Request<pb::MarketJsonRequest>,
+    ) -> Result<Response<pb::OrganizerJsonReply>, Status> {
+        let actor = self.actor(&req);
+        let r = from_json(&req.into_inner().json, "marketplace install")?;
+        let done = self.engine.market_install(&actor, r).await;
+        Ok(json_reply(&done.map_err(to_status)?))
+    }
+
+    async fn pin_extension(
+        &self,
+        req: Request<pb::PinExtensionRequest>,
+    ) -> Result<Response<pb::ExtensionInfo>, Status> {
+        let actor = self.actor(&req);
+        let r = req.into_inner();
+        let x = blocking(&self.engine, move |e| {
+            e.pin_extension(&actor, &r.id, r.pinned)
+        })
+        .await?;
+        Ok(Response::new(convert::extension_to_pb(x)))
+    }
+
+    async fn roll_back_extension(
+        &self,
+        req: Request<pb::RollBackExtensionRequest>,
+    ) -> Result<Response<pb::ExtensionInfo>, Status> {
+        let actor = self.actor(&req);
+        let r = req.into_inner();
+        let x = blocking(&self.engine, move |e| {
+            e.roll_back_extension(&actor, &r.id, &r.version, r.accept_publisher_change)
+        })
+        .await?;
+        Ok(Response::new(convert::extension_to_pb(x)))
     }
 
     async fn get_marketplace_extension(

@@ -82,6 +82,8 @@ pub struct InstallOptions {
     /// sign.
     pub accept_publisher_change: bool,
     pub allow_downgrade: bool,
+    /// The registry it comes from.
+    pub source: Option<String>,
 }
 
 /// What this project lets in, read once for a decision.
@@ -244,6 +246,18 @@ fn refusal(
         return Some(Refusal {
             confirm: None,
             error,
+        });
+    }
+    if let Some(o) = old.filter(|o| o.pinned) {
+        return Some(Refusal {
+            confirm: None,
+            error: Error::new(
+                ErrorCode::Conflict,
+                format!(
+                    "{} is pinned at {}; unpin it to install another version (oxytalon ext unpin {})",
+                    o.id, o.version, o.id
+                ),
+            ),
         });
     }
     // An unsigned install has no publisher to stay with.
@@ -481,15 +495,20 @@ impl Engine {
     ) -> Result<BundleReview, Error> {
         human_only(actor, "review extension bundles")?;
         let b = self.check_bundle(manifest, component, signature)?;
+        self.review(&b, component)
+    }
+
+    /// Review a bundle whose signature was checked.
+    pub(crate) fn review(&self, b: &Bundle, component: &[u8]) -> Result<BundleReview, Error> {
         let trust = self.ext_trust();
         let old = self.installed(&b.manifest.id)?;
-        let refused = refusal(&b, old.as_ref(), &trust, false, false);
+        let refused = refusal(b, old.as_ref(), &trust, false, false);
         // A bundle nobody here vouches for is not compiled just to look.
         if refused.as_ref().is_none_or(|r| r.confirm.is_some()) {
             self.check_component(&b.manifest, component)?;
         }
         let m = &b.manifest;
-        let changed = old.as_ref().is_some_and(|o| publisher_changed(&b, o));
+        let changed = old.as_ref().is_some_and(|o| publisher_changed(b, o));
         let kept = |c: Capability| {
             !changed
                 && old
