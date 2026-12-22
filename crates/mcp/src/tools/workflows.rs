@@ -41,7 +41,7 @@ pub(super) fn tools() -> Vec<Tool> {
         ro(
             "workflows_builtins",
             "List built-in workflows",
-            "The ready-made starter workflows (read-only catalogue): each has a name, kind (passive = never sends, active = runs on a flow), description, whether it sends, parameters and the definition. Run one by name with workflow_run, or copy it into the saved set to edit with workflow_copy.",
+            "The ready-made starter workflows (read-only catalogue): each has a name, kind (passive = never sends, active = runs on a flow), description, whether it sends and parameters. Read a starter's full definition with workflow_get by name. Run one by name with workflow_run, or copy it into the saved set to edit with workflow_copy.",
             obj(json!({}), &[]),
         ),
         Tool {
@@ -223,7 +223,17 @@ async fn builtins(ctx: &Ctx) -> R {
         .workflow_builtins(ctx.req(pb::WorkflowListRequest {}))
         .await?
         .into_inner();
-    Ok(json!({ "builtins": super::json_or_text(&r.json) }))
+    let mut v = super::json_or_text(&r.json);
+    // Drop each starter's full definition so the whole catalogue fits the
+    // result budget as the library grows; read one with workflow_get by name.
+    if let Some(arr) = v.as_array_mut() {
+        for b in arr {
+            if let Some(obj) = b.as_object_mut() {
+                obj.remove("definition");
+            }
+        }
+    }
+    Ok(json!({ "builtins": v }))
 }
 
 async fn copy(ctx: &Ctx, a: &Args<'_>) -> R {
