@@ -83,6 +83,7 @@ pub mod wordlists;
 pub mod workflow_debug;
 pub mod workflow_job;
 pub(crate) mod workflow_policy;
+pub(crate) mod workflow_tools;
 pub mod workflows;
 pub mod ws;
 

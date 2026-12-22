@@ -39,7 +39,7 @@ oxytalon workflow run jwt-none --flow 1234
 | `name` | 1-64 of `A-Z a-z 0-9 _ -`, not only digits. |
 | `description` | Free text. |
 | `format` | `1` (the default). |
-| `max_sends` | Requests one run may send, 0-1000 (default 10). 0 means the workflow never sends. For an agent this (capped by the policy's `max_requests`) is the run's cost against its budget. |
+| `max_sends` | Requests one run may send, 0-100000 (default 10), its own and those of the jobs its `job` steps start. 0 means the workflow never sends. For an agent this (capped by the policy's `max_requests`) is the run's cost against its budget. |
 | `policy` | The execution policy (see [Execution policy](#execution-policy)). Absent: the default policy. |
 | `params` | Parameters a caller sets with `--var name=value`, each with a default or `null` (must be given). |
 | `steps` | 1-100 steps. |
@@ -68,6 +68,7 @@ Steps run in order. Every step may have:
 | `finding` | `check`, `title`, `severity`, `confidence`, `detail`, `evidence`, `flow`, `param` | Raises a finding on the flow held in `flow` (default: the last response sent, else the input flow). Evidence is redacted like every other source. |
 | `color` | `color`, `flow` | Colours a flow in History: one of `red`, `orange`, `yellow`, `green`, `cyan`, `blue`, `pink`, `magenta`, `gray`, `#rrggbb`, or `none` (clears it). `flow` names a message variable whose flow is coloured (default: the input flow, else the last response sent). The colour is the flow's automatic colour, like a Highlighter rule's (`auto_highlight`): a colour a person gave the flow still wins, and a later passive rescan gives the Highlighter's colour back. Colours are applied when the run ends, in active and passive runs alike; the run's audit entry lists them. |
 | `javascript` | `code`, `input`, `into`, `error` | Runs JavaScript in an embedded interpreter ([Boa](https://boajs.dev), pure Rust) that has no network, files, timers, modules or console: a script can only compute. It sees `vars`, every variable as text, and `input`, the rendered `input` template (`undefined` without one). The value of its last expression goes into `into`: a string as it is, any other value as JSON (`JSON.stringify`), and `undefined` or `null` leave `into` unset. An exception fails the run, unless `error` names a variable for its message. A script runs for at most 2 seconds and is at most 64 KiB; its syntax is checked when the workflow is. It runs everywhere a workflow runs, offline and for agents too. |
+| `job` | `tool`, `params`, `into`, `error` | Starts a tool as a job, waits for it and keeps its results as JSON in `into`. See [Job steps](#job-steps). |
 | `shell` | `command`, `input`, `into`, `error` | Runs `command` with the shell of the daemon's host (`/bin/sh -c`, `cmd /C` on Windows) with `input` (a template, default nothing) on its standard input, and keeps its standard output in `into`. The command is fixed text: it may not hold `{{`, so values reach it only through its input. A non-zero exit or a run past 10 seconds fails the run, unless `error` names a variable for the reason. **Off unless a person switches shell steps on** (`oxytalon workflow shell on`, audited `workflows.shell.set`); while off, a workflow with a shell step cannot be saved or run, and a saved one's shell step fails. **Agents never save, run or debug workflows with shell steps.** Passive workflows may run them (as `system`); payload processors and message panes may not. |
 | `log` | `message` | Adds a line to the run's log. |
 | `output` | `value` | Sets the run's output. |
@@ -85,6 +86,8 @@ Values are bytes. A run starts with:
 - every parameter in `params`.
 
 A template inserts `{{name}}` or `{{name|filter|filter}}`. Filters are Decoder codecs (`base64`, `url`, `base64 decode`, `sha256`, …) and `len`, `lower`, `upper`, `trim`. A variable that holds an HTTP message also offers `name.head`, `name.body`, `name.status`, `name.method`, `name.target`, `name.path` and `name.header.NAME`.
+
+A variable holding JSON (a `job` step's result, a `javascript` step's object) offers its fields by path: `{{s.job}}`, `{{s.summary.states}}`, `{{crawl.endpoints.0.method}}`. A string comes out as it is, a list as one item per line (objects as compact JSON), so `each` with `list` walks it and an item's fields read the same way (`{{f.check}}`).
 
 A template that reads a variable that is not set fails the run at that step. Variables are checked when the workflow is saved: a template that names a variable no step sets is refused.
 
@@ -156,7 +159,7 @@ Every run follows a policy: the workflow's `policy` block, or the default when i
 | `rate` | Requests per second (above 0, at most 1000). | 5 |
 | `hosts` | Hosts the run may send to: `example.com`, `*.example.com` (the domain and every name below it), `*`. | every host in scope |
 | `methods` | Methods the run may send. | `GET`, `HEAD`, `OPTIONS` |
-| `tools` | Tools a `job` step may start (coming with the job step). | none |
+| `tools` | Tools a `job` step may start: `crawl`, `browser_crawl`, `discover`, `mine`, `active_scan`, `dom_scan`. A workflow with a `job` step whose tool is not listed is refused when checked. | none |
 | `daily_cap` | Requests per UTC day, every run of this workflow (by name) together. Counted from the recorded flows, so a restarted daemon keeps counting. | 5000 |
 | `approval` | `always`: every agent run (and, later, every background run) waits for a person. `over_budget` or `never`: the agent policy decides (`ask` still holds it). | `always` |
 | `max_minutes` | Wall clock per run (1-1440). | 30 |
@@ -174,6 +177,43 @@ What happens:
 The active starter workflows carry a policy: `verb-tampering` allows `POST`, `PUT`, `DELETE` and `PATCH`; the others, which replay the flow they run on, allow `POST`.
 
 Gap: the sends an extension command makes inside a `command` step count against `max_sends` but are not checked against the policy's methods and hosts.
+
+## Job steps
+
+A `job` step chains the workflow with OxyTalon's tools:
+
+```json
+{"op": "job", "tool": "browser_crawl",
+ "params": "{\"seeds\": [\"{{target}}/\"], \"js_seeds\": true}", "into": "crawl"},
+{"op": "job", "tool": "active_scan",
+ "params": "{\"flows\": \"{{crawl.flows}}\", \"found_inputs\": true}", "into": "scan"},
+{"op": "each", "id": "loop", "list": "{{scan.findings}}", "var": "f", "done": "end"},
+{"op": "log", "message": "{{f.check}} on {{f.url}} ({{f.tier}})", "next": "loop"}
+```
+
+`params` is a template giving a JSON object (default `{}`); a key the tool does not know is an error. A list can be a JSON array or text with one item per line (what `{{x.flows}}` gives).
+
+| Tool | Params | Results beside the common ones |
+|---|---|---|
+| `crawl` | `seeds`, `max_depth`, `max_pages`, `rate`, `forms`, `submit_forms`, `max_duration_ms`, `session_profile` | `urls` |
+| `browser_crawl` | `seeds`, `max_states`, `max_depth`, `max_requests`, `rate`, `js_seeds`, `submit_posts`, `max_duration_ms`, `session_profile` | `endpoints` (method, url, kinds, dynamic), `dynamic`, `urls` |
+| `discover` | `urls`, `max_depth`, `max_requests`, `rate`, `observed`, `params`, `max_duration_ms`, `session_profile` | `urls` |
+| `mine` | `flows` or `url`, `max_requests`, `rate`, `per_endpoint`, `cache`, `max_duration_ms`, `session_profile` | `inputs` (endpoint, location, name, value, signal) |
+| `active_scan` | `flows` or `url` (its host and path), `max_requests`, `rate`, `found_inputs`, `intrusive`, `max_duration_ms`, `session_profile` | |
+| `dom_scan` | `urls`, `max_pages`, `max_requests`, `rate`, `max_duration_ms` | |
+
+Every result has `job`, `tool`, `state`, `message`, `sent`, `refused`, `errors`, `flows` (the job's flow ids, at most 1000), `findings` (id, check, title, severity, confidence, tier, url, host, path, param, status) and the job's `summary`.
+
+The policy holds the job:
+
+- The tool must be in the policy's `tools`, else the workflow is refused when checked (and the step is refused at run time).
+- Every seed, URL and flow host must be allowed by the policy's `hosts`, else the step is refused (`refused by policy: ...`) and nothing starts.
+- The job may send at most what is left of the run's budget and of the daily cap, at the policy's rate, within the time left; the requests it sent then count as the run's. When nothing is left the run stops (`budget is used`).
+- The job runs as the workflow's actor and checks its own module (`require_module`) and scope as when started directly.
+- Cancelling the workflow, the kill switch for an agent's run, or the run's time running out cancels the running job.
+- A failed job sets `error` (or fails the run); a cancelled one stops the run.
+
+Job steps run only in active runs (a run, a job, or a debug session); passive workflows and payload processors refuse them. Gaps: the job's own requests are not checked against the policy's `methods` (the tool decides them; listing the tool is the permission), its findings are found with `findings --job <child>`, not the workflow's job, and after a daemon restart the daily cap counts only the workflow's own flows.
 
 ## Offline runs: passive workflows and payload processors
 

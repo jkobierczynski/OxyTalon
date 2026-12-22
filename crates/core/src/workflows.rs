@@ -27,8 +27,8 @@ use oxytalon_model::{Dedup, Error, Evidence, Issue, Location, Origin};
 use oxytalon_replay::SendOptions;
 use oxytalon_store::{FindingFlow, FlowReader, FlowSource, Query, StoredWorkflow};
 use oxytalon_workflow::{
-    CommandDone, CommandRequest, Compiled, Host, HostError, Report, RunInput, RunStatus,
-    SendRequest, Sent, ShellRequest, Workflow,
+    CommandDone, CommandRequest, Compiled, Host, HostError, JobDone, JobRequest, Report, RunInput,
+    RunStatus, SendRequest, Sent, ShellRequest, Workflow,
 };
 
 use crate::extensions::ExtCommandSpec;
@@ -94,6 +94,13 @@ pub(crate) fn passive(def: Workflow, role: &str) -> Result<Compiled, Error> {
         return Err(Error::invalid(format!(
             "workflow {:?} runs extension commands; a {role} runs offline, so it must not",
             def.name
+        )));
+    }
+    if !def.tools().is_empty() {
+        return Err(Error::invalid(format!(
+            "workflow {:?} starts jobs ({}); a {role} runs offline, so it must not",
+            def.name,
+            def.tools().join(", ")
         )));
     }
     def.compile()
@@ -781,8 +788,8 @@ fn cut(s: &mut String, max: usize) {
 
 /// The engine as a workflow's way out.
 pub(crate) struct EngineHost {
-    engine: Arc<Engine>,
-    actor: Origin,
+    pub(crate) engine: Arc<Engine>,
+    pub(crate) actor: Origin,
     workflow: String,
     /// The input target, by URL: a send to that URL keeps its SNI and
     /// HTTP version.
@@ -893,6 +900,12 @@ impl Host for EngineHost {
             sends: run.sends,
             flow_ids: run.flow_ids,
         })
+    }
+
+    async fn job(&mut self, req: JobRequest) -> Result<JobDone, HostError> {
+        let engine = self.engine.clone();
+        let actor = self.actor.clone();
+        crate::workflow_tools::run_job_step(&engine, &actor, &mut self.guard, req, &|| false).await
     }
 
     async fn shell(&mut self, req: ShellRequest) -> Result<Result<Vec<u8>, String>, HostError> {

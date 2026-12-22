@@ -2831,6 +2831,7 @@ impl OxyTalon for Service {
             "steps": def.steps.len(),
             "sends": def.sends(),
             "commands": def.commands(),
+            "tools": def.tools(),
             "max_sends": def.max_sends,
             "policy": compiled.policy,
             "policy_text": compiled.policy.describe(),

@@ -2351,8 +2351,17 @@ impl Engine {
                         if replaces { "replace" } else { "save" },
                         def.name,
                         def.steps.len(),
-                        if def.sends() {
-                            format!(", sends up to {} request(s) per run", def.max_sends)
+                        if def.acts() {
+                            let tools = def.tools();
+                            format!(
+                                ", sends up to {} request(s) per run{}",
+                                def.max_sends,
+                                if tools.is_empty() {
+                                    String::new()
+                                } else {
+                                    format!(", starts jobs: {}", tools.join(", "))
+                                }
+                            )
                         } else {
                             ", never sends".to_string()
                         }

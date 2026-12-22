@@ -67,6 +67,33 @@ impl Guard {
         self.refused
     }
 
+    /// The workflow's name (its daily cap is counted under it).
+    pub(crate) fn workflow(&self) -> &str {
+        &self.workflow
+    }
+
+    /// Requests left of the per-run budget.
+    pub(crate) fn remaining(&self) -> u32 {
+        self.policy.max_requests.saturating_sub(self.sent)
+    }
+
+    /// Count requests a job of the run sent against the budget.
+    pub(crate) fn charge(&mut self, n: u32) {
+        self.sent = self.sent.saturating_add(n);
+    }
+
+    /// Time left on the wall clock, when it runs.
+    pub(crate) fn time_left(&self) -> Option<Duration> {
+        self.deadline
+            .map(|d| d.saturating_duration_since(Instant::now()))
+    }
+
+    /// Count a refusal the run did not send for (a job step the policy
+    /// does not allow, or a target outside its hosts).
+    pub(crate) fn note_refusal(&mut self) {
+        self.refused += 1;
+    }
+
     /// Admit one request with this method and target host, waiting for the
     /// rate. Refusals of method or host are [`HostError::Refused`] (or
     /// [`HostError::Stopped`] with `stop_on_refusal`); a used budget, a
@@ -127,6 +154,17 @@ impl Guard {
 impl Engine {
     /// Count one request against a workflow's daily cap, or say why not.
     pub(crate) fn reserve_workflow_daily(&self, workflow: &str, cap: u32) -> Result<(), String> {
+        self.reserve_workflow_daily_n(workflow, cap, 1).map(|_| ())
+    }
+
+    /// Set aside up to `n` requests of a workflow's daily cap (for a job a
+    /// run starts) and say how many; none left is an error.
+    pub(crate) fn reserve_workflow_daily_n(
+        &self,
+        workflow: &str,
+        cap: u32,
+        n: u64,
+    ) -> Result<u64, String> {
         let now = now_ms();
         let day = now - now.rem_euclid(DAY_MS);
         let mut counts = self
@@ -144,13 +182,26 @@ impl Engine {
                 counts.get_mut(workflow).expect("just inserted")
             }
         };
-        if entry.1 >= u64::from(cap) {
+        let left = u64::from(cap).saturating_sub(entry.1);
+        if left == 0 || n == 0 {
             return Err(format!(
                 "the policy's daily cap of {cap} request(s) for workflow {workflow:?} is reached (UTC day)"
             ));
         }
-        entry.1 += 1;
-        Ok(())
+        let got = n.min(left);
+        entry.1 += got;
+        Ok(got)
+    }
+
+    /// Give back daily requests set aside and not used.
+    pub(crate) fn refund_workflow_daily(&self, workflow: &str, n: u64) {
+        let mut counts = self
+            .workflow_daily
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
+        if let Some(e) = counts.get_mut(workflow) {
+            e.1 = e.1.saturating_sub(n);
+        }
     }
 
     /// Requests a workflow sent today (UTC), as counted for its daily cap.

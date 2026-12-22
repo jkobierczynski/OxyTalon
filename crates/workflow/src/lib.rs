@@ -53,9 +53,9 @@ pub use cond::Condition;
 pub use library::{Builtin, builtin, builtins};
 pub use policy::{Approval, Policy};
 pub use run::{
-    Checkpoint, ColorMark, CommandDone, CommandRequest, Control, Host, HostError, Report, RunInput,
-    RunOptions, RunStatus, SendRecord, SendRequest, Sent, ShellRequest, TraceStep, VarView, run,
-    run_offline, run_sync, run_with,
+    Checkpoint, ColorMark, CommandDone, CommandRequest, Control, Host, HostError, JobDone,
+    JobRequest, Report, RunInput, RunOptions, RunStatus, SendRecord, SendRequest, Sent,
+    ShellRequest, TraceStep, VarView, run, run_offline, run_sync, run_with,
 };
 pub use template::Template;
 
@@ -67,7 +67,17 @@ pub const MAX_STEPS: usize = 100;
 pub const MAX_EXECUTED: u32 = 1_000;
 /// Default and largest number of requests one run may send.
 pub const DEFAULT_SENDS: u32 = 10;
-pub const MAX_SENDS: u32 = 1_000;
+pub const MAX_SENDS: u32 = 100_000;
+
+/// The tools a `job` step can start.
+pub const JOB_TOOLS: &[&str] = &[
+    "crawl",
+    "browser_crawl",
+    "discover",
+    "mine",
+    "active_scan",
+    "dom_scan",
+];
 /// Largest value a variable may hold; longer results are an error.
 pub const VALUE_MAX: usize = 4 * 1024 * 1024;
 /// Largest workflow definition, as JSON.
@@ -264,6 +274,25 @@ pub enum Op {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         error: Option<String>,
     },
+    /// Start one of OxyTalon's tools as a job (`crawl`, `browser_crawl`,
+    /// `discover`, `mine`, `active_scan`, `dom_scan`), wait for it to end
+    /// and keep what it found in `into`, as JSON: `job`, `state`, `sent`,
+    /// `flows`, `findings` and the tool's own lists (`urls`, `endpoints`,
+    /// `inputs`); read them as `{{into.urls}}` (a list is one item per
+    /// line, so `each` walks it). `params` (a template giving a JSON
+    /// object) are the tool's options. The tool must be listed in the
+    /// policy's `tools`; its requests count against the workflow's budget
+    /// and daily cap, and it is cancelled with the workflow. A job that
+    /// cannot start or fails ends the run, unless `error` names a variable
+    /// for the reason.
+    Job {
+        tool: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        params: Option<String>,
+        into: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        error: Option<String>,
+    },
     /// Raise a finding. `flow` names the message variable whose flow is the
     /// evidence (default: the last response sent, else the input flow).
     Finding {
@@ -423,7 +452,22 @@ impl Workflow {
     /// commands (which may change state or send). Such a run is an action:
     /// agents need it approved.
     pub fn acts(&self) -> bool {
-        self.sends() || !self.commands().is_empty()
+        self.sends() || !self.commands().is_empty() || !self.tools().is_empty()
+    }
+
+    /// The tools its job steps start, sorted.
+    pub fn tools(&self) -> Vec<String> {
+        let mut out: Vec<String> = self
+            .steps
+            .iter()
+            .filter_map(|s| match &s.op {
+                Op::Job { tool, .. } => Some(tool.clone()),
+                _ => None,
+            })
+            .collect();
+        out.sort();
+        out.dedup();
+        out
     }
 
     /// Check the definition and compile its regexes, templates and codec
@@ -454,6 +498,11 @@ impl Workflow {
         if self.sends() && self.max_sends == 0 {
             return Err(Error::invalid(
                 "the workflow has a send step but max_sends is 0",
+            ));
+        }
+        if !self.tools().is_empty() && self.max_sends == 0 {
+            return Err(Error::invalid(
+                "the workflow has a job step but max_sends is 0 (a job's requests count against it)",
             ));
         }
         for p in self.params.keys() {
@@ -541,6 +590,13 @@ impl Workflow {
         }
         let mut policy = self.policy.clone().unwrap_or_default();
         policy.check()?;
+        for t in self.tools() {
+            if !policy.tools.contains(&t) {
+                return Err(Error::invalid(format!(
+                    "a job step starts {t}, which the policy does not allow: add it to the policy's tools (\"policy\": {{\"tools\": [\"{t}\"]}})"
+                )));
+            }
+        }
         Ok(Compiled {
             def: self.clone(),
             steps,
@@ -559,6 +615,7 @@ impl Op {
             | Op::Replace { into, .. }
             | Op::Send { into, .. }
             | Op::Command { into, .. }
+            | Op::Job { into, .. }
             | Op::Shell { into, .. }
             | Op::Javascript { into, .. } => Some(into),
             Op::Each { var, .. } => Some(var),
@@ -569,9 +626,10 @@ impl Op {
     /// A second variable this step may write (a command's `error`).
     pub fn sets_also(&self) -> Option<&str> {
         match self {
-            Op::Command { error, .. } | Op::Shell { error, .. } | Op::Javascript { error, .. } => {
-                error.as_deref()
-            }
+            Op::Command { error, .. }
+            | Op::Job { error, .. }
+            | Op::Shell { error, .. }
+            | Op::Javascript { error, .. } => error.as_deref(),
             Op::Each { index, .. } => index.as_deref(),
             _ => None,
         }
@@ -586,6 +644,7 @@ impl Op {
             Op::Branch { .. } => "branch",
             Op::Send { .. } => "send",
             Op::Command { .. } => "command",
+            Op::Job { .. } => "job",
             Op::Finding { .. } => "finding",
             Op::Each { .. } => "each",
             Op::Color { .. } => "color",
@@ -762,6 +821,28 @@ impl Op {
                 run::COp::Command {
                     extension: extension.clone(),
                     command: command.clone(),
+                    params: params.as_deref().map(t).transpose()?,
+                    into: into.clone(),
+                    error: error.clone(),
+                }
+            }
+            Op::Job {
+                tool,
+                params,
+                into,
+                error,
+            } => {
+                if !JOB_TOOLS.contains(&tool.as_str()) {
+                    return Err(Error::invalid(format!(
+                        "job step: unknown tool {tool:?}; one of {}",
+                        JOB_TOOLS.join(", ")
+                    )));
+                }
+                if error.as_deref() == Some(into.as_str()) {
+                    return Err(Error::invalid("job step: into and error must differ"));
+                }
+                run::COp::Job {
+                    tool: tool.clone(),
                     params: params.as_deref().map(t).transpose()?,
                     into: into.clone(),
                     error: error.clone(),
