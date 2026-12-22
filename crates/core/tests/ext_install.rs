@@ -298,13 +298,19 @@ async fn a_listing_is_not_trust_and_must_tell_the_truth() {
 async fn an_expired_index_installs_nothing() {
     let mut lab = Lab::new();
     lab.put("loud", "1.0.0", "");
-    let day = 86_400_000;
-    let soon = now_ms() - day + 1500;
-    let i = build(None, "Lab", lab.all.clone(), &[], soon, 1).unwrap();
-    lab.write(&i);
+    lab.publish(&[]);
     let dir = tempfile::tempdir().unwrap();
     let e = project(&lab, dir.path()).await;
-    tokio::time::sleep(std::time::Duration::from_millis(1600)).await;
+    review(&e, &ask("loud")).await.unwrap();
+    // Time passes: what the project holds was good for one day, two days ago.
+    let two_days_ago = now_ms() - 2 * 86_400_000;
+    let old = build(None, "Lab", lab.all.clone(), &[], two_days_ago, 1).unwrap();
+    let mut store = Store::open(dir.path()).unwrap();
+    let mut kept = store.extension_registry("lab").unwrap();
+    kept.index = old.sign(&lab.key).unwrap();
+    store
+        .save_extension_registry(&person(), &kept, "test.age", &serde_json::json!({}))
+        .unwrap();
     let why = denied(review(&e, &ask("loud")).await, ErrorCode::Conflict);
     assert!(why.contains("expired"), "{why}");
 }
