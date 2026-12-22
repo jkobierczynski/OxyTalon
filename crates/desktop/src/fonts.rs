@@ -282,12 +282,13 @@ pub fn load(path: &Path, index: u32) -> Result<FontData, String> {
 
 /// Check font bytes: a readable sfnt header and names, then a layout with
 /// egui's own loader, which panics on fonts it cannot parse.
-pub fn check(bytes: Vec<u8>, index: u32) -> Result<FontData, String> {
+pub fn check(mut bytes: Vec<u8>, index: u32) -> Result<FontData, String> {
     let faces =
         read_faces(&mut std::io::Cursor::new(&bytes)).ok_or("not a TrueType or OpenType font")?;
     if !faces.iter().any(|f| f.index == index) {
         return Err(format!("no face {index} in this file"));
     }
+    hide_glyph_pictures(&mut bytes, index);
     let data = FontData::from_blob(Arc::new(bytes), index);
     let mut defs = FontDefinitions::empty();
     defs.font_data
@@ -307,6 +308,44 @@ pub fn check(bytes: Vec<u8>, index: u32) -> Result<FontData, String> {
         Ok(true) => Ok(data),
         Ok(false) => Err("the font draws no text".into()),
         Err(_) => Err("egui cannot read this font".into()),
+    }
+}
+
+/// Hide a face's glyph pictures from egui, so its text is drawn from the
+/// outlines in the colour asked for. egui 0.38 takes any glyph with a picture
+/// for an emoji in colours of its own; it cannot draw the black-and-white
+/// bitmaps many text fonts carry for small sizes (`EBDT`: Calibri, Cambria,
+/// MS Gothic and other Windows fonts), draws the outline in white instead and
+/// keeps that white on every theme. `COLR` version 0 layers are hidden for
+/// the same reason (their outlines are complete); fonts that are pictures
+/// only (`CBDT`, `sbix`, `COLR` version 1) stay as they are.
+///
+/// Only table names in memory change, to ones that sort in the same place.
+fn hide_glyph_pictures(bytes: &mut [u8], index: u32) {
+    let at = |b: &[u8], i: usize| b.get(i..i + 4).map(be32);
+    let face = if bytes.starts_with(b"ttcf") {
+        at(bytes, 12 + index as usize * 4).unwrap_or(0) as usize
+    } else {
+        0
+    };
+    let Some(n) = bytes.get(face + 4..face + 6).map(be16) else {
+        return;
+    };
+    for i in 0..n as usize {
+        let rec = face + 12 + i * 16;
+        let Some(tag) = bytes.get(rec..rec + 4) else {
+            return;
+        };
+        let hide = match tag {
+            b"EBDT" | b"EBLC" => true,
+            b"COLR" => at(bytes, rec + 8)
+                .and_then(|o| bytes.get(o as usize..o as usize + 2))
+                .is_some_and(|v| be16(v) == 0),
+            _ => false,
+        };
+        if hide {
+            bytes[rec + 3] = b'~';
+        }
     }
 }
 
@@ -736,6 +775,82 @@ mod tests {
         // A valid font is accepted, but only its own face.
         assert!(check(builtin("Hack"), 0).is_ok());
         assert!(check(builtin("Hack"), 3).is_err());
+    }
+
+    /// `font` with one more pair of tables: an 8 ppem black-and-white bitmap
+    /// for glyphs 1 to 400, as Windows text fonts have.
+    fn with_bitmaps(font: &[u8]) -> Vec<u8> {
+        let mut eblc: Vec<u8> = Vec::new();
+        let be = |v: &mut Vec<u8>, n: u32| v.extend(n.to_be_bytes());
+        be(&mut eblc, 0x0002_0000);
+        be(&mut eblc, 1); // one size
+        be(&mut eblc, 56); // its subtable list
+        be(&mut eblc, 8 + 20);
+        be(&mut eblc, 1);
+        be(&mut eblc, 0);
+        eblc.extend([0; 24]); // line metrics
+        eblc.extend([0, 1, 1, 0x90]); // glyphs 1 to 400
+        eblc.extend([8, 8, 1, 1]); // ppem, depth, horizontal
+        eblc.extend([0, 1, 1, 0x90]);
+        be(&mut eblc, 8);
+        // Index format 2: one size for all; image format 5.
+        eblc.extend([0, 2, 0, 5]);
+        be(&mut eblc, 4);
+        be(&mut eblc, 8);
+        eblc.extend([8, 8, 0, 8, 8, 0, 0, 8]);
+        let mut ebdt = vec![0, 2, 0, 0];
+        ebdt.resize(4 + 400 * 8, 0xFF);
+
+        let n = be16(&font[4..6]) as usize;
+        let mut dir: Vec<[u8; 16]> = font[12..12 + n * 16]
+            .chunks(16)
+            .map(|r| r.try_into().unwrap())
+            .collect();
+        let mut body = font[12 + n * 16..].to_vec();
+        for r in &mut dir {
+            let off = be32(&r[8..12]) + 32;
+            r[8..12].copy_from_slice(&off.to_be_bytes());
+        }
+        for (tag, data) in [(b"EBDT", &ebdt), (b"EBLC", &eblc)] {
+            while !body.len().is_multiple_of(4) {
+                body.push(0);
+            }
+            let mut r = [0; 16];
+            r[..4].copy_from_slice(tag);
+            r[8..12].copy_from_slice(&((12 + (n + 2) * 16 + body.len()) as u32).to_be_bytes());
+            r[12..].copy_from_slice(&(data.len() as u32).to_be_bytes());
+            dir.push(r);
+            body.extend(data);
+        }
+        dir.sort();
+        let mut out = font[..12].to_vec();
+        out[4..6].copy_from_slice(&((n + 2) as u16).to_be_bytes());
+        out.extend(dir.concat());
+        out.extend(body);
+        out
+    }
+
+    /// Whether egui draws the letters as pictures, which ignore text colour.
+    fn drawn_as_pictures(data: FontData) -> bool {
+        let mut defs = FontDefinitions::empty();
+        defs.font_data.insert("f".into(), Arc::new(data));
+        defs.families
+            .insert(FontFamily::Proportional, vec!["f".into()]);
+        let g = Fonts::new(TextOptions::default(), defs)
+            .with_pixels_per_point(1.0)
+            .layout_no_wrap("Hello".into(), FontId::proportional(13.0), Color32::BLACK);
+        g.rows[0].glyphs.iter().any(|g| g.is_color)
+    }
+
+    #[test]
+    fn fonts_with_embedded_bitmaps_follow_the_text_colour() {
+        let font = with_bitmaps(&builtin("Ubuntu-Light"));
+        let raw = FontData::from_blob(Arc::new(font.clone()), 0);
+        assert!(
+            drawn_as_pictures(raw),
+            "egui no longer needs the workaround"
+        );
+        assert!(!drawn_as_pictures(check(font, 0).unwrap()));
     }
 
     #[test]

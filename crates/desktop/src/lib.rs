@@ -29,6 +29,7 @@ pub mod selection;
 pub mod state;
 pub mod syntax;
 pub mod tags;
+pub mod text_color;
 pub mod theme;
 pub mod toolbars;
 pub mod versions;

@@ -1047,6 +1047,9 @@ impl ByteEditor {
         // Colour the byte markers, and the message's syntax (start line,
         // headers, HTML, scripts, JSON, CSS) in the scheme in use.
         let palette = crate::syntax::palette(ui);
+        let text_color = crate::text_color::editor(ui);
+        let marker = crate::text_color::legible(ui.visuals(), MARKER);
+        let sign = crate::text_color::legible(ui.visuals(), SIGN);
         let mut layouter = |ui: &egui::Ui, buf: &dyn egui::TextBuffer, wrap_width: f32| {
             let mut job = LayoutJob::default();
             if wrap {
@@ -1054,11 +1057,11 @@ impl ByteEditor {
             }
             let font = crate::fonts::editor(FONT);
             let formats = [
-                TextFormat::simple(font.clone(), ui.visuals().text_color()),
-                TextFormat::simple(font.clone(), MARKER),
+                TextFormat::simple(font.clone(), text_color),
+                TextFormat::simple(font.clone(), marker),
                 TextFormat {
                     background: SIGN.gamma_multiply(0.25),
-                    ..TextFormat::simple(font, SIGN)
+                    ..TextFormat::simple(font, sign)
                 },
                 // The second byte of a `§`: nearly no width, not visible.
                 TextFormat::simple(FontId::monospace(1.0), Color32::TRANSPARENT),
@@ -1395,7 +1398,8 @@ impl ByteEditor {
                 ui.scroll_to_rect(r, None);
             }
             let painter = ui.painter_at(rect);
-            let text_color = ui.visuals().text_color();
+            let text_color = crate::text_color::editor(ui);
+            let marker = crate::text_color::legible(ui.visuals(), MARKER);
             let weak = ui.visuals().weak_text_color();
             let sel_bg = ui.visuals().selection.bg_fill;
             let data = self.buf.bytes();
@@ -1445,7 +1449,7 @@ impl ByteEditor {
                     }
                     let c = bytes::byte_to_char(b);
                     let special = bytes::is_marker(c) || b == b'\n';
-                    let color = if special { MARKER } else { text_color };
+                    let color = if special { marker } else { text_color };
                     painter.text(
                         egui::pos2(hx, y),
                         Align2::LEFT_TOP,

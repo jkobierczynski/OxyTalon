@@ -14,12 +14,18 @@ use crate::config::Config;
 use crate::fonts::{self, FontChoice, FontEntry, FontSettings, FontStore, KINDS, Set, TextKind};
 use crate::layout::{Density, Layout, MenuPlacement};
 use crate::syntax::{self, Scheme};
-use crate::theme::{self, Colors, TextWeight, Theme};
+use crate::text_color;
+use crate::theme::{self, ColorSlot, Colors, CustomTheme, TextWeight, Theme};
 
 /// Everything the Appearance window sets.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Look {
+    /// The built-in theme in use, or the one below the person's own theme.
     pub theme: Theme,
+    /// The person's own theme in use, by id.
+    custom: Option<String>,
+    /// The person's own themes.
+    customs: Vec<CustomTheme>,
     /// Whole-UI zoom percentage (`0` means 100%).
     pub zoom_pct: u16,
     pub fonts: FontSettings,
@@ -41,6 +47,8 @@ impl Default for Look {
             syntax: Scheme::default(),
             layout: Layout::default(),
             theme: Theme::System,
+            custom: None,
+            customs: Vec::new(),
             zoom_pct: 100,
             fonts: FontSettings::default(),
             colors: BTreeMap::new(),
@@ -64,8 +72,19 @@ impl Look {
                 .entry(theme.as_str().to_string())
                 .or_insert_with(|| c.colors.clone());
         }
-        Look {
+        let mut customs: Vec<CustomTheme> = Vec::new();
+        for t in &c.custom_themes {
+            if t.id.is_empty() || customs.iter().any(|o| o.id == t.id) {
+                continue;
+            }
+            let mut t = t.clone();
+            t.name = theme::clean_name(&t.name).unwrap_or_else(|| "Unnamed".into());
+            customs.push(t);
+        }
+        let mut look = Look {
             theme,
+            custom: None,
+            customs,
             zoom_pct: if c.font_scale_pct == 0 {
                 100
             } else {
@@ -76,11 +95,154 @@ impl Look {
             weight: TextWeight::from_config(&c.text_weight),
             syntax: Scheme::from_config(&c.syntax),
             layout: Layout::from_config(c),
+        };
+        if let Some(id) = c.theme.strip_prefix(CUSTOM_PREFIX) {
+            look.use_custom(id);
+        }
+        look
+    }
+
+    /// Use a built-in theme.
+    pub fn use_theme(&mut self, t: Theme) {
+        self.theme = t;
+        self.custom = None;
+    }
+
+    /// Use one of the person's own themes; `false` when there is none with
+    /// this id.
+    pub fn use_custom(&mut self, id: &str) -> bool {
+        let Some(t) = self.customs.iter().find(|t| t.id == id) else {
+            return false;
+        };
+        self.theme = t.base();
+        self.custom = Some(t.id.clone());
+        true
+    }
+
+    /// The person's own theme in use.
+    pub fn custom(&self) -> Option<&CustomTheme> {
+        let id = self.custom.as_ref()?;
+        self.customs.iter().find(|t| t.id == *id)
+    }
+
+    pub fn customs(&self) -> &[CustomTheme] {
+        &self.customs
+    }
+
+    fn custom_mut(&mut self) -> Option<&mut CustomTheme> {
+        let id = self.custom.as_ref()?;
+        self.customs.iter_mut().find(|t| t.id == *id)
+    }
+
+    /// Keep `t` as one of the person's own themes and use it. A name already
+    /// taken gets a number.
+    fn add_custom(&mut self, mut t: CustomTheme) -> Result<(), String> {
+        if self.customs.len() >= theme::MAX_CUSTOM {
+            return Err(format!(
+                "There are {} themes already; delete one first.",
+                theme::MAX_CUSTOM
+            ));
+        }
+        t.name = self.free_name(&t.name, None);
+        let id = (1..)
+            .map(|n| format!("t{n}"))
+            .find(|id| self.customs.iter().all(|o| o.id != *id))
+            .unwrap_or_default();
+        t.id = id.clone();
+        self.customs.push(t);
+        self.use_custom(&id);
+        Ok(())
+    }
+
+    /// `name`, with a number when a theme other than `except` has it.
+    fn free_name(&self, name: &str, except: Option<&str>) -> String {
+        let taken = |n: &str| {
+            self.customs
+                .iter()
+                .any(|t| Some(t.id.as_str()) != except && t.name.eq_ignore_ascii_case(n))
+        };
+        if !taken(name) {
+            return name.to_string();
+        }
+        (2..)
+            .map(|i| format!("{name} {i}"))
+            .find(|n| !taken(n))
+            .unwrap_or_default()
+    }
+
+    /// The theme as it looks now, colours included, as a theme to keep or
+    /// share under `name`.
+    fn as_custom(&self, name: &str, system_dark: bool) -> CustomTheme {
+        let base = match self.theme {
+            Theme::System if system_dark => Theme::Dark,
+            Theme::System => Theme::Light,
+            t => t,
+        };
+        CustomTheme {
+            id: String::new(),
+            name: name.to_string(),
+            base: base.as_str().into(),
+            colors: self.colors(),
+        }
+    }
+
+    /// Delete the person's own theme in use; the theme below it is used then.
+    fn delete_custom(&mut self) {
+        if let Some(id) = self.custom.take() {
+            self.customs.retain(|t| t.id != id);
+        }
+    }
+
+    pub fn label(&self) -> &str {
+        self.custom().map_or(self.theme.label(), |t| &t.name)
+    }
+
+    /// The theme before the colours set for single surfaces.
+    fn base_visuals(&self, system_dark: bool) -> egui::Visuals {
+        self.custom().map_or_else(
+            || self.theme.visuals(system_dark),
+            CustomTheme::base_visuals,
+        )
+    }
+
+    fn visuals(&self, system_dark: bool) -> egui::Visuals {
+        let mut v = self.base_visuals(system_dark);
+        self.colors().apply_readable(&mut v);
+        v
+    }
+
+    fn preference(&self) -> egui::ThemePreference {
+        match self.custom() {
+            Some(t) if t.base_visuals().dark_mode => egui::ThemePreference::Dark,
+            Some(_) => egui::ThemePreference::Light,
+            None => self.theme.preference(),
+        }
+    }
+
+    /// The theme whose code colours fit: a person's theme can be light over
+    /// a dark one, or the other way round.
+    fn code_theme(&self) -> Theme {
+        match self.custom() {
+            Some(t) => {
+                let dark = t.base_visuals().dark_mode;
+                if dark == self.theme.visuals(false).dark_mode {
+                    self.theme
+                } else if dark {
+                    Theme::Dark
+                } else {
+                    Theme::Light
+                }
+            }
+            None => self.theme,
         }
     }
 
     pub fn store(&self, c: &mut Config) {
-        c.theme = self.theme.as_str().to_string();
+        c.theme = match self.custom() {
+            Some(t) => format!("{CUSTOM_PREFIX}{}", t.id),
+            None => self.theme.as_str().to_string(),
+        };
+        c.custom_themes = self.customs.clone();
         c.font_scale_pct = self.zoom_pct;
         c.text_weight = self.weight.as_str().to_string();
         c.syntax = self.syntax.as_str().to_string();
@@ -95,18 +257,24 @@ impl Look {
         c.colors = Colors::default();
     }
 
-    /// The overrides of the current theme.
+    /// The colours set for the current theme.
     pub fn colors(&self) -> Colors {
+        if let Some(t) = self.custom() {
+            return t.colors.clone();
+        }
         self.colors
             .get(self.theme.as_str())
             .cloned()
             .unwrap_or_default()
     }
 
-    fn colors_mut(&mut self) -> &mut Colors {
-        self.colors
-            .entry(self.theme.as_str().to_string())
-            .or_default()
+    fn set_colors(&mut self, colors: Colors) {
+        match self.custom_mut() {
+            Some(t) => t.colors = colors,
+            None => {
+                self.colors.insert(self.theme.as_str().to_string(), colors);
+            }
+        }
     }
 
     /// Equal looks: empty override sets do not count.
@@ -123,6 +291,9 @@ impl Look {
         theme::font_scale(self.zoom_pct)
     }
 }
+
+/// Before a person's theme's id in the config file's `theme`.
+const CUSTOM_PREFIX: &str = "custom:";
 
 /// Most fonts listed at once in a picker; the search narrows the rest.
 const MAX_LISTED: usize = 300;
@@ -141,6 +312,7 @@ pub struct AppearanceUi {
     system: Arc<Mutex<Option<Vec<FontEntry>>>>,
     scanning: bool,
     store: FontStore,
+    themes: ThemeEdit,
     /// The font choices last installed (applied, preview).
     installed: Option<(Vec<FontChoice>, Vec<FontChoice>)>,
     errors: Vec<String>,
@@ -153,6 +325,23 @@ impl AppearanceUi {
             ..Default::default()
         }
     }
+}
+
+/// What is being typed about the person's own themes.
+#[derive(Default)]
+struct ThemeEdit {
+    naming: Option<(Naming, String)>,
+    /// Put the cursor in the field just opened.
+    focus: bool,
+    /// A shared theme being pasted.
+    paste: Option<String>,
+    error: Option<String>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Naming {
+    New,
+    Rename,
 }
 
 enum Action {
@@ -169,10 +358,18 @@ impl App {
     /// Apply the applied look to the context: theme, colours, zoom, fonts.
     pub(super) fn apply_look(&mut self, ctx: &egui::Context) {
         let look = self.appearance.applied.clone();
-        look.theme.apply(ctx, &look.colors(), look.weight);
-        syntax::set_active(ctx, look.syntax, look.theme);
+        theme::use_visuals(
+            ctx,
+            look.preference(),
+            look.visuals(true),
+            look.visuals(false),
+            look.weight,
+        );
+        text_color::set_applied(ctx, &look.colors());
+        syntax::set_active(ctx, look.syntax, look.code_theme());
         theme::set_message_panes(ctx, &look.colors());
         theme::mute_hint_text(ctx);
+        theme::use_button_font(ctx);
         theme::apply_font_scale(ctx, look.zoom_pct);
         self.sync_fonts(ctx);
         ctx.all_styles_mut(|s| {
@@ -232,7 +429,7 @@ impl App {
         let system = a.system.lock().ok().and_then(|g| g.clone());
         egui::Window::new("Appearance")
             .open(&mut open)
-            .default_size([940.0, 640.0])
+            .default_size([1040.0, 660.0])
             .resizable(true)
             .collapsible(false)
             .show(ctx, |ui| {
@@ -252,6 +449,7 @@ impl App {
                                 system.as_deref(),
                                 &mut a.search,
                                 &mut a.fixed_only,
+                                &mut a.themes,
                                 &a.errors,
                                 system_dark,
                             );
@@ -283,7 +481,7 @@ impl App {
                     }
                     if ui
                         .button("Defaults")
-                        .on_hover_text("System theme, no colour overrides, built-in fonts and sizes (Apply to keep)")
+                        .on_hover_text("System theme, the built-in themes' own colours, built-in fonts and sizes; your own themes stay (Apply to keep)")
                         .clicked()
                     {
                         action = Some(Action::Defaults);
@@ -309,12 +507,25 @@ impl App {
             }
             Some(Action::Revert) => {
                 self.appearance.draft = Some(self.appearance.applied.clone());
+                self.appearance.themes = ThemeEdit::default();
             }
-            Some(Action::Defaults) => self.appearance.draft = Some(Look::default()),
+            Some(Action::Defaults) => {
+                let customs = self
+                    .appearance
+                    .draft
+                    .take()
+                    .map_or_else(Vec::new, |d| d.customs);
+                self.appearance.draft = Some(Look {
+                    customs,
+                    ..Look::default()
+                });
+                self.appearance.themes = ThemeEdit::default();
+            }
             None => {}
         }
         if !open {
             self.appearance.open = false;
+            self.appearance.themes = ThemeEdit::default();
         }
     }
 
@@ -349,12 +560,14 @@ fn section(ui: &mut egui::Ui, title: &str) {
     ui.add_space(crate::panes::z(2.0));
 }
 
+#[allow(clippy::too_many_arguments)]
 fn settings(
     ui: &mut egui::Ui,
     draft: &mut Look,
     system: Option<&[FontEntry]>,
     search: &mut String,
     fixed_only: &mut [Option<bool>; 6],
+    themes: &mut ThemeEdit,
     errors: &[String],
     system_dark: bool,
 ) {
@@ -368,19 +581,27 @@ fn settings(
             egui::ComboBox::from_id_salt("appearance-theme-pick")
                 .width(220.0)
                 .height(480.0)
-                .selected_text(draft.theme.label())
+                .selected_text(draft.label())
                 .show_ui(ui, |ui| {
+                    own_themes(ui, draft);
                     for (i, (heading, themes)) in theme::GROUPS.iter().enumerate() {
                         if i > 0 {
                             ui.separator();
                         }
                         ui.label(RichText::new(*heading).weak().small());
                         for t in *themes {
-                            let r = ui.selectable_value(&mut draft.theme, *t, t.label());
-                            swatch_hover(r, *t, system_dark);
+                            let on = draft.custom.is_none() && draft.theme == *t;
+                            let r = ui.selectable_label(on, t.label());
+                            if r.clicked() {
+                                draft.use_theme(*t);
+                            }
+                            swatch_hover(r, t.label(), || t.visuals(system_dark));
                         }
                     }
                 });
+            ui.end_row();
+            ui.label("");
+            ui.vertical(|ui| theme_buttons(ui, draft, themes, system_dark));
             ui.end_row();
             ui.label("Zoom").on_hover_text(
                 "Scales the whole window, controls included, on top of the text sizes below",
@@ -439,10 +660,22 @@ fn settings(
             ui.end_row();
         });
 
+    let base = draft.base_visuals(system_dark);
+    let shown = draft.visuals(system_dark);
+    let mut colors = draft.colors();
+
     section(ui, "Text");
+    ui.label(
+        RichText::new(format!(
+            "Font, size and colour of each kind of text. Colours are for {} only.",
+            draft.label()
+        ))
+        .weak()
+        .small(),
+    );
     egui::Grid::new("appearance-text")
-        .num_columns(4)
-        .spacing([10.0, 6.0])
+        .num_columns(5)
+        .spacing([8.0, 6.0])
         .show(ui, |ui| {
             for kind in KINDS {
                 ui.label(kind.label()).on_hover_text(kind.hint());
@@ -469,13 +702,17 @@ fn settings(
                 {
                     draft.fonts.get_mut(kind).size = size;
                 }
-                let custom = *draft.fonts.get(kind) != fonts::TextSetting::default();
+                let slot = text_color::slot(kind);
+                kind_color(ui, kind, &mut colors, &base, &shown);
+                let custom = *draft.fonts.get(kind) != fonts::TextSetting::default()
+                    || colors.get(slot).is_some();
                 if ui
                     .add_enabled(custom, egui::Button::new("↺").small())
-                    .on_hover_text("Built-in font, default size")
+                    .on_hover_text("Built-in font, default size, the theme's colour")
                     .clicked()
                 {
                     *draft.fonts.get_mut(kind) = fonts::TextSetting::default();
+                    colors.set(slot, None);
                 }
                 ui.end_row();
             }
@@ -514,14 +751,12 @@ fn settings(
     section(ui, "Colours");
     ui.label(
         RichText::new(format!(
-            "Pane colours for the {} theme; each theme keeps its own. ↺ gives the theme's colour back.",
-            draft.theme.label()
+            "Colours of {}; each theme keeps its own. ↺ gives the theme's colour back.",
+            draft.label()
         ))
         .weak()
         .small(),
     );
-    let base = draft.theme.visuals(system_dark);
-    let mut colors = draft.colors();
     if let Some(warning) = readability(&base, &colors) {
         ui.colored_label(ui.visuals().warn_fg_color, warning);
     }
@@ -571,8 +806,209 @@ fn settings(
         colors = Colors::default();
     }
     if colors != draft.colors() {
-        *draft.colors_mut() = colors;
+        draft.set_colors(colors);
     }
+}
+
+/// The person's own themes, first in the theme list.
+fn own_themes(ui: &mut egui::Ui, draft: &mut Look) {
+    if draft.customs.is_empty() {
+        return;
+    }
+    ui.label(RichText::new("My themes").weak().small());
+    let mut pick = None;
+    for t in &draft.customs {
+        let r = ui.selectable_label(draft.custom.as_ref() == Some(&t.id), &t.name);
+        if r.clicked() {
+            pick = Some(t.id.clone());
+        }
+        swatch_hover(r, &t.name, || {
+            let mut v = t.base_visuals();
+            t.colors.apply_readable(&mut v);
+            v
+        });
+    }
+    if let Some(id) = pick {
+        draft.use_custom(&id);
+    }
+    ui.separator();
+}
+
+/// Make, rename, delete and share the person's own themes. All of it is
+/// part of the draft: kept on Apply, undone by Revert.
+fn theme_buttons(ui: &mut egui::Ui, draft: &mut Look, edit: &mut ThemeEdit, system_dark: bool) {
+    let own = draft.custom().map(|t| t.name.clone());
+    ui.horizontal(|ui| {
+        if ui
+            .button("Save as…")
+            .on_hover_text(
+                "Make a theme of your own from this one, with the colours set below. \
+                 Its colours can then be changed without touching this theme.",
+            )
+            .clicked()
+        {
+            let name = match &own {
+                Some(n) => n.clone(),
+                None => format!("My {}", draft.theme.label()),
+            };
+            edit.naming = Some((Naming::New, draft.free_name(&name, None)));
+            edit.focus = true;
+            edit.paste = None;
+            edit.error = None;
+        }
+        if let Some(name) = &own {
+            if ui.button("Rename…").clicked() {
+                edit.naming = Some((Naming::Rename, name.clone()));
+                edit.focus = true;
+                edit.paste = None;
+                edit.error = None;
+            }
+            if ui
+                .button("Delete")
+                .on_hover_text("Delete this theme of yours (kept until Apply; Revert undoes it)")
+                .clicked()
+            {
+                draft.delete_custom();
+                *edit = ThemeEdit::default();
+            }
+        }
+        if ui
+            .button("Copy")
+            .on_hover_text("Copy this theme as text, to share it or keep it elsewhere")
+            .clicked()
+        {
+            let text = draft.as_custom(draft.label(), system_dark).export();
+            ui.ctx().copy_text(text);
+        }
+        if ui
+            .button("Import…")
+            .on_hover_text("Add a theme that was copied as text")
+            .clicked()
+        {
+            edit.paste = Some(String::new());
+            edit.focus = true;
+            edit.naming = None;
+            edit.error = None;
+        }
+    });
+    let mut done = false;
+    if let Some((naming, name)) = &mut edit.naming {
+        ui.horizontal(|ui| {
+            let r = ui.add(
+                egui::TextEdit::singleline(name)
+                    .hint_text("Theme name")
+                    .char_limit(theme::MAX_NAME)
+                    .desired_width(crate::panes::z(170.0)),
+            );
+            if std::mem::take(&mut edit.focus) {
+                r.request_focus();
+            }
+            let enter = r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+            let clean = theme::clean_name(name);
+            let label = match naming {
+                Naming::New => "Save",
+                Naming::Rename => "Rename",
+            };
+            let save = ui
+                .add_enabled(clean.is_some(), egui::Button::new(label))
+                .clicked();
+            if let Some(n) = clean.filter(|_| save || enter) {
+                done = true;
+                match naming {
+                    Naming::New => {
+                        let t = draft.as_custom(&n, system_dark);
+                        edit.error = draft.add_custom(t).err();
+                    }
+                    Naming::Rename => {
+                        let n = draft.free_name(&n, draft.custom.as_deref());
+                        if let Some(t) = draft.custom_mut() {
+                            t.name = n;
+                        }
+                    }
+                }
+            }
+            done |= ui.button("Cancel").clicked();
+        });
+    }
+    if let Some(text) = &mut edit.paste {
+        let r = ui.add(
+            egui::TextEdit::multiline(text)
+                .hint_text("Paste a theme here")
+                .font(egui::TextStyle::Monospace)
+                .desired_rows(4)
+                .desired_width(crate::panes::z(300.0)),
+        );
+        if std::mem::take(&mut edit.focus) {
+            r.request_focus();
+        }
+        ui.horizontal(|ui| {
+            if ui
+                .add_enabled(!text.trim().is_empty(), egui::Button::new("Add theme"))
+                .clicked()
+            {
+                match CustomTheme::import(text).and_then(|t| draft.add_custom(t)) {
+                    Ok(()) => {
+                        done = true;
+                        edit.error = None;
+                    }
+                    Err(e) => edit.error = Some(e),
+                }
+            }
+            if ui.button("Cancel").clicked() {
+                done = true;
+                edit.error = None;
+            }
+        });
+    }
+    if done {
+        edit.naming = None;
+        edit.paste = None;
+    }
+    if let Some(e) = &edit.error {
+        ui.colored_label(ui.visuals().error_fg_color, e);
+    }
+}
+
+/// The colour of one kind of text, with a note when it cannot be read.
+fn kind_color(
+    ui: &mut egui::Ui,
+    kind: TextKind,
+    colors: &mut Colors,
+    base: &egui::Visuals,
+    shown: &egui::Visuals,
+) {
+    let slot = text_color::slot(kind);
+    let set = colors.get(slot);
+    let mut c = set.unwrap_or_else(|| match slot {
+        ColorSlot::Text => theme::slot_color(base, slot),
+        _ => shown.text_color(),
+    });
+    ui.horizontal(|ui| {
+        let r = egui::color_picker::color_edit_button_srgba(
+            ui,
+            &mut c,
+            egui::color_picker::Alpha::Opaque,
+        );
+        if r.changed() {
+            colors.set(slot, Some(c));
+        }
+        r.on_hover_text(match (kind, set) {
+            (TextKind::Body, _) => "Colour of body text, and of every kind without its own",
+            (_, Some(_)) => "Colour of this kind of text",
+            (_, None) => "Follows the body text; click to give it a colour of its own",
+        });
+        if set.is_some_and(|c| !text_color::usable(shown, kind, c)) {
+            ui.label(
+                RichText::new("not used")
+                    .small()
+                    .color(ui.visuals().warn_fg_color),
+            )
+            .on_hover_text(
+                "Too close to the background to read, so the theme's own text colour is used. \
+                 Pick a colour that stands out.",
+            );
+        }
+    });
 }
 
 /// Row density and the view menu (applied with the rest on Apply).
@@ -633,15 +1069,15 @@ fn readability(base: &egui::Visuals, colors: &Colors) -> Option<String> {
 }
 
 /// A theme's colours as a hover over its entry in the list.
-fn swatch_hover(r: egui::Response, t: Theme, system_dark: bool) {
+fn swatch_hover(r: egui::Response, label: &str, visuals: impl Fn() -> egui::Visuals) {
     r.on_hover_ui(|ui| {
-        let v = t.visuals(system_dark);
+        let v = visuals();
         egui::Frame::new()
             .fill(v.panel_fill)
             .inner_margin(8.0)
             .corner_radius(4.0)
             .show(ui, |ui| {
-                ui.label(RichText::new(t.label()).color(v.text_color()));
+                ui.label(RichText::new(label).color(v.text_color()));
                 ui.label(RichText::new("link and accent").color(v.hyperlink_color));
                 egui::Frame::new()
                     .fill(v.extreme_bg_color)
@@ -666,7 +1102,7 @@ fn font_picker(
     fixed: &mut Option<bool>,
 ) {
     let resp = egui::ComboBox::from_id_salt(("appearance-font", kind))
-        .width(240.0)
+        .width(190.0)
         .height(420.0)
         .truncate()
         .selected_text(choice.label(kind))
@@ -775,8 +1211,10 @@ fn code_sample(
 /// The preview: the draft's theme, colours, fonts and sizes on a sample of
 /// the app's surfaces, drawn with the preview font families.
 fn preview(ui: &mut egui::Ui, draft: &Look, applied_zoom: f32, system_dark: bool) {
-    let mut v = draft.theme.visuals(system_dark);
-    draft.colors().apply_readable(&mut v);
+    let v = draft.visuals(system_dark);
+    let colors = draft.colors();
+    text_color::set_preview(ui.ctx(), &v, &colors);
+    let ink = text_color::of(&v, &colors, TextKind::Editor);
     let scale = draft.zoom() / applied_zoom;
     ui.label(RichText::new("Preview").strong());
     ui.add_space(crate::panes::z(2.0));
@@ -873,23 +1311,18 @@ fn preview(ui: &mut egui::Ui, draft: &Look, applied_zoom: f32, system_dark: bool
                         ui.set_min_width(ui.available_width());
                         let palette = draft
                             .syntax
-                            .resolve(draft.theme, v.dark_mode)
-                            .map(|p| p.readable(v.text_edit_bg_color(), v.text_color()));
-                        ui.label(code_sample(
-                            PREVIEW_CODE,
-                            palette,
-                            editor.clone(),
-                            v.text_color(),
-                        ));
+                            .resolve(draft.code_theme(), v.dark_mode)
+                            .map(|p| p.readable(v.text_edit_bg_color(), ink));
+                        ui.label(code_sample(PREVIEW_CODE, palette, editor.clone(), ink));
                         ui.label(
                             RichText::new("0000  50 4f 53 54 20 2f 6c 6f  POST /lo")
                                 .font(editor.clone())
-                                .color(v.weak_text_color()),
+                                .color(ink.gamma_multiply(v.weak_text_alpha)),
                         );
                     });
             });
     });
-    if draft.theme == Theme::System {
+    if draft.custom.is_none() && draft.theme == Theme::System {
         ui.label(
             RichText::new(if system_dark {
                 "System follows the desktop: dark now."
@@ -907,6 +1340,90 @@ mod tests {
     use super::*;
     use egui::Color32;
 
+    impl Look {
+        fn set_color(&mut self, slot: ColorSlot, c: Color32) {
+            let mut colors = self.colors();
+            colors.set(slot, Some(c));
+            self.set_colors(colors);
+        }
+    }
+
+    fn saved(look: &Look) -> Look {
+        let mut c = Config::default();
+        look.store(&mut c);
+        let json = serde_json::to_string(&c).unwrap();
+        Look::from_config(&serde_json::from_str(&json).unwrap())
+    }
+
+    #[test]
+    fn a_persons_theme_is_made_kept_and_deleted() {
+        let mut look = Look::default();
+        look.use_theme(Theme::Fog);
+        look.set_color(ColorSlot::HeadingText, Color32::from_rgb(0x80, 0, 0));
+        look.add_custom(look.as_custom("Mine", false)).unwrap();
+        assert_eq!(look.label(), "Mine");
+        // Its colours change apart from the theme it came from.
+        let ink = Color32::from_rgb(0x10, 0x10, 0x60);
+        look.set_color(ColorSlot::Text, ink);
+        assert_eq!(look.visuals(false).text_color(), ink);
+        assert_eq!(saved(&look), look);
+        assert_eq!(look.colors["fog"].get(ColorSlot::Text), None);
+        // The same name again gets a number, and both are kept.
+        look.add_custom(look.as_custom("mine", false)).unwrap();
+        assert_eq!(look.label(), "mine 2");
+        assert_eq!(saved(&look).customs().len(), 2);
+        // Another theme can be used and this one again.
+        look.use_theme(Theme::Dracula);
+        assert_eq!(saved(&look).label(), Theme::Dracula.label());
+        assert!(look.use_custom("t1") && !look.use_custom("t9"));
+        look.delete_custom();
+        assert_eq!((look.theme, look.customs().len()), (Theme::Fog, 1));
+        assert_eq!(look.label(), Theme::Fog.label());
+    }
+
+    #[test]
+    fn a_theme_can_turn_light_or_dark_over_its_base() {
+        let mut look = Look::default();
+        look.add_custom(look.as_custom("Night", false)).unwrap();
+        assert_eq!(look.preference(), egui::ThemePreference::Light);
+        look.set_color(ColorSlot::Background, Color32::from_rgb(20, 24, 30));
+        for system_dark in [false, true] {
+            let v = look.visuals(system_dark);
+            assert!(v.dark_mode && theme::luminance(v.text_color()) > 160);
+        }
+        assert_eq!(look.preference(), egui::ThemePreference::Dark);
+        assert_eq!(look.code_theme(), Theme::Dark);
+    }
+
+    #[test]
+    fn a_missing_or_broken_theme_falls_back() {
+        let c: Config = serde_json::from_str(
+            r#"{"theme":"custom:gone","custom_themes":[{"id":"","name":"x"},{"id":"a"},{"id":"a","name":"twice"}]}"#,
+        )
+        .unwrap();
+        let look = Look::from_config(&c);
+        assert_eq!((look.theme, look.custom()), (Theme::System, None));
+        assert_eq!(look.customs().len(), 1);
+        assert_eq!(look.customs()[0].name, "Unnamed");
+    }
+
+    #[test]
+    fn a_theme_travels_as_text() {
+        let mut look = Look::default();
+        look.use_theme(Theme::Linen);
+        look.set_color(ColorSlot::CodeText, Color32::from_rgb(1, 2, 3));
+        let text = look.as_custom("Shared", false).export();
+        let mut other = Look::default();
+        other
+            .add_custom(CustomTheme::import(&text).unwrap())
+            .unwrap();
+        assert_eq!(other.colors(), look.colors());
+        assert_eq!((other.theme, other.label()), (Theme::Linen, "Shared"));
+        for bad in ["", "{}", "nonsense", r#"{"oxytalon_theme":1,"name":" "}"#] {
+            assert!(CustomTheme::import(bad).is_err(), "{bad}");
+        }
+    }
+
     #[test]
     fn look_round_trips_through_the_config() {
         let mut look = Look {
@@ -915,8 +1432,7 @@ mod tests {
             ..Look::default()
         };
         look.fonts.code.size = 14.0;
-        look.colors_mut()
-            .set(theme::ColorSlot::Accent, Some(Color32::from_rgb(1, 2, 3)));
+        look.set_color(ColorSlot::Accent, Color32::from_rgb(1, 2, 3));
         let mut c = Config::default();
         look.store(&mut c);
         let json = serde_json::to_string(&c).unwrap();
@@ -943,8 +1459,7 @@ mod tests {
             theme: Theme::Dracula,
             ..Look::default()
         };
-        look.colors_mut()
-            .set(theme::ColorSlot::Text, Some(white_text));
+        look.set_color(ColorSlot::Text, white_text);
         // Switching to Light shows Light's own dark text.
         look.theme = Theme::Light;
         assert!(look.colors().is_empty());
@@ -953,11 +1468,11 @@ mod tests {
         assert!(theme::luminance(v.text_color()) < 128);
         // And back on Dracula the pick is still there.
         look.theme = Theme::Dracula;
-        assert_eq!(look.colors().get(theme::ColorSlot::Text), Some(white_text));
+        assert_eq!(look.colors().get(ColorSlot::Text), Some(white_text));
         // An empty set left by switching does not count as a change.
         let mut other = look.clone();
         other.theme = Theme::Light;
-        let _ = other.colors_mut();
+        other.set_colors(Colors::default());
         other.theme = Theme::Dracula;
         assert!(other.same(&look));
     }
@@ -982,10 +1497,7 @@ mod tests {
         let base = Theme::Light.visuals(false);
         assert!(readability(&base, &Colors::default()).is_none());
         let mut c = Colors::default();
-        c.set(
-            theme::ColorSlot::Text,
-            Some(Color32::from_rgb(0xF0, 0xED, 0xE4)),
-        );
+        c.set(ColorSlot::Text, Some(Color32::from_rgb(0xF0, 0xED, 0xE4)));
         let w = readability(&base, &c).unwrap();
         assert!(w.contains("not used"), "{w}");
         // And it is not applied: the light theme keeps dark text.
@@ -993,10 +1505,7 @@ mod tests {
         c.apply_readable(&mut v);
         assert!(theme::luminance(v.text_color()) < 128);
         // A readable pick is used.
-        c.set(
-            theme::ColorSlot::Text,
-            Some(Color32::from_rgb(0x20, 0x20, 0x60)),
-        );
+        c.set(ColorSlot::Text, Some(Color32::from_rgb(0x20, 0x20, 0x60)));
         assert!(readability(&base, &c).is_none());
         let mut v = base.clone();
         c.apply_readable(&mut v);
