@@ -81,6 +81,7 @@ pub mod templates;
 pub mod transform;
 pub mod wordlists;
 pub mod workflow_debug;
+pub mod workflow_job;
 pub mod workflows;
 pub mod ws;
 

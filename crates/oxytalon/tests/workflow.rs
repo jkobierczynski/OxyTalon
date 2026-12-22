@@ -170,6 +170,19 @@ async fn workflows_from_the_cli() {
         assert_eq!(r["report"]["sends"][0]["status"], 200, "{r}");
         assert_eq!(r["findings"].as_array().unwrap().len(), 0, "{r}");
         assert_eq!(r["report"]["log"][0], "#4: status 200", "{r}");
+        // Every run is a job; --no-wait returns the job at once.
+        let job = r["job_id"].to_string();
+        let j = ok(&["fuzz", "status", &job]);
+        assert_eq!(j["kind"], "workflow_run", "{j}");
+        let r = ok(&[
+            "workflow",
+            "run",
+            "debug-banner",
+            "--url",
+            &url,
+            "--no-wait",
+        ]);
+        assert_eq!(r["job"]["kind"], "workflow_run", "{r}");
 
         // A trace names every step with what it wrote.
         let r = ok(&["workflow", "run", "debug-banner", "--url", &url, "--trace"]);

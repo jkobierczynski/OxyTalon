@@ -52,8 +52,8 @@ pub use cond::Condition;
 pub use library::{Builtin, builtin, builtins};
 pub use run::{
     Checkpoint, ColorMark, CommandDone, CommandRequest, Control, Host, HostError, Report, RunInput,
-    RunOptions, RunStatus, SendRequest, Sent, ShellRequest, TraceStep, VarView, run, run_offline,
-    run_sync, run_with,
+    RunOptions, RunStatus, SendRecord, SendRequest, Sent, ShellRequest, TraceStep, VarView, run,
+    run_offline, run_sync, run_with,
 };
 pub use template::Template;
 

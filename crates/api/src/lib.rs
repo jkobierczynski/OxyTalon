@@ -3523,6 +3523,10 @@ impl OxyTalon for Service {
             .await?
             .acts();
         if !sends {
+            if spec.detach {
+                let job = engine.start_workflow_run(&actor, spec).map_err(to_status)?;
+                return Ok(json_reply(&serde_json::json!({ "job": job })));
+            }
             let run = engine.run_workflow(&actor, spec).await.map_err(to_status)?;
             return Ok(json_reply(&run));
         }
@@ -3531,6 +3535,7 @@ impl OxyTalon for Service {
             .await?
         {
             Outcome::WorkflowRan(r) => Ok(json_reply(&r)),
+            Outcome::Job(j) => Ok(json_reply(&serde_json::json!({ "job": j }))),
             o => Err(unexpected(o)),
         }
     }
