@@ -44,10 +44,11 @@ pub enum Approval {
     /// Every agent and background run is held for approval.
     #[default]
     Always,
-    /// Held when its budget does not fit the agent's budget, else the
-    /// agent policy decides.
+    /// An agent's run: the agent policy decides. A background run: held
+    /// when its budget is more than what is left of the daily cap.
     OverBudget,
-    /// The agent policy decides (a policy cannot skip it).
+    /// An agent's run: the agent policy decides (a policy cannot skip it).
+    /// A background run: runs (it still stops at the daily cap).
     Never,
 }
 

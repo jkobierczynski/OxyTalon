@@ -86,6 +86,7 @@ pub mod workflow_job;
 pub(crate) mod workflow_policy;
 pub(crate) mod workflow_reads;
 pub(crate) mod workflow_tools;
+pub mod workflow_triggers;
 pub mod workflows;
 pub mod ws;
 
@@ -515,6 +516,7 @@ pub struct Engine {
     extensions: Mutex<extensions::ExtRuntime>,
     /// Workflows run on every scanned flow, compiled.
     workflow_hooks: Mutex<Arc<Vec<workflows::LiveHook>>>,
+    workflow_triggers: Mutex<workflow_triggers::Runtime>,
     /// The Highlighter's rules, compiled.
     highlight: Mutex<Arc<highlight::LiveRules>>,
     /// History logging settings, live, and what was not recorded.
@@ -701,6 +703,7 @@ impl Engine {
             pool_budgets: Mutex::new(std::collections::HashMap::new()),
             passive: scan::Passive::new(disabled_checks),
             workflow_hooks: Mutex::new(Arc::new(Vec::new())),
+            workflow_triggers: Mutex::new(workflow_triggers::Runtime::default()),
             highlight: Mutex::new(Arc::new(highlight::LiveRules::default())),
             logging: logging::LoggingState::default(),
             response_mods: response_mods::ModsState::default(),
@@ -718,6 +721,7 @@ impl Engine {
         lockwatch::start(&engine);
         engine.load_session_tracking()?;
         engine.load_workflow_hooks()?;
+        engine.load_workflow_triggers()?;
         engine.load_highlight_rules()?;
         engine.load_intercept_rules()?;
         engine.load_logging()?;
@@ -728,6 +732,7 @@ impl Engine {
         scan::start(&engine)?;
         engine.load_miner_auto()?;
         mine_auto::start(&engine);
+        workflow_triggers::start(&engine);
         engine.store().append_audit(
             &Origin::System,
             "engine.start",

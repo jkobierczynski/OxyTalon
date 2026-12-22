@@ -40,6 +40,11 @@ pub(crate) enum WorkflowCmd {
     /// flow the passive scanner scans (and on rescans). Person-only.
     #[command(subcommand, alias = "hooks")]
     Passive(HooksCmd),
+    /// Background runs: a saved workflow started by an event (a browser
+    /// flow, a new endpoint, a finding, a job that ended). Person-only;
+    /// setting the triggers pins each workflow's definition as it is now.
+    #[command(subcommand)]
+    Triggers(TriggersCmd),
     /// Whether workflow shell steps may run on this host: `show`, `on` or
     /// `off`. Person-only; agents never run shell steps.
     Shell {
@@ -188,6 +193,74 @@ pub(crate) enum HooksCmd {
     Clear,
 }
 
+#[derive(Subcommand)]
+pub(crate) enum TriggersCmd {
+    /// The triggers, with what each did since the daemon started.
+    List,
+    /// Add a trigger, or replace one with the same id.
+    Add {
+        /// `[a-z0-9-]`, 1 to 32 characters.
+        id: String,
+        /// The saved workflow to run.
+        workflow: String,
+        /// `flow` (every browser or crawler flow), `endpoint` (the first
+        /// flow of a route), `finding` (raised or reopened) or `job` (ended).
+        #[arg(long, value_parser = ["flow", "endpoint", "finding", "job"])]
+        on: String,
+        /// A flow query on the event's flow (flow, endpoint, finding).
+        #[arg(long)]
+        when: Option<String>,
+        /// finding: the check id, `*` globs.
+        #[arg(long)]
+        check: Option<String>,
+        /// finding: the lowest severity.
+        #[arg(long)]
+        severity: Option<String>,
+        /// job: a job kind. Repeatable; none means any.
+        #[arg(long = "kind")]
+        kinds: Vec<String>,
+        /// job: an end state (done, failed, cancelled, interrupted).
+        /// Repeatable; none means done.
+        #[arg(long = "state")]
+        states: Vec<String>,
+        /// At most this many runs per hour (default 10).
+        #[arg(long)]
+        max_runs_per_hour: Option<u32>,
+        /// Add it switched off.
+        #[arg(long)]
+        disabled: bool,
+    },
+    /// Remove a trigger.
+    Rm {
+        id: String,
+    },
+    Enable {
+        id: String,
+    },
+    Disable {
+        id: String,
+    },
+    /// Set the triggers again as they are, pinning each workflow's current
+    /// definition (after a workflow was saved again).
+    Pin,
+    /// Remove every trigger.
+    Clear,
+}
+
+/// The fields a trigger is set with (a listing adds its state).
+const TRIGGER_FIELDS: [&str; 10] = [
+    "id",
+    "enabled",
+    "workflow",
+    "on",
+    "when",
+    "check",
+    "severity",
+    "kinds",
+    "states",
+    "max_runs_per_hour",
+];
+
 fn parse_var(s: &str) -> Result<(String, String), String> {
     s.split_once('=')
         .map(|(k, v)| (k.trim().to_string(), v.to_string()))
@@ -326,6 +399,7 @@ pub(crate) async fn workflow(cmd: WorkflowCmd, c: &mut Client, out: &Output) -> 
             out.ok(&v, || format!("copied {}", summary_line(&v)));
         }
         WorkflowCmd::Passive(cmd) => hooks(cmd, c, out).await?,
+        WorkflowCmd::Triggers(cmd) => triggers(cmd, c, out).await?,
         WorkflowCmd::Shell { state } => {
             let r = if state == "show" {
                 c.workflow_shell_get(pb::WorkflowListRequest {})
@@ -688,6 +762,147 @@ async fn hooks(cmd: HooksCmd, c: &mut Client, out: &Output) -> Result<(), Error>
                     "{}  (every flow)",
                     h["workflow"].as_str().unwrap_or_default()
                 ),
+            })
+            .collect::<Vec<_>>()
+            .join("\n")
+    });
+    Ok(())
+}
+
+async fn triggers(cmd: TriggersCmd, c: &mut Client, out: &Output) -> Result<(), Error> {
+    let current = parse(
+        c.workflow_triggers_get(pb::WorkflowListRequest {})
+            .await
+            .map_err(st)?
+            .into_inner(),
+    )?;
+    let mut list: Vec<Value> = current["triggers"]
+        .as_array()
+        .cloned()
+        .unwrap_or_default()
+        .into_iter()
+        .map(|t| {
+            let mut o = serde_json::Map::new();
+            for k in TRIGGER_FIELDS {
+                if let Some(v) = t.get(k) {
+                    o.insert(k.to_string(), v.clone());
+                }
+            }
+            Value::Object(o)
+        })
+        .collect();
+    let find = |list: &mut Vec<Value>, id: &str| -> Result<usize, Error> {
+        list.iter().position(|t| t["id"] == id).ok_or_else(|| {
+            Error::new(
+                oxytalon_model::ErrorCode::NotFound,
+                format!("no trigger {id:?}"),
+            )
+        })
+    };
+    let next = match cmd {
+        TriggersCmd::List => None,
+        TriggersCmd::Add {
+            id,
+            workflow,
+            on,
+            when,
+            check,
+            severity,
+            kinds,
+            states,
+            max_runs_per_hour,
+            disabled,
+        } => {
+            let mut t = json!({ "id": id, "workflow": workflow, "on": on, "enabled": !disabled });
+            if let Some(w) = when {
+                t["when"] = json!(w);
+            }
+            if let Some(v) = check {
+                t["check"] = json!(v);
+            }
+            if let Some(v) = severity {
+                t["severity"] = json!(v);
+            }
+            if !kinds.is_empty() {
+                t["kinds"] = json!(kinds);
+            }
+            if !states.is_empty() {
+                t["states"] = json!(states);
+            }
+            if let Some(n) = max_runs_per_hour {
+                t["max_runs_per_hour"] = json!(n);
+            }
+            match list.iter_mut().find(|x| x["id"] == id.as_str()) {
+                Some(x) => *x = t,
+                None => list.push(t),
+            }
+            Some(list)
+        }
+        TriggersCmd::Rm { id } => {
+            let i = find(&mut list, &id)?;
+            list.remove(i);
+            Some(list)
+        }
+        TriggersCmd::Enable { id } => {
+            let i = find(&mut list, &id)?;
+            list[i]["enabled"] = json!(true);
+            Some(list)
+        }
+        TriggersCmd::Disable { id } => {
+            let i = find(&mut list, &id)?;
+            list[i]["enabled"] = json!(false);
+            Some(list)
+        }
+        TriggersCmd::Pin => Some(list),
+        TriggersCmd::Clear => Some(Vec::new()),
+    };
+    let v = match next {
+        None => current,
+        Some(list) => parse(
+            c.workflow_triggers_set(pb::WorkflowTriggersSetRequest {
+                triggers_json: Value::Array(list).to_string(),
+            })
+            .await
+            .map_err(st)?
+            .into_inner(),
+        )?,
+    };
+    out.ok(&v, || {
+        let list = v["triggers"].as_array().cloned().unwrap_or_default();
+        if list.is_empty() {
+            return "no triggers".to_string();
+        }
+        list.iter()
+            .map(|t| {
+                let s = &t["stats"];
+                let skipped: u64 = s["skipped"]
+                    .as_object()
+                    .map(|m| m.values().filter_map(Value::as_u64).sum())
+                    .unwrap_or(0);
+                let mut line = format!(
+                    "{}  on {} -> {}{}  approval {}  started {} held {} skipped {}",
+                    t["id"].as_str().unwrap_or_default(),
+                    t["on"].as_str().unwrap_or_default(),
+                    t["workflow"].as_str().unwrap_or_default(),
+                    if t["enabled"] == false { " (off)" } else { "" },
+                    t["approval"].as_str().unwrap_or("-"),
+                    s["started"].as_u64().unwrap_or(0),
+                    s["held"].as_u64().unwrap_or(0),
+                    skipped,
+                );
+                if let Some(w) = t["when"].as_str() {
+                    line.push_str(&format!("\n    when {w}"));
+                }
+                if t["stale"] == true {
+                    line.push_str("\n    stale: the workflow changed; `workflow triggers pin` runs the new definition");
+                }
+                if t["missing"] == true {
+                    line.push_str("\n    the workflow is missing");
+                }
+                if let Some(n) = s["last_note"].as_str() {
+                    line.push_str(&format!("\n    last: {}", clip(n, 200)));
+                }
+                line
             })
             .collect::<Vec<_>>()
             .join("\n")

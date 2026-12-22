@@ -289,6 +289,11 @@ impl Engine {
                 "workflow {name:?} is a passive workflow: remove it from the passive workflows first"
             )));
         }
+        if self.triggered(name) {
+            return Err(Error::invalid(format!(
+                "workflow {name:?} has a background trigger: remove the trigger first"
+            )));
+        }
         self.store().delete_workflow(actor, name)
     }
 

@@ -3183,6 +3183,7 @@ mod tests {
             "logger_trace",
             "workflows_list",
             "workflow_hooks_list",
+            "workflow_triggers_list",
             "workflow_get",
             "workflow_check",
         ] {
