@@ -26,6 +26,7 @@ mod appearance;
 mod auth;
 mod collaborator;
 mod compare;
+mod console;
 mod crawl;
 mod crawl_browser;
 mod dashboard;
@@ -118,6 +119,8 @@ pub enum View {
     Workflows,
     /// Playbooks: start a chain of jobs and follow its runs.
     Playbooks,
+    /// Console: streaming shell commands on the daemon's host.
+    Console,
     /// Access control: identity, IDOR and vertical checks, and their results.
     Access,
     /// The attack-surface inventory: hidden inputs Param Miner found, and
@@ -170,6 +173,7 @@ impl View {
             "organizer" | "org" => View::Organizer,
             "workflows" | "workflow" => View::Workflows,
             "playbooks" | "playbook" => View::Playbooks,
+            "console" => View::Console,
             "access" | "access-control" => View::Access,
             "attack-surface" | "attack_surface" => View::AttackSurface,
             "highlighter" | "highlight" => View::Highlighter,
@@ -614,6 +618,7 @@ pub struct App {
     mine: mine::MineUi,
     access: access::AccessUi,
     playbooks: playbooks::PlaybooksUi,
+    console: console::ConsoleUi,
     decoder: decoder::DecoderUi,
     ws: websockets::WsUi,
     imports: imports::ImportsUi,
@@ -784,6 +789,7 @@ impl App {
             mine: mine::MineUi::default(),
             access: access::AccessUi::default(),
             playbooks: playbooks::PlaybooksUi::default(),
+            console: console::ConsoleUi::default(),
             decoder: decoder::DecoderUi::default(),
             ws: websockets::WsUi::default(),
             imports: imports::ImportsUi::default(),
@@ -1949,6 +1955,7 @@ impl App {
             | View::Organizer
             | View::Workflows
             | View::Playbooks
+            | View::Console
             | View::Access
             | View::AttackSurface
             | View::Highlighter
@@ -5538,6 +5545,7 @@ impl App {
             View::Organizer => self.organizer_view(ui),
             View::Workflows => self.workflows_view(ui),
             View::Playbooks => self.playbooks_view(ui),
+            View::Console => self.console_view(ui),
             View::Access => self.access_view(ui),
             View::AttackSurface => self.attack_surface_view(ui),
             View::Highlighter => self.highlighter_view(ui),

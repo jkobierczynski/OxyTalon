@@ -25,6 +25,7 @@ mod api;
 mod auth;
 mod compare;
 mod connection;
+mod console;
 mod crawl;
 mod defaults;
 mod discover;
@@ -315,6 +316,11 @@ enum Command {
     /// import, export and run them on a flow.
     #[command(subcommand)]
     Panes(panes::PanesCmd),
+    /// Streaming shell consoles on the daemon's host: run a long command and
+    /// watch its output live (person-only, off unless switched on with
+    /// `console allow on`, never for agents). run, list, log, stop, allow.
+    #[command(subcommand)]
+    Console(console::ConsoleCmd),
     /// Search everything in the project: URLs, headers, parameters, cookies
     /// and tokens, bodies, WebSocket messages, JavaScript, secrets,
     /// findings, comments, workflows, jobs, the Organizer and Replay.
@@ -2360,6 +2366,7 @@ waiting for the browser to exit..."
         Command::Discover(cmd) => discover::discover(cmd, &mut client().await?, out).await?,
         Command::Dom(cmd) => dom::dom(cmd, &mut client().await?, out).await?,
         Command::Panes(cmd) => panes::panes(cmd, &mut client().await?, out).await?,
+        Command::Console(cmd) => console::console(cmd, &mut client().await?, out).await?,
         Command::Search(cmd) => search::search(cmd, &mut client().await?, out).await?,
         Command::Mine(cmd) => mine::mine(cmd, &mut client().await?, out).await?,
         Command::Playbook(cmd) => playbook::playbook(cmd, &mut client().await?, out).await?,

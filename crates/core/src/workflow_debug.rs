@@ -18,8 +18,9 @@ use std::time::{Duration, Instant};
 
 use oxytalon_model::{Error, ErrorCode, Origin};
 use oxytalon_workflow::{
-    Checkpoint, CommandDone, CommandRequest, Control, Host, HostError, JobDone, JobRequest,
-    ReadRequest, RunOptions, SendRequest, Sent, ShellRequest, TraceStep, VarView, run::SendRecord,
+    Checkpoint, CommandDone, CommandRequest, ConsoleRequest, Control, Host, HostError, JobDone,
+    JobRequest, ReadRequest, RunOptions, SendRequest, Sent, ShellRequest, TraceStep, VarView,
+    run::SendRecord,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -211,6 +212,10 @@ impl Host for DebugHost {
 
     async fn shell(&mut self, req: ShellRequest) -> Result<Result<Vec<u8>, String>, HostError> {
         self.inner.shell(req).await
+    }
+
+    async fn console(&mut self, req: ConsoleRequest) -> Result<u64, HostError> {
+        self.inner.console(req).await
     }
 
     fn stopped(&self) -> bool {

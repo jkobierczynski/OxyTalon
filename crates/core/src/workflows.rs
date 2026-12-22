@@ -27,9 +27,9 @@ use oxytalon_model::{Error, Origin};
 use oxytalon_replay::SendOptions;
 use oxytalon_store::{FlowReader, FlowSource, Query, StoredWorkflow};
 use oxytalon_workflow::{
-    CommandDone, CommandRequest, Compiled, FindingDone, Host, HostError, JobDone, JobRequest,
-    RaisedFinding, ReadRequest, Report, RunInput, RunStatus, SendRequest, Sent, ShellRequest,
-    Workflow,
+    CommandDone, CommandRequest, Compiled, ConsoleRequest, FindingDone, Host, HostError, JobDone,
+    JobRequest, RaisedFinding, ReadRequest, Report, RunInput, RunStatus, SendRequest, Sent,
+    ShellRequest, Workflow,
 };
 
 use crate::extensions::ExtCommandSpec;
@@ -925,6 +925,13 @@ impl Host for EngineHost {
         tokio::task::spawn_blocking(move || run_step_shell(&engine_name, &req))
             .await
             .map_err(|e| HostError::Failed(format!("the shell task failed: {e}")))
+    }
+
+    async fn console(&mut self, req: ConsoleRequest) -> Result<u64, HostError> {
+        // `start_console` enforces the agent refusal and the console switch.
+        self.engine
+            .start_console_for_workflow(&self.actor, &req.command)
+            .map_err(|e| HostError::Failed(e.message))
     }
 
     fn stopped(&self) -> bool {

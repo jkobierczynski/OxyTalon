@@ -135,6 +135,11 @@ pub const KNOWN_VIEWS: &[(&str, &str, &str)] = &[
         "Start a chain of jobs (new-target sweep, API assessment, multi-role access, infrastructure sweep) and follow each step",
     ),
     (
+        "console",
+        "Console",
+        "Run a shell command on the daemon's host and watch its output live (person-only, off by default)",
+    ),
+    (
         "logger",
         "Logger",
         "One timeline of requests, findings, callbacks, jobs and actions; trace a request to its findings",

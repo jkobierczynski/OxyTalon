@@ -1689,6 +1689,30 @@ impl Backend {
         })
     }
 
+    /// A console call (`list`, `get`, `start`, `stop` or `shell`) with a JSON
+    /// body, polled by the Console view. The reply's JSON is parsed.
+    pub fn console(
+        &self,
+        which: &'static str,
+        body: serde_json::Value,
+    ) -> Receiver<Result<serde_json::Value, String>> {
+        self.polled(move |mut c| async move {
+            let req = pb::ConsoleJsonRequest {
+                json: body.to_string(),
+            };
+            let r = match which {
+                "list" => c.console_list(req).await,
+                "get" => c.console_get(req).await,
+                "start" => c.console_start(req).await,
+                "stop" => c.console_stop(req).await,
+                "shell" => c.console_shell_set(req).await,
+                _ => unreachable!("unknown console call {which}"),
+            }?
+            .into_inner();
+            serde_json::from_str(&r.json).map_err(|e| Status::internal(format!("console: {e}")))
+        })
+    }
+
     /// One job's results (the first `limit`), polled by the view that asked.
     pub fn job_results_polled(
         &self,
