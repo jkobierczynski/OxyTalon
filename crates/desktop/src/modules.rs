@@ -43,6 +43,11 @@ pub const KNOWN_VIEWS: &[(&str, &str, &str)] = &[
         "Search",
         "Find text, patterns or bytes anywhere in the project (Ctrl+Shift+F)",
     ),
+    (
+        "marketplace",
+        "Marketplace",
+        "Find, review, install and update extensions",
+    ),
     ("fuzzer", "Intruder", "Fuzz and race attacks (Ctrl+7)"),
     (
         "dashboard",

@@ -64,6 +64,9 @@ pub(crate) enum ExtCmd {
         /// Only this registry.
         #[arg(long)]
         registry: Option<String>,
+        /// Only what is installed here: shows which updates are offered.
+        #[arg(long)]
+        installed: bool,
         #[arg(long, default_value_t = 50)]
         limit: usize,
         #[arg(long, default_value_t = 0)]
@@ -817,12 +820,13 @@ pub(crate) async fn ext(cmd: ExtCmd, c: &mut Client, out: &Output) -> Result<(),
             query,
             category,
             registry,
+            installed,
             limit,
             offset,
         } => {
             let req = json!({
                 "query": query.join(" "), "category": category, "registry": registry,
-                "limit": limit, "offset": offset,
+                "installed": installed, "limit": limit, "offset": offset,
             });
             registry::search(&req, c, out).await?;
         }

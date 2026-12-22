@@ -505,6 +505,9 @@ fn a_registry_from_the_cli() {
     assert_eq!(x["latest"]["permissions"][0]["name"], "log", "{v}");
     assert_eq!(x["publisher"]["trusted"], false, "{v}");
 
+    let (_, v) = oxy(&p, &["ext", "search", "--installed"]);
+    assert_eq!(v["data"]["total"], 0, "{v}");
+
     // Installing: the review names what the install is held to.
     let (code, v) = oxy(&p, &["ext", "get", "loud"]);
     assert_eq!(code, 0, "{v}");
@@ -536,6 +539,10 @@ fn a_registry_from_the_cli() {
     assert_eq!(oxy(&p, &sign).0, 0);
     assert_eq!(build(&[]).0, 0);
     assert_eq!(oxy(&p, &["ext", "registry", "refresh"]).0, 0);
+    let (code, v) = oxy(&p, &["ext", "search", "--installed"]);
+    assert_eq!((code, v["data"]["total"].as_u64()), (0, Some(1)), "{v}");
+    let x = &v["data"]["extensions"][0]["installed"];
+    assert_eq!(x["update"], true, "{v}");
     let (code, v) = oxy(&p, &["ext", "update", "loud"]);
     assert_eq!(code, 0, "{v}");
     assert_eq!(v["data"]["items"][0]["change"], "update", "{v}");

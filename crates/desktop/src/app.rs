@@ -46,6 +46,7 @@ mod history_filter;
 mod imports;
 mod jsminer;
 mod logger;
+mod marketplace;
 mod mine;
 mod msg_panes;
 mod network;
@@ -132,6 +133,8 @@ pub enum View {
     /// The API workbench: coverage of stored API models, undocumented
     /// routes, schemas.
     Api,
+    /// The extension marketplace: search, review, install, update.
+    Marketplace,
     /// An extension's tool view (which one: `ExtViews::current`).
     Extension,
 }
@@ -171,6 +174,7 @@ impl View {
             "dom" => View::Dom,
             "transform" | "tags" => View::Transform,
             "api" | "apis" => View::Api,
+            "marketplace" | "market" => View::Marketplace,
             _ => return None,
         })
     }
@@ -617,6 +621,7 @@ pub struct App {
     logger: logger::LoggerUi,
     workflows: workflows::WorkflowsUi,
     extensions: extensions::ExtensionsUi,
+    market: marketplace::MarketUi,
     ext_views: ext_views::ExtViews,
     /// Filled extension cells (History columns and status items).
     ext_cells: ext_cells::ExtCells,
@@ -780,6 +785,7 @@ impl App {
             logger: logger::LoggerUi::default(),
             workflows: workflows::WorkflowsUi::default(),
             extensions: extensions::ExtensionsUi::default(),
+            market: marketplace::MarketUi::default(),
             ext_views: ext_views::ExtViews::default(),
             ext_cells: ext_cells::ExtCells::default(),
             ext_action: None,
@@ -901,6 +907,7 @@ impl App {
         self.workflows_reset();
         self.search_reset();
         self.extensions_reset();
+        self.market = marketplace::MarketUi::default();
         self.modules.reset();
         self.ext_views.reset();
         self.network_reset();
@@ -1424,6 +1431,7 @@ impl App {
             Reply::Extensions(l) => {
                 self.hist.set_ext_titles(&l);
                 self.extensions.set(l);
+                self.market.changed();
             }
             Reply::ExtensionCommand(r) => self.extensions.set_run(r),
             Reply::ExtAction(r) => self.ext_action = Some(r),
@@ -1933,6 +1941,7 @@ impl App {
             | View::Dom
             | View::Transform
             | View::Api
+            | View::Marketplace
             | View::Extension => {}
         }
     }
@@ -5518,6 +5527,7 @@ impl App {
             View::Dom => self.dom_view(ui),
             View::Api => self.api_view(ui),
             View::Transform => self.transform_view(ui),
+            View::Marketplace => self.marketplace_view(ui),
             View::Extension => self.ext_tool_view(ui),
         }
     }
