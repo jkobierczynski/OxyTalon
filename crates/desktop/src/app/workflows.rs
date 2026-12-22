@@ -371,6 +371,7 @@ impl App {
             self.workflow_menu = crate::app::workflow_menu::Menu::from_values(list);
             return;
         }
+        let mut ran_job = None;
         let w = &mut self.workflows;
         w.error = None;
         match r {
@@ -415,14 +416,14 @@ impl App {
             WorkflowReply::Ran(v) => {
                 w.running = false;
                 // A detached run (from a right-click menu) comes back as
-                // {"job": …}; it belongs on the Dashboard, not this view's
-                // report pane.
+                // {"job": …}; its job id goes to the live run panel and the
+                // Dashboard, not this view's report pane.
                 if let Some(job) = v
                     .get("job")
                     .and_then(|j| j.get("id"))
                     .and_then(Value::as_i64)
                 {
-                    self.log.info(format!("workflow run started as job #{job}"));
+                    ran_job = Some(job);
                 } else {
                     w.report = Some(*v);
                 }
@@ -444,6 +445,14 @@ impl App {
             }
             // Handled by the early return above.
             WorkflowReply::Menu(_) => {}
+        }
+        if let Some(job) = ran_job {
+            if let Some(p) = &mut self.run_panel
+                && p.job.is_none()
+            {
+                p.job = Some(job);
+            }
+            self.log.info(format!("workflow run started as job #{job}"));
         }
     }
 
@@ -471,10 +480,14 @@ impl App {
         match pick {
             Pick::Open => self.view = super::View::Workflows,
             Pick::Run { name, label } => {
-                self.backend.workflow_run(target.spec(&name));
-                self.log.info(format!(
-                    "started workflow “{label}” — see the Dashboard for the run"
+                // Open the live feedback panel first, so the run is never
+                // silent, then start the detached run.
+                self.run_panel = Some(super::workflow_run_panel::RunPanel::new(
+                    label.clone(),
+                    target.describe(),
                 ));
+                self.backend.workflow_run(target.spec(&name));
+                self.log.info(format!("started workflow “{label}”"));
             }
         }
     }
@@ -489,7 +502,12 @@ impl App {
             "WorkflowCheck" | "WorkflowSave" => w.check = Some(Err(msg)),
             "WorkflowRun" => {
                 w.running = false;
-                w.error = Some(msg);
+                w.error = Some(msg.clone());
+                if let Some(p) = &mut self.run_panel
+                    && p.job.is_none()
+                {
+                    p.error = Some(msg);
+                }
             }
             "WorkflowDebugStart" | "WorkflowDebugControl" | "WorkflowDebugState" => {
                 self.graph_debug_error(msg);

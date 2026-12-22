@@ -347,6 +347,8 @@ The active starters are honest heuristics written to be copied and tuned to a ta
 
 The desktop offers **Run workflow ▸** on a right-click of a request (a History row or the flow detail), a finding (its detail), an endpoint (a Site map node or an API operation) and a Fuzzer result. The submenu lists the workflows that declare a `menu` block first, then **Custom workflows ▸** with the rest; picking one runs it on that target as a detached `workflow_run` job (it shows on the Dashboard).
 
+Picking one also opens a small **live run panel** in the corner, so a right-click run is never silent: it follows the detached job, shows its progress and, when the job ends, its result (status, steps run, requests sent, findings, output and the run log). **Open in Dashboard** jumps to the job; **Close** dismisses the panel.
+
 A workflow says where it appears with a top-level `menu` block:
 
 ```json
