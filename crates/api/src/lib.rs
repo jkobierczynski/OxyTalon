@@ -3933,6 +3933,27 @@ impl OxyTalon for Service {
         Ok(json_reply(&v))
     }
 
+    async fn get_extension_settings(
+        &self,
+        req: Request<pb::MarketJsonRequest>,
+    ) -> Result<Response<pb::OrganizerJsonReply>, Status> {
+        let r: oxytalon_core::ext_settings::SettingsReq =
+            from_json(&req.into_inner().json, "extension settings")?;
+        let v = blocking(&self.engine, move |e| e.extension_settings(&r.id)).await?;
+        Ok(json_reply(&v))
+    }
+
+    async fn set_extension_settings(
+        &self,
+        req: Request<pb::MarketJsonRequest>,
+    ) -> Result<Response<pb::OrganizerJsonReply>, Status> {
+        let actor = self.actor(&req);
+        let r: oxytalon_core::ext_settings::SetSettingsReq =
+            from_json(&req.into_inner().json, "extension settings")?;
+        let v = blocking(&self.engine, move |e| e.set_extension_settings(&actor, r)).await?;
+        Ok(json_reply(&v))
+    }
+
     async fn review_market_install(
         &self,
         req: Request<pb::MarketJsonRequest>,

@@ -18,22 +18,22 @@ use crate::{Output, st};
 /// How deep below the registry's root bundles are looked for.
 const MAX_DEPTH: usize = 5;
 
-fn req(v: &Value) -> pb::MarketJsonRequest {
+pub(super) fn req(v: &Value) -> pb::MarketJsonRequest {
     pb::MarketJsonRequest {
         json: v.to_string(),
     }
 }
 
-fn reply(r: tonic::Response<pb::OrganizerJsonReply>) -> Result<Value, Error> {
+pub(super) fn reply(r: tonic::Response<pb::OrganizerJsonReply>) -> Result<Value, Error> {
     serde_json::from_str(&r.into_inner().json)
         .map_err(|e| Error::new(ErrorCode::Internal, e.to_string()))
 }
 
-fn s(v: &Value) -> &str {
+pub(super) fn s(v: &Value) -> &str {
     v.as_str().unwrap_or_default()
 }
 
-fn rows(v: &Value) -> &[Value] {
+pub(super) fn rows(v: &Value) -> &[Value] {
     v.as_array().map_or(&[], Vec::as_slice)
 }
 
@@ -386,6 +386,7 @@ fn item_text(i: &Value) -> String {
     for c in rows(&i["commands"]) {
         l.push(format!("  command {} ({})", s(&c["name"]), s(&c["risk"])));
     }
+    l.extend(super::settings::review_lines(&i["settings"]));
     if let Some(why) = i["refused"].as_str() {
         l.push(format!("  REFUSED: {why}"));
     }

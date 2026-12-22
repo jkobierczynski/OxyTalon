@@ -29,6 +29,7 @@ use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
 
 use oxytalon_ext::manifest::Risk;
+use oxytalon_ext::setting::SettingDef;
 use oxytalon_ext::{
     Capability, Export, Grants, Host, HttpResponse, Level, Limits, Manifest, Sender, Services,
 };
@@ -42,6 +43,7 @@ use crate::agent::human_only;
 use crate::ext_hooks::{HookCfg, HookSlot, ServicesFn};
 use crate::ext_install::requires_of;
 use crate::ext_rules::{ExtActiveRule, RuleSlot};
+use crate::ext_settings::SettingView;
 use crate::ext_trust::{Bundle, InstallOptions, SignatureView, Trust};
 use crate::replay::{ReplaySource, target_of};
 use crate::{Engine, EventKind};
@@ -114,6 +116,11 @@ pub struct ExtensionView {
     pub blocked: Option<String>,
     /// What it needs to be there.
     pub requires: oxytalon_market::Requires,
+    /// The names of its settings (`[[setting]]` tables);
+    /// [`Engine::extension_settings`] has the rest.
+    pub settings: Vec<String>,
+    /// Those it asks to be filled in and that are not.
+    pub settings_needed: Vec<String>,
 }
 
 impl ExtensionView {
@@ -137,6 +144,8 @@ impl ExtensionView {
             statuses: Vec::new(),
             signature: None,
             blocked: None,
+            settings: Vec::new(),
+            settings_needed: Vec::new(),
         }
     }
 }
@@ -145,6 +154,8 @@ impl ExtensionView {
 struct StoreServices {
     ext: String,
     data: Arc<Mutex<Store>>,
+    /// Those the loaded component's own manifest declares.
+    settings: Arc<Vec<SettingDef>>,
 }
 
 impl StoreServices {
@@ -183,6 +194,18 @@ impl Services for StoreServices {
     fn storage_delete(&mut self, key: &str) {
         let ext = self.ext.clone();
         let _ = self.store().extension_kv_delete(&ext, key);
+    }
+    fn setting(&mut self, name: &str) -> Option<String> {
+        let def = self.settings.iter().find(|s| s.name == name)?;
+        let stored = self
+            .store()
+            .extension_setting(&self.ext, name)
+            .unwrap_or_else(|e| {
+                tracing::warn!(extension = %self.ext, error = %e, "extension setting not read");
+                None
+            });
+        def.value(stored.as_ref().map(|s| (&s.value, s.secret)))
+            .map(|v| v.to_string())
     }
 }
 
@@ -265,6 +288,16 @@ impl Engine {
             }
             None => (false, failed),
         };
+        let (settings, settings_needed) = self
+            .settings_of(&stored)
+            .map(|v| {
+                let name = |s: &SettingView| s.def.name.clone();
+                (
+                    v.settings.iter().map(name).collect(),
+                    v.settings.iter().filter(|s| s.needed).map(name).collect(),
+                )
+            })
+            .unwrap_or_default();
         let (provides, commands, hook, rules, views, actions, transforms, columns, statuses) =
             Manifest::parse_value(&stored.manifest)
                 .map(|m| {
@@ -299,6 +332,8 @@ impl Engine {
             transforms,
             columns,
             statuses,
+            settings,
+            settings_needed,
         }
     }
 
@@ -596,9 +631,11 @@ impl Engine {
             .filter_map(|g| Capability::parse(g))
             .collect();
         let data = self.ext_data()?;
+        let settings = Arc::new(m.settings.clone());
         let services = StoreServices {
             ext: stored.id.clone(),
             data: data.clone(),
+            settings: settings.clone(),
         };
         let ext = host.load(&compiled, &grants, Limits::default(), Box::new(services))?;
         let live = Live {
@@ -610,10 +647,12 @@ impl Engine {
         let hook = match (&m.hook, live.provides.contains(&Export::TrafficHook)) {
             (Some(def), true) => {
                 let ext_id = stored.id.clone();
+                let settings = settings.clone();
                 let services: ServicesFn = Box::new(move || {
                     Box::new(StoreServices {
                         ext: ext_id.clone(),
                         data: data.clone(),
+                        settings: settings.clone(),
                     })
                 });
                 Some(HookSlot::load(
@@ -636,6 +675,7 @@ impl Engine {
                 Box::new(StoreServices {
                     ext: ext_id.clone(),
                     data: data.clone(),
+                    settings: settings.clone(),
                 })
             });
             Some((

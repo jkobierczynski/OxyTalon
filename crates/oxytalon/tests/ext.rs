@@ -604,3 +604,71 @@ fn a_registry_from_the_cli() {
     assert_eq!((code, v["data"].as_array().map(Vec::len)), (0, Some(0)));
     assert_eq!(oxy(&p, &["ext", "info", "loud"]).0, 3);
 }
+
+#[test]
+fn settings_from_the_cli() {
+    let dir = tempdir();
+    let p = dir.path().join("p");
+    let bundle = dir.path().join("bundle");
+    std::fs::create_dir(&bundle).unwrap();
+    let manifest = samples::manifest("conf", &["payload-generator"], &[])
+        + "\n[[setting]]\nname = \"rounds\"\ntitle = \"Rounds\"\ntype = \"integer\"\n\
+           default = 2\nmax = 9\n\n[[setting]]\nname = \"api-key\"\ntitle = \"API key\"\n\
+           type = \"secret\"\nrequired = true\n";
+    std::fs::write(bundle.join("oxytalon-extension.toml"), manifest).unwrap();
+    std::fs::write(bundle.join("conf.wat"), samples::settings_generator()).unwrap();
+    let b = bundle.to_str().unwrap();
+    assert_eq!(oxy(&p, &["init"]).0, 0);
+    let _stop = StopOnDrop(&p);
+    assert_eq!(oxy(&p, &["modules", "loadable", "--allow-unsigned"]).0, 0);
+
+    // A person sees what it asks for before installing it.
+    let (_, v) = oxy(&p, &["ext", "review", b]);
+    assert_eq!(v["data"]["settings"][1]["type"], "secret", "{v}");
+    assert_eq!(oxy(&p, &["ext", "install", b]).0, 0);
+    let (_, v) = oxy(&p, &["ext", "show", "conf"]);
+    assert_eq!(v["data"]["settings_needed"][0], "api-key", "{v}");
+
+    let conf = |more: &[&str]| {
+        let mut args = vec!["ext", "settings", "conf"];
+        args.extend(more);
+        oxy(&p, &args)
+    };
+    let (code, v) = conf(&["--set", "rounds=5"]);
+    assert_eq!(code, 0, "{v}");
+    assert_eq!(v["data"]["settings"][0]["value"], 5, "{v}");
+    let (code, v) = conf(&["--set", "rounds=10"]);
+    assert_eq!(
+        (code, v["error"]["code"].as_str()),
+        (2, Some("invalid_argument")),
+        "{v}"
+    );
+    let (_, v) = conf(&["--unset", "rounds"]);
+    assert_eq!(v["data"]["settings"][0]["value"], 2, "{v}");
+
+    // A secret comes from the environment, and no answer repeats it.
+    let (code, v) = conf(&["--set", "api-key=hunter2"]);
+    assert_ne!(code, 0);
+    assert!(!v.to_string().contains("hunter2"), "{v}");
+    let out = Command::new(env!("CARGO_BIN_EXE_oxytalon"))
+        .arg("--project")
+        .arg(&p)
+        .args(["ext", "settings", "conf", "--secret", "api-key"])
+        .args(["--from-env", "OXY_TEST_KEY"])
+        .env("OXY_TEST_KEY", "hunter2")
+        .stdin(Stdio::null())
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{out:?}");
+    let (_, v) = conf(&[]);
+    assert_eq!(v["data"]["settings"][1]["set"], true, "{v}");
+    for v in [
+        v,
+        oxy(&p, &["ext", "show", "conf"]).1,
+        oxy(&p, &["audit", "list"]).1,
+    ] {
+        assert!(!v.to_string().contains("hunter2"), "{v}");
+    }
+    let text = String::from_utf8_lossy(&out.stdout) + String::from_utf8_lossy(&out.stderr);
+    assert!(!text.contains("hunter2"), "{text}");
+}

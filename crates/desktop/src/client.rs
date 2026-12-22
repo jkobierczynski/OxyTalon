@@ -391,6 +391,10 @@ pub enum MarketCall {
     CheckDaily,
     /// `AllowWithdrawnExtension`.
     AllowWithdrawn,
+    /// `GetExtensionSettings`.
+    Settings,
+    /// `SetExtensionSettings`.
+    SetSettings,
 }
 
 /// A message-panes call (polled by the caller).
@@ -1858,6 +1862,8 @@ impl Backend {
                 MarketCall::Updates => c.get_extension_updates(r).await?,
                 MarketCall::CheckDaily => c.set_extension_update_check(r).await?,
                 MarketCall::AllowWithdrawn => c.allow_withdrawn_extension(r).await?,
+                MarketCall::Settings => c.get_extension_settings(r).await?,
+                MarketCall::SetSettings => c.set_extension_settings(r).await?,
             }
             .into_inner();
             serde_json::from_str(&reply.json).map_err(|e| Status::internal(e.to_string()))

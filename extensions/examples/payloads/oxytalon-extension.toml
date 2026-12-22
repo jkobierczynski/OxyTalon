@@ -1,6 +1,6 @@
 id = "payloads"
 name = "Payload library"
-version = "0.1.0"
+version = "0.2.0"
 description = "Built-in XSS/SQLi/traversal payload sets for the fuzzer, plus a custom list you build up, kept in the project."
 api = "0.1"
 component = "payloads.wasm"
@@ -25,6 +25,24 @@ risk = "change"
 name = "list"
 description = "The custom list and its count."
 risk = "read"
+
+# What a person can set. The form is drawn by OxyTalon; the extension reads
+# the values through the `settings` import, which needs no capability.
+[[setting]]
+name = "default-group"
+title = "Default set"
+description = "The set the generator uses when the fuzzer names none."
+type = "choice"
+options = ["xss", "sqli", "traversal", "custom"]
+default = "xss"
+
+[[setting]]
+name = "max-payloads"
+title = "Most payloads per run"
+description = "Empty for no limit. A limit given in the fuzzer goes first."
+type = "integer"
+min = 1
+max = 1000
 
 [[view]]
 name = "library"

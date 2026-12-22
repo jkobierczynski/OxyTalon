@@ -357,6 +357,8 @@ enum Act {
     Enable(String, bool),
     Grant(String, Vec<String>),
     Uninstall(String),
+    /// Open its settings form.
+    Settings(String),
     CheckDaily(bool),
     /// Let a withdrawn version run, or stop it again.
     AllowWithdrawn(String, String, bool),
@@ -593,6 +595,7 @@ impl App {
                         .extension_publishers(PublisherCall::Trust { name, key }),
                 );
             }
+            Act::Settings(id) => self.open_ext_settings(id),
             Act::ShowKey => {
                 m.add.shown = None;
                 let r = m.add.request();
@@ -1018,8 +1021,8 @@ impl App {
         ui.add_space(z(6.0));
         ui.label(
             RichText::new(
-                "Removing keeps an extension's stored data. Its log, commands and settings, and \
-                 the trusted publishers, are in Project > Extensions.",
+                "Removing keeps an extension's stored data. Its log and commands, and the \
+                 trusted publishers, are in Project > Extensions.",
             )
             .weak(),
         );
@@ -1400,6 +1403,9 @@ fn installed_actions(
     busy: bool,
     act: &mut Option<Act>,
 ) {
+    if super::ext_settings::button(ui, e) {
+        *act = Some(Act::Settings(e.id.clone()));
+    }
     let mut pin = e.pinned;
     if ui
         .add_enabled(!busy, egui::Checkbox::new(&mut pin, "Pin"))

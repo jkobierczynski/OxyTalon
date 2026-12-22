@@ -50,6 +50,17 @@ interface storage {
   delete: func(key: string);
 }
 
+/// The extension's settings (`[[setting]]` tables of the manifest), as a
+/// person of the project filled them in. It needs no capability: an
+/// extension reads only the values given to it, and cannot change them.
+interface settings {
+  /// The value as JSON text: a string (text, choice, secret), a number, true
+  /// or false, or a list of strings. The manifest's default when nobody set
+  /// it; none when there is no default, or for a name the manifest does not
+  /// declare. A change shows at the next call.
+  get: func(name: string) -> option<string>;
+}
+
 /// Send a request to a target (capability "http-send"). Only a command whose
 /// manifest risk is "send" may send, at most its `max_sends` times per run;
 /// elsewhere (passive checks, generators, other commands) every call is
@@ -205,6 +216,7 @@ interface ui {
 world extension {
   import log;
   import storage;
+  import settings;
   import http-send;
   import probe;
   export passive-check;

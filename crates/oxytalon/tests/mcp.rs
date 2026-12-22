@@ -2632,6 +2632,14 @@ async fn an_agent_calls_extension_commands_as_tools() {
         )
         .unwrap();
     engine.set_extension_enabled(&person, "echo", true).unwrap();
+    let conf = oxytalon_ext::samples::manifest("conf", &["payload-generator"], &[])
+        + "\n[[setting]]\nname = \"key\"\ntitle = \"Key\"\ntype = \"secret\"\n";
+    let wat = oxytalon_ext::samples::settings_generator().into_bytes();
+    engine.install_extension(&person, &conf, wat, true).unwrap();
+    let key = json!({ "id": "conf", "values": { "key": "hunter2" } });
+    engine
+        .set_extension_settings(&person, serde_json::from_value(key).unwrap())
+        .unwrap();
     serve(engine.clone(), &p).await;
     let d = dir.path().to_path_buf();
     let url = format!("http://127.0.0.1:{port}");
@@ -2661,10 +2669,10 @@ async fn an_agent_calls_extension_commands_as_tools() {
             assert_eq!(r["ok"], false, "{r}");
             assert_eq!(r["error"], "send refused", "{r}");
             let x = m.ok("extensions_list", json!({}));
-            assert_eq!(x["extensions"][1]["commands"][0]["risk"], "send", "{x}");
-            assert!(x["extensions"][1]["signature"].is_null(), "{x}");
-            assert!(x["extensions"][1]["blocked"].is_null(), "{x}");
-            assert_eq!(x["extensions"][0]["views"][0]["name"], "main", "{x}");
+            assert_eq!(x["extensions"][2]["commands"][0]["risk"], "send", "{x}");
+            assert!(x["extensions"][2]["signature"].is_null(), "{x}");
+            assert!(x["extensions"][2]["blocked"].is_null(), "{x}");
+            assert_eq!(x["extensions"][1]["views"][0]["name"], "main", "{x}");
 
             // The marketplace is there to read; no tool changes it.
             let x = m.ok("marketplace_search", json!({ "query": "jwt" }));
@@ -2677,7 +2685,11 @@ async fn an_agent_calls_extension_commands_as_tools() {
             assert_eq!(r["result"]["isError"], true, "{r}");
             let x = m.ok("extension_updates", json!({}));
             assert_eq!((&x["daily"], &x["attention"]), (&json!(false), &json!(0)), "{x}");
-            for word in ["registry", "install", "publisher", "withdrawn"] {
+            // Settings too: an agent sees that a secret is set, no more.
+            let x = m.ok("extension_settings", json!({ "id": "conf" }));
+            assert_eq!(x["settings"][0]["set"], true, "{x}");
+            assert!(!x.to_string().contains("hunter2"), "{x}");
+            for word in ["registry", "install", "publisher", "withdrawn", "secret"] {
                 assert!(
                     tools.iter().all(|t| !t["name"].as_str().unwrap().contains(word)),
                     "a tool named after {word}"

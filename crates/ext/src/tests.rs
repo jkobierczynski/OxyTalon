@@ -738,3 +738,44 @@ fn a_static_view_returns_its_tree() {
         .unwrap();
     }
 }
+
+#[test]
+fn settings_are_read_through_their_own_import() {
+    struct Given;
+    impl Services for Given {
+        fn log(&mut self, _: Level, _: &str) {}
+        fn storage_get(&mut self, _: &str) -> Option<Vec<u8>> {
+            None
+        }
+        fn storage_set(&mut self, _: &str, _: &[u8]) -> Result<(), String> {
+            Ok(())
+        }
+        fn storage_delete(&mut self, _: &str) {}
+        fn setting(&mut self, name: &str) -> Option<String> {
+            (name == "path").then(|| "\"/api\"".into())
+        }
+    }
+    let h = host();
+    let c = h
+        .compile(crate::samples::settings_generator().as_bytes())
+        .unwrap();
+    let shape = h.shape(&c).unwrap();
+    assert!(shape.settings && shape.imports.is_empty(), "no capability");
+    let mut x = h
+        .load(&c, &Grants::new(), Limits::default(), Box::new(Given))
+        .unwrap();
+    assert_eq!(x.generate("path").unwrap(), vec![b"\"/api\"".to_vec()]);
+    assert!(x.generate("other").is_err());
+
+    // The manifest and the component say the same about settings.
+    let plain = crate::samples::manifest("conf", &["payload-generator"], &[]);
+    let with = format!("{plain}\n[[setting]]\nname = \"path\"\ntitle = \"P\"\ntype = \"text\"\n");
+    let check = |m: &str, s: &Shape| Manifest::parse(m).unwrap().check_shape(s);
+    check(&with, &shape).unwrap();
+    assert!(check(&plain, &shape).is_err());
+    let none = h
+        .shape(&h.compile(generator("(i32.const 32)").as_bytes()).unwrap())
+        .unwrap();
+    check(&plain, &none).unwrap();
+    assert!(check(&with, &none).is_err());
+}

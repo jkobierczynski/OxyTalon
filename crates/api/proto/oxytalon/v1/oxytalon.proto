@@ -73,6 +73,12 @@ service OxyTalon {
   // anyway, or stop it again (people only). Audited
   // extension.withdrawn.allow.
   rpc AllowWithdrawnExtension(MarketJsonRequest) returns (OrganizerJsonReply);
+  // The settings an extension declares, with what was filled in; a secret is
+  // only said to be set. JSON: {"id"}.
+  rpc GetExtensionSettings(MarketJsonRequest) returns (OrganizerJsonReply);
+  // Fill in settings (person only, audited). JSON: {"id", "values": {NAME:
+  // value, or null to clear}, "sha256"?}.
+  rpc SetExtensionSettings(MarketJsonRequest) returns (OrganizerJsonReply);
   // Keep an extension at its version, or stop doing so (people only).
   // Audited extension.pin and extension.unpin.
   rpc PinExtension(PinExtensionRequest) returns (ExtensionInfo);
@@ -2375,6 +2381,10 @@ message ExtensionInfo {
   // The registry it came from; empty for a bundle installed from files.
   string source = 28;
   ExtensionRequires requires = 29;
+  // The names of its settings (GetExtensionSettings), and of those it asks
+  // to be filled in and that are not.
+  repeated string settings = 30;
+  repeated string settings_needed = 31;
 }
 // What an extension needs to run ([requires] table).
 message ExtensionRequires {

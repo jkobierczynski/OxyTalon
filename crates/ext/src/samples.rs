@@ -126,6 +126,46 @@ pub fn logging_generator() -> String {
     )
 }
 
+/// A generator whose one payload is the setting named by its params (the
+/// bare name), as the host gives it; the error `not set` without a value.
+pub fn settings_generator() -> String {
+    format!(
+        r#"(component
+  (import "oxytalon:extension/settings@0.1.0" (instance $st
+    (export "get" (func (param "name" string) (result (option string))))))
+  (core module $mem
+    {ALLOC}
+    (data (i32.const 0) "not set")
+    (data (i32.const 32) "\01\00\00\00\00\00\00\00\07\00\00\00")
+  )
+  (core instance $mi (instantiate $mem))
+  (alias export $st "get" (func $get_f))
+  (core func $get_c (canon lower (func $get_f) (memory (core memory $mi "memory")) (realloc (core func $mi "cabi_realloc"))))
+  (core module $m
+    (import "host" "get" (func $get (param i32 i32 i32)))
+    (import "mem" "memory" (memory 1))
+    ;; option<string> at 64: tag, ptr, len; ptr and len are the one payload.
+    (func (export "generate") (param i32 i32) (result i32)
+      (call $get (local.get 0) (local.get 1) (i32.const 64))
+      (if (result i32) (i32.load8_u (i32.const 64))
+        (then
+          (i32.store (i32.const 80) (i32.const 0))
+          (i32.store (i32.const 84) (i32.const 68))
+          (i32.store (i32.const 88) (i32.const 1))
+          (i32.const 80))
+        (else (i32.const 32))))
+  )
+  (core instance $i (instantiate $m
+    (with "host" (instance (export "get" (func $get_c))))
+    (with "mem" (instance $mi))))
+  (func $generate (param "params" string) (result (result (list (list u8)) (error string)))
+    (canon lift (core func $i "generate") (memory (core memory $mi "memory")) (realloc (core func $mi "cabi_realloc"))))
+  (instance $pg (export "generate" (func $generate)))
+  (export "oxytalon:extension/payload-generator@0.1.0" (instance $pg))
+)"#
+    )
+}
+
 /// A manifest for a sample (`provides` and `capabilities` as TOML arrays).
 pub fn manifest(id: &str, provides: &[&str], capabilities: &[&str]) -> String {
     let list = |v: &[&str]| {

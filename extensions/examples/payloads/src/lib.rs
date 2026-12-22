@@ -9,8 +9,9 @@
 //!
 //! It sends nothing: the generator and the `list` command only read, and
 //! `add`/`clear` only write storage. It is the SDK's second worked example,
-//! showing a granted capability (`storage`) and the generator and status
-//! surfaces the JWT example does not use.
+//! showing a granted capability (`storage`), settings a person fills in
+//! (`default-group`, `max-payloads`) and the generator and status surfaces
+//! the JWT example does not use.
 
 #![no_std]
 extern crate alloc;
@@ -28,6 +29,7 @@ oxytalon_extension_sdk::wit_bindgen::generate!({
         package local:payloads;
         world payloads {
             import oxytalon:extension/storage@0.1.0;
+            import oxytalon:extension/settings@0.1.0;
             export oxytalon:extension/command@0.1.0;
             export oxytalon:extension/payload-generator@0.1.0;
             export oxytalon:extension/ui@0.1.0;
@@ -35,13 +37,14 @@ oxytalon_extension_sdk::wit_bindgen::generate!({
     ",
     with: {
         "oxytalon:extension/storage@0.1.0": generate,
+        "oxytalon:extension/settings@0.1.0": generate,
         "oxytalon:extension/command@0.1.0": generate,
         "oxytalon:extension/payload-generator@0.1.0": generate,
         "oxytalon:extension/ui@0.1.0": generate,
     },
 });
 
-use oxytalon::extension::storage;
+use oxytalon::extension::{settings, storage};
 use oxytalon_extension_sdk::json::{self, Json};
 use oxytalon_extension_sdk::ui;
 use payloads_core::{CUSTOM_KEY, GROUPS, add_custom, builtin, split_custom};
@@ -53,7 +56,9 @@ struct Ext;
 impl exports::oxytalon::extension::payload_generator::Guest for Ext {
     fn generate(params: String) -> Result<Vec<Vec<u8>>, String> {
         let p = json::parse(&params).unwrap_or(Json::Null);
-        let group = p.get_str("group").unwrap_or("xss").trim();
+        let preset = setting("default-group");
+        let preset = preset.as_ref().and_then(Json::as_str).unwrap_or("xss");
+        let group = p.get_str("group").unwrap_or(preset).trim();
         let mut out: Vec<Vec<u8>> = if group == "custom" {
             custom_list().into_iter().map(|v| v.to_vec()).collect()
         } else {
@@ -65,13 +70,20 @@ impl exports::oxytalon::extension::payload_generator::Guest for Ext {
             })?;
             list.iter().map(|s| s.as_bytes().to_vec()).collect()
         };
-        if let Some(n) = p.get("limit").and_then(Json::as_f64)
+        let limit = p.get("limit").and_then(Json::as_f64);
+        let limit = limit.or_else(|| setting("max-payloads").and_then(|v| v.as_f64()));
+        if let Some(n) = limit
             && n >= 0.0
         {
             out.truncate(n as usize);
         }
         Ok(out)
     }
+}
+
+/// The value of a setting: what a person set, else the manifest's default.
+fn setting(name: &str) -> Option<Json> {
+    json::parse(&settings::get(name)?).ok()
 }
 
 /// The stored custom list, as owned byte vectors.

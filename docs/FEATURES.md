@@ -1191,7 +1191,7 @@ Any other MCP client (Claude Desktop, Cursor, Codex, ...), in the usual `mcpServ
 
 The server speaks MCP 2026-07-28 (stateless: each request names its protocol version in `_meta`; `server/discover`) and the earlier revisions back to 2024-11-05 (the `initialize` handshake), newline-delimited JSON-RPC 2.0. Requests run concurrently and `notifications/cancelled` stops one. Logs go to stderr.
 
-**Tools.** 170 built in (plus one per command of each loaded extension), grouped by what they work on (all reads unless marked; *send* = puts traffic on the wire and passes the agent policy; *change* = changes project state and passes the policy):
+**Tools.** 171 built in (plus one per command of each loaded extension), grouped by what they work on (all reads unless marked; *send* = puts traffic on the wire and passes the agent policy; *change* = changes project state and passes the policy):
 
 | Area | Tools |
 |---|---|
@@ -1218,7 +1218,7 @@ The server speaks MCP 2026-07-28 (stateless: each request names its protocol ver
 | Request smuggling | `smuggle_techniques_list`; `smuggle_scan_start` (send) |
 | Transform tags | `transform_tags_list`, `transform_expand` |
 | Workflows | `workflows_list`, `workflow_get`, `workflow_check`, `workflow_hooks_list`, `workflows_builtins`; `workflow_save`, `workflow_copy`, `workflow_delete` (changes); `workflow_run` (send when it sends) |
-| Modules and extensions | `modules_list`, `module_set` (change); `extensions_list`, `extension_set` (change), `extension_generate`, `extension_view`, `extension_command`; `marketplace_search`, `marketplace_get`, `extension_updates` |
+| Modules and extensions | `modules_list`, `module_set` (change); `extensions_list`, `extension_set` (change), `extension_generate`, `extension_view`, `extension_command`; `marketplace_search`, `marketplace_get`, `extension_updates`, `extension_settings` |
 | Proxy settings | `intercept_rules_list`, `intercept_rules_set` (change), `ca_info`, `proxy_listeners_list`, `proxy_logging_show`, `response_mods_show`, `proxy_connection_show`, `project_defaults_show`, `rule_presets_list`, `network_settings` |
 | Approvals | `approval_status` |
 
@@ -1387,6 +1387,18 @@ When a registry withdraws an installed version, that version stops at the next c
 ![A withdrawn extension in the Marketplace view](screenshots/desktop/marketplace-withdrawn.png)
 
 ![The Marketplace view](screenshots/desktop/marketplace.png)
+
+**Settings.** An extension can ask for values in its manifest: text, whole numbers, switches, choices, lists and secrets. OxyTalon draws the form (**Settings…** under Marketplace > Installed and Project > Extensions, amber while something still needs a value), checks what you type and stores it in the project; the review before an install lists what it will ask.
+
+```
+oxytalon ext settings notes                              # what it asks and what is set
+oxytalon ext settings notes --set tracker=https://tickets.example.test --unset max-lines
+oxytalon ext settings notes --secret api-key --stdin     # or --from-env VAR; never on the command line
+```
+
+Only a person fills them in, and an extension reads only its own. A secret goes to the extension and is never shown again, to people or agents; the audit log has its name only. It is stored in the project database, like other secrets of the project, and deleted when the extension is removed or a version from another publisher is installed. What an extension does with a secret you give it is up to the extension: fill one in only for a publisher you trust.
+
+![The settings form of an extension](screenshots/desktop/extension-settings.png)
 
 **Requirements.** An extension can require others, built-in modules or a minimum OxyTalon version. Required extensions are looked up in the same registry only, are reviewed and granted on their own, and share no permissions with the one that needs them. While a requirement is missing or off, the extension does not run (`ext list` says why); it starts again when the requirement is back.
 
