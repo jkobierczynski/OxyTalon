@@ -37,6 +37,7 @@ pub mod ext_install;
 pub mod ext_registry;
 pub mod ext_rules;
 pub mod ext_trust;
+pub mod ext_updates;
 pub mod ext_views;
 pub mod extensions;
 pub mod flow_search;
@@ -544,6 +545,7 @@ pub struct Engine {
     replay_pool: Arc<oxytalon_replay::Pool>,
     /// Automatic Param Miner: settings, daily count and the running job.
     auto: mine_auto::AutoState,
+    ext_updates: ext_updates::State,
     /// Who holds `store` and `reader` now (see [`lockwatch`]).
     store_held: lockwatch::Holder,
     reader_held: lockwatch::Holder,
@@ -727,6 +729,7 @@ impl Engine {
             sessions: Mutex::new(session::Sessions::default()),
             replay_pool: Arc::new(oxytalon_replay::Pool::new()),
             auto: mine_auto::AutoState::default(),
+            ext_updates: ext_updates::State::default(),
             store_held: lockwatch::Holder::default(),
             reader_held: lockwatch::Holder::default(),
         });
@@ -745,6 +748,7 @@ impl Engine {
         engine.load_miner_auto()?;
         mine_auto::start(&engine);
         workflow_triggers::start(&engine);
+        ext_updates::start(&engine);
         search::start(&engine);
         engine.store().append_audit(
             &Origin::System,

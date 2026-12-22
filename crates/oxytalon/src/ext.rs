@@ -120,6 +120,23 @@ pub(crate) enum ExtCmd {
         #[arg(long)]
         accept_publisher_change: bool,
     },
+    /// Updates and withdrawn versions of what is installed, as the stored
+    /// indexes say. `on` has the daemon read the registries' indexes again
+    /// once a day (off by default; people only). It never installs anything.
+    Updates {
+        #[arg(value_parser = ["on", "off"])]
+        daily: Option<String>,
+    },
+    /// Let an installed version run although its registry withdrew it
+    /// (people only).
+    AllowWithdrawn {
+        id: String,
+        /// The installed version.
+        version: String,
+        /// Stop it again.
+        #[arg(long)]
+        undo: bool,
+    },
     /// Make a signing key (no project needed).
     Keygen {
         /// File for the private key; must not exist yet.
@@ -851,6 +868,13 @@ pub(crate) async fn ext(cmd: ExtCmd, c: &mut Client, out: &Output) -> Result<(),
                 "allow_downgrade": allow_downgrade,
             });
             registry::get(&r, c, out).await?
+        }
+        ExtCmd::Updates { daily } => {
+            registry::updates(daily.map(|d| d == "on"), c, out).await?;
+        }
+        ExtCmd::AllowWithdrawn { id, version, undo } => {
+            let r = json!({ "id": id, "version": version, "allow": !undo });
+            registry::allow_withdrawn(&r, c, out).await?;
         }
         ExtCmd::Pin { id } => pin(id, true, c, out).await?,
         ExtCmd::Unpin { id } => pin(id, false, c, out).await?,

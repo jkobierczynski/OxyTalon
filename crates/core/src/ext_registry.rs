@@ -9,7 +9,8 @@
 //!
 //! **Nothing here runs by itself.** The daemon contacts a registry when a
 //! person adds or refreshes it, or reviews or installs something from it
-//! ([`crate::ext_install`]), and at no other time; search answers from
+//! ([`crate::ext_install`]), and once a day while a person has switched
+//! that on ([`crate::ext_updates`]), at no other time; search answers from
 //! the index stored in the project. What is sent is a plain `GET` naming
 //! OxyTalon's version.
 //!
@@ -27,6 +28,7 @@
 use std::collections::BTreeMap;
 use std::io::Read;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::time::Duration;
 
 use oxytalon_ext::{Capability, Export};
@@ -42,6 +44,7 @@ use serde::{Deserialize, Serialize};
 use crate::Engine;
 use crate::agent::human_only;
 use crate::ext_trust::Trust;
+use crate::ext_updates::offered;
 
 /// Registries one project may use.
 pub const MAX_REGISTRIES: usize = 20;
@@ -503,7 +506,7 @@ impl Engine {
     /// Add a registry (person only): reads its index once. Without the
     /// registry's key it only says which key the registry shows.
     pub async fn add_extension_registry(
-        &self,
+        self: &Arc<Self>,
         actor: &Origin,
         req: AddRegistryReq,
     ) -> Result<AddedRegistry, Error> {
@@ -561,10 +564,14 @@ impl Engine {
         };
         let added = accepted.is_some();
         if added {
-            let mut store = self.store();
-            free(&store.extension_registries()?)?;
-            let args = audit_args(&r, &index);
-            store.save_extension_registry(actor, &r, "extension.registry.add", &args)?;
+            {
+                let mut store = self.store();
+                free(&store.extension_registries()?)?;
+                let args = audit_args(&r, &index);
+                store.save_extension_registry(actor, &r, "extension.registry.add", &args)?;
+            }
+            self.registry_tried(&r.name, None);
+            self.news(actor).await?;
         }
         Ok(AddedRegistry {
             added,
@@ -580,13 +587,14 @@ impl Engine {
     ) -> Result<Vec<RegistryView>, Error> {
         human_only(actor, "remove extension registries")?;
         self.store().remove_extension_registry(actor, name)?;
+        self.registries_changed(actor);
         self.extension_registries()
     }
 
     /// Read the index of one registry, or of all, again (person only). A
     /// registry that fails keeps the index it had.
     pub async fn refresh_extension_registries(
-        &self,
+        self: &Arc<Self>,
         actor: &Origin,
         req: RefreshReq,
     ) -> Result<RefreshReply, Error> {
@@ -598,7 +606,9 @@ impl Engine {
         let mut results = Vec::new();
         for r in list {
             let name = r.name.clone();
-            let (state, error) = match self.refresh_registry(actor, r).await {
+            let done = self.refresh_registry(actor, r).await;
+            self.registry_tried(&name, done.as_ref().err().map(|e| e.message.clone()));
+            let (state, error) = match done {
                 Ok(true) => ("updated", None),
                 Ok(false) => ("unchanged", None),
                 Err(e) if req.name.is_some() => return Err(e),
@@ -613,9 +623,30 @@ impl Engine {
     }
 
     /// Whether the index changed.
-    async fn refresh_registry(&self, actor: &Origin, r: StoredRegistry) -> Result<bool, Error> {
+    async fn refresh_registry(
+        self: &Arc<Self>,
+        actor: &Origin,
+        r: StoredRegistry,
+    ) -> Result<bool, Error> {
         let key: PublicKey = r.key.parse()?;
         let (_, text, new) = fetch(&Location::parse(&r.location)?, Some(key)).await?;
+        let changed = self.take_index(actor, &r, &key, text, &new)?;
+        if changed {
+            self.news(actor).await?;
+        }
+        Ok(changed)
+    }
+
+    /// Store a fetched index in the place of the one before. Whether it is
+    /// another one.
+    fn take_index(
+        &self,
+        actor: &Origin,
+        r: &StoredRegistry,
+        key: &PublicKey,
+        text: String,
+        new: &Index,
+    ) -> Result<bool, Error> {
         let mut store = self.store();
         // Against what is stored now: another refresh may have finished, or
         // the registry may have been removed.
@@ -627,16 +658,25 @@ impl Engine {
             ));
         }
         // An index that no longer opens gives no serial to compare with.
-        if let Ok(old) = Index::open(&now.index, &key) {
-            may_follow(&old, &now.index, &new, &text)?;
+        if let Ok(old) = Index::open(&now.index, key) {
+            may_follow(&old, &now.index, new, &text)?;
         }
         let changed = now.index != text;
         now.index = text;
         now.fetched_ms = now_ms();
-        let mut args = audit_args(&now, &new);
+        let mut args = audit_args(&now, new);
         args["changed"] = changed.into();
         store.save_extension_registry(actor, &now, "extension.registry.refresh", &args)?;
         Ok(changed)
+    }
+
+    /// Act on a changed index, off the async threads: it may load or stop
+    /// extensions.
+    async fn news(self: &Arc<Self>, actor: &Origin) -> Result<(), Error> {
+        let (e, actor) = (Arc::clone(self), actor.clone());
+        tokio::task::spawn_blocking(move || e.registries_changed(&actor))
+            .await
+            .map_err(|e| Error::internal(e.to_string()))
     }
 
     /// Search what the registries list, from the stored indexes: contacts
@@ -770,10 +810,7 @@ fn listed(
     installed: &[StoredExtension],
     now: i64,
 ) -> MarketExtension {
-    let running = crate::ext_install::running();
-    let latest = x
-        .newest(|r| r.requires.too_new_for(&running).is_none())
-        .or_else(|| x.latest());
+    let latest = offered(x).or_else(|| x.latest());
     let installed = installed.iter().find(|i| i.id == x.id).map(|i| {
         let same = i.signer.as_deref() == Some(publisher.key.as_str());
         let have = i.version.parse::<Version>().ok();

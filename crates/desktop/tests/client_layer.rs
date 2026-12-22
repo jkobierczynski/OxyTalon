@@ -1797,7 +1797,7 @@ fn network_settings_through_the_client_layer() {
 #[test]
 fn the_marketplace_through_the_client_layer() {
     use oxytalon_desktop::client::{MarketCall, PublisherCall};
-    use oxytalon_market::index::{Candidate, INDEX_FILE, Publisher, Release, build};
+    use oxytalon_market::index::{Candidate, INDEX_FILE, Publisher, Release, Withdraw, build};
     use oxytalon_market::{SecretKey, sha256_hex, sign};
     use serde_json::{Value, json};
 
@@ -1921,6 +1921,36 @@ fn the_marketplace_through_the_client_layer() {
 
     let v = ask(MarketCall::Refresh, json!({ "name": null })).unwrap();
     assert_eq!(v["results"][0]["state"], "unchanged", "{v}");
+
+    // The news behind the tab's count, and its two switches.
+    let v = ask(MarketCall::Updates, json!({})).unwrap();
+    assert_eq!(v["updates"][0]["version"], "1.1.0", "{v}");
+    assert_eq!((&v["daily"], &v["attention"]), (&json!(false), &json!(1)));
+    let v = ask(MarketCall::CheckDaily, json!({ "daily": true })).unwrap();
+    assert_eq!(v["daily"], true, "{v}");
+    let gone = Withdraw {
+        id: "loud".into(),
+        version: "1.0.0".into(),
+        reason: "leaks tokens".into(),
+    };
+    let all = vec![put("1.0.0"), put("1.1.0")];
+    let next = build(
+        Some(&index),
+        "Lab",
+        all,
+        &[gone],
+        oxytalon_store::now_ms(),
+        30,
+    )
+    .unwrap();
+    std::fs::write(files.join(INDEX_FILE), next.sign(&root).unwrap()).unwrap();
+    ask(MarketCall::Refresh, json!({ "name": "lab" })).unwrap();
+    let v = ask(MarketCall::Updates, json!({})).unwrap();
+    assert_eq!(v["withdrawn"][0]["reason"], "leaks tokens", "{v}");
+    let run = json!({ "id": "loud", "version": "1.0.0", "allow": true });
+    let v = ask(MarketCall::AllowWithdrawn, run).unwrap();
+    assert_eq!(v["withdrawn"][0]["allowed"], true, "{v}");
+
     ask(MarketCall::RemoveRegistry, json!({ "name": "lab" })).unwrap();
     let v = ask(MarketCall::Search, json!({})).unwrap();
     assert_eq!(v["registries"], json!([]), "{v}");

@@ -40,6 +40,12 @@ pub(super) fn tools() -> Vec<Tool> {
                 &["id"],
             ),
         ),
+        ro(
+            "extension_updates",
+            "List extension updates and withdrawals",
+            "What the project's registries say about the installed extensions, from their stored indexes (nothing is contacted): newer versions with the permissions they add, installed versions a registry withdrew and why (those are stopped unless a person let them run), registries whose last check failed, and whether the daily check is on.",
+            obj(json!({}), &[]),
+        ),
     ]
 }
 
@@ -47,6 +53,7 @@ pub(super) async fn call(ctx: &Ctx, name: &str, a: &Args<'_>) -> Option<R> {
     match name {
         "marketplace_search" => Some(search(ctx, a).await),
         "marketplace_get" => Some(get(ctx, a).await),
+        "extension_updates" => Some(updates(ctx).await),
         _ => None,
     }
 }
@@ -90,6 +97,15 @@ async fn search(ctx: &Ctx, a: &Args<'_>) -> R {
     let r = ctx
         .client()
         .search_marketplace(ctx.req(request(m)))
+        .await?
+        .into_inner();
+    noted(&r.json)
+}
+
+async fn updates(ctx: &Ctx) -> R {
+    let r = ctx
+        .client()
+        .get_extension_updates(ctx.req(request(Map::new())))
         .await?
         .into_inner();
     noted(&r.json)

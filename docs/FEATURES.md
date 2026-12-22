@@ -1218,7 +1218,7 @@ The server speaks MCP 2026-07-28 (stateless: each request names its protocol ver
 | Request smuggling | `smuggle_techniques_list`; `smuggle_scan_start` (send) |
 | Transform tags | `transform_tags_list`, `transform_expand` |
 | Workflows | `workflows_list`, `workflow_get`, `workflow_check`, `workflow_hooks_list`, `workflows_builtins`; `workflow_save`, `workflow_copy`, `workflow_delete` (changes); `workflow_run` (send when it sends) |
-| Modules and extensions | `modules_list`, `module_set` (change); `extensions_list`, `extension_set` (change), `extension_generate`, `extension_view`, `extension_command`; `marketplace_search`, `marketplace_get` |
+| Modules and extensions | `modules_list`, `module_set` (change); `extensions_list`, `extension_set` (change), `extension_generate`, `extension_view`, `extension_command`; `marketplace_search`, `marketplace_get`, `extension_updates` |
 | Proxy settings | `intercept_rules_list`, `intercept_rules_set` (change), `ca_info`, `proxy_listeners_list`, `proxy_logging_show`, `response_mods_show`, `proxy_connection_show`, `project_defaults_show`, `rule_presets_list`, `network_settings` |
 | Approvals | `approval_status` |
 
@@ -1364,11 +1364,25 @@ oxytalon ext rollback jwt 1.1.0                 # go back to the version before
 oxytalon ext registry build ./registry --key registry.pem --name "Lab"   # make one
 ```
 
-Only a person adds, refreshes or removes a registry. It is contacted at those moments and for a review or an install, never in the background; searching reads the index stored in the project. An index counts only when the accepted key signed it, it has not expired and it is not older than the one already read. Being listed gives an extension nothing: its publisher still has to be trusted and its permissions granted.
+Only a person adds, refreshes or removes a registry. It is contacted at those moments, for a review or an install, and once a day if you switch that on; searching reads the index stored in the project. An index counts only when the accepted key signed it, it has not expired and it is not older than the one already read. Being listed gives an extension nothing: its publisher still has to be trusted and its permissions granted.
 
 **Installing from a registry** takes two steps. `ext get` downloads and checks the bundles and shows, for the extension and everything it needs, the signer, the permissions and what changes; it installs nothing and prints a hash. The same command with that hash installs exactly what was shown, or nothing: a changed file, a newer version or another state of the project is refused. Updating is the same command. Withdrawn versions and expired indexes are refused. One replaced version is kept to go back to; it gets the permissions granted now, not the ones it once had, and stored data is not rolled back. A pinned extension takes no other version, from anywhere.
 
 **In the desktop app**, the **Marketplace** view does all of this. **Browse** searches the registries by words and category. **Review…** shows the signer and permissions of the extension and of everything it needs; nothing is granted or switched on unless you tick it, and the install is held to what the review showed. **Installed** lists updates and has pin, go back and remove. **Registries** shows a new registry's key before you accept it. Opening the view contacts nothing; **Check for updates** does.
+
+**Updates and withdrawals.**
+
+```
+oxytalon ext updates                            # newer and withdrawn versions, from the stored indexes
+oxytalon ext updates on                         # read the registries' indexes again once a day (off by default)
+oxytalon ext allow-withdrawn jwt 1.2.0          # run a withdrawn version anyway; --undo stops it again
+```
+
+The daily check is off until a person switches it on (**Check daily** in the desktop). It reads each registry's index and nothing else, so a registry sees that its index was read, not what is installed. The Marketplace tab counts the extensions with an update or a withdrawal. Nothing is ever installed without the review.
+
+When a registry withdraws an installed version, that version stops at the next check, stays stopped after a restart, and `ext list` and the desktop give the registry's reason. This holds only when the withdrawal names the publisher whose key signed the installed bundle. Only a person can let it run anyway, for that exact bundle, and it is audited. Removing the registry also removes its withdrawals.
+
+![A withdrawn extension in the Marketplace view](screenshots/desktop/marketplace-withdrawn.png)
 
 ![The Marketplace view](screenshots/desktop/marketplace.png)
 

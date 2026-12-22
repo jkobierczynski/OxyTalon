@@ -3,7 +3,9 @@
 //!
 //! Browsing contacts nobody: the daemon answers from the indexes it stored.
 //! It contacts a registry only for the buttons that say so (add, check,
-//! review, install), and nothing here is started by the app itself.
+//! review, install), and once a day when the person ticked that. The app
+//! starts none of it: it asks the daemon for the news it has, for the count
+//! on the tab.
 //!
 //! Installing is the daemon's two steps ([`MarketCall::Review`], then
 //! [`MarketCall::Install`] naming the hash the review gave). The review
@@ -75,6 +77,13 @@ pub struct MarketUi {
     error: Option<String>,
     add: AddForm,
     adding: Pending<Value>,
+    /// Updates and withdrawals (`GetExtensionUpdates`), kept while the view
+    /// is not shown too.
+    news: Value,
+    asked_news: bool,
+    telling: Pending<Value>,
+    /// The daily check or a withdrawn version is being switched.
+    switching: Pending<Value>,
     /// A registry is being checked or removed.
     changing: Pending<Value>,
     /// A pin or a rollback.
@@ -258,6 +267,12 @@ impl MarketUi {
         self.asked = None;
         self.asked_mine = false;
         self.asked_detail = false;
+        self.asked_news = false;
+    }
+
+    /// Extensions that wait for a person: an update, or a withdrawal.
+    fn attention(&self) -> u64 {
+        self.news["attention"].as_u64().unwrap_or(0)
     }
 
     fn search(&self) -> Value {
@@ -323,6 +338,7 @@ impl MarketUi {
             || self.adding.is_some()
             || self.changing.is_some()
             || self.moving.is_some()
+            || self.switching.is_some()
     }
 }
 
@@ -341,9 +357,42 @@ enum Act {
     Enable(String, bool),
     Grant(String, Vec<String>),
     Uninstall(String),
+    CheckDaily(bool),
+    /// Let a withdrawn version run, or stop it again.
+    AllowWithdrawn(String, String, bool),
 }
 
 impl App {
+    /// The tab label: how many extensions wait for the person, red when one
+    /// was withdrawn.
+    pub(super) fn market_tab_label(&self, title: &str) -> RichText {
+        let m = &self.market;
+        let stopped = |w: &Value| w["allowed"] != true;
+        match m.attention() {
+            0 => RichText::new(title),
+            n => RichText::new(format!("{title} ({n})")).color(
+                if rows(&m.news["withdrawn"]).iter().any(stopped) {
+                    RED
+                } else {
+                    AMBER
+                },
+            ),
+        }
+    }
+
+    /// Keep the news behind the tab label, whichever view is shown.
+    pub(super) fn market_news(&mut self) {
+        let m = &mut self.market;
+        // An older daemon has none; the label then says nothing.
+        if let Some(Ok(v)) = answer(&mut m.telling) {
+            m.news = v;
+        }
+        if self.conn == ConnState::Connected && m.telling.is_none() && !m.asked_news {
+            m.asked_news = true;
+            m.telling = Some(self.backend.market_json(MarketCall::Updates, json!({})));
+        }
+    }
+
     pub(super) fn marketplace_view(&mut self, ui: &mut egui::Ui) {
         self.market_answers();
         self.market_ask();
@@ -481,6 +530,11 @@ impl App {
             Some(Err(e)) => error = Some(e),
             None => {}
         }
+        match answer(&mut m.switching) {
+            Some(Ok(v)) => m.news = v,
+            Some(Err(e)) => error = Some(e),
+            None => {}
+        }
         match answer(&mut m.moving) {
             Some(Ok(_)) => self.backend.list_extensions(),
             Some(Err(e)) => error = Some(e),
@@ -581,6 +635,14 @@ impl App {
             Act::Enable(id, on) => self.backend.set_extension_enabled(id, on),
             Act::Grant(id, caps) => self.backend.grant_extension(id, caps),
             Act::Uninstall(id) => self.backend.uninstall_extension(id, false),
+            Act::CheckDaily(on) => {
+                let r = json!({ "daily": on });
+                m.switching = Some(self.backend.market_json(MarketCall::CheckDaily, r));
+            }
+            Act::AllowWithdrawn(id, version, on) => {
+                let r = json!({ "id": id, "version": version, "allow": on });
+                m.switching = Some(self.backend.market_json(MarketCall::AllowWithdrawn, r));
+            }
         }
     }
 
@@ -648,16 +710,30 @@ impl App {
                     m.page = 0;
                 }
             }
-            if !registries.is_empty()
-                && ui
+            if !registries.is_empty() {
+                if ui
                     .add_enabled(!m.busy(), egui::Button::new("Check for updates"))
                     .on_hover_text(
-                        "Reads the index of every registry again: the daemon contacts them now. It \
-                         never does so by itself. Installs nothing.",
+                        "Reads the index of every registry again: the daemon contacts them now. \
+                         Installs nothing.",
                     )
                     .clicked()
-            {
-                *act = Some(Act::Refresh(None));
+                {
+                    *act = Some(Act::Refresh(None));
+                }
+                let mut daily = m.news["daily"] == true;
+                if ui
+                    .add_enabled(!m.busy(), egui::Checkbox::new(&mut daily, "Check daily"))
+                    .on_hover_text(
+                        "The daemon reads every registry's index again once a day, and the tab \
+                         shows how many extensions have an update or were withdrawn. A registry \
+                         sees that its index was read, not what is installed. Installs nothing. \
+                         Off, a registry is contacted only when you ask.",
+                    )
+                    .changed()
+                {
+                    *act = Some(Act::CheckDaily(daily));
+                }
             }
             if m.busy() {
                 ui.spinner();
@@ -668,6 +744,12 @@ impl App {
         }
         for n in &m.notes {
             ui.label(RichText::new(n).color(GREEN));
+        }
+        for f in rows(&m.news["failed"]) {
+            let (name, why) = (text(&f["registry"]), text(&f["error"]));
+            ui.label(
+                RichText::new(format!("Registry {name} could not be checked: {why}")).color(AMBER),
+            );
         }
         for r in &registries {
             let name = text(&r["name"]);
@@ -876,6 +958,7 @@ impl App {
         }
         let m = &mut self.market;
         let busy = m.busy();
+        withdrawn_ui(ui, m, busy, act);
         egui::Grid::new("market_installed")
             .striped(true)
             .num_columns(7)
@@ -946,7 +1029,7 @@ impl App {
         ui.label(
             RichText::new(
                 "The daemon reads a registry only when you add or check it, or review or install \
-                 something from it. Being listed gives an extension nothing: its publisher must be \
+                 something from it, and once a day while Check daily is ticked. Being listed gives an extension nothing: its publisher must be \
                  trusted here, and you grant its permissions.",
             )
             .weak(),
@@ -1236,6 +1319,45 @@ fn plan_ui(ui: &mut egui::Ui, p: &mut Plan, busy: bool, act: &mut Option<Act>) -
         close = ui.add_enabled(!busy, egui::Button::new("Cancel")).clicked();
     });
     (install, close)
+}
+
+/// The installed versions a registry withdrew, and the way around it.
+fn withdrawn_ui(ui: &mut egui::Ui, m: &mut MarketUi, busy: bool, act: &mut Option<Act>) {
+    let list = rows(&m.news["withdrawn"]).to_vec();
+    for w in &list {
+        let (id, version) = (text(&w["id"]), text(&w["version"]));
+        let allowed = w["allowed"] == true;
+        egui::Frame::group(ui.style()).show(ui, |ui| {
+            ui.label(
+                RichText::new(format!(
+                    "{} {version} was withdrawn by registry {}: {}",
+                    text(&w["name"]),
+                    text(&w["registry"]),
+                    text(&w["reason"])
+                ))
+                .color(if allowed { AMBER } else { RED }),
+            );
+            ui.horizontal(|ui| {
+                ui.label(if allowed {
+                    "It may run anyway: you allowed this version."
+                } else {
+                    "It is stopped."
+                });
+                let sure = m.is_sure("withdrawn", &id);
+                let label = match (allowed, sure) {
+                    (true, _) => "Stop it",
+                    (false, false) => "Run anyway",
+                    (false, true) => "Really run a withdrawn version?",
+                };
+                if ui.add_enabled(!busy, egui::Button::new(label)).clicked()
+                    && (allowed || m.twice("withdrawn", &id))
+                {
+                    *act = Some(Act::AllowWithdrawn(id.clone(), version.clone(), !allowed));
+                }
+            });
+        });
+        ui.add_space(z(6.0));
+    }
 }
 
 /// The Update column: what the registries say about an installed one.

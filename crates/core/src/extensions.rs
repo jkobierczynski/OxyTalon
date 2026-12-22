@@ -693,8 +693,9 @@ impl Engine {
             Err(e) => {
                 // Without the list nothing says what may run.
                 tracing::warn!(error = %e, "cannot list extensions; unloading them");
-                let running: Vec<String> = self.ext_rt().loaded.keys().cloned().collect();
-                running.iter().for_each(|id| self.unload_extension(id));
+                self.running_extensions()
+                    .iter()
+                    .for_each(|id| self.unload_extension(id));
                 return;
             }
         };
@@ -712,6 +713,10 @@ impl Engine {
     fn ext_is_tried(&self, id: &str) -> bool {
         let rt = self.ext_rt();
         rt.loaded.contains_key(id) || rt.failed.contains_key(id)
+    }
+
+    pub(crate) fn running_extensions(&self) -> Vec<String> {
+        self.ext_rt().loaded.keys().cloned().collect()
     }
 
     pub(crate) fn has_extension_checks(&self) -> bool {

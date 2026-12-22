@@ -1966,6 +1966,7 @@ impl App {
             View::Sessions => RichText::new(count(self.profiles.list.len())),
             View::Collaborator => RichText::new(count(self.collab.unseen as usize)),
             View::Search => RichText::new(count(self.search.unseen())),
+            View::Marketplace => self.market_tab_label(title),
             _ => RichText::new(title),
         }
     }
@@ -5444,6 +5445,7 @@ impl eframe::App for App {
         self.organizer_tick(&ctx);
         self.workflows_tick();
         self.search_tick();
+        self.market_news();
         self.menus(ui);
         let zone = view_id(self.view).unwrap_or("view");
         egui::CentralPanel::default()
