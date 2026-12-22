@@ -274,7 +274,7 @@ mcp_servers:
 <tr><td><code>workflow_save</code></td><td>change</td><td>Save a workflow.</td></tr>
 <tr><td><code>workflow_delete</code></td><td>change</td><td>Delete a workflow; its flows and findings stay.</td></tr>
 <tr><td><code>workflow_run</code></td><td><strong>send</strong></td><td>Run a workflow on a flow or a URL. One that sends or runs extension commands is one approval whose cost is its <code>max_sends</code>.</td></tr>
-<tr><td><code>workflows_builtins</code></td><td>read</td><td>The ready-made starter workflows (read-only catalogue): each has a name, kind (passive = never sends, active = runs on a flow), description, whether it sends, parameters and the definition</td></tr>
+<tr><td><code>workflows_builtins</code></td><td>read</td><td>The ready-made starter workflows (read-only catalogue): each has a name, kind (passive = never sends, active = runs on a flow), description, whether it sends and parameters; read a starter's full definition with <code>workflow_get</code> by name</td></tr>
 <tr><td><code>workflow_copy</code></td><td>change</td><td>Copy a built-in workflow into the saved set so it can be edited, optionally under a new name (save_as)</td></tr>
 <tr><th colspan="3">Extensions</th></tr>
 <tr><td><code>extensions_list</code></td><td>read</td><td>Installed extensions: version, SHA-256, capabilities asked and granted, and what each provides (checks, generators, commands, hooks, active rules, views, actions, transforms, columns, status items).</td></tr>

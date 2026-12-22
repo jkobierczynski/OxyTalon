@@ -1280,7 +1280,7 @@ oxytalon fuzz start ... --payload-workflow wrap   # process every Fuzzer payload
 
 Every send goes through the scope-checked connector; an agent's sending run needs approval, with the definition fixed. The desktop's **Workflows** view has an editor with step templates, an outline, and runs with their report.
 
-A **starter library** of eleven read-only workflows ships built in: four passive (stack traces, internal IPs, version banners, secrets in responses) and seven active (verb tampering, debug parameters, CORS origin reflection, `X-Forwarded-Host` spoofing, JWT `alg:none`, 401/403 bypass, IDOR id swap). Run one by name, or copy it into the project to change it. An `each` step loops over a list.
+A **starter library** of thirty read-only workflows ships built in: thirteen passive (stack traces, internal IPs, version banners, secrets in responses, missing security headers, insecure cookies, cacheable sensitive responses, directory listings, weak CSP, GraphQL introspection, 5xx errors, reflected open redirects, cleartext Basic auth), thirteen active (verb tampering, debug parameters, CORS origin reflection, `X-Forwarded-Host` spoofing, JWT `alg:none`, 401/403 bypass, IDOR id swap, TRACE/XST, sensitive files, backup-file probing, reflected values, `OPTIONS` allow, `security.txt`) and the four playbooks rebuilt as workflows. Several passive ones (missing headers, insecure cookies, 5xx, `security.txt`) are written for monitoring a target's posture over time. Run one by name, or copy it into the project to change it. An `each` step loops over a list.
 
 ```
 oxytalon workflow library
