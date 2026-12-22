@@ -2696,6 +2696,11 @@ impl App {
             {
                 save = Some(super::organizer::SaveTarget::Result { job, seq });
             }
+            if let Some(job) = self.fuzzer.selected_job
+                && row.flow_id.is_some()
+            {
+                self.workflow_run_submenu(ui, super::workflow_menu::Target::Result { job, seq });
+            }
             if ui.small_button("Close").clicked() {
                 self.fuzzer.selected_row = None;
             }

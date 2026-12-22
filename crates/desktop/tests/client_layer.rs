@@ -1355,6 +1355,19 @@ fn workflows_through_the_client_layer() {
     };
     assert!(b.len() >= 10, "{b:?}");
     assert!(b.iter().any(|w| w["name"] == "verb-tampering"), "{b:?}");
+
+    // The right-click menu catalogue: starters with a menu block are pinned.
+    h.backend.workflow_menu();
+    let Ok(WorkflowReply::Menu(menu)) = reply(&mut h, "menu") else {
+        panic!("no menu")
+    };
+    assert!(
+        menu.iter()
+            .any(|e| e["name"] == "test-authorization" && e["pinned"] == serde_json::json!(true)),
+        "{menu:?}"
+    );
+    assert!(menu.iter().any(|e| e["name"] == "inspect-jwt"), "{menu:?}");
+
     h.backend.workflow_copy("error-stack-trace".into(), None);
     assert!(
         matches!(reply(&mut h, "copy"), Ok(WorkflowReply::Copied(v)) if v["name"] == "error-stack-trace")

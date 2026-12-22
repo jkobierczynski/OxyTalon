@@ -932,6 +932,7 @@ impl App {
                 self.crawl_from(node_url(n));
                 ui.close();
             }
+            self.workflow_run_submenu(ui, super::workflow_menu::Target::Endpoint(node_url(n)));
             if !self.modules.ext_actions("site_node").is_empty() {
                 let params = serde_json::json!({
                     "node": { "host": n.host, "path": n.path, "query": n.query }

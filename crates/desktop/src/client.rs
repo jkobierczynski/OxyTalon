@@ -1023,6 +1023,8 @@ pub enum WorkflowReply {
     Deleted(String),
     /// A run finished (WorkflowRun).
     Ran(Box<serde_json::Value>),
+    /// The right-click menu catalogue (MenuEntry list).
+    Menu(Vec<serde_json::Value>),
     /// The built-in starter workflows (BuiltinWorkflow list).
     Builtins(Vec<serde_json::Value>),
     /// A built-in was copied into the project (StoredWorkflow).
@@ -3736,6 +3738,20 @@ impl Backend {
             Ok(Reply::Workflow(WorkflowReply::List(json_list(json_of(
                 r,
                 "workflows",
+            )?))))
+        });
+    }
+
+    /// The workflows a right-click menu may offer (every menu; the UI
+    /// filters by target). `on` empty means all.
+    pub fn workflow_menu(&self) {
+        self.call("WorkflowMenu", move |mut c| async move {
+            let r = c
+                .workflow_menu(pb::WorkflowMenuRequest { on: String::new() })
+                .await?
+                .into_inner();
+            Ok(Reply::Workflow(WorkflowReply::Menu(json_list(json_of(
+                r, "entries",
             )?))))
         });
     }

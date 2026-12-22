@@ -2552,6 +2552,26 @@ async fn an_agent_runs_a_workflow_under_supervision() {
                 json!({ "definition": offline, "wait": false }),
             );
             assert_eq!(started["job"]["kind"], "workflow_run", "{started}");
+
+            // The right-click menu lists the starters, with the two that
+            // carry a menu block pinned; filtering to a menu narrows it.
+            let menu = m.ok("workflow_menu", json!({}));
+            let arr = menu.as_array().unwrap();
+            assert!(
+                arr.iter()
+                    .any(|e| e["name"] == "test-authorization" && e["pinned"] == json!(true)),
+                "{menu}"
+            );
+            assert!(arr.iter().any(|e| e["name"] == "inspect-jwt"), "{menu}");
+            let on_find = m.ok("workflow_menu", json!({ "on": "finding" }));
+            assert!(
+                on_find.as_array().unwrap().iter().all(|e| e["on"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .any(|t| t == "finding")),
+                "{on_find}"
+            );
             m
         }
     })

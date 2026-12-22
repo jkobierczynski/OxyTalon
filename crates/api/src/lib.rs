@@ -2908,6 +2908,29 @@ impl OxyTalon for Service {
         ))
     }
 
+    async fn workflow_menu(
+        &self,
+        req: Request<pb::WorkflowMenuRequest>,
+    ) -> Result<Response<pb::OrganizerJsonReply>, Status> {
+        use oxytalon_workflow::MenuTarget;
+        let on = req.into_inner().on;
+        let on = match on.trim() {
+            "" => None,
+            "request" => Some(MenuTarget::Request),
+            "finding" => Some(MenuTarget::Finding),
+            "endpoint" => Some(MenuTarget::Endpoint),
+            "result" => Some(MenuTarget::Result),
+            other => {
+                return Err(to_status(oxytalon_model::Error::invalid(format!(
+                    "unknown menu {other:?}: request, finding, endpoint or result"
+                ))));
+            }
+        };
+        Ok(json_reply(
+            &blocking(&self.engine, move |e| e.workflow_menu(on)).await?,
+        ))
+    }
+
     async fn workflow_copy_builtin(
         &self,
         req: Request<pb::WorkflowCopyRequest>,

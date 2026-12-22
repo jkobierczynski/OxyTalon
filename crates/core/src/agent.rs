@@ -1324,6 +1324,7 @@ impl Engine {
                 0
             }
             Action::WorkflowRun(spec) => {
+                self.resolve_workflow_target(spec)?;
                 let def = self.resolve_workflow(spec)?;
                 let compiled = def.compile()?;
                 // Refused before anything is held: an agent never runs

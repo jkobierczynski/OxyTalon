@@ -367,6 +367,10 @@ impl App {
     }
 
     pub(super) fn workflows_reply(&mut self, r: WorkflowReply) {
+        if let WorkflowReply::Menu(list) = &r {
+            self.workflow_menu = crate::app::workflow_menu::Menu::from_values(list);
+            return;
+        }
         let w = &mut self.workflows;
         w.error = None;
         match r {
@@ -394,6 +398,8 @@ impl App {
                 w.dirty = false;
                 w.check = Some(Ok("saved".into()));
                 self.backend.workflow_list();
+                // A saved workflow may change the right-click menus.
+                self.backend.workflow_menu();
                 // A saved workflow may leave its triggers stale.
                 self.backend.workflow_triggers();
             }
@@ -404,10 +410,22 @@ impl App {
                     w.dirty = true;
                 }
                 self.backend.workflow_list();
+                self.backend.workflow_menu();
             }
             WorkflowReply::Ran(v) => {
                 w.running = false;
-                w.report = Some(*v);
+                // A detached run (from a right-click menu) comes back as
+                // {"job": …}; it belongs on the Dashboard, not this view's
+                // report pane.
+                if let Some(job) = v
+                    .get("job")
+                    .and_then(|j| j.get("id"))
+                    .and_then(Value::as_i64)
+                {
+                    self.log.info(format!("workflow run started as job #{job}"));
+                } else {
+                    w.report = Some(*v);
+                }
             }
             WorkflowReply::Hooks(h) => w.hooks = h,
             WorkflowReply::Shell(on) => {
@@ -421,7 +439,42 @@ impl App {
                 let name = v["name"].as_str().unwrap_or_default().to_string();
                 self.log.info(format!("copied starter into {name}"));
                 self.backend.workflow_list();
+                self.backend.workflow_menu();
                 self.workflows_open_builtin(&name, &v["definition"]);
+            }
+            // Handled by the early return above.
+            WorkflowReply::Menu(_) => {}
+        }
+    }
+
+    /// Draw the "Run workflow ▸" submenu for a right-click target and
+    /// carry out the choice. A no-op when the `workflows` module is off.
+    pub(super) fn workflow_run_submenu(
+        &mut self,
+        ui: &mut egui::Ui,
+        target: super::workflow_menu::Target,
+    ) {
+        if !self.modules.enabled("workflows") {
+            return;
+        }
+        if let Some(pick) = self.workflow_menu.submenu(ui, target.clone()) {
+            self.workflow_run_pick(pick, target);
+        }
+    }
+
+    fn workflow_run_pick(
+        &mut self,
+        pick: super::workflow_menu::Pick,
+        target: super::workflow_menu::Target,
+    ) {
+        use super::workflow_menu::Pick;
+        match pick {
+            Pick::Open => self.view = super::View::Workflows,
+            Pick::Run { name, label } => {
+                self.backend.workflow_run(target.spec(&name));
+                self.log.info(format!(
+                    "started workflow “{label}” — see the Dashboard for the run"
+                ));
             }
         }
     }

@@ -695,6 +695,11 @@ impl App {
             );
         });
         ui.add_space(crate::panes::z(4.0));
+        if self.modules.enabled("workflows") {
+            ui.horizontal(|ui| {
+                self.workflow_run_submenu(ui, super::workflow_menu::Target::Finding(id));
+            });
+        }
         self.verify_section(ui, &f, &d.verifications);
         // Extension context actions for a finding, each running its command
         // with {"finding": id}; the result shows in a modal.

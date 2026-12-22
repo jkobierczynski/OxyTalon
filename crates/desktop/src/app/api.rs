@@ -731,6 +731,9 @@ impl App {
             {
                 open_flow = Some(l);
             }
+            if let Some(flow) = seed.or(last) {
+                self.workflow_run_submenu(ui, super::workflow_menu::Target::Flow(flow));
+            }
         });
         let tags = pairs(&o["tags"]);
         let ids = pairs(&o["identities"]);

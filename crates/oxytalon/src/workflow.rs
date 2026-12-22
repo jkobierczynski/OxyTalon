@@ -28,6 +28,13 @@ pub(crate) enum WorkflowCmd {
     Rm { name: String },
     /// The built-in starter workflows (read-only catalogue).
     Library,
+    /// The workflows a right-click menu may offer (saved and built-in),
+    /// for one menu or all: name, label, where it appears and what it does.
+    Menu {
+        /// Only workflows in this menu: request, finding, endpoint, result.
+        #[arg(long, value_parser = ["request", "finding", "endpoint", "result"])]
+        on: Option<String>,
+    },
     /// Copy a built-in workflow into the saved set so you can edit it.
     Copy {
         /// The built-in's name (see `workflow library`).
@@ -69,6 +76,15 @@ pub(crate) enum WorkflowCmd {
         /// The target when there is no flow: `https://host[:port]`.
         #[arg(long)]
         url: Option<String>,
+        /// A finding to run on (its evidence flow).
+        #[arg(long, conflicts_with_all = ["flow", "url"])]
+        finding: Option<i64>,
+        /// A job result to run on: `JOB:SEQ`.
+        #[arg(long, value_name = "JOB:SEQ", conflicts_with_all = ["flow", "url", "finding"])]
+        result: Option<String>,
+        /// A flow query; the run is on the newest matching flow.
+        #[arg(long, conflicts_with_all = ["flow", "url", "finding", "result"])]
+        filter: Option<String>,
         /// A parameter: `--var name=value`. Repeatable.
         #[arg(long = "var", value_name = "NAME=VALUE", value_parser = parse_var)]
         vars: Vec<(String, String)>,
@@ -106,6 +122,12 @@ pub(crate) enum DebugCmd {
         flow: Option<i64>,
         #[arg(long)]
         url: Option<String>,
+        #[arg(long, conflicts_with_all = ["flow", "url"])]
+        finding: Option<i64>,
+        #[arg(long, value_name = "JOB:SEQ", conflicts_with_all = ["flow", "url", "finding"])]
+        result: Option<String>,
+        #[arg(long, conflicts_with_all = ["flow", "url", "finding", "result"])]
+        filter: Option<String>,
         #[arg(long = "var", value_name = "NAME=VALUE", value_parser = parse_var)]
         vars: Vec<(String, String)>,
         #[arg(long)]
@@ -137,11 +159,15 @@ pub(crate) enum DebugCmd {
 }
 
 /// A run spec from the command line.
+#[allow(clippy::too_many_arguments)]
 fn spec_of(
     name: Option<String>,
     file: Option<PathBuf>,
     flow: Option<i64>,
     url: Option<String>,
+    finding: Option<i64>,
+    result: Option<String>,
+    filter: Option<String>,
     vars: Vec<(String, String)>,
     payload: Option<String>,
 ) -> Result<Value, Error> {
@@ -160,6 +186,26 @@ fn spec_of(
     }
     if let Some(u) = url {
         spec["url"] = json!(u);
+    }
+    if let Some(f) = finding {
+        spec["finding"] = json!(f);
+    }
+    if let Some(r) = result {
+        let (job, seq) = r
+            .split_once(':')
+            .ok_or_else(|| Error::invalid("--result wants JOB:SEQ"))?;
+        let job: i64 = job
+            .trim()
+            .parse()
+            .map_err(|_| Error::invalid("--result job id is not a number"))?;
+        let seq: u64 = seq
+            .trim()
+            .parse()
+            .map_err(|_| Error::invalid("--result seq is not a number"))?;
+        spec["result"] = json!({ "job": job, "seq": seq });
+    }
+    if let Some(q) = filter {
+        spec["filter"] = json!(q);
     }
     if !vars.is_empty() {
         spec["params"] = Value::Object(
@@ -427,12 +473,17 @@ pub(crate) async fn workflow(cmd: WorkflowCmd, c: &mut Client, out: &Output) -> 
             file,
             flow,
             url,
+            finding,
+            result,
+            filter,
             vars,
             payload,
             trace,
             no_wait,
         } => {
-            let mut spec = spec_of(name, file, flow, url, vars, payload)?;
+            let mut spec = spec_of(
+                name, file, flow, url, finding, result, filter, vars, payload,
+            )?;
             if trace {
                 spec["trace"] = json!(true);
             }
@@ -449,6 +500,40 @@ pub(crate) async fn workflow(cmd: WorkflowCmd, c: &mut Client, out: &Output) -> 
             )?;
             out.ok(&v, || run_text(&v));
         }
+        WorkflowCmd::Menu { on } => {
+            let v = parse(
+                c.workflow_menu(pb::WorkflowMenuRequest {
+                    on: on.unwrap_or_default(),
+                })
+                .await
+                .map_err(st)?
+                .into_inner(),
+            )?;
+            out.ok(&v, || {
+                v.as_array()
+                    .cloned()
+                    .unwrap_or_default()
+                    .iter()
+                    .map(|e| {
+                        format!(
+                            "{:<24} {:<8} {} [{}]",
+                            e["name"].as_str().unwrap_or_default(),
+                            e["source"].as_str().unwrap_or_default(),
+                            e["label"].as_str().unwrap_or_default(),
+                            e["on"]
+                                .as_array()
+                                .map(|a| a
+                                    .iter()
+                                    .filter_map(|t| t.as_str())
+                                    .collect::<Vec<_>>()
+                                    .join(","))
+                                .unwrap_or_default()
+                        )
+                    })
+                    .collect::<Vec<_>>()
+                    .join("\n")
+            });
+        }
         WorkflowCmd::Debug(cmd) => debug(cmd, c, out).await?,
     }
     Ok(())
@@ -462,6 +547,9 @@ async fn debug(cmd: DebugCmd, c: &mut Client, out: &Output) -> Result<(), Error>
             file,
             flow,
             url,
+            finding,
+            result,
+            filter,
             vars,
             payload,
             breakpoints,
@@ -469,7 +557,7 @@ async fn debug(cmd: DebugCmd, c: &mut Client, out: &Output) -> Result<(), Error>
         } => (
             "start",
             json!({
-                "run": spec_of(name, file, flow, url, vars, payload)?,
+                "run": spec_of(name, file, flow, url, finding, result, filter, vars, payload)?,
                 "breakpoints": breakpoints,
                 "pause": !no_pause,
             }),

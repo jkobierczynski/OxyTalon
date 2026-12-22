@@ -358,6 +358,34 @@ async fn workflows_from_the_cli() {
         assert_eq!(shown["name"], "my-verbs", "{shown}");
         ok(&["workflow", "rm", "my-verbs"]);
 
+        // The right-click menu lists saved and built-in workflows; the two
+        // new starters carry a menu block and are offered on requests.
+        let menu = ok(&["workflow", "menu"]);
+        let m = menu.as_array().unwrap();
+        let entry = |name: &str| m.iter().find(|e| e["name"] == name).cloned();
+        let auth = entry("test-authorization").expect("test-authorization in the menu");
+        assert_eq!(auth["source"], "builtin", "{menu}");
+        assert!(auth["pinned"].as_bool().unwrap(), "{menu}");
+        assert!(
+            auth["on"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|t| t == "request"),
+            "{menu}"
+        );
+        assert!(entry("inspect-jwt").is_some(), "{menu}");
+        // Filtering to findings keeps only workflows offered there.
+        let only = ok(&["workflow", "menu", "--on", "finding"]);
+        assert!(
+            only.as_array().unwrap().iter().all(|e| e["on"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|t| t == "finding")),
+            "{only}"
+        );
+
         ok(&["workflow", "rm", "debug-banner"]);
         let (code, _) = oxy(&p, &["--json", "workflow", "show", "debug-banner"]);
         assert_ne!(code, 0);

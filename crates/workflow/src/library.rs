@@ -134,6 +134,11 @@ const BUILTINS: &[Builtin] = &[
         json: BASIC_AUTH_CLEARTEXT,
     },
     Builtin {
+        name: "inspect-jwt",
+        kind: Kind::Passive,
+        json: INSPECT_JWT,
+    },
+    Builtin {
         name: "verb-tampering",
         kind: Kind::Active,
         json: VERB_TAMPERING,
@@ -167,6 +172,11 @@ const BUILTINS: &[Builtin] = &[
         name: "idor-id-swap",
         kind: Kind::Active,
         json: IDOR_ID_SWAP,
+    },
+    Builtin {
+        name: "test-authorization",
+        kind: Kind::Active,
+        json: TEST_AUTHORIZATION,
     },
     Builtin {
         name: "trace-method",
@@ -559,6 +569,7 @@ const MISSING_SECURITY_HEADERS: &str = r#"{
   "name": "missing-security-headers",
   "description": "Flag an HTML response that is missing common security headers (X-Content-Type-Options, X-Frame-Options, Content-Security-Policy). Useful as a passive hook for posture monitoring.",
   "max_sends": 0,
+  "menu": {"label": "Check security headers", "on": ["request", "finding", "endpoint", "result"]},
   "steps": [
     {
       "op": "branch",
@@ -1212,6 +1223,7 @@ const REFLECTED_VALUE: &str = r#"{
       "POST"
     ]
   },
+  "menu": {"label": "Test parameter reflection", "on": ["request", "finding", "endpoint", "result"]},
   "steps": [
     {
       "op": "extract",
@@ -1376,6 +1388,76 @@ const SECURITY_TXT: &str = r#"{
       "id": "end",
       "op": "stop"
     }
+  ]
+}"#;
+
+const INSPECT_JWT: &str = r#"{
+  "name": "inspect-jwt",
+  "description": "Find a JWT in the request Authorization header or the response body, decode its header and claims, and flag an unsigned token (alg none) or one with no expiry. A passive, read-only check.",
+  "max_sends": 0,
+  "menu": {"label": "Inspect JWT", "on": ["request", "finding", "endpoint", "result"]},
+  "steps": [
+    {"op": "extract", "from": "request", "header": "authorization", "regex": "(?i)bearer\\s+([A-Za-z0-9_-]+\\.[A-Za-z0-9_-]+\\.[A-Za-z0-9_-]*)", "group": 1, "into": "jwt"},
+    {"op": "branch", "when": {"var": "jwt", "exists": true}, "then": "decode"},
+    {"op": "branch", "when": {"var": "response", "exists": false}, "then": "end"},
+    {"op": "extract", "from": "response", "regex": "(eyJ[A-Za-z0-9_-]+\\.[A-Za-z0-9_-]+\\.[A-Za-z0-9_-]*)", "group": 1, "into": "jwt"},
+    {"op": "branch", "when": {"var": "jwt", "exists": false}, "then": "end"},
+    {"id": "decode", "op": "extract", "from": "jwt", "regex": "^([^.]+)", "group": 1, "into": "h64"},
+    {"op": "extract", "from": "jwt", "regex": "^[^.]+\\.([^.]+)", "group": 1, "into": "c64"},
+    {"op": "codec", "input": "{{h64}}", "ops": ["base64url decode"], "into": "header"},
+    {"op": "codec", "input": "{{c64}}", "ops": ["base64url decode"], "into": "claims"},
+    {"op": "finding",
+     "if": {"var": "header", "matches": "(?i)\"alg\"\\s*:\\s*\"none\""},
+     "check": "jwt-alg-none", "title": "Unsigned JWT (alg none) at {{request.path}}",
+     "severity": "high", "confidence": "high", "param": "jwt",
+     "detail": "A JWT using \"alg\":\"none\" was seen in traffic. If the server accepts it the signature is not verified and the token can be forged.",
+     "evidence": "{{header}}"},
+    {"op": "finding",
+     "if": {"not": {"var": "claims", "contains": "\"exp\""}},
+     "check": "jwt-no-expiry", "title": "JWT without an expiry at {{request.path}}",
+     "severity": "low", "confidence": "medium", "param": "jwt",
+     "detail": "The JWT carries no exp claim, so it does not expire on its own. Review the token lifetime.",
+     "evidence": "{{claims}}"},
+    {"op": "log", "message": "JWT header {{header}} claims {{claims}}"},
+    {"op": "output", "value": "JWT header: {{header}}\nclaims: {{claims}}"},
+    {"id": "end", "op": "stop"}
+  ]
+}"#;
+
+const TEST_AUTHORIZATION: &str = r#"{
+  "name": "test-authorization",
+  "description": "Resend the request without its Authorization, Cookie and API-key headers and compare the response with the original. A reply served the same without credentials suggests missing authorization. Run it on a request; safe methods only.",
+  "max_sends": 2,
+  "menu": {"label": "Test authorization", "on": ["request", "finding", "endpoint", "result"]},
+  "policy": {"methods": ["GET", "HEAD", "OPTIONS"]},
+  "steps": [
+    {"op": "send", "request": "{{request}}", "into": "base"},
+    {"op": "branch", "when": {"var": "base", "exists": false}, "then": "refused"},
+    {"op": "replace", "input": "{{request}}", "regex": "(?i)\\r\\n(authorization|cookie|x-api-key|api-key|x-auth-token|x-access-token): [^\\r\\n]*", "with": "", "into": "stripped"},
+    {"op": "branch", "when": {"var": "stripped", "equals": "{{request}}"}, "then": "nocreds"},
+    {"op": "send", "request": "{{stripped}}", "into": "anon"},
+    {"op": "branch", "when": {"var": "anon", "exists": false}, "then": "refused"},
+    {"op": "set", "var": "s0", "value": "{{base.status}}"},
+    {"op": "set", "var": "s1", "value": "{{anon.status}}"},
+    {"op": "set", "var": "b0", "value": "{{base.body}}"},
+    {"op": "set", "var": "b1", "value": "{{anon.body}}"},
+    {"op": "javascript",
+     "code": "var s0=vars.s0,s1=vars.s1,b0=vars.b0||'',b1=vars.b1||'';if(s1==='401'||s1==='403'||s1==='407'){'enforced';}else if(s0!==s1){'different';}else{var same=b0===b1;if(!same&&b0.length&&b1.length){var n=Math.min(b0.length,b1.length),m=Math.max(b0.length,b1.length),c=0;for(var i=0;i<n;i++){if(b0[i]===b1[i])c++;}same=c/m>0.8;}same?'same':'different';}",
+     "into": "verdict"},
+    {"op": "finding",
+     "if": {"var": "verdict", "equals": "same"},
+     "check": "missing-authorization", "title": "Request served without its credentials at {{request.path}}",
+     "severity": "high", "confidence": "low", "flow": "anon", "param": "credentials",
+     "detail": "Removing the Authorization, Cookie and API-key headers left the response unchanged ({{s1}} vs {{s0}}). The endpoint may not enforce authorization. Confirm by hand before reporting.",
+     "evidence": "{{s1}}"},
+    {"op": "branch", "when": {"var": "verdict", "equals": "enforced"}, "then": "logenf"},
+    {"op": "branch", "when": {"var": "verdict", "equals": "different"}, "then": "logdiff"},
+    {"op": "stop"},
+    {"id": "logenf", "op": "log", "message": "stripped request got {{s1}} (was {{s0}}): authorization looks enforced", "next": "end"},
+    {"id": "logdiff", "op": "log", "message": "stripped request got {{s1}} (was {{s0}}): the response differs, authorization looks enforced", "next": "end"},
+    {"id": "nocreds", "op": "log", "message": "the request carries no Authorization, Cookie or API-key header to strip", "next": "end"},
+    {"id": "refused", "op": "log", "message": "a request was refused (out of scope or by the workflow policy); authorization not tested", "next": "end"},
+    {"id": "end", "op": "stop"}
   ]
 }"#;
 

@@ -740,6 +740,11 @@ service OxyTalon {
   // (passive/active), description, whether it sends, parameters and the
   // definition JSON. A client copies one into the saved set to edit it.
   rpc WorkflowBuiltins(WorkflowListRequest) returns (OrganizerJsonReply);
+  // The workflows a right-click menu may offer (saved + built-in), for
+  // the given menu (request/finding/endpoint/result) or all of them: a
+  // JSON array of {name, label, on, source, kind, acts, request_budget,
+  // tools, shell, asks}.
+  rpc WorkflowMenu(WorkflowMenuRequest) returns (OrganizerJsonReply);
   // Copy a built-in workflow into the saved set (optionally renamed via
   // save_as). A change; returns the saved StoredWorkflow.
   rpc WorkflowCopyBuiltin(WorkflowCopyRequest) returns (OrganizerJsonReply);
@@ -4695,6 +4700,8 @@ message WorkflowSaveRequest { string definition_json = 1; }
 message WorkflowDeleteRequest { string name = 1; }
 message WorkflowRunRequest { string spec_json = 1; }
 message WorkflowCopyRequest { string name = 1; string save_as = 2; }
+// `on` is one of request/finding/endpoint/result, or empty for all.
+message WorkflowMenuRequest { string on = 1; }
 // A JSON array of {"workflow": NAME, "filter": QUERY}.
 message WorkflowHooksSetRequest { string hooks_json = 1; }
 message WorkflowTriggersSetRequest { string triggers_json = 1; }
