@@ -3441,3 +3441,95 @@ fn message_panes_through_the_client_layer() {
     );
     assert_eq!(reset["is_default"], true, "{reset}");
 }
+
+#[test]
+fn project_search_through_the_client_layer() {
+    use oxytalon_desktop::client::SearchCall;
+    use serde_json::json;
+
+    fn answer<T>(rx: std::sync::mpsc::Receiver<Result<T, String>>) -> T {
+        rx.recv_timeout(Duration::from_secs(30))
+            .expect("an answer")
+            .unwrap_or_else(|e| panic!("{e}"))
+    }
+
+    let dir = tempfile::tempdir().unwrap();
+    let project = oxytalon_core::create_project(&dir.path().join("p")).unwrap();
+    let backend = Backend::new(|| {}).unwrap();
+    let one = backend
+        .block_on(oxytalon_api::in_process(
+            &project,
+            SystemScopeSource::Fixed(SystemScope::Absent),
+        ))
+        .unwrap();
+    backend.attach(one.client.clone());
+    let mut h = Harness {
+        backend,
+        history: History::default(),
+        queue: InterceptQueue::default(),
+    };
+    h.wait("connected", |_, m| {
+        matches!(m, Msg::Conn(ConnState::Connected)).then_some(())
+    });
+
+    // Something to find: a saved workflow.
+    answer(
+        h.backend
+            .search_json(SearchCall::Find, json!({"search": {"text": "x"}})),
+    );
+    h.backend.workflow_save(
+        json!({
+            "name": "w1", "description": "the needle",
+            "steps": [{"op": "output", "value": "x"}]
+        })
+        .to_string(),
+    );
+    let found = (0..100)
+        .find_map(|_| {
+            let v = answer(h.backend.search_json(
+                SearchCall::Find,
+                json!({"search": {"text": "NEEDLE"}, "no_history": true}),
+            ));
+            if v["counts"]["workflow"] == 1 {
+                return Some(v);
+            }
+            std::thread::sleep(Duration::from_millis(50));
+            None
+        })
+        .expect("the workflow is found");
+    assert_eq!(found["items"][0]["target"]["name"], "w1", "{found}");
+
+    let past = answer(h.backend.search_json(SearchCall::History, json!({})));
+    assert_eq!(past["history"].as_array().unwrap().len(), 1, "{past}");
+    let saved = answer(h.backend.search_json(
+        SearchCall::Save,
+        json!({"name": "n", "search": {"text": "needle"}, "alert": true}),
+    ));
+    let list = answer(h.backend.search_json(SearchCall::Saved, json!({})));
+    assert_eq!(list["saved"][0]["alert"], true, "{list}");
+    // Nothing new since it was saved.
+    let alerts = answer(
+        h.backend
+            .search_json(SearchCall::Alerts, json!({"search_id": null})),
+    );
+    assert_eq!(alerts["alerts"], json!([]), "{alerts}");
+    let done = answer(h.backend.search_json(
+        SearchCall::ResolveAlerts,
+        json!({"search_id": saved["id"], "delete": false}),
+    ));
+    assert_eq!(done["changed"], 0, "{done}");
+    answer(
+        h.backend
+            .search_json(SearchCall::Delete, json!({"id": saved["id"]})),
+    );
+    answer(h.backend.search_json(SearchCall::ClearHistory, json!({})));
+    let bad = h
+        .backend
+        .search_json(
+            SearchCall::Find,
+            json!({"search": {"text": "((", "mode": "regex"}}),
+        )
+        .recv_timeout(Duration::from_secs(30))
+        .unwrap();
+    assert!(bad.unwrap_err().contains("invalid"));
+}

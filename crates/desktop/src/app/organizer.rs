@@ -453,6 +453,14 @@ impl App {
         self.backend.organizer_update(id, change);
     }
 
+    /// Show an item from another view.
+    pub(super) fn open_organizer_item(&mut self, id: i64) {
+        self.view = View::Organizer;
+        self.org.selected = Some(id);
+        self.org.detail = None;
+        self.backend.organizer_get(id);
+    }
+
     pub(super) fn organizer_view(&mut self, ui: &mut egui::Ui) {
         crate::panes::Pane::left("org-nav")
             .resizable(true)
@@ -1390,7 +1398,7 @@ impl App {
     }
 }
 
-fn clip(s: &str, n: usize) -> String {
+pub(super) fn clip(s: &str, n: usize) -> String {
     if s.chars().count() <= n {
         s.to_string()
     } else {

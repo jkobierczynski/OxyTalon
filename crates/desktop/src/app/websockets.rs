@@ -48,6 +48,8 @@ pub struct WsUi {
     /// Messages dropped from the front to stay under [`KEEP`].
     dropped: usize,
     selected_msg: Option<i64>,
+    /// Scroll to the selected message once it is loaded.
+    reveal: bool,
     dir: Dir,
     search: String,
     format: Format,
@@ -104,6 +106,16 @@ impl WsUi {
             self.follow = true;
             self.last_poll = None;
         }
+    }
+
+    /// Show message `seq` of a connection (from another view).
+    pub(super) fn open(&mut self, flow_id: i64, seq: i64) {
+        self.select(flow_id);
+        self.dir = Dir::All;
+        self.search.clear();
+        self.follow = false;
+        self.selected_msg = Some(seq);
+        self.reveal = true;
     }
 
     fn shown(&self, m: &pb::WsMessage) -> bool {
@@ -536,7 +548,17 @@ impl App {
                 .auto_shrink([false, false])
                 .stick_to_bottom(self.ws.follow),
         );
-        if let Some(y) = keys.index.and_then(|i| {
+        let wanted = self
+            .ws
+            .reveal
+            .then(|| {
+                shown
+                    .iter()
+                    .position(|&i| Some(self.ws.messages[i].seq) == self.ws.selected_msg)
+            })
+            .flatten();
+        self.ws.reveal &= wanted.is_none();
+        if let Some(y) = keys.index.or(wanted).and_then(|i| {
             let total = row_h + ui.spacing().item_spacing.y;
             crate::nav::reveal(rows_keep.offset, ui.available_height(), i, total)
         }) {

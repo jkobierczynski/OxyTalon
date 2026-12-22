@@ -156,6 +156,7 @@ pub fn icon(view_id: &str) -> &'static str {
         "comparer" => "⚖",
         "auth" => "🔑",
         "collaborator" => "📡",
+        "search" => "🔎",
         "discovery" => "🔍",
         "attack-surface" => "🎯",
         "js-miner" => "📜",

@@ -58,6 +58,7 @@ mod proxy_settings;
 mod render_view;
 mod replay_options;
 mod scope;
+mod search;
 mod sequencer;
 mod session_auth;
 mod session_check;
@@ -91,6 +92,8 @@ pub enum View {
     Project,
     Agent,
     Findings,
+    /// Search over everything in the project.
+    Search,
     Fuzzer,
     /// The jobs Dashboard: running jobs across every tool, with summary cards.
     Dashboard,
@@ -142,6 +145,7 @@ impl View {
             "project" => View::Project,
             "agent" => View::Agent,
             "findings" => View::Findings,
+            "search" | "find" => View::Search,
             "fuzzer" | "intruder" => View::Fuzzer,
             "dashboard" | "jobs" => View::Dashboard,
             "sitemap" | "site-map" => View::SiteMap,
@@ -606,6 +610,7 @@ pub struct App {
     imports: imports::ImportsUi,
     crawl: crawl::CrawlUi,
     discover: discover::DiscoverUi,
+    search: search::SearchUi,
     seq: sequencer::SequencerUi,
     cmp: compare::CompareUi,
     collab: collaborator::CollabUi,
@@ -768,6 +773,7 @@ impl App {
             imports: imports::ImportsUi::default(),
             crawl: crawl::CrawlUi::default(),
             discover: discover::DiscoverUi::default(),
+            search: search::SearchUi::default(),
             seq: sequencer::SequencerUi::default(),
             cmp: compare::CompareUi::default(),
             collab: collaborator::CollabUi::default(),
@@ -893,6 +899,7 @@ impl App {
         self.logger_reset();
         self.organizer_reset();
         self.workflows_reset();
+        self.search_reset();
         self.extensions_reset();
         self.modules.reset();
         self.ext_views.reset();
@@ -1063,6 +1070,7 @@ impl App {
             }
             // See `collab_event`.
             K::OastInteraction(_) => {}
+            K::SavedSearchesChanged(_) | K::SearchAlert(_) => self.search_changed(),
         }
     }
 
@@ -1530,13 +1538,22 @@ impl App {
 
     fn select_flow(&mut self, id: i64) {
         if self.selected_flow != Some(id) {
-            self.selected_flow = Some(id);
-            self.detail = None;
-            self.detail_key = None;
-            self.flow_view.select();
-            self.backend
-                .get_flow(id, 0, VIEW_BYTES, FlowPurpose::Detail);
+            self.select_flow_at(id, 0);
         }
+    }
+
+    /// Select a flow with its bodies shown from byte `offset`.
+    fn select_flow_at(&mut self, id: i64, offset: u64) {
+        if self.selected_flow == Some(id) && self.flow_view.offset == offset {
+            return;
+        }
+        self.selected_flow = Some(id);
+        self.detail = None;
+        self.detail_key = None;
+        self.flow_view.select();
+        self.flow_view.offset = offset;
+        self.backend
+            .get_flow(id, offset, VIEW_BYTES, FlowPurpose::Detail);
     }
 
     fn select_held(&mut self, id: u64) {
@@ -1803,6 +1820,13 @@ impl App {
         if pressed(cmd(Key::Comma)) {
             self.toggle_appearance();
         }
+        // Before Ctrl+F, which would take it.
+        if pressed(KeyboardShortcut::new(
+            Modifiers::COMMAND | Modifiers::SHIFT,
+            Key::F,
+        )) {
+            self.search_open();
+        }
         // Ctrl+F in a message editor focuses its Find bar (the editor takes it).
         if !crate::editor::editor_has_focus(ctx) && pressed(cmd(Key::F)) {
             match self.view {
@@ -1883,7 +1907,8 @@ impl App {
             View::Project => {}
             View::Agent => self.agent_shortcuts(ctx),
             View::Findings => self.findings_shortcuts(ctx),
-            View::Fuzzer
+            View::Search
+            | View::Fuzzer
             | View::Dashboard
             | View::SiteMap
             | View::Decoder
@@ -1931,6 +1956,7 @@ impl App {
             View::Fuzzer => self.fuzzer_tab_label(),
             View::Sessions => RichText::new(count(self.profiles.list.len())),
             View::Collaborator => RichText::new(count(self.collab.unseen as usize)),
+            View::Search => RichText::new(count(self.search.unseen())),
             _ => RichText::new(title),
         }
     }
@@ -5408,6 +5434,7 @@ impl eframe::App for App {
         self.logger_tick(&ctx);
         self.organizer_tick(&ctx);
         self.workflows_tick();
+        self.search_tick();
         self.menus(ui);
         let zone = view_id(self.view).unwrap_or("view");
         egui::CentralPanel::default()
@@ -5465,6 +5492,7 @@ impl App {
             View::Project => self.project_view(ui),
             View::Agent => self.agent_view(ui),
             View::Findings => self.findings_view(ui),
+            View::Search => self.search_view(ui),
             View::Fuzzer => self.fuzzer_view(ui),
             View::Dashboard => self.dashboard_view(ui),
             View::SiteMap => self.sitemap_view(ui),

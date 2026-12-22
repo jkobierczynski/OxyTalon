@@ -52,6 +52,7 @@ mod proof;
 mod pwnfox;
 mod response_mods;
 mod retest;
+mod search;
 mod sequencer;
 mod session;
 mod smuggle;
@@ -314,6 +315,12 @@ enum Command {
     /// import, export and run them on a flow.
     #[command(subcommand)]
     Panes(panes::PanesCmd),
+    /// Search everything in the project: URLs, headers, parameters, cookies
+    /// and tokens, bodies, WebSocket messages, JavaScript, secrets,
+    /// findings, comments, workflows, jobs, the Organizer and Replay.
+    /// Saved searches, their alerts and the search history.
+    #[command(subcommand)]
+    Search(search::SearchCmd),
     /// Param Miner: find the hidden query, form, JSON, header and cookie
     /// inputs of endpoints; status, results, cancel, the inventory of
     /// inputs found and the names learned from traffic.
@@ -2353,6 +2360,7 @@ waiting for the browser to exit..."
         Command::Discover(cmd) => discover::discover(cmd, &mut client().await?, out).await?,
         Command::Dom(cmd) => dom::dom(cmd, &mut client().await?, out).await?,
         Command::Panes(cmd) => panes::panes(cmd, &mut client().await?, out).await?,
+        Command::Search(cmd) => search::search(cmd, &mut client().await?, out).await?,
         Command::Mine(cmd) => mine::mine(cmd, &mut client().await?, out).await?,
         Command::Playbook(cmd) => playbook::playbook(cmd, &mut client().await?, out).await?,
         Command::Sequencer(cmd) => sequencer::sequencer(cmd, &mut client().await?, out).await?,
