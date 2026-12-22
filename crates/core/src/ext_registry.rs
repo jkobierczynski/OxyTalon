@@ -32,7 +32,9 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use oxytalon_ext::{Capability, Export};
-use oxytalon_market::index::{Extension, INDEX_FILE, Index, MAX_INDEX, Release, claimed_key};
+use oxytalon_market::index::{
+    Extension, INDEX_FILE, Index, MAX_INDEX, Rating, Release, claimed_key,
+};
 use oxytalon_market::{PublicKey, Requires, Version, sha256_hex};
 use oxytalon_model::{Error, ErrorCode, Origin};
 use oxytalon_oast::ServerUrl;
@@ -302,6 +304,10 @@ pub struct MarketExtension {
     /// The version offered: the newest that works with this OxyTalon, when
     /// one does; none when every version was withdrawn.
     pub latest: Option<ReleaseView>,
+    /// What people think of it, as the registry counted. Nothing depends
+    /// on it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub rating: Option<Rating>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub installed: Option<MarketInstalled>,
 }
@@ -836,6 +842,7 @@ fn listed(
         categories: x.categories.clone(),
         publisher,
         latest: latest.map(release_view),
+        rating: x.rating.clone(),
         installed,
     }
 }

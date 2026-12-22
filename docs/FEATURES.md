@@ -1364,9 +1364,14 @@ oxytalon ext get jwt@1.2.0 --registry lab --grant --enable --confirm 3f9a...   #
 oxytalon ext pin jwt ; oxytalon ext unpin jwt   # stay at this version
 oxytalon ext rollback jwt 1.1.0                 # go back to the version before
 oxytalon ext registry build ./registry --key registry.pem --name "Lab"   # make one
+oxytalon ext registry check ./registry          # check submissions and show what the next index changes
 ```
 
 Only a person adds, refreshes or removes a registry. It is contacted at those moments, for a review or an install, and once a day if you switch that on; searching reads the index stored in the project. An index counts only when the accepted key signed it, it has not expired and it is not older than the one already read. Being listed gives an extension nothing: its publisher still has to be trusted and its permissions granted.
+
+**Keeping a registry.** `ext registry check` needs no key: every bundle must be signed, match its manifest and leave published versions alone. It lists new publishers, extensions, versions and added permissions, and `build` prints the same list for what it signs. [`extensions/registry-template`](../extensions/registry-template) is a GitHub repository ready to use as a registry: submissions by pull request with this check, and ratings counted from GitHub Discussions. The index is signed on the keeper's own computer.
+
+**Ratings.** A registry can list how many people liked an extension, how many did not, and where the reviews are. `ext search`, `ext info` and the Marketplace view show it, with a link that opens in your browser. The counts come with the signed index, so OxyTalon contacts nobody for them and sends nothing. They are opinions: trust, permissions and installing never depend on them.
 
 **Installing from a registry** takes two steps. `ext get` downloads and checks the bundles and shows, for the extension and everything it needs, the signer, the permissions and what changes; it installs nothing and prints a hash. The same command with that hash installs exactly what was shown, or nothing: a changed file, a newer version or another state of the project is refused. Updating is the same command. Withdrawn versions and expired indexes are refused. One replaced version is kept to go back to; it gets the permissions granted now, not the ones it once had, and stored data is not rolled back. A pinned extension takes no other version, from anywhere.
 
@@ -1385,6 +1390,8 @@ The daily check is off until a person switches it on (**Check daily** in the des
 When a registry withdraws an installed version, that version stops at the next check, stays stopped after a restart, and `ext list` and the desktop give the registry's reason. This holds only when the withdrawal names the publisher whose key signed the installed bundle. Only a person can let it run anyway, for that exact bundle, and it is audited. Removing the registry also removes its withdrawals.
 
 ![A withdrawn extension in the Marketplace view](screenshots/desktop/marketplace-withdrawn.png)
+
+![Ratings from a registry in the Marketplace view](screenshots/desktop/marketplace-ratings.png)
 
 ![The Marketplace view](screenshots/desktop/marketplace.png)
 

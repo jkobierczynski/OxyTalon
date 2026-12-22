@@ -32,6 +32,8 @@ pub const MAX_EXTENSIONS: usize = 10_000;
 pub const MAX_VERSIONS: usize = 200;
 /// Longest time an index may be valid.
 pub const MAX_VALID_DAYS: u32 = 400;
+/// Largest file of ratings.
+pub const MAX_RATINGS: usize = 4 << 20;
 /// Categories one extension may name.
 pub const MAX_CATEGORIES: usize = 5;
 
@@ -69,8 +71,86 @@ pub struct Extension {
     pub publisher: PublicKey,
     #[serde(default)]
     pub categories: Vec<String>,
+    /// What people think of it, where the registry collects that.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rating: Option<Rating>,
     /// Newest first.
     pub versions: Vec<Release>,
+}
+
+/// What people said about an extension when the registry last counted. An
+/// opinion: no check, permission or trust ever depends on it.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Rating {
+    pub up: u32,
+    pub down: u32,
+    /// Reviews written.
+    pub reviews: u32,
+    /// Where to read them and write one.
+    pub url: String,
+    pub as_of_ms: i64,
+}
+
+/// The file of ratings [`parse_ratings`] reads.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RatingsFile {
+    as_of_ms: i64,
+    extensions: BTreeMap<String, Counts>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Counts {
+    up: u32,
+    down: u32,
+    reviews: u32,
+    url: String,
+}
+
+/// Ratings by extension id, from the file a registry's counter writes:
+/// `{"as_of_ms": .., "extensions": {"id": {"up", "down", "reviews", "url"}}}`.
+pub fn parse_ratings(text: &str) -> Result<BTreeMap<String, Rating>, Error> {
+    let bad = |e: String| Error::invalid(format!("ratings: {e}"));
+    if text.len() > MAX_RATINGS {
+        return Err(bad(format!("over {MAX_RATINGS} bytes")));
+    }
+    let f: RatingsFile = serde_json::from_str(text).map_err(|e| bad(e.to_string()))?;
+    f.extensions
+        .into_iter()
+        .map(|(id, c)| {
+            let r = Rating {
+                up: c.up,
+                down: c.down,
+                reviews: c.reviews,
+                url: c.url,
+                as_of_ms: f.as_of_ms,
+            };
+            r.check().map_err(|e| bad(format!("{id}: {e}")))?;
+            Ok((id, r))
+        })
+        .collect()
+}
+
+impl Rating {
+    /// The address is opened in a person's browser, so it is a plain
+    /// `https` one.
+    fn check(&self) -> Result<(), &'static str> {
+        let host = self.url.strip_prefix("https://").unwrap_or_default();
+        if !host.starts_with(|c: char| c.is_ascii_alphanumeric())
+            || self.url.len() > 300
+            || self
+                .url
+                .bytes()
+                .any(|b| !b.is_ascii_graphic() || b"\"<>\\^`{|}@".contains(&b))
+        {
+            return Err("its reviews are not at a plain https:// address");
+        }
+        if self.as_of_ms < 0 {
+            return Err("its rating has no usable date");
+        }
+        Ok(())
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -177,6 +257,14 @@ impl Index {
         now_ms >= self.expires_ms
     }
 
+    /// Replace every rating by those counted last; ids the registry does not
+    /// list are left out.
+    pub fn rate(&mut self, mut ratings: BTreeMap<String, Rating>) {
+        for x in &mut self.extensions {
+            x.rating = ratings.remove(&x.id);
+        }
+    }
+
     pub fn publisher(&self, key: &PublicKey) -> Option<&Publisher> {
         self.publishers.iter().find(|p| p.key == *key)
     }
@@ -215,6 +303,9 @@ impl Index {
                 return Err(bad("its description is not usable"));
             }
             check_categories(&x.categories).map_err(|e| bad(&e.message))?;
+            if let Some(r) = &x.rating {
+                r.check().map_err(bad)?;
+            }
             if x.versions.is_empty() || x.versions.len() > MAX_VERSIONS {
                 return Err(bad(&format!("list 1 to {MAX_VERSIONS} versions")));
             }
@@ -442,6 +533,7 @@ pub fn build(
             .entry(newest.publisher.key.to_string())
             .or_insert_with(|| newest.publisher.name.clone());
         extensions.push(Extension {
+            rating: before(&id).and_then(|x| x.rating.clone()),
             id,
             name: newest.name,
             description: newest.description,
@@ -519,6 +611,116 @@ pub fn build(
     Ok(index)
 }
 
+/// One thing the next index changes: what its keeper signs for.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum Change {
+    /// A key the registry did not list. Its name is only its own claim.
+    NewPublisher { name: String, key: PublicKey },
+    /// A listed key that signs with another name now.
+    RenamedPublisher {
+        name: String,
+        was: String,
+        key: PublicKey,
+    },
+    NewExtension {
+        id: String,
+        version: String,
+        publisher: String,
+        permissions: Vec<String>,
+    },
+    NewVersion {
+        id: String,
+        version: String,
+        /// Permissions the newest version listed before it does not ask for.
+        new_permissions: Vec<String>,
+        /// A higher version is listed already.
+        older: bool,
+    },
+    Withdrawn {
+        id: String,
+        version: String,
+        reason: String,
+    },
+    /// Listed before, and its files are gone. Those who have it are not
+    /// told: withdraw a version nobody should use.
+    Removed { id: String, version: String },
+}
+
+/// What `next` lists that `prev` did not, and the other way round.
+pub fn changes(prev: Option<&Index>, next: &Index) -> Vec<Change> {
+    let mut l = Vec::new();
+    for p in &next.publishers {
+        match prev.and_then(|o| o.publisher(&p.key)) {
+            None => l.push(Change::NewPublisher {
+                name: p.name.clone(),
+                key: p.key,
+            }),
+            Some(o) if o.name != p.name => l.push(Change::RenamedPublisher {
+                name: p.name.clone(),
+                was: o.name.clone(),
+                key: p.key,
+            }),
+            Some(_) => {}
+        }
+    }
+    let before = |id: &str| prev.and_then(|p| p.extensions.iter().find(|x| x.id == id));
+    for x in &next.extensions {
+        let old = before(&x.id);
+        let was = |v: &str| old.and_then(|o| o.versions.iter().find(|r| r.version == v));
+        if old.is_none() {
+            let r = x.latest().unwrap_or(&x.versions[0]);
+            l.push(Change::NewExtension {
+                id: x.id.clone(),
+                version: r.version.clone(),
+                publisher: next
+                    .publisher(&x.publisher)
+                    .map(|p| p.name.clone())
+                    .unwrap_or_default(),
+                permissions: r.permissions.clone(),
+            });
+        }
+        for r in &x.versions {
+            if let (Some(o), None) = (old, was(&r.version)) {
+                let last = o.latest().unwrap_or(&o.versions[0]);
+                l.push(Change::NewVersion {
+                    id: x.id.clone(),
+                    version: r.version.clone(),
+                    new_permissions: r
+                        .permissions
+                        .iter()
+                        .filter(|p| !last.permissions.contains(p))
+                        .cloned()
+                        .collect(),
+                    older: r.version.parse::<Version>().ok()
+                        < o.versions[0].version.parse::<Version>().ok(),
+                });
+            }
+            if let Some(reason) = &r.withdrawn
+                && was(&r.version).is_none_or(|o| o.withdrawn.is_none())
+            {
+                l.push(Change::Withdrawn {
+                    id: x.id.clone(),
+                    version: r.version.clone(),
+                    reason: reason.clone(),
+                });
+            }
+        }
+    }
+    for o in prev.iter().flat_map(|p| &p.extensions) {
+        let now = next.extensions.iter().find(|x| x.id == o.id);
+        for r in &o.versions {
+            if now.is_none_or(|x| x.versions.iter().all(|n| n.version != r.version)) {
+                l.push(Change::Removed {
+                    id: o.id.clone(),
+                    version: r.version.clone(),
+                });
+            }
+        }
+    }
+    l
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -553,6 +755,114 @@ mod tests {
 
     fn make(prev: Option<&Index>, b: Vec<Candidate>, now: i64) -> Result<Index, Error> {
         build(prev, "Test registry", b, &[], now, 30)
+    }
+
+    #[test]
+    fn the_keeper_sees_every_change() {
+        let (acme, other) = (
+            SecretKey::generate().unwrap(),
+            SecretKey::generate().unwrap(),
+        );
+        let one = make(
+            None,
+            vec![bundle(&acme, "jwt", "1.0.0"), bundle(&acme, "old", "1.0.0")],
+            NOW,
+        )
+        .unwrap();
+        assert_eq!(changes(None, &one).len(), 3);
+        assert_eq!(changes(Some(&one), &one), []);
+        let mut update = bundle(&acme, "jwt", "1.1.0");
+        update.release.permissions.push("http-send".into());
+        let mut newcomer = bundle(&other, "saml", "0.1.0");
+        newcomer.publisher.name = "Other".into();
+        let next = build(
+            Some(&one),
+            "Test registry",
+            vec![
+                bundle(&acme, "jwt", "0.9.0"),
+                bundle(&acme, "jwt", "1.0.0"),
+                update,
+                newcomer,
+            ],
+            &[Withdraw {
+                id: "jwt".into(),
+                version: "1.0.0".into(),
+                reason: "leaks".into(),
+            }],
+            NOW,
+            30,
+        )
+        .unwrap();
+        let version = |v: &str, new: &[&str], older| Change::NewVersion {
+            id: "jwt".into(),
+            version: v.into(),
+            new_permissions: new.iter().map(|s| (*s).to_owned()).collect(),
+            older,
+        };
+        assert_eq!(
+            changes(Some(&one), &next),
+            [
+                Change::NewPublisher {
+                    name: "Other".into(),
+                    key: other.public()
+                },
+                version("1.1.0", &["http-send"], false),
+                Change::Withdrawn {
+                    id: "jwt".into(),
+                    version: "1.0.0".into(),
+                    reason: "leaks".into()
+                },
+                version("0.9.0", &[], true),
+                Change::NewExtension {
+                    id: "saml".into(),
+                    version: "0.1.0".into(),
+                    publisher: "Other".into(),
+                    permissions: vec!["log".into()]
+                },
+                Change::Removed {
+                    id: "old".into(),
+                    version: "1.0.0".into()
+                },
+            ]
+        );
+    }
+
+    #[test]
+    fn ratings_are_signed_kept_and_replaced_whole() {
+        let key = SecretKey::generate().unwrap();
+        let list = || vec![bundle(&key, "jwt", "1.0.0"), bundle(&key, "saml", "1.0.0")];
+        let file = |url: &str| {
+            format!(
+                r#"{{"as_of_ms": 5, "extensions": {{
+                    "jwt": {{"up": 3, "down": 1, "reviews": 2, "url": "{url}"}},
+                    "gone": {{"up": 1, "down": 0, "reviews": 0, "url": "{url}"}}}}}}"#
+            )
+        };
+        let mut one = make(None, list(), NOW).unwrap();
+        let bare = one.sign(&key).unwrap();
+        assert!(!bare.contains("rating"));
+        one.rate(parse_ratings(&file("https://github.com/o/r/discussions/4")).unwrap());
+        let text = one.sign(&key).unwrap();
+        let read = Index::open(&text, &key.public()).unwrap();
+        let rating = read.extensions[0].rating.as_ref().unwrap();
+        assert_eq!((rating.up, rating.down, rating.reviews), (3, 1, 2));
+        assert_eq!(read.extensions[1].rating, None);
+        // A later index keeps them until they are counted again.
+        let mut two = make(Some(&one), list(), NOW).unwrap();
+        assert_eq!(two.extensions[0].rating, one.extensions[0].rating);
+        two.rate(BTreeMap::new());
+        assert_eq!(two.extensions[0].rating, None);
+        for bad in [
+            "http://github.com/o/r",
+            "https://",
+            "file:///etc/passwd",
+            "https://github.com@evil.example/",
+            "https://a.example/ b",
+        ] {
+            assert!(parse_ratings(&file(bad)).is_err(), "{bad}");
+            one.extensions[0].rating.as_mut().unwrap().url = bad.into();
+            assert!(one.sign(&key).is_err(), "{bad}");
+        }
     }
 
     #[test]

@@ -270,8 +270,23 @@ oxytalon ext registry build registry --key registry.pem --name "My registry"
   It stays listed with the reason and is no longer offered.
 * The index is signed byte for byte, like a bundle: tell git not to convert
   line endings (`* -text` in the registry's `.gitattributes`).
+* `oxytalon ext registry check registry` makes the same checks without the key
+  and lists what the next index would change. With `--previous FILE`, the
+  index before a proposed change, it also refuses an index that somebody else
+  signed or that is not newer. `build` prints the same list.
+* `--ratings FILE` lists what people think of the extensions, as counted
+  somewhere else. The last counts are kept without it:
+
+  ```json
+  {"as_of_ms": 1797969971325, "extensions": {
+    "mine": {"up": 12, "down": 1, "reviews": 3, "url": "https://github.com/o/r/discussions/4"}}}
+  ```
 * Keep the registry's key away from the web server. Whoever holds it can
   change what every project sees.
+
+`extensions/registry-template` holds the files of a registry on GitHub:
+submissions by pull request, checked without the key, and ratings through
+Discussions. `KEEPING.md` in it says how to set it up.
 
 ## Views
 

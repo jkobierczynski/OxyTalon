@@ -12,6 +12,7 @@ extensions/
   examples/
     jwt-core/              pure JWT logic, unit-tested on the host
     jwt/                   the JWT workbench component (uses the SDK + jwt-core)
+  registry-template/       the files of a registry kept on GitHub (see its KEEPING.md)
   scripts/build.sh         builds every example into an installable bundle under dist/
 ```
 

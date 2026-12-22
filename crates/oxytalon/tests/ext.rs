@@ -606,6 +606,110 @@ fn a_registry_from_the_cli() {
 }
 
 #[test]
+fn a_registry_is_checked_before_it_is_signed() {
+    let dir = tempdir();
+    let p = dir.path().join("p");
+    let reg = dir.path().join("reg");
+    let path = |name: &str| dir.path().join(name).to_str().unwrap().to_owned();
+    let (acme, root, last) = (path("acme.pem"), path("root.pem"), path("last.index"));
+    for k in [&acme, &root] {
+        assert_eq!(oxy(&p, &["ext", "keygen", "--out", k]).0, 0);
+    }
+    let add = |version: &str, manifest: String| {
+        let b = reg.join("loud").join(version);
+        std::fs::create_dir_all(&b).unwrap();
+        let m = manifest.replace("0.1.0", version);
+        std::fs::write(b.join("oxytalon-extension.toml"), m).unwrap();
+        std::fs::write(b.join("loud.wat"), samples::logging_generator()).unwrap();
+        let b = b.to_str().unwrap();
+        let a = ["ext", "sign", b, "--key", &acme, "--publisher", "Acme"];
+        assert_eq!(oxy(&p, &a).0, 0);
+    };
+    let r = reg.to_str().unwrap();
+    let check = |more: &[&str]| oxy(&p, &[&["ext", "registry", "check", r], more].concat());
+    let build = |more: &[&str]| {
+        let a = ["ext", "registry", "build", r, "--key", &root];
+        oxy(&p, &[&a[..], more].concat())
+    };
+    let good = || samples::manifest("loud", &["payload-generator"], &["log"]);
+
+    // No key and no project: what the first index would list.
+    add("1.0.0", good());
+    let (code, v) = check(&[]);
+    assert_eq!(code, 0, "{v}");
+    let kinds = |v: &serde_json::Value| -> Vec<String> {
+        let l = v["data"]["changes"].as_array().unwrap();
+        l.iter()
+            .map(|c| c["kind"].as_str().unwrap().to_owned())
+            .collect()
+    };
+    assert_eq!(kinds(&v), ["new_publisher", "new_extension"]);
+    let index = reg.join("oxytalon-registry.index");
+    assert!(!index.exists());
+    let (code, v) = build(&["--name", "Lab"]);
+    assert_eq!((code, kinds(&v).len()), (0, 2), "{v}");
+    std::fs::copy(&index, &last).unwrap();
+    assert_eq!(kinds(&check(&["--previous", &last]).1).len(), 0);
+
+    // A signed bundle whose manifest hides what the component imports is
+    // refused by the check and by the build.
+    add(
+        "1.1.0",
+        samples::manifest("loud", &["payload-generator"], &[]),
+    );
+    let (code, v) = check(&["--previous", &last]);
+    assert_eq!(code, 2, "{v}");
+    assert_eq!(build(&[]).0, 2);
+    add("1.1.0", good());
+    assert_eq!(kinds(&check(&["--previous", &last]).1), ["new_version"]);
+
+    // Changing what is published, signed or not.
+    add("1.0.0", good() + "\n# changed\n");
+    assert_ne!(check(&["--previous", &last]).0, 0);
+    add("1.0.0", good());
+
+    // A proposed change may not bring an index of its own.
+    let text = std::fs::read(&index).unwrap();
+    let a = ["ext", "registry", "build", r, "--key", &acme, "--name", "X"];
+    std::fs::remove_file(&index).unwrap();
+    assert_ne!(check(&["--previous", &last]).0, 0, "gone");
+    assert_eq!(oxy(&p, &a).0, 0);
+    assert_ne!(check(&["--previous", &last]).0, 0, "another key");
+    std::fs::write(&index, text).unwrap();
+
+    // Ratings are listed and kept.
+    let ratings = path("ratings.json");
+    std::fs::write(
+        &ratings,
+        r#"{"as_of_ms": 9, "extensions": {"loud": {"up": 4, "down": 1, "reviews": 2,
+            "url": "https://github.com/o/r/discussions/1"}}}"#,
+    )
+    .unwrap();
+    assert_eq!(build(&["--ratings", &ratings]).0, 0);
+    assert_eq!(kinds(&check(&["--previous", &last]).1).len(), 0, "newer");
+    assert_eq!(build(&[]).0, 0);
+    let text = std::fs::read_to_string(&index).unwrap();
+    let key = text.split(' ').nth(1).unwrap();
+    assert_eq!(oxy(&p, &["init"]).0, 0);
+    let _stop = StopOnDrop(&p);
+    let (code, v) = oxy(&p, &["ext", "registry", "add", "lab", r, "--key", key]);
+    assert_eq!(code, 0, "{v}");
+    let (_, v) = oxy(&p, &["ext", "search", "loud"]);
+    assert_eq!(v["data"]["extensions"][0]["rating"]["up"], 4, "{v}");
+
+    // A link must not pull in another file of the keeper's computer.
+    #[cfg(unix)]
+    {
+        let wat = reg.join("loud/1.1.0/loud.wat");
+        std::fs::remove_file(&wat).unwrap();
+        std::os::unix::fs::symlink(&root, &wat).unwrap();
+        let (code, v) = check(&[]);
+        assert_eq!(code, 2, "{v}");
+        assert!(v.to_string().contains("is a link"), "{v}");
+    }
+}
+
+#[test]
 fn settings_from_the_cli() {
     let dir = tempdir();
     let p = dir.path().join("p");

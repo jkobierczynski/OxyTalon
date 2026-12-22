@@ -1,0 +1,3 @@
+# Bundles and the index are signed byte for byte: git must not convert line
+# endings.
+* -text

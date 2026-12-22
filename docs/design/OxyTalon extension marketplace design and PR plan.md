@@ -62,7 +62,7 @@ Installing works like this:
 | Dependencies | An extension may require other extensions, built-in modules or a minimum OxyTalon version. Each dependency is reviewed on its own and never shares its permissions | X3 |
 | Update notifications | An opt-in daily check and a badge in the desktop. A withdrawn version is stopped and explained | X5 |
 | Configuration GUI | The manifest declares typed settings; the desktop draws the form and the extension reads its own values. Extensions can already draw their own settings page | X6 |
-| Ratings and reviews | Depends on the hosting decision below | X7 |
+| Ratings and reviews | 👍 and 👎 on a GitHub discussion per extension, comments as reviews; the counts are listed in the signed index, so nothing else is contacted | X7 |
 
 ## PR plan
 
