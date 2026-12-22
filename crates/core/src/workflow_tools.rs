@@ -18,11 +18,11 @@
 //! - it is cancelled when the workflow is cancelled, its time is up or the
 //!   kill switch stops an agent's run.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 use std::time::Duration;
 
-use oxytalon_active::{PointOptions, Policy as ActivePolicy};
+use oxytalon_active::{PointOptions, Policy as ActivePolicy, RuleSetting};
 use oxytalon_crawl::Url;
 use oxytalon_model::{Error, Origin};
 use oxytalon_store::{FindingFilter, JobRecord, ResultQuery, job_state_live};
@@ -32,12 +32,15 @@ use serde_json::{Map, Value, json};
 use crate::Engine;
 use crate::active::{ActiveLimits, ActiveSpec, ActiveTargetSel, VerifyLevel};
 use crate::api_authz::ApiAuthzSpec;
+use crate::api_infer::InferApiSpec;
+use crate::api_undocumented::ApiUndocumentedReq;
 use crate::apis::ApiFilter;
 use crate::browser_crawl::BrowserCrawlSpec;
 use crate::crawl::CrawlSpec;
 use crate::discover::DiscoverSpec;
 use crate::dom_scan::DomScanSpec;
 use crate::jobs::{FollowRedirects, FuzzSpec, JobLimits, JobSource, PointSpec};
+use crate::jsmap_fetch::JsMapFetchSpec;
 use crate::mine::MineSpec;
 use crate::session::SessionSel;
 use crate::smuggle::SmuggleSpec;
@@ -82,6 +85,10 @@ pub(crate) async fn run_job_step(
         Ok(_) => return Ok(failed("params must be a JSON object")),
         Err(e) => return Ok(failed(format!("params are not JSON: {e}"))),
     };
+
+    if INLINE_TOOLS.contains(&req.tool.as_str()) {
+        return inline(engine, actor, &req.tool, &params, guard).await;
+    }
 
     let allowance = u64::from(req.requests_left.min(guard.remaining()));
     if allowance == 0 {
@@ -170,6 +177,88 @@ pub(crate) async fn run_job_step(
         output,
         job_id: Some(id),
         sent: sent32,
+    })
+}
+
+/// Tools that send nothing and are not jobs: they run at once on stored
+/// data and hand their answer on.
+const INLINE_TOOLS: &[&str] = &["api_rematch", "api_infer"];
+
+/// The params an inline tool reads.
+struct InlineParams {
+    api: Option<i64>,
+    hosts: Vec<String>,
+    limit: u32,
+    title: Option<String>,
+}
+
+/// Run an inline tool: `api_rematch` (refresh an API model's coverage from
+/// stored flows) or `api_infer` (build an API model from captured traffic
+/// of the given hosts). Neither sends a request.
+async fn inline(
+    engine: &Arc<Engine>,
+    actor: &Origin,
+    tool: &str,
+    params: &Map<String, Value>,
+    guard: &mut Guard,
+) -> Result<JobDone, HostError> {
+    let allowed = allowed_keys(tool);
+    if let Some(k) = params.keys().find(|k| !allowed.contains(&k.as_str())) {
+        return Ok(failed(format!(
+            "{tool} does not take {k:?}; it takes {}",
+            allowed.join(", ")
+        )));
+    }
+    let p = P { m: params };
+    let read = || -> Result<InlineParams, Error> {
+        Ok(InlineParams {
+            api: p.u64("api")?.map(|n| n as i64),
+            hosts: p.list("hosts")?,
+            limit: p.u64("limit")?.unwrap_or(0).min(u64::from(u32::MAX)) as u32,
+            title: p.str("title")?,
+        })
+    };
+    let InlineParams {
+        api,
+        hosts,
+        limit,
+        title,
+    } = match read() {
+        Ok(v) => v,
+        Err(e) => return Ok(failed(e.message)),
+    };
+    if let Some(h) = hosts.iter().find(|h| !guard.policy.allows_host(h)) {
+        guard.note_refusal();
+        return Err(refusal(
+            guard,
+            format!("{tool} would read {h}, which the policy's hosts do not allow"),
+        ));
+    }
+    let engine = engine.clone();
+    let actor = actor.clone();
+    let tool = tool.to_string();
+    let out = tokio::task::spawn_blocking(move || match tool.as_str() {
+        "api_rematch" => match api {
+            Some(id) => engine.rematch_api(&actor, id, limit),
+            None => Err(Error::invalid(
+                "api_rematch needs api (a stored model's id)",
+            )),
+        },
+        _ => engine.infer_api(
+            &actor,
+            &InferApiSpec {
+                title,
+                hosts,
+                limit,
+            },
+        ),
+    })
+    .await
+    .map_err(|e| HostError::Failed(format!("the step's task failed: {e}")))?;
+    Ok(JobDone {
+        output: out.map(|v| v.to_string()).map_err(|e| e.message),
+        job_id: None,
+        sent: 0,
     })
 }
 
@@ -272,6 +361,12 @@ fn allowed_keys(tool: &str) -> &'static [&'static str] {
         "active_scan" => &[
             "flows",
             "url",
+            "api",
+            "operations",
+            "tags",
+            "path",
+            "include_unsafe",
+            "rules",
             "max_requests",
             "rate",
             "found_inputs",
@@ -279,6 +374,27 @@ fn allowed_keys(tool: &str) -> &'static [&'static str] {
             "max_duration_ms",
             "session_profile",
         ],
+        "js_map_fetch" => &[
+            "host",
+            "assets",
+            "guess",
+            "max_requests",
+            "rate",
+            "max_duration_ms",
+            "session_profile",
+        ],
+        "api_undocumented" => &[
+            "api",
+            "server",
+            "kinds",
+            "include_unsafe",
+            "max_requests",
+            "rate",
+            "max_duration_ms",
+            "session_profile",
+        ],
+        "api_rematch" => &["api", "limit"],
+        "api_infer" => &["hosts", "title", "limit"],
         "dom_scan" => &[
             "urls",
             "max_pages",
@@ -556,12 +672,35 @@ async fn start(
                     lim.requests(p.u64("max_requests")?.or(Some(limits.max_requests)));
                 limits.rate_per_s = lim.rate(p.f64("rate")?.or(Some(limits.rate_per_s)));
                 limits.max_duration_ms = (duration > 0).then_some(duration);
-                let s = ActiveSpec {
-                    targets,
-                    policy: ActivePolicy {
+                // `rules`: only these rules run (the policy's default off).
+                let only = p.list("rules")?;
+                let policy = if only.is_empty() {
+                    ActivePolicy {
                         include_intrusive: p.bool("intrusive", false)?,
                         ..ActivePolicy::default()
-                    },
+                    }
+                } else {
+                    ActivePolicy {
+                        enabled: false,
+                        include_intrusive: p.bool("intrusive", false)?,
+                        rules: only
+                            .into_iter()
+                            .map(|r| {
+                                (
+                                    r,
+                                    RuleSetting {
+                                        enabled: Some(true),
+                                        ..RuleSetting::default()
+                                    },
+                                )
+                            })
+                            .collect::<BTreeMap<_, _>>(),
+                        ..ActivePolicy::default()
+                    }
+                };
+                let s = ActiveSpec {
+                    targets,
+                    policy,
                     points: PointOptions::default(),
                     limits,
                     record_all: false,
@@ -573,6 +712,78 @@ async fn start(
                 };
                 engine.start_active(actor, s)?
             }
+        }
+        "js_map_fetch" => {
+            let host = p.str("host")?;
+            let assets = p.list("assets")?;
+            if host.is_none() && assets.is_empty() {
+                return Err(Error::invalid(
+                    "js_map_fetch needs host (the scripts' host) or assets",
+                ));
+            }
+            if let Some(h) = &host
+                && !guard.policy.allows_host(h)
+            {
+                return Ok(Started::Refused(format!(
+                    "js_map_fetch would fetch from {h}, which the policy's hosts do not allow"
+                )));
+            }
+            let mut s = JsMapFetchSpec {
+                assets,
+                host,
+                guess: p.bool("guess", false)?,
+                session: p.session()?,
+                ..JsMapFetchSpec::default()
+            };
+            s.max_requests = lim.requests(p.u64("max_requests")?.or(Some(s.max_requests)));
+            s.rate = lim.rate(p.f64("rate")?.or(Some(s.rate)));
+            s.max_duration_ms = lim.duration(p.u64("max_duration_ms")?);
+            engine.start_js_map_fetch(actor, s)?
+        }
+        "api_undocumented" => {
+            let api = p
+                .u64("api")?
+                .ok_or_else(|| Error::invalid("api_undocumented needs api (a stored model's id)"))?
+                as i64;
+            let server = p.str("server")?.unwrap_or_default();
+            let servers = if server.is_empty() {
+                engine.api_base_urls(api)?
+            } else {
+                vec![server.clone()]
+            };
+            for u in &servers {
+                if let Some(parsed) = Url::parse(u)
+                    && !guard.policy.allows_host(&parsed.host)
+                {
+                    return Ok(Started::Refused(format!(
+                        "api_undocumented would probe {}, which the policy's hosts do not allow",
+                        parsed.host
+                    )));
+                }
+            }
+            let include_unsafe = p.bool("include_unsafe", false)?;
+            if include_unsafe
+                && let Some(m) = UNSAFE_METHODS
+                    .iter()
+                    .find(|m| !guard.policy.methods.iter().any(|x| x == *m))
+            {
+                return Ok(Started::Refused(format!(
+                    "include_unsafe sends {m}, which the policy's methods do not allow"
+                )));
+            }
+            let mut s = ApiUndocumentedReq {
+                api,
+                server,
+                kinds: p.list("kinds")?,
+                include_unsafe,
+                session_profile: p.str("session_profile")?,
+                ..ApiUndocumentedReq::default()
+            }
+            .into_spec()?;
+            s.max_requests = lim.requests(p.u64("max_requests")?);
+            s.rate = lim.rate(p.f64("rate")?);
+            s.max_duration_ms = lim.duration(p.u64("max_duration_ms")?);
+            engine.start_api_undocumented(actor, s)?
         }
         "dom_scan" => {
             let urls = p.list("urls")?;
@@ -815,6 +1026,43 @@ fn targets(
 ) -> Result<Result<ActiveTargetSel, String>, Error> {
     let flows = p.list("flows")?;
     let url = p.str("url")?;
+    if let Some(api) = p.u64("api")? {
+        if !flows.is_empty() || url.is_some() {
+            return Err(Error::invalid(format!(
+                "{tool} takes flows, url or api, not more than one"
+            )));
+        }
+        let api = api as i64;
+        for u in engine.api_base_urls(api)? {
+            if let Some(parsed) = Url::parse(&u)
+                && !guard.policy.allows_host(&parsed.host)
+            {
+                return Ok(Err(format!(
+                    "{tool} would target {}, which the policy's hosts do not allow",
+                    parsed.host
+                )));
+            }
+        }
+        let include_unsafe = p.bool("include_unsafe", false)?;
+        if include_unsafe
+            && let Some(m) = UNSAFE_METHODS
+                .iter()
+                .find(|m| !guard.policy.methods.iter().any(|x| x == *m))
+        {
+            return Ok(Err(format!(
+                "include_unsafe scans {m} operations, which the policy's methods do not allow"
+            )));
+        }
+        return Ok(Ok(ActiveTargetSel::Api {
+            api,
+            filter: ApiFilter {
+                operations: p.list("operations")?,
+                tags: p.list("tags")?,
+                path: p.str("path")?.unwrap_or_default(),
+                include_unsafe,
+            },
+        }));
+    }
     match (flows.is_empty(), url) {
         (false, Some(_)) => Err(Error::invalid(format!(
             "{tool} takes flows or url, not both"

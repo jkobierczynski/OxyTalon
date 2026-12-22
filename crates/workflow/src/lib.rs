@@ -50,7 +50,7 @@ pub mod template;
 mod tests;
 
 pub use cond::Condition;
-pub use library::{Builtin, builtin, builtins};
+pub use library::{Builtin, PLAYBOOKS, builtin, builtins};
 pub use policy::{Approval, Policy};
 pub use run::{
     Checkpoint, ColorMark, CommandDone, CommandRequest, Control, FindingDone, Host, HostError,
@@ -82,6 +82,10 @@ pub const JOB_TOOLS: &[&str] = &[
     "template_scan",
     "smuggle",
     "api_authz",
+    "js_map_fetch",
+    "api_undocumented",
+    "api_rematch",
+    "api_infer",
 ];
 /// Largest value a variable may hold; longer results are an error.
 pub const VALUE_MAX: usize = 4 * 1024 * 1024;

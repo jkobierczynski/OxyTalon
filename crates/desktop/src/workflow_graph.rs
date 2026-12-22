@@ -1054,6 +1054,10 @@ pub const JOB_TOOLS: &[&str] = &[
     "template_scan",
     "smuggle",
     "api_authz",
+    "js_map_fetch",
+    "api_undocumented",
+    "api_rematch",
+    "api_infer",
 ];
 
 /// The methods the policy editor offers.

@@ -492,10 +492,9 @@ impl App {
                     // Copy sits at the right edge and the name is cut to
                     // what is left, so a narrow pane never hides the button.
                     ui.horizontal(|ui| {
-                        let tag = if kind == "active" {
-                            "active"
-                        } else {
-                            "passive"
+                        let tag = match kind {
+                            "active" | "playbook" => kind,
+                            _ => "passive",
                         };
                         ui.weak(format!("[{tag}]"));
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {

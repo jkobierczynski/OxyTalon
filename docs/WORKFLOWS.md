@@ -201,14 +201,18 @@ A `job` step chains the workflow with OxyTalon's tools:
 | `browser_crawl` | `seeds`, `max_states`, `max_depth`, `max_requests`, `rate`, `js_seeds`, `submit_posts`, `max_duration_ms`, `session_profile` | `endpoints` (method, url, kinds, dynamic), `dynamic`, `urls` |
 | `discover` | `urls`, `max_depth`, `max_requests`, `rate`, `observed`, `params`, `max_duration_ms`, `session_profile` | `urls` |
 | `mine` | `flows` or `url`, `max_requests`, `rate`, `per_endpoint`, `cache`, `max_duration_ms`, `session_profile` | `inputs` (endpoint, location, name, value, signal) |
-| `active_scan` | `flows` or `url` (its host and path), `max_requests`, `rate`, `found_inputs`, `intrusive`, `max_duration_ms`, `session_profile` | |
+| `active_scan` | `flows`, `url` (its host and path) or `api` (a stored model's operations, narrowed by `operations`, `tags`, `path`, `include_unsafe`), `rules` (run only these rule ids), `max_requests`, `rate`, `found_inputs`, `intrusive`, `max_duration_ms`, `session_profile` | |
 | `dom_scan` | `urls`, `max_pages`, `max_requests`, `rate`, `max_duration_ms` | |
 | `fuzz` | `flow`, or `url` and `request` (the raw request), `points` (`markers`, the default `§`, or `auto`), `attack`, `payloads` (a list) or `sets` (payload sets as the API takes them), `max_requests`, `rate`, `concurrency`, `baseline` (default true), `grep_payloads`, `session_profile` | `results` (seq, payloads, status, length, time_ms, anomalies, outcome, error, flow), `anomalies` (flows of results with an anomaly, `reflected` included) |
 | `template_scan` | `urls`, `ids`, `tags`, `severities`, `max_requests`, `rate` (the project's template directories; a step names none) | |
 | `smuggle` | `flows` or `url`, `techniques`, `max_requests`, `rate`, `per_endpoint`, `max_duration_ms` | |
 | `api_authz` | `api` (a stored model's id), `identities`, `operations`, `tags`, `path`, `include_unsafe`, `max_requests`, `rate`, `max_duration_ms` | |
+| `js_map_fetch` | `host` (fetch the source maps scripts of this host reference) or `assets`, `guess` (also try `<script>.map`), `max_requests`, `rate`, `max_duration_ms`, `session_profile` | |
+| `api_undocumented` | `api`, `server`, `kinds`, `include_unsafe`, `max_requests`, `rate`, `max_duration_ms`, `session_profile` | |
+| `api_rematch` | `api`, `limit` (no job, sends nothing: refreshes the model's coverage from stored flows) | the coverage answer |
+| `api_infer` | `hosts`, `title`, `limit` (no job, sends nothing: builds an API model from the captured traffic of the hosts) | `id`, `operations`, `servers`, ... |
 
-Every result has `job`, `tool`, `state`, `message`, `sent`, `refused`, `errors`, `flows` (the job's flow ids, at most 1000), `findings` (id, check, title, severity, confidence, tier, url, host, path, param, status) and the job's `summary`.
+`api_rematch` and `api_infer` are not jobs: they run at once on stored data, start no job and send nothing; their answer is the step's variable. Every other result has `job`, `tool`, `state`, `message`, `sent`, `refused`, `errors`, `flows` (the job's flow ids, at most 1000), `findings` (id, check, title, severity, confidence, tier, url, host, path, param, status) and the job's `summary`.
 
 The policy holds the job:
 
@@ -311,6 +315,13 @@ The passive ones (`max_sends` 0) read a flow and raise findings without sending;
 | `jwt-none` | active | Re-signs a bearer JWT with `alg:none` and flags the request being accepted. |
 | `forbidden-bypass` | active | Retries a 401/403 path with bypass headers and path tricks (`each`) and flags one that succeeds. |
 | `idor-id-swap` | active | Swaps the `id` parameter to another value (`--var id=N`) and flags another object being returned (low confidence; copy and tune). |
+
+| `new-target-sweep` | playbook | `--var seed=URL`: browser crawl with JS Miner seeds, source maps, content discovery, Param Miner and an active scan of the seed's subtree with the inputs mining found; outputs the count of confirmed and likely findings. |
+| `api-assessment` | playbook | `--var api=ID`: refresh the model's coverage, probe for undocumented endpoints, run the authorization matrix and actively scan the model's operations. |
+| `multi-role-access` | playbook | `--var seed=URL --var identities=alice,bob`: a browser crawl as each session profile (`each`), an API model inferred from the traffic, then the authorization matrix over those roles. |
+| `infrastructure-sweep` | playbook | `--var seed=URL` (intrusive): request smuggling on the seed's routes, cache-key analysis and the host-header rule alone. |
+
+The **playbooks** are the playbook runner's four built-in playbooks rebuilt as workflows: every step is a `job` step, held by the workflow's own policy (tools listed, a 10/s rate, a request budget of 8,000 to 15,000, a daily cap and a few hours' wall clock). A step that finds nothing to do (no scripts referencing source maps, no captured routes under the seed) sets its `*_error` variable and the run goes on. To tune one (caps, rules, an `include_unsafe` authorization run), copy it and edit the copy. Unlike the runner's playbooks they end with a `findings` read, not a report: `oxytalon report` writes one when the run is over.
 
 The active starters are honest heuristics written to be copied and tuned to a target, not turnkey detectors; several raise low-confidence findings on purpose. `idor-id-swap` in particular needs the tester to pick the swapped id and confirm the result.
 
