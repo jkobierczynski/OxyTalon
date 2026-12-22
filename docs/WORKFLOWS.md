@@ -163,7 +163,7 @@ Every run follows a policy: the workflow's `policy` block, or the default when i
 | `methods` | Methods the run may send. | `GET`, `HEAD`, `OPTIONS` |
 | `tools` | Tools a `job` step may start: `crawl`, `browser_crawl`, `discover`, `mine`, `active_scan`, `dom_scan`, `fuzz`, `template_scan`, `smuggle`, `api_authz`. A workflow with a `job` step whose tool is not listed is refused when checked. | none |
 | `daily_cap` | Requests per UTC day, every run of this workflow (by name) together. Counted from the recorded flows, so a restarted daemon keeps counting. | 5000 |
-| `approval` | `always`: every agent run (and, later, every background run) waits for a person. `over_budget` or `never`: the agent policy decides (`ask` still holds it). | `always` |
+| `approval` | `always`: every agent run and every background run waits for a person. For agents, `over_budget` and `never` leave it to the agent policy (`ask` still holds it). For background runs (see [Background runs](#background-runs)), `over_budget` holds a run whose budget is more than what is left of the daily cap, and `never` runs it (it still stops at the cap). | `always` |
 | `max_minutes` | Wall clock per run (1-1440). | 30 |
 | `stop_on_refusal` | End the run at the first request the policy refuses. | off |
 
@@ -314,15 +314,51 @@ The passive ones (`max_sends` 0) read a flow and raise findings without sending;
 
 The active starters are honest heuristics written to be copied and tuned to a target, not turnkey detectors; several raise low-confidence findings on purpose. `idor-id-swap` in particular needs the tester to pick the swapped id and confirm the result.
 
+## Background runs
+
+A person can set **triggers**: a saved workflow that starts by itself, as a `workflow_run` job, when an event matches. The run acts as `agent:trigger:<id>`, so its flows, jobs, findings and audit entries say which trigger started it, and the agents' kill switch stops it.
+
+```json
+[{"id": "new-endpoint", "workflow": "debug-probe", "on": "endpoint", "when": "host:*.example.com"},
+ {"id": "mark", "workflow": "mark", "on": "finding", "check": "active/*", "severity": "medium"},
+ {"id": "after-crawl", "workflow": "triage", "on": "job", "kinds": ["browser_crawl"]}]
+```
+
+| Field | Meaning | Default |
+|---|---|---|
+| `id` | 1-32 of `a-z 0-9 -`. | |
+| `workflow` | A saved workflow. | |
+| `on` | `flow`: a flow from the browser (the proxy) or the crawler was recorded. `endpoint`: the first such flow of a route (method, host, port and the path with ids collapsed) since the trigger was set or the daemon started. `finding`: a finding was raised or reopened. `job`: a job ended. | |
+| `when` | A flow query on the event's flow (`flow`, `endpoint`, `finding`). | every flow |
+| `check`, `severity` | `finding`: the check id (`*` globs) and the lowest severity. | any |
+| `kinds`, `states` | `job`: job kinds and end states (`done`, `failed`, `cancelled`, `interrupted`). | any kind, `done` |
+| `max_runs_per_hour` | Runs started or held per rolling hour, 1-1000. | 10 |
+| `enabled` | Switch it off without removing it. | on |
+
+The run's input is the event's flow (`flow`, `endpoint`, and `finding` when the finding has one). It also gets these parameters, when the workflow declares them in `params`: `trigger`, `event`, `flow_id`, `route` (endpoint), `finding_id`, `check_id`, `title`, `severity`, `host`, `reopened` (finding), `job_id`, `job_kind`, `job_state` (job; the job's URL is the target).
+
+What keeps it safe:
+
+- Only a person sets triggers (audited `workflows.triggers.set`). Setting them **pins** each workflow's definition (its SHA-256): a workflow saved again later, by anyone, is skipped as `stale` until a person sets the triggers again (`oxytalon workflow triggers pin`). So a background run always runs a definition a person approved.
+- A workflow that sends, runs extension commands or starts tools must carry its own `policy` block, and none may have a shell step.
+- The policy's `approval` decides: `always` holds each run in the approval queue (with the trigger named; approving it does not use the agent budget), `over_budget` holds a run whose request budget is more than what is left of the workflow's daily cap, `never` runs it. A workflow that neither sends nor acts runs without approval.
+- Nothing starts when the daily cap is spent, while the trigger's last run is still running or its approval still waits, past `max_runs_per_hour`, or while agents are stopped. Each such event is counted under `skipped` with its reason.
+- Events caused by background runs (their flows, findings and jobs) never fire a trigger, so triggers cannot start each other.
+- A workflow a trigger names cannot be deleted.
+
+`oxytalon workflow triggers list` shows each trigger with the workflow's approval mode, daily cap and today's requests, whether it is stale, and what it did since the daemon started (started, held, skipped by reason, the last job or approval).
+
+Gaps: the routes an `endpoint` trigger has seen are kept in memory (a restarted daemon fires again for routes it saw before); events the worker falls behind on are dropped and counted (`lagged_events`).
+
 ## Agents
 
 Saving and deleting a workflow are changes: an agent's call waits for approval under policy `ask`. Running a workflow that sends is one approval whose cost is its `max_sends` capped by its policy's `max_requests`; under the default policy (`approval: always`) it is held even when the agent policy is `auto`. The definition is fixed when the run is held, so the run that is approved is the one the person saw. A workflow that never sends only reads and raises findings, so it runs at once. A workflow with a `command` step always needs approval under `ask`, whatever the commands' risk, and the approval lists the commands (`ext/command`); `workflow_check` lists them too. The approval fixes the workflow, not the extension: the commands run as the extension is loaded when the run starts, and their sends still count against `max_sends`.
 
 ## Interfaces
 
-- CLI: `oxytalon workflow list|show|check|save|rm|run [--trace]|debug start|step|continue|pause|stop|state|break|hooks|library|copy`, `oxytalon fuzz start --payload-workflow`. `show`/`run` accept a built-in's name; `copy NAME [--as NEW]` saves an editable copy.
-- MCP: `workflows_list`, `workflows_builtins`, `workflow_get`, `workflow_check`, `workflow_hooks_list`, `workflow_save`, `workflow_copy`, `workflow_delete`, `workflow_run` (with `trace`), `workflow_debug`, and `payload_workflow` on `fuzz_start`.
-- API: `WorkflowList`, `WorkflowBuiltins`, `WorkflowGet`, `WorkflowCheck`, `WorkflowSave`, `WorkflowCopyBuiltin`, `WorkflowDelete`, `WorkflowRun`, `WorkflowDebugStart`, `WorkflowDebugControl`, `WorkflowDebugState`, `WorkflowHooksGet`, `WorkflowHooksSet` (JSON replies), and `StartFuzzRequest.payload_workflow`.
+- CLI: `oxytalon workflow list|show|check|save|rm|run [--trace]|debug start|step|continue|pause|stop|state|break|hooks|triggers list|add|rm|enable|disable|pin|clear|library|copy`, `oxytalon fuzz start --payload-workflow`. `show`/`run` accept a built-in's name; `copy NAME [--as NEW]` saves an editable copy.
+- MCP: `workflows_list`, `workflows_builtins`, `workflow_get`, `workflow_check`, `workflow_hooks_list`, `workflow_triggers_list`, `workflow_save`, `workflow_copy`, `workflow_delete`, `workflow_run` (with `trace`), `workflow_debug`, and `payload_workflow` on `fuzz_start`.
+- API: `WorkflowList`, `WorkflowBuiltins`, `WorkflowGet`, `WorkflowCheck`, `WorkflowSave`, `WorkflowCopyBuiltin`, `WorkflowDelete`, `WorkflowRun`, `WorkflowDebugStart`, `WorkflowDebugControl`, `WorkflowDebugState`, `WorkflowHooksGet`, `WorkflowHooksSet`, `WorkflowTriggersGet`, `WorkflowTriggersSet` (JSON replies), and `StartFuzzRequest.payload_workflow`.
 - Desktop: the **Workflows** view (`--view workflows`): saved workflows, a JSON editor with one step per line, an **Insert step** menu of templates (including `each`), a step outline, a **Starter library** section (preview or copy a built-in), **Check**, **Save** and **Delete** through the daemon, **Active workflow** (Run now) on a flow id or URL with payload and parameters (status, sends, findings, output and log), the passive workflows (**Run passively** with a filter, remove) and the **Shell steps** switch (a second click confirms). The Fuzzer has a **Payload workflow** field. ![Workflows view](screenshots/desktop/workflows.png)
 
   The editor opens on a **Graph** (switch to **JSON** for the text; both edit the same definition, the daemon's check stays the authority). Every step is a node coloured by its kind, showing its label, op, what it does and its `if`; the jumps are wires from its output ports (`next`, a branch's `then`/`else`, an each's `body`/`done`) to the steps they reach, dashed where the run just falls through to the next step, with a faint dashed line from a step with an `if` to where it goes when skipped. Drag an op from the **Add** row onto the canvas (or click it) to add a step (an `each` comes as a loop: the each, a body that goes back to it, and a stop); drag nodes to move them (their `pos`); drag from an output port to a step to connect it, right-click the port to clear the jump; right-click a node to delete it; drag the background or scroll to pan, **−**/**+**/**Fit** to zoom, **Auto layout** to place every node again. The **inspector** on the right edits the selected step: its id (renamed everywhere it is named), a condition builder for its `if` and a branch's `when` (variable, test, value, ignore case; **Combine…** for `all`/`any`/`not` as JSON), a form for every field of its op, and where each port goes. **Run live** runs the editor's text on the Run pane's input and colours the nodes as the steps run (green ran, red failed, faded skipped, ×N passes, the wires taken drawn green); **Debug** starts paused before the first step, then **Step**, **Continue**, **Pause** and **Stop**; double-click a node (or tick **Breakpoint**) to pause there, also while a run is live. The step it waits at is outlined amber, the inspector shows the selected step's last pass (what it read and wrote, how long it took, its send's flow in History) and the run's **Variables** and log. An ordinary **Run** keeps a trace too: its **Path** lists every step taken. **Import** and **Export** read and write a definition as a `.json` file on this computer (a starter's JSON with its `definition` works too); **Copy JSON** puts it on the clipboard. ![Workflow graph after a run](screenshots/desktop/workflow-graph.png) ![Paused at a breakpoint](screenshots/desktop/workflow-debug.png)

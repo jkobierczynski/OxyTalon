@@ -2919,6 +2919,30 @@ impl OxyTalon for Service {
         ))
     }
 
+    async fn workflow_triggers_get(
+        &self,
+        _req: Request<pb::WorkflowListRequest>,
+    ) -> Result<Response<pb::OrganizerJsonReply>, Status> {
+        Ok(json_reply(
+            &blocking(&self.engine, |e| e.workflow_triggers_json()).await?,
+        ))
+    }
+
+    async fn workflow_triggers_set(
+        &self,
+        req: Request<pb::WorkflowTriggersSetRequest>,
+    ) -> Result<Response<pb::OrganizerJsonReply>, Status> {
+        let actor = self.actor(&req);
+        let triggers: Vec<oxytalon_core::workflow_triggers::Trigger> =
+            from_json(&req.into_inner().triggers_json, "workflow triggers")?;
+        Ok(json_reply(
+            &blocking(&self.engine, move |e| {
+                e.set_workflow_triggers(&actor, triggers)
+            })
+            .await?,
+        ))
+    }
+
     async fn workflow_shell_get(
         &self,
         _req: Request<pb::WorkflowListRequest>,

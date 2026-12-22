@@ -33,6 +33,12 @@ pub(super) fn tools() -> Vec<Tool> {
             obj(json!({}), &[]),
         ),
         ro(
+            "workflow_triggers_list",
+            "List workflow triggers",
+            "Background runs: saved workflows a person set to start by themselves on an event (flow = a browser or crawler flow, endpoint = the first flow of a route, finding = raised or reopened, job = a job ended), each with its filter, the workflow's approval mode and daily cap, whether the workflow changed since it was pinned (stale), and what the trigger did (started, held for approval, skipped by reason). Runs act as agent:trigger:<id>. Only a person can change triggers (`oxytalon workflow triggers`).",
+            obj(json!({}), &[]),
+        ),
+        ro(
             "workflows_builtins",
             "List built-in workflows",
             "The ready-made starter workflows (read-only catalogue): each has a name, kind (passive = never sends, active = runs on a flow), description, whether it sends, parameters and the definition. Run one by name with workflow_run, or copy it into the saved set to edit with workflow_copy.",
@@ -157,6 +163,7 @@ pub(super) async fn call(ctx: &Ctx, name: &str, a: &Args<'_>) -> Option<R> {
     Some(match name {
         "workflows_list" => list(ctx).await,
         "workflow_hooks_list" => hooks(ctx).await,
+        "workflow_triggers_list" => triggers(ctx).await,
         "workflows_builtins" => builtins(ctx).await,
         "workflow_copy" => copy(ctx, a).await,
         "workflow_get" => get(ctx, a).await,
@@ -186,6 +193,18 @@ async fn hooks(ctx: &Ctx) -> R {
     Ok(json!({
         "passive": super::json_or_text(&r.json),
         "note": "only a person can change passive workflows",
+    }))
+}
+
+async fn triggers(ctx: &Ctx) -> R {
+    let r = ctx
+        .client()
+        .workflow_triggers_get(ctx.req(pb::WorkflowListRequest {}))
+        .await?
+        .into_inner();
+    Ok(json!({
+        "triggers": super::json_or_text(&r.json),
+        "note": "only a person can change workflow triggers",
     }))
 }
 

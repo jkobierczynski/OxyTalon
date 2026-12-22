@@ -717,6 +717,10 @@ pub struct Approval {
     /// approval is read, so it is always current.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub budget_warning: Option<String>,
+    /// Set on a background workflow run a trigger held: its cost is
+    /// governed by the workflow's daily cap, not the agent budget.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub trigger: Option<String>,
 }
 
 /// A further request an approval shows (a macro step).
@@ -772,7 +776,10 @@ impl AgentState {
     /// Why a pending send would be refused by the budget if approved now,
     /// or `None` when it fits (the kill switch is reported elsewhere).
     fn budget_warning(&mut self, approval: &Approval) -> Option<String> {
-        if approval.state != ApprovalState::Pending || approval.class != ActionClass::Send {
+        if approval.state != ApprovalState::Pending
+            || approval.class != ActionClass::Send
+            || approval.trigger.is_some()
+        {
             return None;
         }
         let used = self.used(&approval.actor, now_ms());
@@ -2422,6 +2429,7 @@ impl Engine {
             request,
             cost: u64::from(action.class() == ActionClass::Send),
             budget_warning: None,
+            trigger: None,
             extra_requests,
             state: ApprovalState::Pending,
             created_ms: now_ms(),
@@ -2430,6 +2438,23 @@ impl Engine {
             reason: None,
             outcome: None,
         })
+    }
+
+    /// Hold a background workflow run (started by a trigger) for a
+    /// person's approval; returns the approval id.
+    pub(crate) fn hold_background_run(
+        &self,
+        actor: &Origin,
+        trigger: &str,
+        spec: crate::workflows::WorkflowRunSpec,
+        cost: u64,
+    ) -> Result<u64, Error> {
+        let action = Action::WorkflowRun(Box::new(spec));
+        let mut approval = self.describe(actor, &action)?;
+        approval.cost = cost;
+        approval.trigger = Some(trigger.to_string());
+        approval.summary = clip(&format!("[trigger {trigger}] {}", approval.summary), 400);
+        Ok(self.enqueue(approval, action)?.id)
     }
 
     fn enqueue(&self, mut approval: Approval, action: Action) -> Result<Approval, Error> {
@@ -2538,7 +2563,18 @@ impl Engine {
             // the kill switch is on) is refused and stays pending, so the
             // person can raise the budget, wait, or reject it.
             let (who, class, cost) = (e.approval.actor.clone(), e.approval.class, e.approval.cost);
-            if let Err(err) = a.admit_run(&who, class, cost) {
+            // A background run's requests count against its workflow's
+            // daily cap, not an agent's budget; the kill switch still holds.
+            let admitted = if e.approval.trigger.is_some() {
+                if a.policy.stopped {
+                    Err(Error::permission_denied("agents are stopped (kill switch)"))
+                } else {
+                    Ok(())
+                }
+            } else {
+                a.admit_run(&who, class, cost)
+            };
+            if let Err(err) = admitted {
                 return Err(Error::permission_denied(format!(
                     "approval {id} stays pending: {}",
                     err.message

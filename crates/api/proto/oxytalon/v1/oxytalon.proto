@@ -689,6 +689,12 @@ service OxyTalon {
   // Replace the passive workflows (person-only; audited workflow.hooks.set).
   rpc WorkflowHooksSet(WorkflowHooksSetRequest) returns (OrganizerJsonReply);
   // Whether workflow shell steps may run: `{"enabled": bool}`.
+  // Background runs from events: the triggers with what each did
+  // (`{"triggers": [...], "lagged_events": N}`).
+  rpc WorkflowTriggersGet(WorkflowListRequest) returns (OrganizerJsonReply);
+  // Replace the triggers (person-only; audited workflows.triggers.set).
+  // Pins each workflow's definition as it is now.
+  rpc WorkflowTriggersSet(WorkflowTriggersSetRequest) returns (OrganizerJsonReply);
   rpc WorkflowShellGet(WorkflowListRequest) returns (OrganizerJsonReply);
   // Switch them on or off with `{"enabled": bool}` in `json` (person-only;
   // audited workflows.shell.set). Agents never run shell steps.
@@ -2575,6 +2581,9 @@ message Approval {
   // budget (other sends used it while this one waited). Approving it now is
   // refused and leaves it pending; raise the budget, wait, or reject it.
   optional string budget_warning = 18;
+  // A background workflow run a trigger held (the trigger's id): its cost
+  // counts against the workflow's daily cap, not the agent budget.
+  optional string trigger = 19;
 }
 message ApprovalOutcome {
   bool ok = 1;
@@ -4540,6 +4549,7 @@ message WorkflowRunRequest { string spec_json = 1; }
 message WorkflowCopyRequest { string name = 1; string save_as = 2; }
 // A JSON array of {"workflow": NAME, "filter": QUERY}.
 message WorkflowHooksSetRequest { string hooks_json = 1; }
+message WorkflowTriggersSetRequest { string triggers_json = 1; }
 message WorkflowDebugRequest { string json = 1; }
 
 // Every Auth workbench op takes its parameters as one JSON object; the RPC

@@ -289,6 +289,41 @@ async fn workflows_from_the_cli() {
         assert_ne!(code, 0, "a hooked workflow cannot be deleted");
         let h = ok(&["workflow", "hooks", "rm", "ro"]);
         assert_eq!(h.as_array().unwrap().len(), 0, "{h}");
+
+        // Background triggers: add, switch off, list with state, remove.
+        let t = ok(&[
+            "workflow",
+            "triggers",
+            "add",
+            "pages",
+            "ro",
+            "--on",
+            "endpoint",
+            "--when",
+            "host:127.0.0.1",
+            "--max-runs-per-hour",
+            "5",
+        ]);
+        let first = &t["triggers"][0];
+        assert_eq!(first["id"], "pages", "{t}");
+        assert_eq!(first["max_runs_per_hour"], 5, "{t}");
+        assert_eq!(first["stale"], false, "{t}");
+        assert_eq!(first["actor"], "agent:trigger:pages", "{t}");
+        let (code, _) = oxy(&p, &["--json", "workflow", "rm", "ro"]);
+        assert_ne!(code, 0, "a triggered workflow cannot be deleted");
+        let t = ok(&["workflow", "triggers", "disable", "pages"]);
+        assert_eq!(t["triggers"][0]["enabled"], false, "{t}");
+        let t = ok(&["workflow", "triggers", "pin"]);
+        assert_eq!(t["triggers"][0]["enabled"], false, "{t}");
+        let (code, _) = oxy(
+            &p,
+            &[
+                "--json", "workflow", "triggers", "add", "x", "ro", "--on", "job", "--when", "id=1",
+            ],
+        );
+        assert_ne!(code, 0, "`when` is not for job triggers");
+        let t = ok(&["workflow", "triggers", "rm", "pages"]);
+        assert_eq!(t["triggers"].as_array().unwrap().len(), 0, "{t}");
         ok(&["workflow", "rm", "ro"]);
 
         // Shell steps: off until a person switches them on.
