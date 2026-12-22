@@ -128,12 +128,14 @@ oxytalon fuzz start --from-flow 42 --payloads file:ids.txt --payload-workflow si
 <img src="screenshots/desktop/workflows.png" alt="The Workflows view" style="max-width:100%;border:1px solid #2a3550;border-radius:8px">
 
 <h3>Starter library</h3>
-<p>Eleven ready-made workflows ship built in, as a read-only catalogue. Run one by name; to change one, copy it into the project first. A saved workflow of the same name wins over a built-in.</p>
+<p>Thirty ready-made workflows ship built in, as a read-only catalogue: thirteen passive, thirteen active and the four playbooks (below) rebuilt as workflows. Run one by name; to change one, copy it into the project first. A saved workflow of the same name wins over a built-in. The passive ones never send and can run as passive workflows; several (missing security headers, insecure cookies, 5xx errors, <code>security.txt</code>) are written for monitoring a target's posture over time.</p>
 <table>
 <tr><th>Kind</th><th>Workflows</th></tr>
-<tr><td>passive (never send; usable as hooks)</td><td><code>error-stack-trace</code>, <code>internal-ip-leak</code>, <code>tech-version-disclosure</code>, <code>secret-in-response</code></td></tr>
-<tr><td>active (run on a flow)</td><td><code>verb-tampering</code>, <code>debug-params</code>, <code>cors-origin-reflection</code>, <code>forwarded-host-spoof</code>, <code>jwt-none</code>, <code>forbidden-bypass</code>, <code>idor-id-swap</code></td></tr>
+<tr><td>passive (never send; usable as passive workflows)</td><td><code>error-stack-trace</code>, <code>internal-ip-leak</code>, <code>tech-version-disclosure</code>, <code>secret-in-response</code>, <code>missing-security-headers</code>, <code>insecure-cookie</code>, <code>cacheable-sensitive</code>, <code>directory-listing</code>, <code>csp-unsafe</code>, <code>graphql-introspection</code>, <code>server-error-5xx</code>, <code>open-redirect-reflected</code>, <code>basic-auth-cleartext</code></td></tr>
+<tr><td>active (run on a flow)</td><td><code>verb-tampering</code>, <code>debug-params</code>, <code>cors-origin-reflection</code>, <code>forwarded-host-spoof</code>, <code>jwt-none</code>, <code>forbidden-bypass</code>, <code>idor-id-swap</code>, <code>trace-method</code>, <code>sensitive-files</code>, <code>backup-file-probe</code>, <code>reflected-value</code>, <code>options-allow</code>, <code>security-txt</code></td></tr>
+<tr><td>playbook (chain of job steps)</td><td><code>new-target-sweep</code>, <code>api-assessment</code>, <code>multi-role-access</code>, <code>infrastructure-sweep</code> — see the playbooks table below</td></tr>
 </table>
+<p>The active starters are honest heuristics written to be copied and tuned to a target, not turnkey detectors; several raise low-confidence findings on purpose (<code>idor-id-swap</code> in particular needs the tester to pick the swapped id and confirm the result).</p>
 <pre>oxytalon workflow library
 oxytalon workflow show forbidden-bypass
 oxytalon workflow run cors-origin-reflection --flow 42
