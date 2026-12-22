@@ -54,8 +54,8 @@ pub use library::{Builtin, builtin, builtins};
 pub use policy::{Approval, Policy};
 pub use run::{
     Checkpoint, ColorMark, CommandDone, CommandRequest, Control, Host, HostError, JobDone,
-    JobRequest, Report, RunInput, RunOptions, RunStatus, SendRecord, SendRequest, Sent,
-    ShellRequest, TraceStep, VarView, run, run_offline, run_sync, run_with,
+    JobRequest, ReadRequest, Report, RunInput, RunOptions, RunStatus, SendRecord, SendRequest,
+    Sent, ShellRequest, TraceStep, VarView, run, run_offline, run_sync, run_with,
 };
 pub use template::Template;
 
@@ -77,6 +77,10 @@ pub const JOB_TOOLS: &[&str] = &[
     "mine",
     "active_scan",
     "dom_scan",
+    "fuzz",
+    "template_scan",
+    "smuggle",
+    "api_authz",
 ];
 /// Largest value a variable may hold; longer results are an error.
 pub const VALUE_MAX: usize = 4 * 1024 * 1024;
@@ -292,6 +296,27 @@ pub enum Op {
         into: String,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         error: Option<String>,
+    },
+    /// Read stored findings (a filter in `params`, a template giving a JSON
+    /// object: `host`, `check`, `source`, `severity` (lowest), `tiers`,
+    /// `statuses`, `job`, `limit`) into `into`, as JSON: `count`, `ids` and
+    /// `findings` (objects with `id`, `check`, `title`, `severity`, `tier`,
+    /// `url`, `host`, `path`, `param`, `status`, `source`). A read: nothing
+    /// is sent.
+    Findings {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        params: Option<String>,
+        into: String,
+    },
+    /// Read the endpoint inventory (`params` as for `findings`: `host`
+    /// (required), `path`, `sources` of `sitemap`, `miner`, `jsminer`,
+    /// `limit`) into `into`, as JSON: `count`, `urls`, `flows` (the newest
+    /// flow per route, for a scan's `flows`) and `endpoints` (objects with
+    /// `source`, `method`, `url`, `path`, `params`, `flow`). A read.
+    Endpoints {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        params: Option<String>,
+        into: String,
     },
     /// Raise a finding. `flow` names the message variable whose flow is the
     /// evidence (default: the last response sent, else the input flow).
@@ -616,6 +641,8 @@ impl Op {
             | Op::Send { into, .. }
             | Op::Command { into, .. }
             | Op::Job { into, .. }
+            | Op::Findings { into, .. }
+            | Op::Endpoints { into, .. }
             | Op::Shell { into, .. }
             | Op::Javascript { into, .. } => Some(into),
             Op::Each { var, .. } => Some(var),
@@ -645,6 +672,8 @@ impl Op {
             Op::Send { .. } => "send",
             Op::Command { .. } => "command",
             Op::Job { .. } => "job",
+            Op::Findings { .. } => "findings",
+            Op::Endpoints { .. } => "endpoints",
             Op::Finding { .. } => "finding",
             Op::Each { .. } => "each",
             Op::Color { .. } => "color",
@@ -848,6 +877,11 @@ impl Op {
                     error: error.clone(),
                 }
             }
+            Op::Findings { params, into } | Op::Endpoints { params, into } => run::COp::Read {
+                what: self.name(),
+                params: params.as_deref().map(t).transpose()?,
+                into: into.clone(),
+            },
             Op::Finding {
                 check,
                 title,

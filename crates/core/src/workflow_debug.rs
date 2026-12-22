@@ -19,7 +19,7 @@ use std::time::{Duration, Instant};
 use oxytalon_model::{Error, ErrorCode, Origin};
 use oxytalon_workflow::{
     Checkpoint, CommandDone, CommandRequest, Control, Host, HostError, JobDone, JobRequest,
-    RunOptions, SendRequest, Sent, ShellRequest, TraceStep, VarView, run::SendRecord,
+    ReadRequest, RunOptions, SendRequest, Sent, ShellRequest, TraceStep, VarView, run::SendRecord,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -196,6 +196,10 @@ impl Host for DebugHost {
         let actor = self.inner.actor.clone();
         crate::workflow_tools::run_job_step(&engine, &actor, &mut self.inner.guard, req, &stop)
             .await
+    }
+
+    async fn read(&mut self, req: ReadRequest) -> Result<String, HostError> {
+        self.inner.read(req).await
     }
 
     async fn shell(&mut self, req: ShellRequest) -> Result<Result<Vec<u8>, String>, HostError> {

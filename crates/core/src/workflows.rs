@@ -27,8 +27,8 @@ use oxytalon_model::{Dedup, Error, Evidence, Issue, Location, Origin};
 use oxytalon_replay::SendOptions;
 use oxytalon_store::{FindingFlow, FlowReader, FlowSource, Query, StoredWorkflow};
 use oxytalon_workflow::{
-    CommandDone, CommandRequest, Compiled, Host, HostError, JobDone, JobRequest, Report, RunInput,
-    RunStatus, SendRequest, Sent, ShellRequest, Workflow,
+    CommandDone, CommandRequest, Compiled, Host, HostError, JobDone, JobRequest, ReadRequest,
+    Report, RunInput, RunStatus, SendRequest, Sent, ShellRequest, Workflow,
 };
 
 use crate::extensions::ExtCommandSpec;
@@ -906,6 +906,10 @@ impl Host for EngineHost {
         let engine = self.engine.clone();
         let actor = self.actor.clone();
         crate::workflow_tools::run_job_step(&engine, &actor, &mut self.guard, req, &|| false).await
+    }
+
+    async fn read(&mut self, req: ReadRequest) -> Result<String, HostError> {
+        crate::workflow_reads::read_step(&self.engine, req).await
     }
 
     async fn shell(&mut self, req: ShellRequest) -> Result<Result<Vec<u8>, String>, HostError> {

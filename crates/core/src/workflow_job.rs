@@ -20,8 +20,8 @@ use oxytalon_model::{Error, Origin};
 use oxytalon_store::{JobProgress, JobRecord, JobResult, now_ms};
 use oxytalon_workflow::{
     Checkpoint, CommandDone, CommandRequest, Compiled, Control as RunControl, Host, HostError,
-    JobDone, JobRequest, RunInput, RunStatus, SendRecord, SendRequest, Sent, ShellRequest,
-    Workflow,
+    JobDone, JobRequest, ReadRequest, RunInput, RunStatus, SendRecord, SendRequest, Sent,
+    ShellRequest, Workflow,
 };
 use tokio::sync::watch;
 
@@ -339,6 +339,13 @@ impl Host for JobHost {
             return Err(HostError::Stopped("the job was cancelled".into()));
         }
         self.inner.command(req).await
+    }
+
+    async fn read(&mut self, req: ReadRequest) -> Result<String, HostError> {
+        if *self.ctl.borrow() == Control::Cancel {
+            return Err(HostError::Stopped("the job was cancelled".into()));
+        }
+        self.inner.read(req).await
     }
 
     async fn job(&mut self, req: JobRequest) -> Result<JobDone, HostError> {
