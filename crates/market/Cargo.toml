@@ -1,6 +1,6 @@
 [package]
 name = "oxytalon-market"
-description = "OxyTalon extension marketplace: publisher keys, bundle signatures and version order (no I/O)"
+description = "OxyTalon extension marketplace: publisher keys, bundle signatures, version order and registry indexes (no I/O)"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true

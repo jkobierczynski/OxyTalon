@@ -109,6 +109,7 @@ api = "0.1"
 component = "mine.wasm"
 capabilities = []          # e.g. ["log", "storage", "http-send"]
 provides = ["command"]
+categories = ["auth"]      # optional, at most 5, for search in a registry
 
 [[command]]
 name = "echo"
@@ -182,6 +183,36 @@ oxytalon ext install path/to/bundle
 stop in the project, and stay installed with their data. Data kept after `ext
 rm` is given to a later extension with the same id, whoever signed it; use
 `ext rm ID --purge` when you change publisher and the data matters.
+
+## 6. List it in a registry
+
+A registry is a directory of signed bundles with one signed index. Serve it
+from any web server, or share it as a folder:
+
+```
+registry/
+  oxytalon-registry.index        # written by the command below
+  mine/0.1.0/oxytalon-extension.toml, mine.wasm, oxytalon-extension.sig
+  mine/0.2.0/...
+```
+
+```sh
+oxytalon ext keygen --out registry.pem                    # the registry's own key
+oxytalon ext registry build registry --key registry.pem --name "My registry"
+```
+
+* `build` needs no project. It finds every signed bundle in the directory,
+  checks each signature and refuses an unsigned one. Keep a version's files
+  as they are once published; a fix is a new version.
+* Run it again after every change, and before the index expires (90 days,
+  `--valid-days`). Projects refuse an expired index, and one older than the
+  index they have.
+* `--withdraw 'mine@0.1.0=leaks tokens'` marks a version nobody should use.
+  It stays listed with the reason and is no longer offered.
+* The index is signed byte for byte, like a bundle: tell git not to convert
+  line endings (`* -text` in the registry's `.gitattributes`).
+* Keep the registry's key away from the web server. Whoever holds it can
+  change what every project sees.
 
 ## Views
 

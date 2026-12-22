@@ -173,7 +173,8 @@ oxytalon playbook cancel 30</pre>
 <tr><td>views</td><td>tool tabs, tabs on a flow or a finding, settings panels</td></tr>
 <tr><td>context actions, Decoder transforms, History columns, status items</td><td>right-click menus, the Decoder's <strong>Transform ▾</strong>, History's column menu, the status bar</td></tr>
 </table>
-<pre>oxytalon modules loadable --allow-unsigned       <span class="c"># bundles are not signed yet</span>
+<pre>oxytalon modules loadable --allow-unsigned       <span class="c"># or trust a publisher: ext publishers trust NAME KEY</span>
+oxytalon ext review ./extensions/dist/jwt        <span class="c"># who signed it and what it asks for</span>
 oxytalon ext install ./extensions/dist/jwt --grant
 oxytalon ext list
 oxytalon ext run jwt decode --params '{"token":"eyJ..."}'
@@ -182,6 +183,13 @@ oxytalon ext grant payloads storage &amp;&amp; oxytalon ext enable payloads
 oxytalon ext log jwt
 oxytalon ext rm payloads --purge</pre>
 <p>Installing, granting and removing are for people only; agents can load and unload (<code>extension_set</code>) and run commands under the policy. Two examples ship in <code>extensions/</code>: a JWT workbench (commands and views) and a payload library (generator, storage, status item). Build them with <code>extensions/scripts/build.sh</code>. Writing your own takes the Rust SDK (<a href="https://github.com/jkobierczynski/OxyTalon/blob/main/docs/EXTENSION_SDK.md"><code>docs/EXTENSION_SDK.md</code></a>) or the TypeScript template; the UI vocabulary is in <a href="https://github.com/jkobierczynski/OxyTalon/blob/main/docs/EXTENSION_UI.md"><code>docs/EXTENSION_UI.md</code></a>. The desktop's Project view has an <strong>Extensions</strong> section to install, grant, switch, read logs and run commands.</p>
+<h4>Finding extensions</h4>
+<pre>oxytalon ext registry add lab https://example.org/ext                   <span class="c"># shows the registry's key, adds nothing</span>
+oxytalon ext registry add lab https://example.org/ext --key ed25519:...
+oxytalon ext registry refresh
+oxytalon ext search jwt --category auth
+oxytalon ext info jwt                                                  <span class="c"># permissions and every version</span></pre>
+<p>A registry is a signed list of signed bundles, on a web server or in a directory. It is contacted only when a person adds or refreshes it; searching reads the stored list. Being listed gives an extension nothing: its publisher still has to be trusted and its permissions granted.</p>
 <img src="screenshots/desktop/jwt-workbench.png" alt="The JWT workbench extension" style="max-width:100%;border:1px solid #2a3550;border-radius:8px">
 
 <div class="pager"><a href="api.html">← API workbench</a><a href="agents.html">Next: MCP &amp; agents →</a></div>

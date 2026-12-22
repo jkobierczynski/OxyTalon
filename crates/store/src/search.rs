@@ -1,4 +1,4 @@
-//! Global search (migration 40): what the project-wide search reads, and
+//! Global search (migration 41): what the project-wide search reads, and
 //! what it keeps.
 //!
 //! **Reads**: every kind of stored thing the search covers is a

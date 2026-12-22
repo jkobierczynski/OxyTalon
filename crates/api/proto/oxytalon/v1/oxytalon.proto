@@ -36,6 +36,22 @@ service OxyTalon {
   // Stop trusting one (people only): its extensions stop and stay
   // installed. Audited extension.publisher.remove.
   rpc RemoveExtensionPublisher(RemoveExtensionPublisherRequest) returns (ListExtensionPublishersReply);
+  // Extension registries and what they list. Each takes and gives JSON
+  // (crates/core/src/ext_registry.rs). Only adding and refreshing contact a
+  // registry; both are for people only, like removing.
+  rpc ListExtensionRegistries(MarketJsonRequest) returns (OrganizerJsonReply);
+  // {"name", "location", "key"?}: without the key nothing is added, and the
+  // reply says which key the registry shows. Audited
+  // extension.registry.add.
+  rpc AddExtensionRegistry(MarketJsonRequest) returns (OrganizerJsonReply);
+  // {"name"}. Audited extension.registry.remove.
+  rpc RemoveExtensionRegistry(MarketJsonRequest) returns (OrganizerJsonReply);
+  // {"name"?}, all without one. Audited extension.registry.refresh.
+  rpc RefreshExtensionRegistries(MarketJsonRequest) returns (OrganizerJsonReply);
+  // {"query"?, "category"?, "registry"?, "offset"?, "limit"?}
+  rpc SearchMarketplace(MarketJsonRequest) returns (OrganizerJsonReply);
+  // {"id", "registry"?}: every version.
+  rpc GetMarketplaceExtension(MarketJsonRequest) returns (OrganizerJsonReply);
   // Replace its granted capabilities (people only). Audited extension.grant.
   rpc GrantExtension(GrantExtensionRequest) returns (ExtensionInfo);
   // Load or unload it (agents under their approval policy). Data is kept.
@@ -4653,6 +4669,7 @@ message DomJsonRequest { string json = 1; }
 message PanesJsonRequest { string json = 1; }
 // A global search request as JSON; its fields are given at each call.
 message SearchJsonRequest { string json = 1; }
+message MarketJsonRequest { string json = 1; }
 
 message StartJsMapFetchRequest {
   // Script assets by hash or a unique prefix of 8+ hex; empty: every script

@@ -2646,6 +2646,22 @@ async fn an_agent_calls_extension_commands_as_tools() {
             assert!(x["extensions"][1]["blocked"].is_null(), "{x}");
             assert_eq!(x["extensions"][0]["views"][0]["name"], "main", "{x}");
 
+            // The marketplace is there to read; no tool changes it.
+            let x = m.ok("marketplace_search", json!({ "query": "jwt" }));
+            assert_eq!(x["total"], 0, "{x}");
+            assert!(x["note"].is_string(), "{x}");
+            let r = m.call(
+                "tools/call",
+                json!({ "name": "marketplace_get", "arguments": { "id": "jwt" } }),
+            );
+            assert_eq!(r["result"]["isError"], true, "{r}");
+            for word in ["registry", "install", "publisher"] {
+                assert!(
+                    tools.iter().all(|t| !t["name"].as_str().unwrap().contains(word)),
+                    "a tool named after {word}"
+                );
+            }
+
             // Views render as text, a read an agent may do.
             let v = m.ok(
                 "extension_view",

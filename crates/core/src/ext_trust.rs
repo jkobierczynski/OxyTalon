@@ -95,6 +95,11 @@ impl Trust {
         self.publishers.iter().find(|p| p.key.to_string() == key)
     }
 
+    /// The project's name for a trusted key.
+    pub(crate) fn name_of(&self, key: &str) -> Option<&str> {
+        self.publisher(key).map(|p| p.name.as_str())
+    }
+
     fn view(&self, s: &Signature) -> SignatureView {
         let key = s.key.to_string();
         let known = self.publisher(&key);
