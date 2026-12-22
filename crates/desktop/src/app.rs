@@ -73,6 +73,7 @@ pub mod verification;
 mod websockets;
 mod workflow_canvas;
 pub mod workflow_menu;
+mod workflow_run_panel;
 mod workflow_triggers;
 pub mod workflows;
 
@@ -624,6 +625,8 @@ pub struct App {
     workflows: workflows::WorkflowsUi,
     /// The "Run workflow" right-click menu catalogue, loaded on connect.
     workflow_menu: workflow_menu::Menu,
+    /// The live feedback panel for a run started from a right-click menu.
+    run_panel: Option<workflow_run_panel::RunPanel>,
     extensions: extensions::ExtensionsUi,
     market: marketplace::MarketUi,
     /// The open settings form of an extension.
@@ -791,6 +794,7 @@ impl App {
             logger: logger::LoggerUi::default(),
             workflows: workflows::WorkflowsUi::default(),
             workflow_menu: workflow_menu::Menu::default(),
+            run_panel: None,
             extensions: extensions::ExtensionsUi::default(),
             market: marketplace::MarketUi::default(),
             ext_form: None,
@@ -5567,6 +5571,7 @@ impl App {
         self.ext_action_modal(&ctx);
         self.ext_settings_dialog(&ctx);
         self.appearance_window(&ctx);
+        self.run_panel_window(&ctx);
         if self.show_log {
             self.log_window(&ctx);
         }

@@ -164,6 +164,16 @@ impl Target {
         }
     }
 
+    /// A short human description of the target, for the run panel.
+    pub fn describe(&self) -> String {
+        match self {
+            Target::Flow(id) => format!("request #{id}"),
+            Target::Finding(id) => format!("finding #{id}"),
+            Target::Endpoint(url) => url.clone(),
+            Target::Result { job, seq } => format!("result #{job}:{seq}"),
+        }
+    }
+
     /// The run spec (a `WorkflowRunSpec` as JSON) for this target and
     /// workflow, always detached so the run becomes a job.
     pub fn spec(&self, workflow: &str) -> Value {
