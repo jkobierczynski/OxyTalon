@@ -109,6 +109,7 @@ pub(crate) enum WorkflowCmd {
 }
 
 #[derive(Subcommand)]
+#[allow(clippy::large_enum_variant)] // Start carries many flags; a CLI enum built once
 pub(crate) enum DebugCmd {
     /// Start a session and print where it paused.
     Start {
