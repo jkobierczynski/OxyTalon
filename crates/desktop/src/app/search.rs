@@ -32,7 +32,7 @@ const KINDS: [(&str, &str); 15] = [
     ("response", "Response bodies"),
     ("websocket", "WebSocket messages"),
     ("js", "JavaScript"),
-    ("secret", "Secrets and extracted values"),
+    ("secret", "Extracted secrets"),
     ("finding", "Findings"),
     ("comment", "Comments"),
     ("workflow", "Workflows"),
@@ -1055,13 +1055,16 @@ impl App {
         let n = if alerts { s.alerts.len() } else { shown.len() };
         if n == 0 {
             ui.add_space(z(8.0));
-            if alerts {
-                ui.weak(
-                    "No alerts. Save a search with “Tell me about new matches” to be told of what comes in.",
-                );
-            } else if s.run.is_none() {
-                ui.weak("Type what to look for and press Enter.");
-            }
+            ui.horizontal(|ui| {
+                ui.add_space(z(8.0));
+                if alerts {
+                    ui.weak(
+                        "No alerts. Save a search with “Tell me about new matches” to be told of what comes in.",
+                    );
+                } else if s.run.is_none() {
+                    ui.weak("Type what to look for and press Enter.");
+                }
+            });
             return;
         }
         let run = s.run.as_ref();

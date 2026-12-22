@@ -132,7 +132,7 @@ impl Kind {
             Kind::Response => "Response bodies",
             Kind::WebSocket => "WebSocket messages",
             Kind::Js => "JavaScript",
-            Kind::Secret => "Secrets and extracted values",
+            Kind::Secret => "Extracted secrets",
             Kind::Finding => "Findings",
             Kind::Comment => "Comments",
             Kind::Workflow => "Workflows",
