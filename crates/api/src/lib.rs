@@ -3243,6 +3243,28 @@ impl OxyTalon for Service {
         ))
     }
 
+    async fn list_finding_attachments(
+        &self,
+        req: Request<pb::FindingsJsonRequest>,
+    ) -> Result<Response<pb::OrganizerJsonReply>, Status> {
+        let r: oxytalon_core::reproduce::FindingAttachmentsReq =
+            from_json(&req.into_inner().json, "finding attachments request")?;
+        Ok(json_reply(
+            &blocking(&self.engine, move |e| e.finding_attachments_json(&r)).await?,
+        ))
+    }
+
+    async fn get_finding_attachment(
+        &self,
+        req: Request<pb::FindingsJsonRequest>,
+    ) -> Result<Response<pb::OrganizerJsonReply>, Status> {
+        let r: oxytalon_core::reproduce::FindingAttachmentReq =
+            from_json(&req.into_inner().json, "finding attachment request")?;
+        Ok(json_reply(
+            &blocking(&self.engine, move |e| e.finding_attachment_json(&r)).await?,
+        ))
+    }
+
     async fn api_flow(
         &self,
         req: Request<pb::ApiJsonRequest>,

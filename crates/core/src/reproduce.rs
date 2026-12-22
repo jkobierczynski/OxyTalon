@@ -5,14 +5,16 @@
 
 use std::collections::BTreeMap;
 
+use base64::Engine as _;
 use oxytalon_active::verify::Proof;
 use oxytalon_http::{DecodeLimits, curl, decode_message};
 use oxytalon_model::Error;
 use oxytalon_scan::redact::{redact_request_head, redact_secrets};
 use oxytalon_scan::report::{
-    MAX_CURL_REQUEST, MAX_REPRO_REQUEST, ReproRequest, ReproVerification, Reproduction,
+    MAX_CURL_REQUEST, MAX_REPRO_REQUEST, ReproAttachment, ReproRequest, ReproVerification,
+    Reproduction,
 };
-use oxytalon_store::{Finding, FlowReader, Verification};
+use oxytalon_store::{Attachment, Finding, FlowReader, Store, Verification};
 use serde::Deserialize;
 
 use crate::Engine;
@@ -27,27 +29,62 @@ pub struct FindingProofReq {
     pub redact: bool,
 }
 
+/// A `ListFindingAttachments` request (JSON).
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct FindingAttachmentsReq {
+    pub finding_id: i64,
+}
+
+/// A `GetFindingAttachment` request (JSON).
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct FindingAttachmentReq {
+    pub id: i64,
+}
+
 impl Engine {
+    /// A finding's attachments, without their bytes. A read.
+    pub fn finding_attachments_json(
+        &self,
+        req: &FindingAttachmentsReq,
+    ) -> Result<serde_json::Value, Error> {
+        let store = self.store();
+        store.finding(req.finding_id)?;
+        let list = store.finding_attachments(req.finding_id)?;
+        Ok(serde_json::json!({ "finding_id": req.finding_id, "attachments": list }))
+    }
+
+    /// One attachment with its bytes (base64). A read.
+    pub fn finding_attachment_json(
+        &self,
+        req: &FindingAttachmentReq,
+    ) -> Result<serde_json::Value, Error> {
+        let (a, bytes) = self.store().finding_attachment(req.id)?;
+        Ok(serde_json::json!({
+            "attachment": a,
+            "data": base64::engine::general_purpose::STANDARD.encode(bytes),
+        }))
+    }
+
     /// How to reproduce finding `id`. A read: nothing is sent or stored.
     pub fn reproduction(&self, id: i64, redact: bool) -> Result<Reproduction, Error> {
-        let (finding, proof, last) = {
+        let (finding, proof, last, extra) = {
             let store = self.store();
             let detail = store.finding(id)?;
             let proof = store.finding_proof(id)?;
+            let extra = evidence_of(&store, id, false)?;
             (
                 detail.finding,
                 proof,
                 detail.verifications.into_iter().next(),
+                extra,
             )
         };
         let reader = self.reader();
-        Ok(reproduction_of(
-            &reader,
-            &finding,
-            proof.as_deref(),
-            last.as_ref(),
-            redact,
-        ))
+        let mut r = reproduction_of(&reader, &finding, proof.as_deref(), last.as_ref(), redact);
+        (r.steps, r.attachments) = extra;
+        Ok(r)
     }
 
     /// [`Engine::reproduction`] as JSON, for the API.
@@ -67,20 +104,59 @@ impl Engine {
             for f in findings {
                 let proof = store.finding_proof(f.id)?;
                 let last = store.verifications(f.id, 1)?.into_iter().next();
-                stored.push((proof, last));
+                let extra = evidence_of(&store, f.id, true)?;
+                stored.push((proof, last, extra));
             }
         }
         let reader = self.reader();
         Ok(findings
             .iter()
             .zip(stored)
-            .map(|(f, (proof, last))| {
-                (
-                    f.id,
-                    reproduction_of(&reader, f, proof.as_deref(), last.as_ref(), true),
-                )
+            .map(|(f, (proof, last, extra))| {
+                let mut r = reproduction_of(&reader, f, proof.as_deref(), last.as_ref(), true);
+                (r.steps, r.attachments) = extra;
+                (f.id, r)
             })
             .collect())
+    }
+}
+
+/// Largest image a report shows inline.
+const MAX_INLINE_IMAGE: u64 = 4 * 1024 * 1024;
+
+/// A finding's manual steps and attachments; `inline` reads screenshots
+/// for the HTML report.
+fn evidence_of(
+    store: &Store,
+    id: i64,
+    inline: bool,
+) -> Result<(Vec<String>, Vec<ReproAttachment>), Error> {
+    let steps = store.finding_steps(id)?;
+    let mut out = Vec::new();
+    for a in store.finding_attachments(id)? {
+        let data_uri = (inline && a.media_type == "image/png" && a.size as u64 <= MAX_INLINE_IMAGE)
+            .then(|| store.finding_attachment(a.id).ok())
+            .flatten()
+            .map(|(_, bytes)| {
+                format!(
+                    "data:image/png;base64,{}",
+                    base64::engine::general_purpose::STANDARD.encode(bytes)
+                )
+            });
+        out.push(repro_attachment(a, data_uri));
+    }
+    Ok((steps, out))
+}
+
+fn repro_attachment(a: Attachment, data_uri: Option<String>) -> ReproAttachment {
+    ReproAttachment {
+        id: a.id,
+        kind: a.kind,
+        media_type: a.media_type,
+        size: a.size.max(0) as u64,
+        caption: a.caption,
+        flow_id: a.flow_id,
+        data_uri,
     }
 }
 
@@ -117,6 +193,8 @@ fn reproduction_of(
             control: p.control(),
             last_verification,
             proof: serde_json::to_value(&p).ok(),
+            steps: Vec::new(),
+            attachments: Vec::new(),
         },
         None => Reproduction {
             finding_id: f.id,
@@ -128,6 +206,8 @@ fn reproduction_of(
             control: None,
             last_verification,
             proof: None,
+            steps: Vec::new(),
+            attachments: Vec::new(),
         },
     }
 }

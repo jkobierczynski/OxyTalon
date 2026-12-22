@@ -236,6 +236,17 @@ async fn workflows_from_the_cli() {
         let f = f["findings"].as_array().or(f.as_array()).unwrap().clone();
         assert_eq!(f.len(), 1, "{f:?}");
         assert_eq!(f[0]["title"], "Debug mode on /admin");
+        // No attachments on it; an unknown finding or attachment is named.
+        let id = f[0]["id"].to_string();
+        let a = ok(&["findings", "attachments", &id]);
+        assert_eq!(a["attachments"], serde_json::json!([]), "{a}");
+        let (code, v) = oxy(&p, &["--json", "findings", "attachments", "999999"]);
+        assert_ne!(code, 0, "{v}");
+        let (code, v) = oxy(
+            &p,
+            &["--json", "findings", "attachment", "999999", "--out", "-"],
+        );
+        assert_ne!(code, 0, "{v}");
 
         // Unknown parameters fail the run, nothing is sent.
         let r = ok(&[

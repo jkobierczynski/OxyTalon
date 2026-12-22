@@ -16,6 +16,9 @@ struct FakeHost {
     job_answers: Vec<Result<JobDone, HostError>>,
     reads: Vec<ReadRequest>,
     read_answers: Vec<Result<String, HostError>>,
+    /// Record findings as they are raised (ids from 100).
+    records: bool,
+    findings: Vec<RaisedFinding>,
 }
 
 impl Host for FakeHost {
@@ -68,6 +71,28 @@ impl Host for FakeHost {
         } else {
             self.read_answers.remove(0)
         };
+        async move { a }
+    }
+
+    fn finding(
+        &mut self,
+        f: RaisedFinding,
+    ) -> impl std::future::Future<Output = Result<Option<FindingDone>, HostError>> + Send {
+        let a = if !self.records {
+            Ok(None)
+        } else if f.mode == FindingMode::Update && !self.findings.iter().any(|g| g.check == f.check)
+        {
+            Err(HostError::Failed("no finding to update".into()))
+        } else {
+            let id = 100 + self.findings.len() as i64;
+            Ok(Some(FindingDone {
+                id,
+                new: true,
+                attachments: f.screenshot_flow.map(|_| vec![9]).unwrap_or_default(),
+                json: serde_json::json!({"id": id, "tier": "confirmed"}).to_string(),
+            }))
+        };
+        self.findings.push(f);
         async move { a }
     }
 
@@ -1198,4 +1223,93 @@ fn read_steps_hand_findings_and_endpoints_on_without_acting() {
         "steps":[{"op":"job","tool":"fuzz","into":"a"},{"op":"job","tool":"template_scan","into":"b"},
                  {"op":"job","tool":"smuggle","into":"c"},{"op":"job","tool":"api_authz","into":"d"}]}"#);
     assert_eq!(c.def.tools().len(), 4);
+}
+
+#[test]
+fn finding_steps_carry_evidence_and_hand_the_record_on() {
+    let c = wf(r#"{"name":"ev","max_sends":1,"steps":[
+        {"op":"send","request":"{{request}}","into":"reply"},
+        {"op":"finding","check":"open","title":"Open admin","flow":"reply",
+         "flows":"[7, 42, 43]","screenshot":"reply","verified":"confirmed",
+         "steps":["Open {{target}}/admin","See the user list"],
+         "reproduction":"{\"kind\":{\"kind\":\"generic\"}}","into":"f"},
+        {"op":"finding","check":"open","title":"Open admin again","mode":"update"},
+        {"op":"output","value":"{{f.id}} {{f.tier}}"}
+    ]}"#);
+    let mut host = FakeHost {
+        answers: vec![ok("HTTP/1.1 200 OK\r\n\r\nusers", 7)],
+        records: true,
+        ..Default::default()
+    };
+    let r = run_with(&c, input(), &mut host);
+    assert_eq!(r.status, RunStatus::Completed, "{r:?}");
+    assert_eq!(r.output.as_deref(), Some(&b"100 confirmed"[..]));
+    let f = &host.findings[0];
+    assert_eq!(f.mode, FindingMode::Upsert);
+    assert_eq!(f.flow_id, Some(7));
+    assert_eq!(f.flows, [7, 42, 43]);
+    assert_eq!(f.screenshot_flow, Some(7));
+    assert_eq!(f.verified.as_deref(), Some("confirmed"));
+    assert_eq!(
+        f.steps,
+        ["Open https://app.test/admin", "See the user list"]
+    );
+    assert!(f.reproduction.as_deref().unwrap().contains("generic"));
+    assert_eq!(r.findings[0].recorded, Some(100));
+    assert_eq!(r.findings[0].attachments, [9]);
+    assert_eq!(host.findings[1].mode, FindingMode::Update);
+
+    // An update of a finding that does not exist fails the step.
+    let c =
+        wf(r#"{"name":"up","steps":[{"op":"finding","check":"x","title":"t","mode":"update"}]}"#);
+    let mut host = FakeHost {
+        records: true,
+        ..Default::default()
+    };
+    let r = run_with(&c, input(), &mut host);
+    assert!(
+        matches!(&r.status, RunStatus::Failed { error, .. } if error.contains("finding: no finding to update")),
+        "{r:?}"
+    );
+    assert!(r.findings.is_empty(), "{r:?}");
+
+    // A host that does not record keeps them for the end of the run.
+    let c = wf(r#"{"name":"later","steps":[{"op":"finding","check":"x","title":"t"}]}"#);
+    let r = run_with(&c, input(), &mut FakeHost::default());
+    assert_eq!(r.findings.len(), 1);
+    assert_eq!(r.findings[0].recorded, None);
+
+    // A screenshot names a message variable holding a flow.
+    let c = wf(r#"{"name":"shot","steps":[
+        {"op":"set","var":"x","value":"text"},
+        {"op":"finding","check":"x","title":"t","screenshot":"x"}]}"#);
+    let r = run_with(&c, input(), &mut FakeHost::default());
+    assert!(
+        matches!(&r.status, RunStatus::Failed { error, .. } if error.contains("holds no flow")),
+        "{r:?}"
+    );
+}
+
+#[test]
+fn finding_evidence_fields_are_checked() {
+    assert!(
+        err(
+            r#"{"name":"a","steps":[{"op":"finding","check":"x","title":"t","screenshot":"nope"}]}"#
+        )
+        .contains("nope"),
+    );
+    assert!(
+        err(r#"{"name":"a","steps":[{"op":"finding","check":"x","title":"t","mode":"replace"}]}"#)
+            .contains("replace"),
+    );
+    let many = (0..51)
+        .map(|i| format!("\"s{i}\""))
+        .collect::<Vec<_>>()
+        .join(",");
+    assert!(
+        err(&format!(
+            r#"{{"name":"a","steps":[{{"op":"finding","check":"x","title":"t","steps":[{many}]}}]}}"#
+        ))
+        .contains("steps"),
+    );
 }

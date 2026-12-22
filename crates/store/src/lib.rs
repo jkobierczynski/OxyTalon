@@ -14,6 +14,7 @@ use serde::Serialize;
 use sha2::{Digest, Sha256};
 
 pub mod apis;
+pub mod attachments;
 pub mod blob;
 pub mod dom;
 pub mod extensions;
@@ -42,6 +43,7 @@ pub use apis::{
     API_HITS_MAX, ApiFlowHit, ApiHitGroup, ApiOperationRow, ApiSummary, ApiUnmatched, NewApi,
     NewApiHit, NewApiOperation,
 };
+pub use attachments::{Attachment, NewAttachment};
 pub use blob::BlobStore;
 pub use findings::{
     Finding, FindingCounts, FindingDetail, FindingDiff, FindingFilter, FindingFlow, LastRetest,
@@ -186,6 +188,7 @@ BEGIN SELECT RAISE(ABORT, 'the audit log is append-only'); END;
     suppress::MIGRATION,
     jobs::OUTCOME_MIGRATION,
     dom::MIGRATION,
+    attachments::MIGRATION,
 ];
 
 const GENESIS: &str = "0000000000000000000000000000000000000000000000000000000000000000";

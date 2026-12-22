@@ -348,6 +348,16 @@ impl Host for JobHost {
         self.inner.read(req).await
     }
 
+    async fn finding(
+        &mut self,
+        f: oxytalon_workflow::RaisedFinding,
+    ) -> Result<Option<oxytalon_workflow::FindingDone>, HostError> {
+        if *self.ctl.borrow() == Control::Cancel {
+            return Err(HostError::Stopped("the job was cancelled".into()));
+        }
+        self.inner.finding(f).await
+    }
+
     async fn job(&mut self, req: JobRequest) -> Result<JobDone, HostError> {
         if *self.ctl.borrow() == Control::Cancel {
             return Err(HostError::Stopped("the job was cancelled".into()));

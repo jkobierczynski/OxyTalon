@@ -453,6 +453,11 @@ service OxyTalon {
   // (raw text and a curl command), what to look for, the control, the
   // last verification and the stored proof. `redact` hides credentials.
   rpc GetFindingProof(FindingsJsonRequest) returns (OrganizerJsonReply);
+  // A finding's attachments (screenshots a workflow stored), without their
+  // bytes: {"finding_id"}.
+  rpc ListFindingAttachments(FindingsJsonRequest) returns (OrganizerJsonReply);
+  // One attachment with its bytes in base64: {"id"}.
+  rpc GetFindingAttachment(FindingsJsonRequest) returns (OrganizerJsonReply);
   // Retest recorded findings: re-run each one's proof, its passive check or
   // a look for its evidence on fresh requests (a job of kind `retest`).
   // dry_run previews it (id 0, state preview).

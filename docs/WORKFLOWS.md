@@ -65,7 +65,7 @@ Steps run in order. Every step may have:
 | `each` | `var`, `done`, one of `items` (a list of templates) or `list` (a template split on `sep`, default newline), optional `index` | Loops over a list. Each pass sets `var` to the next item (and `index` to its 0-based position), then runs the loop body: the step its own `next` names, else the step after it; put `"next"` back to the `each` step's `id` on a step that always runs to close the loop. When the list is exhausted it jumps to `done`. An empty list jumps straight to `done`. At most 1,000 items. |
 | `send` | `request`, `into`, `target`, `update_content_length` | Sends a request (a template) to `target` (default: the input target) and keeps the response, with its body decoded, in `into`. A send without a response leaves `into` unset. `Content-Length` is updated unless `update_content_length` is false. |
 | `command` | `extension`, `command`, `params`, `into`, `error` | Runs a command of a loaded extension (`oxytalon ext show` lists its commands). `params` is a template that must give JSON (default `{}`); the command's text output goes to `into`. When the command reports an error, the message goes to `error` and `into` is unset; without `error` the run fails. The command's own sends count against the workflow's `max_sends`: a send command whose `max_sends` is more than what is left is refused before it runs. Its flows count as the workflow's sends (`flow` of a later `finding` defaults to the last). |
-| `finding` | `check`, `title`, `severity`, `confidence`, `detail`, `evidence`, `flow`, `param` | Raises a finding on the flow held in `flow` (default: the last response sent, else the input flow). Evidence is redacted like every other source. |
+| `finding` | `check`, `title`, `severity`, `confidence`, `detail`, `evidence`, `flow`, `param`, `mode`, `flows`, `steps`, `reproduction`, `verified`, `screenshot`, `into` | Raises a finding on the flow held in `flow` (default: the last response sent, else the input flow). Evidence is redacted like every other source. See [Evidence](#evidence). |
 | `color` | `color`, `flow` | Colours a flow in History: one of `red`, `orange`, `yellow`, `green`, `cyan`, `blue`, `pink`, `magenta`, `gray`, `#rrggbb`, or `none` (clears it). `flow` names a message variable whose flow is coloured (default: the input flow, else the last response sent). The colour is the flow's automatic colour, like a Highlighter rule's (`auto_highlight`): a colour a person gave the flow still wins, and a later passive rescan gives the Highlighter's colour back. Colours are applied when the run ends, in active and passive runs alike; the run's audit entry lists them. |
 | `javascript` | `code`, `input`, `into`, `error` | Runs JavaScript in an embedded interpreter ([Boa](https://boajs.dev), pure Rust) that has no network, files, timers, modules or console: a script can only compute. It sees `vars`, every variable as text, and `input`, the rendered `input` template (`undefined` without one). The value of its last expression goes into `into`: a string as it is, any other value as JSON (`JSON.stringify`), and `undefined` or `null` leave `into` unset. An exception fails the run, unless `error` names a variable for its message. A script runs for at most 2 seconds and is at most 64 KiB; its syntax is checked when the workflow is. It runs everywhere a workflow runs, offline and for agents too. |
 | `job` | `tool`, `params`, `into`, `error` | Starts a tool as a job, waits for it and keeps its results as JSON in `into`. See [Job steps](#job-steps). |
@@ -87,7 +87,7 @@ Values are bytes. A run starts with:
 - `payload`: `--payload`.
 - every parameter in `params`.
 
-A template inserts `{{name}}` or `{{name|filter|filter}}`. Filters are Decoder codecs (`base64`, `url`, `base64 decode`, `sha256`, …) and `len`, `lower`, `upper`, `trim`. A variable that holds an HTTP message also offers `name.head`, `name.body`, `name.status`, `name.method`, `name.target`, `name.path` and `name.header.NAME`.
+A template inserts `{{name}}` or `{{name|filter|filter}}`. Filters are Decoder codecs (`base64`, `url`, `base64 decode`, `sha256`, …) and `len`, `lower`, `upper`, `trim`. A variable that holds an HTTP message also offers `name.head`, `name.body`, `name.status`, `name.method`, `name.target`, `name.path`, `name.header.NAME` and `name.flow` (the id of the flow it came from).
 
 A variable holding JSON (a `job` step's result, a `javascript` step's object) offers its fields by path: `{{s.job}}`, `{{s.summary.states}}`, `{{crawl.endpoints.0.method}}`. A string comes out as it is, a list as one item per line (objects as compact JSON), so `each` with `list` walks it and an item's fields read the same way (`{{f.check}}`).
 
@@ -249,6 +249,29 @@ probes), one per method and route; `miner` the endpoints Param Miner found
 inputs on, with them; `jsminer` the endpoints JS Miner read in scripts on
 that host (a placeholder in the path leaves one out, one in the query drops
 the query; while the `jsminer` module is off this source gives nothing).
+
+## Evidence
+
+A `finding` step records its finding when the step runs (active runs and debug sessions; passive workflows record theirs when the run ends), so a later step can read it back with `into`. Besides the finding it can store:
+
+| Field | What it does |
+|---|---|
+| `mode` | `upsert` (default): create the finding or add an occurrence. `create`: the step fails when the finding (same check, host, path and parameter) already exists. `update`: the step fails when it does not. |
+| `flows` | More flows that show it (a JSON list or ids separated by spaces or commas, at most 100), linked as occurrences. |
+| `steps` | Manual reproduction steps (templates, at most 50), shown under "How to reproduce" in `oxytalon findings proof`, the desktop and every report. |
+| `reproduction` | A proof as JSON (the verifier's format: `kind`, `point`, `payload`, ...), so `findings retest` can verify it again. Checked before anything is stored. |
+| `verified` | `confirmed`, `reproduced`, `inconclusive` or `refuted`: the workflow's own verification, recorded with verifier `workflow:<name>` (the tier follows it, as for scanner verifications). |
+| `screenshot` | A message variable (`reply`): its response page is drawn by a headless Chromium-family browser on the daemon's host, offline (scripts off, no network: nothing is fetched), and attached as a PNG. Without a browser, or for a response that is no HTML page, the finding is still recorded and the note says why. Passive workflows take no screenshots. |
+| `into` | The recorded finding as JSON: `id`, `new`, `check`, `mode`, `tier`, `url`, `flow`, `flows`, `attachments`, `notes`. |
+
+Every check (mode, proof, outcome) runs before anything is stored, so a refused step stores nothing. Attachments are listed with `oxytalon findings attachments ID` and saved with `oxytalon findings attachment ID --out FILE` (API `ListFindingAttachments`, `GetFindingAttachment`); HTML reports show screenshots inline, Markdown reports name them, JSON reports list them without their bytes.
+
+```json
+{"op": "finding", "check": "admin-open", "title": "Admin page without login",
+ "severity": "high", "flow": "reply", "screenshot": "reply", "verified": "confirmed",
+ "steps": ["Open {{target}}/admin without a session cookie", "The user list is shown"],
+ "into": "f"}
+```
 
 ## Offline runs: passive workflows and payload processors
 

@@ -81,6 +81,7 @@ pub mod templates;
 pub mod transform;
 pub mod wordlists;
 pub mod workflow_debug;
+pub(crate) mod workflow_evidence;
 pub mod workflow_job;
 pub(crate) mod workflow_policy;
 pub(crate) mod workflow_reads;

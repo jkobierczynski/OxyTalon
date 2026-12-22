@@ -202,6 +202,13 @@ impl Host for DebugHost {
         self.inner.read(req).await
     }
 
+    async fn finding(
+        &mut self,
+        f: oxytalon_workflow::RaisedFinding,
+    ) -> Result<Option<oxytalon_workflow::FindingDone>, HostError> {
+        self.inner.finding(f).await
+    }
+
     async fn shell(&mut self, req: ShellRequest) -> Result<Result<Vec<u8>, String>, HostError> {
         self.inner.shell(req).await
     }

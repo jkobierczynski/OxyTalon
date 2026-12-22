@@ -120,6 +120,28 @@ pub struct Reproduction {
     /// The stored proof, as the verifier reads it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub proof: Option<serde_json::Value>,
+    /// Steps to follow by hand (a workflow's `finding` step wrote them).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub steps: Vec<String>,
+    /// Screenshots and files stored with the finding.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub attachments: Vec<ReproAttachment>,
+}
+
+/// An attachment of a finding, as a reproduction lists it.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct ReproAttachment {
+    pub id: i64,
+    /// `screenshot` or `file`.
+    pub kind: String,
+    pub media_type: String,
+    pub size: u64,
+    pub caption: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub flow_id: Option<i64>,
+    /// The image as a `data:` URI, for the HTML report only (never in JSON).
+    #[serde(skip)]
+    pub data_uri: Option<String>,
 }
 
 /// A request to send again.
@@ -558,10 +580,29 @@ fn repro_md(o: &mut String, rep: &Reproduction) {
         }
         n += 1;
     }
+    for step in &rep.steps {
+        let _ = writeln!(o, "{n}. {}", escape_md(step));
+        n += 1;
+    }
     let _ = writeln!(o, "{n}. {}", escape_md(&rep.look_for));
     n += 1;
     if let Some(c) = &rep.control {
         let _ = writeln!(o, "{n}. Control: {}", escape_md(c));
+    }
+    for a in &rep.attachments {
+        let _ = writeln!(
+            o,
+            "\n{} #{}: {} ({} bytes; `oxytalon findings attachment {} --out FILE`)",
+            if a.kind == "screenshot" {
+                "Screenshot"
+            } else {
+                "Attachment"
+            },
+            a.id,
+            escape_md(&a.caption),
+            a.size,
+            a.id
+        );
     }
     if let Some(v) = &rep.last_verification {
         let _ = writeln!(
@@ -588,11 +629,36 @@ fn repro_html(o: &mut String, rep: &Reproduction) {
         }
         let _ = writeln!(o, "</li>");
     }
+    for step in &rep.steps {
+        let _ = writeln!(o, "<li>{}</li>", e(step));
+    }
     let _ = writeln!(o, "<li>{}</li>", e(&rep.look_for));
     if let Some(c) = &rep.control {
         let _ = writeln!(o, "<li>Control: {}</li>", e(c));
     }
     let _ = writeln!(o, "</ol>");
+    for a in &rep.attachments {
+        match &a.data_uri {
+            Some(uri) if uri.starts_with("data:image/png;base64,") => {
+                let _ = writeln!(
+                    o,
+                    "<figure><img src=\"{}\" alt=\"screenshot #{}\" style=\"max-width:100%;border:1px solid #ccc\"><figcaption>{}</figcaption></figure>",
+                    e(uri),
+                    a.id,
+                    e(&a.caption)
+                );
+            }
+            _ => {
+                let _ = writeln!(
+                    o,
+                    "<p>Attachment #{}: {} ({} bytes)</p>",
+                    a.id,
+                    e(&a.caption),
+                    a.size
+                );
+            }
+        }
+    }
     if let Some(v) = &rep.last_verification {
         let _ = writeln!(o, "<p>Last verification: {}</p>", e(&verification_line(v)));
     }
@@ -669,7 +735,7 @@ fn html(r: &ReportInput) -> String {
     let _ = write!(
         o,
         "<!DOCTYPE html>\n<html lang=\"en\">\n<head>\n<meta charset=\"utf-8\">\n\
-         <meta http-equiv=\"Content-Security-Policy\" content=\"default-src 'none'; style-src 'unsafe-inline'\">\n\
+         <meta http-equiv=\"Content-Security-Policy\" content=\"default-src 'none'; style-src 'unsafe-inline'; img-src data:\">\n\
          <meta name=\"referrer\" content=\"no-referrer\">\n\
          <title>OxyTalon findings report: {}</title>\n<style>{CSS}</style>\n</head>\n<body>\n",
         e(title)
@@ -1178,6 +1244,16 @@ mod tests {
                         note: None,
                     }),
                     proof: None,
+                    steps: vec![format!("Log in as {XSS} first")],
+                    attachments: vec![ReproAttachment {
+                        id: 7,
+                        kind: "screenshot".into(),
+                        media_type: "image/png".into(),
+                        size: 68,
+                        caption: format!("page {XSS}"),
+                        flow_id: Some(9),
+                        data_uri: Some("data:image/png;base64,iVBORw0KGgo=".into()),
+                    }],
                 },
             )]),
             api_coverage: vec![ApiCoverageSummary {
@@ -1207,9 +1283,35 @@ mod tests {
         // Nothing from the data becomes markup: every tag is one of the
         // template's, and none carries an event handler.
         const TAGS: &[&str] = &[
-            "!doctype", "html", "head", "meta", "title", "style", "body", "h1", "h2", "h3",
-            "table", "tr", "th", "td", "ul", "li", "a", "span", "div", "dl", "dt", "dd", "p",
-            "pre", "strong", "ol",
+            "!doctype",
+            "html",
+            "head",
+            "meta",
+            "title",
+            "style",
+            "body",
+            "h1",
+            "h2",
+            "h3",
+            "table",
+            "tr",
+            "th",
+            "td",
+            "ul",
+            "li",
+            "a",
+            "span",
+            "div",
+            "dl",
+            "dt",
+            "dd",
+            "p",
+            "pre",
+            "strong",
+            "ol",
+            "figure",
+            "img",
+            "figcaption",
         ];
         for tag in h.split('<').skip(1) {
             let tag = &tag[..tag.find('>').expect("every < is a closed tag")];
@@ -1220,6 +1322,10 @@ mod tests {
                 .unwrap()
                 .to_ascii_lowercase();
             assert!(TAGS.contains(&name.as_str()), "unexpected tag <{tag}>");
+            // Images only from data: URIs (the page loads nothing).
+            if name == "img" {
+                assert!(tag.contains("src=\"data:image/png;base64,"), "{tag}");
+            }
             assert!(
                 !tag.split_whitespace()
                     .any(|w| w.to_ascii_lowercase().starts_with("on") && w.contains('=')),
@@ -1314,7 +1420,31 @@ mod tests {
         }
         let html = render(&i, Format::Html);
         assert!(!html.contains("<script>"), "{html}");
+        // Steps and screenshots: the image inline in HTML (the policy lets
+        // `data:` images in), listed in Markdown, metadata only in JSON.
+        assert!(html.contains("img-src data:"), "{html}");
+        assert!(
+            html.contains("<img src=\"data:image/png;base64,iVBORw0KGgo=\""),
+            "{html}"
+        );
+        assert!(html.contains("<li>Log in as &lt;script&gt;"), "{html}");
+        let md = render(&i, Format::Markdown);
+        assert!(md.contains("Screenshot #7"), "{md}");
+        assert!(md.contains("findings attachment 7"), "{md}");
         let v: serde_json::Value = serde_json::from_str(&render(&i, Format::Json)).unwrap();
+        assert_eq!(
+            v["findings"][0]["reproduce"]["steps"]
+                .as_array()
+                .unwrap()
+                .len(),
+            1
+        );
+        assert_eq!(v["findings"][0]["reproduce"]["attachments"][0]["id"], 7);
+        assert!(
+            v["findings"][0]["reproduce"]["attachments"][0]
+                .get("data_uri")
+                .is_none()
+        );
         assert_eq!(v["report"]["min_tier"], "likely");
         assert_eq!(v["appendix"][0]["id"], 4);
         assert_eq!(v["report"]["tiers"]["tentative"], 1);

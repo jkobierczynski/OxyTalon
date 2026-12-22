@@ -24,6 +24,7 @@ pub mod framing;
 pub mod launch;
 mod process;
 pub mod profile;
+pub mod snapshot;
 
 pub use conn::{CdpError, Connection, DEFAULT_TIMEOUT, Event, Events, MAX_QUEUED_EVENTS};
 pub use discover::{BROWSER_ENV, Browser, find};

@@ -33,7 +33,9 @@ use std::path::PathBuf;
 use oxytalon_api::{Client, pb};
 use oxytalon_model::{Error, ErrorCode};
 
-pub mod snapshot;
+/// Rendering a body as a page lives in `oxytalon-cdp`, so the daemon can draw
+/// screenshots too.
+pub use oxytalon_cdp::snapshot;
 pub mod spawn;
 
 /// Browser discovery, profiles and the command line live in `oxytalon-cdp`,
