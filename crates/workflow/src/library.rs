@@ -33,6 +33,9 @@ pub enum Kind {
     Passive,
     /// Runs on a flow and sends a few requests.
     Active,
+    /// Chains OxyTalon's tools as job steps (the built-in playbooks): run
+    /// on a seed URL or an API model.
+    Playbook,
 }
 
 impl Kind {
@@ -40,6 +43,7 @@ impl Kind {
         match self {
             Kind::Passive => "passive",
             Kind::Active => "active",
+            Kind::Playbook => "playbook",
         }
     }
 }
@@ -53,7 +57,7 @@ impl Builtin {
 }
 
 /// The catalogue, in the order clients show it: the passive hooks first,
-/// then the active probes.
+/// then the active probes, then the playbooks.
 pub fn builtins() -> &'static [Builtin] {
     BUILTINS
 }
@@ -119,6 +123,34 @@ const BUILTINS: &[Builtin] = &[
         kind: Kind::Active,
         json: IDOR_ID_SWAP,
     },
+    Builtin {
+        name: "new-target-sweep",
+        kind: Kind::Playbook,
+        json: NEW_TARGET_SWEEP,
+    },
+    Builtin {
+        name: "api-assessment",
+        kind: Kind::Playbook,
+        json: API_ASSESSMENT,
+    },
+    Builtin {
+        name: "multi-role-access",
+        kind: Kind::Playbook,
+        json: MULTI_ROLE_ACCESS,
+    },
+    Builtin {
+        name: "infrastructure-sweep",
+        kind: Kind::Playbook,
+        json: INFRASTRUCTURE_SWEEP,
+    },
+];
+
+/// The ids of the built-in playbooks, in catalogue order.
+pub const PLAYBOOKS: &[&str] = &[
+    "new-target-sweep",
+    "api-assessment",
+    "multi-role-access",
+    "infrastructure-sweep",
 ];
 
 // --- Passive hooks (never send) -----------------------------------------
@@ -358,6 +390,94 @@ const IDOR_ID_SWAP: &str = r#"{
   ]
 }"#;
 
+// --- Playbooks (job steps chaining the tools) -----------------------------
+//
+// The four playbooks of the playbook runner, rebuilt as workflows: each step
+// is a `job` the workflow starts and waits for, under the workflow's own
+// policy (hosts, rate, budget, daily cap, minutes). A step that finds
+// nothing to do (no scripts with source maps, no stored flows to mine)
+// records why in a variable and the run goes on.
+
+const NEW_TARGET_SWEEP: &str = r#"{
+  "name": "new-target-sweep",
+  "description": "Crawl the app in a browser (with JS Miner seeds), fetch its source maps, run content discovery and Param Miner, actively scan the seed's subtree including the hidden inputs mining found, then list the findings. Give --var seed=URL.",
+  "max_sends": 15000,
+  "params": {"seed": null},
+  "policy": {
+    "max_requests": 15000, "rate": 10, "daily_cap": 30000, "max_minutes": 240,
+    "tools": ["browser_crawl", "js_map_fetch", "discover", "mine", "active_scan"]
+  },
+  "steps": [
+    {"op": "replace", "input": "{{seed}}", "regex": "^[a-zA-Z]+://([^/:?#]+).*$", "with": "$1", "into": "host"},
+    {"op": "job", "tool": "browser_crawl", "params": "{\"seeds\": [\"{{seed}}\"], \"js_seeds\": true}", "into": "crawl", "error": "crawl_error"},
+    {"op": "job", "tool": "js_map_fetch", "params": "{\"host\": \"{{host}}\", \"guess\": true}", "into": "maps", "error": "maps_error"},
+    {"op": "job", "tool": "discover", "params": "{\"urls\": [\"{{seed}}\"], \"observed\": true, \"params\": true}", "into": "found", "error": "found_error"},
+    {"op": "job", "tool": "mine", "params": "{\"url\": \"{{seed}}\"}", "into": "mined", "error": "mine_error"},
+    {"op": "job", "tool": "active_scan", "params": "{\"url\": \"{{seed}}\", \"found_inputs\": true}", "into": "scan", "error": "scan_error"},
+    {"op": "findings", "params": "{\"host\": \"{{host}}\", \"tiers\": [\"confirmed\", \"likely\"]}", "into": "known"},
+    {"op": "output", "value": "{{known.count}} confirmed or likely finding(s) on {{host}}"}
+  ]
+}"#;
+
+const API_ASSESSMENT: &str = r#"{
+  "name": "api-assessment",
+  "description": "For a stored API model (--var api=ID): refresh its coverage from captured traffic, probe for undocumented endpoints, run the authorization matrix over the model's identities, actively scan its operations, then list the findings.",
+  "max_sends": 12000,
+  "params": {"api": null},
+  "policy": {
+    "max_requests": 12000, "rate": 10, "daily_cap": 30000, "max_minutes": 240,
+    "tools": ["api_rematch", "api_undocumented", "api_authz", "active_scan"]
+  },
+  "steps": [
+    {"op": "job", "tool": "api_rematch", "params": "{\"api\": {{api}}}", "into": "coverage"},
+    {"op": "job", "tool": "api_undocumented", "params": "{\"api\": {{api}}}", "into": "undocumented", "error": "undocumented_error"},
+    {"op": "job", "tool": "api_authz", "params": "{\"api\": {{api}}}", "into": "authz", "error": "authz_error"},
+    {"op": "job", "tool": "active_scan", "params": "{\"api\": {{api}}, \"found_inputs\": true}", "into": "scan", "error": "scan_error"},
+    {"op": "findings", "params": "{\"source\": \"api\", \"tiers\": [\"confirmed\", \"likely\", \"tentative\"]}", "into": "api_findings"},
+    {"op": "output", "value": "coverage refreshed; {{api_findings.count}} API finding(s) stored"}
+  ]
+}"#;
+
+const MULTI_ROLE_ACCESS: &str = r#"{
+  "name": "multi-role-access",
+  "description": "No spec needed: crawl the app once as each identity (--var identities=alice,bob: session profiles, one per role), build an API model from the captured traffic, run the authorization matrix over those roles, then list the access findings. Give --var seed=URL too.",
+  "max_sends": 15000,
+  "params": {"seed": null, "identities": null},
+  "policy": {
+    "max_requests": 15000, "rate": 10, "daily_cap": 30000, "max_minutes": 240,
+    "tools": ["browser_crawl", "api_infer", "api_authz"]
+  },
+  "steps": [
+    {"op": "replace", "input": "{{seed}}", "regex": "^[a-zA-Z]+://([^/:?#]+).*$", "with": "$1", "into": "host"},
+    {"op": "replace", "input": "{{identities}}", "regex": "\\s*[,\\s]\\s*", "with": "\n", "into": "roles"},
+    {"id": "loop", "op": "each", "list": "{{roles}}", "var": "role", "done": "infer"},
+    {"op": "job", "tool": "browser_crawl", "params": "{\"seeds\": [\"{{seed}}\"], \"js_seeds\": true, \"session_profile\": \"{{role}}\"}", "into": "crawl", "error": "crawl_error", "next": "loop"},
+    {"id": "infer", "op": "job", "tool": "api_infer", "params": "{\"hosts\": [\"{{host}}\"]}", "into": "model"},
+    {"op": "job", "tool": "api_authz", "params": "{\"api\": {{model.id}}, \"identities\": \"{{identities}}\"}", "into": "authz", "error": "authz_error"},
+    {"op": "findings", "params": "{\"job\": {{authz.job}}}", "into": "access"},
+    {"op": "output", "value": "model {{model.id}}: {{model.operations}} operation(s); {{access.count}} access finding(s)"}
+  ]
+}"#;
+
+const INFRASTRUCTURE_SWEEP: &str = r#"{
+  "name": "infrastructure-sweep",
+  "description": "Opt-in and intrusive: probe the seed's top routes for HTTP request smuggling, analyse its cacheable pages for unkeyed inputs (web cache poisoning) and run the host-header injection checks, then list the findings. Give --var seed=URL; the routes must have been captured first.",
+  "max_sends": 8000,
+  "params": {"seed": null},
+  "policy": {
+    "max_requests": 8000, "rate": 5, "daily_cap": 20000, "max_minutes": 180,
+    "tools": ["smuggle", "mine", "active_scan"]
+  },
+  "steps": [
+    {"op": "replace", "input": "{{seed}}", "regex": "^[a-zA-Z]+://([^/:?#]+).*$", "with": "$1", "into": "host"},
+    {"op": "job", "tool": "smuggle", "params": "{\"url\": \"{{seed}}\"}", "into": "smuggling", "error": "smuggle_error"},
+    {"op": "job", "tool": "mine", "params": "{\"url\": \"{{seed}}\", \"cache\": true}", "into": "cache", "error": "cache_error"},
+    {"op": "job", "tool": "active_scan", "params": "{\"url\": \"{{seed}}\", \"rules\": [\"active/host-header\"]}", "into": "host_header", "error": "host_header_error"},
+    {"op": "findings", "params": "{\"host\": \"{{host}}\", \"tiers\": [\"confirmed\", \"likely\", \"tentative\"]}", "into": "known"},
+    {"op": "output", "value": "{{known.count}} finding(s) on {{host}}"}
+  ]
+}"#;
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -375,6 +495,9 @@ mod tests {
             if b.kind == Kind::Passive {
                 assert!(!wf.sends(), "{} is passive but has a send step", b.name);
                 assert!(wf.commands().is_empty(), "{} runs a command", b.name);
+            } else if b.kind == Kind::Playbook {
+                assert!(!wf.tools().is_empty(), "{} starts no tool", b.name);
+                assert!(PLAYBOOKS.contains(&b.name), "{} not listed", b.name);
             } else {
                 assert!(wf.sends(), "{} is active but never sends", b.name);
             }

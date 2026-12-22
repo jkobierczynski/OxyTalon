@@ -419,6 +419,9 @@ pub fn add(def: &mut Value, op: &str, pos: [f32; 2]) -> usize {
     if op == "send" && def["max_sends"].as_u64().unwrap_or(0) == 0 {
         def["max_sends"] = json!(1);
     }
+    if op == "job" {
+        prepare_job(def, step["tool"].as_str().unwrap_or("discover"));
+    }
     let at = steps(def).len();
     steps_mut(def).push(step);
     set_pos(def, at, pos);
@@ -588,6 +591,9 @@ pub fn summary(step: &Value) -> String {
         "shell" => format!("{} ← $ {}", s("into"), short(&step["command"], 18)),
         "javascript" => format!("{} ← js {}", s("into"), short(&step["code"], 18)),
         "color" => format!("colour {}", s("color")),
+        "job" => format!("{} ← {}", s("into"), s("tool")),
+        "findings" => format!("{} ← stored findings", s("into")),
+        "endpoints" => format!("{} ← endpoints", s("into")),
         "finding" => format!(
             "{} {}",
             step["severity"].as_str().unwrap_or("info").to_uppercase(),
@@ -796,6 +802,106 @@ pub fn fields(op: &str) -> &'static [Field] {
                     "The message variable whose flow shows it",
                 ),
                 f("param", Text, false, "A template"),
+                f(
+                    "mode",
+                    Choice(&["upsert", "create", "update"]),
+                    false,
+                    "upsert (default), create (fails when it exists) or update (fails when it does not)",
+                ),
+                f(
+                    "flows",
+                    Text,
+                    false,
+                    "A template giving more flow ids to link (a JSON list or spaced)",
+                ),
+                f(
+                    "steps",
+                    Lines,
+                    false,
+                    "How to reproduce it by hand, one step (a template) per line",
+                ),
+                f(
+                    "reproduction",
+                    Multiline,
+                    false,
+                    "A template giving a proof as JSON, so retests can verify it",
+                ),
+                f(
+                    "verified",
+                    Text,
+                    false,
+                    "A template giving confirmed, reproduced, inconclusive or refuted",
+                ),
+                f(
+                    "screenshot",
+                    Text,
+                    false,
+                    "A message variable whose response page is drawn and attached",
+                ),
+                f("into", Text, false, "The recorded finding as JSON"),
+            ];
+            F
+        }
+        "job" => {
+            const F: &[Field] = &[
+                f(
+                    "tool",
+                    Choice(JOB_TOOLS),
+                    true,
+                    "The tool started as a job (it must be in the policy's tools)",
+                ),
+                f(
+                    "params",
+                    Multiline,
+                    false,
+                    "A template giving the tool's options as a JSON object",
+                ),
+                f(
+                    "into",
+                    Text,
+                    true,
+                    "The job's result (JSON: job, state, sent, flows, findings, summary...)",
+                ),
+                f(
+                    "error",
+                    Text,
+                    false,
+                    "Why it failed, instead of failing the run",
+                ),
+            ];
+            F
+        }
+        "findings" => {
+            const F: &[Field] = &[
+                f(
+                    "params",
+                    Multiline,
+                    false,
+                    "A filter as a JSON object: host, check, source, severity, tiers, statuses, job, limit",
+                ),
+                f(
+                    "into",
+                    Text,
+                    true,
+                    "JSON: count, ids, findings (nothing is sent)",
+                ),
+            ];
+            F
+        }
+        "endpoints" => {
+            const F: &[Field] = &[
+                f(
+                    "params",
+                    Multiline,
+                    true,
+                    "A JSON object: host (required), path, sources (sitemap, miner, jsminer), limit",
+                ),
+                f(
+                    "into",
+                    Text,
+                    true,
+                    "JSON: count, urls, flows, endpoints (nothing is sent)",
+                ),
             ];
             F
         }
@@ -927,8 +1033,113 @@ pub fn set_field(def: &mut Value, i: usize, field: &Field, text: &str) -> Result
             c
         }
     };
+    let tool = (field.key == "tool" && step.get("op").and_then(Value::as_str) == Some("job"))
+        .then(|| text.trim().to_string());
     step.insert(field.key.to_string(), v);
+    if let Some(tool) = tool {
+        prepare_job(def, &tool);
+    }
     Ok(())
+}
+
+/// The tools a `job` step may start (`oxytalon_workflow::JOB_TOOLS`).
+pub const JOB_TOOLS: &[&str] = &[
+    "crawl",
+    "browser_crawl",
+    "discover",
+    "mine",
+    "active_scan",
+    "dom_scan",
+    "fuzz",
+    "template_scan",
+    "smuggle",
+    "api_authz",
+    "js_map_fetch",
+    "api_undocumented",
+    "api_rematch",
+    "api_infer",
+];
+
+/// The methods the policy editor offers.
+pub const POLICY_METHODS: &[&str] = &["GET", "HEAD", "OPTIONS", "POST", "PUT", "PATCH", "DELETE"];
+
+/// The policy a workflow has when it carries no `policy` block
+/// (`oxytalon_workflow::Policy::default()`).
+pub fn default_policy() -> Value {
+    json!({
+        "max_requests": 500,
+        "rate": 5.0,
+        "methods": ["GET", "HEAD", "OPTIONS"],
+        "daily_cap": 5000,
+        "approval": "always",
+        "max_minutes": 30
+    })
+}
+
+/// The policy in force: the workflow's own block over the defaults.
+pub fn policy(def: &Value) -> Value {
+    let mut p = default_policy();
+    if let (Some(own), Some(o)) = (def["policy"].as_object(), p.as_object_mut()) {
+        for (k, v) in own {
+            o.insert(k.clone(), v.clone());
+        }
+    }
+    p
+}
+
+/// Set one key of the workflow's policy, writing the defaults first when
+/// it had no block. `None` takes the key off (back to its default).
+pub fn set_policy_key(def: &mut Value, key: &str, value: Option<Value>) {
+    if !def["policy"].is_object() {
+        def["policy"] = default_policy();
+    }
+    if let Some(o) = def["policy"].as_object_mut() {
+        match value {
+            Some(v) => {
+                o.insert(key.to_string(), v);
+            }
+            None => {
+                o.remove(key);
+            }
+        }
+    }
+}
+
+/// Add or take an item off a list of the policy (`methods`, `tools`,
+/// `hosts`), keeping the order of `order` where it names the items.
+pub fn toggle_policy_item(def: &mut Value, key: &str, item: &str, on: bool, order: &[&str]) {
+    let cur = policy(def);
+    let mut items: Vec<String> = cur[key]
+        .as_array()
+        .map(|a| {
+            a.iter()
+                .filter_map(Value::as_str)
+                .map(str::to_string)
+                .collect()
+        })
+        .unwrap_or_default();
+    items.retain(|x| x != item);
+    if on {
+        items.push(item.to_string());
+    }
+    items.sort_by_key(|x| order.iter().position(|o| o == x).unwrap_or(usize::MAX));
+    set_policy_key(def, key, Some(json!(items)));
+}
+
+/// A `job` step needs its tool in the policy and a budget to spend.
+fn prepare_job(def: &mut Value, tool: &str) {
+    if !JOB_TOOLS.contains(&tool) {
+        return;
+    }
+    let listed = policy(def)["tools"]
+        .as_array()
+        .is_some_and(|a| a.iter().any(|t| t == tool));
+    if !listed {
+        toggle_policy_item(def, "tools", tool, true, JOB_TOOLS);
+    }
+    if def["max_sends"].as_u64().unwrap_or(0) < 100 {
+        def["max_sends"] = json!(500);
+    }
 }
 
 /// A step's `if`, or take it off with `None`.
@@ -1007,6 +1218,52 @@ pub fn make_test(var: &str, test: &str, value: &str, ignore_case: bool) -> Resul
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn job_steps_bring_their_tool_into_the_policy() {
+        let mut d = json!({"name": "w", "max_sends": 0, "steps": []});
+        let at = add(&mut d, "job", [0.0, 0.0]);
+        assert_eq!(op_of(&steps(&d)[at]), "job");
+        assert_eq!(d["max_sends"], 500);
+        assert_eq!(d["policy"]["tools"], json!(["discover"]));
+        // The defaults stay written out beside it.
+        assert_eq!(d["policy"]["methods"], json!(["GET", "HEAD", "OPTIONS"]));
+        let tool = fields("job")[0];
+        set_field(&mut d, at, &tool, "active_scan").unwrap();
+        assert_eq!(d["policy"]["tools"], json!(["discover", "active_scan"]));
+        assert_eq!(summary(&steps(&d)[at]), "found ← active_scan");
+        for op in ["findings", "endpoints"] {
+            let at = add(&mut d, op, [0.0, 0.0]);
+            assert!(fields(op).iter().any(|f| f.key == "into" && f.required));
+            assert!(summary(&steps(&d)[at]).starts_with(if op == "findings" {
+                "known"
+            } else {
+                "ep"
+            }));
+        }
+        assert!(fields("finding").iter().any(|f| f.key == "screenshot"));
+        assert!(
+            fields("finding")
+                .iter()
+                .any(|f| f.key == "steps" && f.kind == Lines)
+        );
+    }
+
+    #[test]
+    fn the_policy_reads_with_its_defaults_and_edits_in_place() {
+        let mut d = json!({"name": "w", "steps": []});
+        assert_eq!(policy(&d), default_policy());
+        set_policy_key(&mut d, "approval", Some(json!("never")));
+        assert_eq!(d["policy"]["approval"], "never");
+        assert_eq!(d["policy"]["daily_cap"], 5000);
+        toggle_policy_item(&mut d, "methods", "POST", true, POLICY_METHODS);
+        toggle_policy_item(&mut d, "methods", "HEAD", false, POLICY_METHODS);
+        assert_eq!(d["policy"]["methods"], json!(["GET", "OPTIONS", "POST"]));
+        set_policy_key(&mut d, "hosts", Some(json!(["*.test"])));
+        set_policy_key(&mut d, "hosts", None);
+        assert!(d["policy"].get("hosts").is_none());
+        assert_eq!(policy(&d)["rate"], 5.0);
+    }
 
     fn jwt() -> Value {
         json!({"name": "w", "max_sends": 1, "steps": [

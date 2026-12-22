@@ -90,6 +90,10 @@ pub struct GraphUi {
     buf_for: Option<usize>,
     field_error: Option<String>,
     rename: String,
+    /// The policy's hosts while they are edited, and the definition they
+    /// were read from.
+    hosts_buf: String,
+    hosts_for: Option<String>,
     /// Import and export.
     pub path: String,
     pub file_note: Option<Result<String, String>>,
@@ -113,6 +117,8 @@ impl Default for GraphUi {
             buf_for: None,
             field_error: None,
             rename: String::new(),
+            hosts_buf: String::new(),
+            hosts_for: None,
             path: default_path(),
             file_note: None,
             session: None,
@@ -175,7 +181,8 @@ pub fn import_text(text: &str) -> Result<String, String> {
 fn op_color(op: &str) -> Color32 {
     match op {
         "branch" | "each" => Color32::from_rgb(0x8a, 0x5c, 0xd6),
-        "send" | "command" | "shell" => Color32::from_rgb(0xd0, 0x6a, 0x2a),
+        "send" | "command" | "shell" | "job" => Color32::from_rgb(0xd0, 0x6a, 0x2a),
+        "findings" | "endpoints" => Color32::from_rgb(0x2a, 0x9a, 0xa8),
         "finding" => Color32::from_rgb(0xc0, 0x3a, 0x4a),
         "stop" => Color32::from_rgb(0x70, 0x70, 0x78),
         "extract" | "codec" | "replace" | "set" | "javascript" => {
@@ -1041,6 +1048,10 @@ impl App {
                  port to clear its jump. Double-click a step to set a breakpoint.",
             );
             ui.separator();
+            if let Some(d) = self.graph_settings(ui, &doc) {
+                self.graph_commit(d);
+            }
+            ui.separator();
             self.graph_variables(ui);
             return;
         };
@@ -1283,6 +1294,183 @@ impl App {
             gs.buf = keep;
             gs.buf_for = Some(i);
         }
+    }
+
+    /// The workflow's own settings: its request budget and execution
+    /// policy (docs/WORKFLOWS.md "Execution policy"). Returns the changed
+    /// definition.
+    fn graph_settings(&mut self, ui: &mut egui::Ui, doc: &Value) -> Option<Value> {
+        let mut out: Option<Value> = None;
+        let mut edit = |f: &dyn Fn(&mut Value)| {
+            let mut d = out.clone().unwrap_or_else(|| doc.clone());
+            f(&mut d);
+            out = Some(d);
+        };
+        ui.label(RichText::new("Workflow settings").strong());
+        ui.horizontal(|ui| {
+            let mut n = doc["max_sends"].as_u64().unwrap_or(0);
+            ui.label("Max sends").on_hover_text(
+                "Requests the workflow may send (job steps' requests count too); 0 = it never sends",
+            );
+            if ui
+                .add(egui::DragValue::new(&mut n).range(0..=100_000))
+                .changed()
+            {
+                edit(&|d| d["max_sends"] = json!(n));
+            }
+        });
+        let own = doc["policy"].is_object();
+        let p = g::policy(doc);
+        ui.horizontal(|ui| {
+            ui.label(RichText::new("Execution policy").strong())
+                .on_hover_text(
+                    "Limits every run: requests, rate, hosts, methods, tools, a daily cap, \
+                     time, and when an agent's or background run waits for approval. \
+                     Widening it (methods beyond GET, HEAD, OPTIONS, or any tool) is for a \
+                     person to save.",
+                );
+            if own {
+                if ui
+                    .small_button("Use defaults")
+                    .on_hover_text("Take the policy block off: GET, HEAD and OPTIONS only")
+                    .clicked()
+                {
+                    edit(&|d| {
+                        if let Some(o) = d.as_object_mut() {
+                            o.remove("policy");
+                        }
+                    });
+                }
+            } else {
+                ui.weak("defaults");
+            }
+        });
+        egui::Grid::new("wf-policy")
+            .num_columns(2)
+            .spacing([z(8.0), z(4.0)])
+            .show(ui, |ui| {
+                ui.label("Approval").on_hover_text(
+                    "always: agents' and background runs wait for a person. over_budget: \
+                     background runs wait when their budget exceeds what is left of the daily \
+                     cap. never: they run (still within the cap).",
+                );
+                let cur = p["approval"].as_str().unwrap_or("always").to_string();
+                let mut pick = cur.clone();
+                egui::ComboBox::from_id_salt("wf-approval")
+                    .selected_text(&cur)
+                    .show_ui(ui, |ui| {
+                        for o in ["always", "over_budget", "never"] {
+                            ui.selectable_value(&mut pick, o.to_string(), o);
+                        }
+                    });
+                if pick != cur {
+                    edit(&|d| g::set_policy_key(d, "approval", Some(json!(pick))));
+                }
+                ui.end_row();
+                for (key, label, max, help) in [
+                    (
+                        "max_requests",
+                        "Max requests",
+                        100_000u64,
+                        "Requests per run (the smaller of this and max sends)",
+                    ),
+                    (
+                        "daily_cap",
+                        "Daily cap",
+                        10_000_000,
+                        "Requests per UTC day, all runs of this workflow together",
+                    ),
+                    ("max_minutes", "Max minutes", 1440, "Wall clock per run"),
+                ] {
+                    ui.label(label).on_hover_text(help);
+                    let mut n = p[key].as_u64().unwrap_or(0);
+                    if ui
+                        .add(egui::DragValue::new(&mut n).range(1..=max))
+                        .changed()
+                    {
+                        edit(&|d| g::set_policy_key(d, key, Some(json!(n))));
+                    }
+                    ui.end_row();
+                }
+                ui.label("Rate").on_hover_text("Requests per second");
+                let mut r = p["rate"].as_f64().unwrap_or(5.0);
+                if ui
+                    .add(egui::DragValue::new(&mut r).range(0.1..=1000.0).speed(0.1))
+                    .changed()
+                {
+                    edit(&|d| g::set_policy_key(d, "rate", Some(json!(r))));
+                }
+                ui.end_row();
+            });
+        let has = |key: &str, item: &str| {
+            p[key]
+                .as_array()
+                .is_some_and(|a| a.iter().any(|x| x == item))
+        };
+        ui.label("Methods")
+            .on_hover_text("Request methods a send may use; others are refused and counted");
+        ui.horizontal_wrapped(|ui| {
+            for m in g::POLICY_METHODS {
+                let mut on = has("methods", m);
+                if ui.checkbox(&mut on, *m).changed() {
+                    edit(&|d| g::toggle_policy_item(d, "methods", m, on, g::POLICY_METHODS));
+                }
+            }
+        });
+        ui.label("Tools").on_hover_text("Tools job steps may start");
+        ui.horizontal_wrapped(|ui| {
+            for t in g::JOB_TOOLS {
+                let mut on = has("tools", t);
+                if ui.checkbox(&mut on, *t).changed() {
+                    edit(&|d| g::toggle_policy_item(d, "tools", t, on, g::JOB_TOOLS));
+                }
+            }
+        });
+        ui.label("Hosts")
+            .on_hover_text("One per line: name, *.domain or *; empty: every host in scope");
+        let gs = &mut self.workflows.graph;
+        if gs.hosts_for.as_deref() != Some(&doc.to_string()) {
+            gs.hosts_buf = p["hosts"]
+                .as_array()
+                .map(|a| {
+                    a.iter()
+                        .filter_map(Value::as_str)
+                        .collect::<Vec<_>>()
+                        .join("\n")
+                })
+                .unwrap_or_default();
+        }
+        if ui
+            .add(
+                egui::TextEdit::multiline(&mut gs.hosts_buf)
+                    .font(crate::fonts::code(12.0))
+                    .desired_rows(2)
+                    .desired_width(f32::INFINITY)
+                    .hint_text("every host in scope"),
+            )
+            .changed()
+        {
+            let hosts: Vec<String> = gs
+                .hosts_buf
+                .lines()
+                .map(str::trim)
+                .filter(|l| !l.is_empty())
+                .map(str::to_string)
+                .collect();
+            edit(&|d| g::set_policy_key(d, "hosts", (!hosts.is_empty()).then(|| json!(hosts))));
+        }
+        let mut stop = p["stop_on_refusal"].as_bool().unwrap_or(false);
+        if ui
+            .checkbox(&mut stop, "Stop on refusal")
+            .on_hover_text("End the run at the first request the policy refuses")
+            .changed()
+        {
+            edit(&|d| g::set_policy_key(d, "stop_on_refusal", stop.then_some(Value::Bool(true))));
+        }
+        // The hosts text follows the definition it was read from.
+        let gs = &mut self.workflows.graph;
+        gs.hosts_for = Some(out.as_ref().unwrap_or(doc).to_string());
+        out
     }
 
     fn graph_sends(&self) -> Vec<Value> {

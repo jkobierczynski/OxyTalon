@@ -305,6 +305,47 @@ pub struct VerifyUi {
     suggest_error: Option<String>,
     pub retest: Option<RetestDialog>,
     pub rules: RuleEditor,
+    /// An attachment shown in its window: id, caption, and the picture
+    /// (or why it cannot be shown) once it came.
+    picture: Option<(i64, String, Option<Picture>)>,
+    picture_rx: Pending<crate::client::Rendered>,
+    /// The picture as it came, made a texture by the window.
+    picture_came: Option<Result<crate::client::Rendered, String>>,
+}
+
+/// An attachment drawn, or why it could not be.
+type Picture = Result<egui::TextureHandle, String>;
+
+/// The manual steps of a reproduction (`GetFindingProof`).
+pub fn steps_of(p: &Value) -> Vec<String> {
+    p.get("steps")
+        .and_then(Value::as_array)
+        .map(|a| {
+            a.iter()
+                .filter_map(Value::as_str)
+                .map(str::to_string)
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+/// An attachment in one line: caption (or kind), type and size.
+pub fn attachment_line(a: &Value) -> String {
+    let g = |k: &str| a.get(k).and_then(Value::as_str).unwrap_or("");
+    let size = a.get("size").and_then(Value::as_u64).unwrap_or(0);
+    let what = if g("caption").is_empty() {
+        g("kind")
+    } else {
+        g("caption")
+    };
+    let size = if size >= 1024 * 1024 {
+        format!("{:.1} MiB", size as f64 / (1024.0 * 1024.0))
+    } else if size >= 1024 {
+        format!("{} KiB", size / 1024)
+    } else {
+        format!("{size} B")
+    };
+    format!("{what} ({}, {size})", g("media_type"))
 }
 
 fn short_time(ms: i64) -> String {
@@ -331,6 +372,9 @@ impl App {
         let v = &mut self.verify;
         if let Some(r) = poll(&mut v.proof_rx) {
             v.proof = Some(r);
+        }
+        if let Some(r) = poll(&mut v.picture_rx) {
+            v.picture_came = Some(r);
         }
         if let Some(r) = poll(&mut v.suggest_rx) {
             match r {
@@ -667,6 +711,7 @@ impl App {
                     );
                 }
             });
+        self.verify_evidence(ui, &p);
         let Some(req) = p.get("request") else {
             ui.label(RichText::new("No stored request shows this finding.").weak());
             return;
@@ -730,8 +775,90 @@ impl App {
             });
     }
 
+    /// Manual steps and attachments a workflow (or a person) recorded.
+    fn verify_evidence(&mut self, ui: &mut egui::Ui, p: &Value) {
+        let steps = steps_of(p);
+        if !steps.is_empty() {
+            ui.add_space(crate::panes::z(4.0));
+            ui.strong("Steps to reproduce");
+            for (n, s) in steps.iter().enumerate() {
+                ui.label(format!("{}. {s}", n + 1));
+            }
+        }
+        let attachments = p
+            .get("attachments")
+            .and_then(Value::as_array)
+            .cloned()
+            .unwrap_or_default();
+        if attachments.is_empty() {
+            return;
+        }
+        ui.add_space(crate::panes::z(4.0));
+        ui.strong("Attachments");
+        for a in &attachments {
+            let id = a.get("id").and_then(Value::as_i64).unwrap_or(0);
+            let caption = attachment_line(a);
+            ui.horizontal_wrapped(|ui| {
+                ui.label(&caption);
+                if let Some(flow) = a.get("flow_id").and_then(Value::as_i64)
+                    && ui.link(format!("flow #{flow}")).clicked()
+                {
+                    self.open_in_history(flow);
+                }
+                let png = a.get("media_type").and_then(Value::as_str) == Some("image/png");
+                if png && ui.small_button("View").clicked() {
+                    let max = ui.ctx().input(|i| i.max_texture_side);
+                    self.verify.picture = Some((id, caption.clone(), None));
+                    self.verify.picture_came = None;
+                    self.verify.picture_rx = Some(self.backend.finding_picture(id, max));
+                }
+            });
+        }
+    }
+
+    /// The window that shows an attachment.
+    fn picture_window(&mut self, ctx: &egui::Context) {
+        if let Some(r) = self.verify.picture_came.take()
+            && let Some((id, _, slot)) = &mut self.verify.picture
+        {
+            *slot = Some(r.map(|p| {
+                ctx.load_texture(
+                    format!("finding-attachment-{id}"),
+                    egui::ColorImage::from_rgba_unmultiplied(p.size, &p.rgba),
+                    egui::TextureOptions::LINEAR,
+                )
+            }));
+        }
+        let Some((_, caption, slot)) = &self.verify.picture else {
+            return;
+        };
+        let mut open = true;
+        egui::Window::new(caption.clone())
+            .id(egui::Id::unique("finding-attachment-window"))
+            .open(&mut open)
+            .default_size([720.0, 520.0])
+            .show(ctx, |ui| match slot {
+                None => {
+                    ui.spinner();
+                }
+                Some(Err(e)) => {
+                    ui.colored_label(RED, e);
+                }
+                Some(Ok(tex)) => {
+                    egui::ScrollArea::both().show(ui, |ui| {
+                        ui.image((tex.id(), tex.resolution_vec2()));
+                    });
+                }
+            });
+        if !open {
+            self.verify.picture = None;
+            self.verify.picture_rx = None;
+        }
+    }
+
     /// The retest modal and the rule editor window.
     pub(super) fn verify_dialogs(&mut self, ctx: &egui::Context) {
+        self.picture_window(ctx);
         self.retest_dialog(ctx);
         self.suppress_rules_window(ctx);
     }
@@ -1200,6 +1327,23 @@ mod tests {
         assert_eq!(r.level, "standard");
         assert_eq!(r.rate_per_s, 0.0);
         assert_eq!(r.session_profile.as_deref(), Some("alice"));
+    }
+
+    #[test]
+    fn reproduction_steps_and_attachments_read() {
+        let p = json!({
+            "steps": ["Log in as bob", "Open /admin"],
+            "attachments": [
+                {"id": 3, "kind": "screenshot", "media_type": "image/png", "size": 20480,
+                 "caption": "admin page", "flow_id": 7},
+                {"id": 4, "kind": "file", "media_type": "text/plain", "size": 12, "caption": ""}
+            ]
+        });
+        assert_eq!(steps_of(&p), vec!["Log in as bob", "Open /admin"]);
+        assert!(steps_of(&json!({})).is_empty());
+        let a = p["attachments"].as_array().unwrap();
+        assert_eq!(attachment_line(&a[0]), "admin page (image/png, 20 KiB)");
+        assert_eq!(attachment_line(&a[1]), "file (text/plain, 12 B)");
     }
 
     #[test]

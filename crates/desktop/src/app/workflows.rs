@@ -14,7 +14,7 @@ use super::{AMBER, App, GREEN, RED};
 use crate::client::{ApiError, WorkflowReply};
 
 /// The step operations, in the order the insert menu shows them.
-pub const OPS: [&str; 15] = [
+pub const OPS: [&str; 18] = [
     "set",
     "extract",
     "codec",
@@ -23,6 +23,9 @@ pub const OPS: [&str; 15] = [
     "branch",
     "each",
     "send",
+    "job",
+    "findings",
+    "endpoints",
     "command",
     "shell",
     "finding",
@@ -63,6 +66,18 @@ pub fn step_template(op: &str) -> Value {
             "index": "i", "done": "end"
         }),
         "send" => json!({"op": "send", "request": "{{attack}}", "into": "reply"}),
+        "job" => json!({
+            "op": "job", "tool": "discover",
+            "params": "{\"urls\": [\"{{target}}/\"]}", "into": "found", "error": "failure"
+        }),
+        "findings" => json!({
+            "op": "findings",
+            "params": "{\"host\": \"{{request.host}}\", \"tiers\": [\"confirmed\", \"likely\"]}",
+            "into": "known"
+        }),
+        "endpoints" => json!({
+            "op": "endpoints", "params": "{\"host\": \"{{request.host}}\"}", "into": "ep"
+        }),
         "command" => json!({
             "op": "command", "extension": "my-ext", "command": "lookup",
             "params": "{\"host\":\"{{request.host}}\"}", "into": "result", "error": "failure"
@@ -159,6 +174,14 @@ pub fn insert_step(text: &str, op: &str) -> Result<String, String> {
     if op == "send" && v["max_sends"].as_u64().unwrap_or(0) == 0 {
         v["max_sends"] = json!(1);
     }
+    if op == "job" {
+        // Through the graph's helper: the tool goes into the policy.
+        let at = v["steps"]
+            .as_array()
+            .map_or(0, |a| a.len().saturating_sub(1));
+        let field = crate::workflow_graph::fields("job")[0];
+        let _ = crate::workflow_graph::set_field(&mut v, at, &field, "discover");
+    }
     Ok(pretty_definition(&v))
 }
 
@@ -185,10 +208,16 @@ pub fn outline(text: &str) -> Result<Vec<String>, String> {
                 ),
                 "each" => format!("each → {}", s["var"].as_str().unwrap_or("?")),
                 "finding" => s["check"].as_str().unwrap_or("?").to_string(),
-                "send" | "extract" | "codec" | "replace" | "javascript" | "shell" => {
+                "send" | "extract" | "codec" | "replace" | "javascript" | "shell" | "findings"
+                | "endpoints" => {
                     format!("→ {}", s["into"].as_str().unwrap_or("?"))
                 }
                 "color" => s["color"].as_str().unwrap_or("?").to_string(),
+                "job" => format!(
+                    "{} → {}",
+                    s["tool"].as_str().unwrap_or("?"),
+                    s["into"].as_str().unwrap_or("?")
+                ),
                 _ => String::new(),
             };
             format!("{}. {id}{op}{cond} {what}", i + 1)
@@ -309,6 +338,8 @@ pub struct WorkflowsUi {
     pub(super) error: Option<String>,
     /// The graph editor and debugger.
     pub(super) graph: super::workflow_canvas::GraphUi,
+    /// The background triggers.
+    pub(super) triggers: super::workflow_triggers::TriggersUi,
 }
 
 impl App {
@@ -329,6 +360,7 @@ impl App {
             self.backend.workflow_hooks();
             self.backend.workflow_shell();
             self.backend.workflow_builtins();
+            self.backend.workflow_triggers();
         }
     }
 
@@ -355,6 +387,8 @@ impl App {
                 w.dirty = false;
                 w.check = Some(Ok("saved".into()));
                 self.backend.workflow_list();
+                // A saved workflow may leave its triggers stale.
+                self.backend.workflow_triggers();
             }
             WorkflowReply::Deleted(name) => {
                 self.log.info(format!("deleted workflow {name}"));
@@ -375,6 +409,7 @@ impl App {
             }
             WorkflowReply::Builtins(b) => w.builtins = b,
             WorkflowReply::Debug(v) => self.graph_debug_reply(*v),
+            WorkflowReply::Triggers(v) => w.triggers.take(&v),
             WorkflowReply::Copied(v) => {
                 let name = v["name"].as_str().unwrap_or_default().to_string();
                 self.log.info(format!("copied starter into {name}"));
@@ -399,6 +434,7 @@ impl App {
             "WorkflowDebugStart" | "WorkflowDebugControl" | "WorkflowDebugState" => {
                 self.graph_debug_error(msg);
             }
+            "WorkflowTriggersSet" | "WorkflowTriggersGet" => w.triggers.problem = Some(msg),
             _ => w.error = Some(msg),
         }
         true
@@ -456,10 +492,9 @@ impl App {
                     // Copy sits at the right edge and the name is cut to
                     // what is left, so a narrow pane never hides the button.
                     ui.horizontal(|ui| {
-                        let tag = if kind == "active" {
-                            "active"
-                        } else {
-                            "passive"
+                        let tag = match kind {
+                            "active" | "playbook" => kind,
+                            _ => "passive",
                         };
                         ui.weak(format!("[{tag}]"));
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -648,6 +683,8 @@ impl App {
                 }
             });
         }
+        ui.separator();
+        self.workflows_triggers_section(ui);
         ui.separator();
         self.workflows_shell_switch(ui);
     }
