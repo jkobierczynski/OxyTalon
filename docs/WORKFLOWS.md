@@ -122,6 +122,23 @@ It starts paused before the first step (`--no-pause`: only at breakpoints; with 
 | `out_of_scope` | A send was refused by scope; nothing was sent. |
 | `stopped` | The kill switch or a cancel stopped it. |
 
+## Runs are jobs
+
+Every active run is a job of kind `workflow_run`: it is listed on the
+Dashboard with the other tools' jobs, its progress counts the requests sent
+out of `max_sends`, each request it sent is a job result (with its flow),
+and its summary keeps the status, findings, log (last 50 lines), output and
+variables. Pause holds the run before its next step; cancel ends it before
+its next step (state `cancelled`). `findings --job ID` lists what it
+raised. A run that fails ends its job as `failed`, one stopped by the kill
+switch or out of scope ends `done` with the reason.
+
+`workflow run` waits for the run and prints its report with the job id;
+`--no-wait` starts it and returns the job at once (MCP `workflow_run` with
+`wait: false`; API: `"detach": true` in the run spec). Follow it with
+`oxytalon fuzz status ID` and `fuzz results ID`. Debug sessions are not
+jobs.
+
 ## Offline runs: passive workflows and payload processors
 
 A workflow with no `send` and no `command` step can also run offline, without network access, in two places. Either step makes it ineligible (saving one that is in use is refused).

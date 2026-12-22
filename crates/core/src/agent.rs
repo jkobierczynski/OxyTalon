@@ -2977,6 +2977,9 @@ impl Engine {
                 .run_session_check(actor, &profile, relogin, snapshot)
                 .await
                 .map(|r| Outcome::CheckRun(Box::new(r))),
+            Action::WorkflowRun(spec) if spec.detach => self
+                .start_workflow_run(actor, *spec)
+                .map(|j| Outcome::Job(Box::new(j))),
             Action::WorkflowRun(spec) => self
                 .run_workflow(actor, *spec)
                 .await

@@ -74,6 +74,11 @@ pub(crate) enum WorkflowCmd {
         /// went next.
         #[arg(long)]
         trace: bool,
+        /// Start the run as a job and return at once (every run is a
+        /// `workflow_run` job; follow it with `oxytalon fuzz status ID`,
+        /// its requests with `fuzz results ID`).
+        #[arg(long, alias = "detach")]
+        no_wait: bool,
     },
     /// Debug a workflow step by step: start a session paused before the
     /// first step (or at breakpoints), then step, continue or stop it and
@@ -332,10 +337,14 @@ pub(crate) async fn workflow(cmd: WorkflowCmd, c: &mut Client, out: &Output) -> 
             vars,
             payload,
             trace,
+            no_wait,
         } => {
             let mut spec = spec_of(name, file, flow, url, vars, payload)?;
             if trace {
                 spec["trace"] = json!(true);
+            }
+            if no_wait {
+                spec["detach"] = json!(true);
             }
             let v = parse(
                 c.workflow_run(pb::WorkflowRunRequest {
@@ -526,10 +535,18 @@ fn summary_line(w: &Value) -> String {
 }
 
 fn run_text(v: &Value) -> String {
+    if let Some(job) = v.get("job") {
+        return format!(
+            "workflow run started as job #{} ({}); follow it with: oxytalon fuzz status {}",
+            job["id"],
+            job["state"].as_str().unwrap_or_default(),
+            job["id"]
+        );
+    }
     let r = &v["report"];
     let s = &r["status"];
     let mut t = vec![format!(
-        "workflow {}: {}{} ({} step(s) run)",
+        "workflow {}: {}{} ({} step(s) run){}",
         v["workflow"].as_str().unwrap_or_default(),
         s["state"].as_str().unwrap_or_default(),
         match (
@@ -539,7 +556,11 @@ fn run_text(v: &Value) -> String {
             (Some(step), Some(e)) => format!(" at {step}: {e}"),
             _ => String::new(),
         },
-        r["steps_run"]
+        r["steps_run"],
+        v["job_id"]
+            .as_i64()
+            .map(|j| format!(", job #{j}"))
+            .unwrap_or_default()
     )];
     for x in r["sends"].as_array().into_iter().flatten() {
         t.push(format!(

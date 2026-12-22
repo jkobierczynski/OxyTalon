@@ -124,6 +124,10 @@ pub struct WorkflowRunSpec {
     /// it went) in the report.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub trace: bool,
+    /// Start the run as a job and return at once
+    /// ([`Engine::start_workflow_run`]); otherwise the call waits for it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub detach: bool,
     /// The definition that runs, fixed when an agent's run is held for
     /// approval: the approved run is the one the person saw.
     #[serde(skip)]
@@ -162,6 +166,9 @@ pub struct WorkflowRun {
     pub findings: Vec<RunFinding>,
     /// Findings that could not be stored, and why (no flow to attach to).
     pub skipped_findings: Vec<String>,
+    /// The `workflow_run` job the run was (debug runs have none).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub job_id: Option<i64>,
 }
 
 impl Engine {
@@ -451,33 +458,17 @@ impl Engine {
         }
     }
 
-    /// Run a workflow now. Agents call this through `perform` when the
-    /// workflow sends; a workflow that never sends only reads and raises
-    /// findings, so it runs directly (still audited).
+    /// Run a workflow now and wait for it. Agents call this through
+    /// `perform` when the workflow sends; a workflow that never sends only
+    /// reads and raises findings, so it runs directly (still audited).
+    /// Every run is a `workflow_run` job ([`crate::workflow_job`]).
     pub async fn run_workflow(
         self: &Arc<Self>,
         actor: &Origin,
         spec: WorkflowRunSpec,
     ) -> Result<WorkflowRun, Error> {
-        if matches!(actor, Origin::Agent(_)) && self.agents_stopped() {
-            return Err(Error::permission_denied("agents are stopped (kill switch)"));
-        }
-        let def = self.resolve_workflow(&spec)?;
-        let compiled = def.compile()?;
-        self.workflow_shell_gate(actor, &def, "run")?;
-        if def.acts() && matches!(actor, Origin::Agent(_)) && spec.resolved.is_none() {
-            // A run by an agent that sends or runs extension commands must
-            // come through `perform`, which fixes the definition and counts
-            // the budget.
-            return Err(Error::permission_denied(
-                "an agent's workflow run that sends or runs extension commands must go through the approval path",
-            ));
-        }
-
-        let (input, mut host) = self.workflow_input(actor, &spec, &def)?;
-        let opts = oxytalon_workflow::RunOptions { trace: spec.trace };
-        let report = oxytalon_workflow::run_with(&compiled, input, &mut host, opts).await;
-        Ok(self.finish_workflow_run(actor, &spec, &def, report, false))
+        let job = self.prepare_workflow_job(actor, spec)?;
+        Ok(job.run().await)
     }
 
     /// The run's input and the host it sends through.
@@ -562,6 +553,7 @@ impl Engine {
             report,
             findings,
             skipped_findings: skipped,
+            job_id: None,
         }
     }
 

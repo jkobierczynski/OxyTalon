@@ -2532,6 +2532,18 @@ async fn an_agent_runs_a_workflow_under_supervision() {
                 2,
                 "{traced}"
             );
+            // Every run is a job; wait false returns the job at once.
+            let s = m.ok(
+                "job_status",
+                json!({ "id": traced["job_id"], "wait_s": 30 }),
+            );
+            assert_eq!(s["job"]["kind"], "workflow_run", "{s}");
+            assert_eq!(s["job"]["state"], "done", "{s}");
+            let started = m.ok(
+                "workflow_run",
+                json!({ "definition": offline, "wait": false }),
+            );
+            assert_eq!(started["job"]["kind"], "workflow_run", "{started}");
             m
         }
     })

@@ -105,7 +105,7 @@ pub(super) fn tools() -> Vec<Tool> {
         Tool {
             name: "workflow_run",
             title: "Run a workflow",
-            description: "Run a saved workflow (name) or a definition on a flow (flow_id: its request, response and target) or against a url. A workflow that sends is one approval whose cost is its max_sends; its requests go through scope and are recorded as flows (component workflow), and an out-of-scope send ends the run with nothing sent. One that never sends runs at once. Findings are stored with source workflow (check workflow/<name>/<check>). Returns the status, sends, findings, log, output and final variables (cut).",
+            description: "Run a saved workflow (name) or a definition on a flow (flow_id: its request, response and target) or against a url. A workflow that sends is one approval whose cost is its max_sends; its requests go through scope and are recorded as flows (component workflow), and an out-of-scope send ends the run with nothing sent. One that never sends runs at once. Findings are stored with source workflow (check workflow/<name>/<check>). Every run is a job (kind workflow_run, on the Dashboard; job_status, job_results and job_cancel work on it). Returns the status, sends, findings, log, output, final variables (cut) and job_id; with wait false it returns the job at once and the run goes on (follow it with job_status).",
             input_schema: obj(
                 json!({
                     "name": { "type": "string", "description": "A saved workflow." },
@@ -115,6 +115,7 @@ pub(super) fn tools() -> Vec<Tool> {
                     "params": { "type": "object", "additionalProperties": { "type": "string" } },
                     "payload": { "type": "string" },
                     "trace": { "type": "boolean", "description": "Return a trace: every executed step with the values it read and wrote and where it went next." },
+                    "wait": { "type": "boolean", "description": "Wait for the run to end (default true); false starts it as a job and returns the job." },
                     "wait_s": { "type": "integer", "minimum": 0, "description": WAIT_S }
                 }),
                 &[],
@@ -301,6 +302,9 @@ async fn run(ctx: &Ctx, a: &Args<'_>) -> R {
     let mut spec = run_spec(a)?;
     if a.bool("trace")?.unwrap_or(false) {
         spec.insert("trace".into(), json!(true));
+    }
+    if !a.bool("wait")?.unwrap_or(true) {
+        spec.insert("detach".into(), json!(true));
     }
     let r = ctx
         .client()
