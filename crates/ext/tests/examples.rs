@@ -48,6 +48,8 @@ fn wit_copy_matches_host() {
 #[derive(Default)]
 struct MemServices {
     kv: HashMap<String, Vec<u8>>,
+    /// Settings a person filled in, as JSON.
+    settings: HashMap<String, String>,
 }
 
 impl Services for MemServices {
@@ -62,6 +64,9 @@ impl Services for MemServices {
     fn storage_delete(&mut self, key: &str) {
         self.kv.remove(key);
     }
+    fn setting(&mut self, name: &str) -> Option<String> {
+        self.settings.get(name).cloned()
+    }
 }
 
 #[test]
@@ -71,6 +76,16 @@ fn payloads_example_loads_and_works() {
     };
     let host = Host::new().unwrap();
     let component = host.compile(&bytes).unwrap();
+
+    // It reads settings, which is no capability, and the manifest declares
+    // the same.
+    let manifest = include_str!("../../../extensions/examples/payloads/oxytalon-extension.toml");
+    let manifest = oxytalon_ext::Manifest::parse(manifest).unwrap();
+    let mut given = MemServices::default();
+    for (name, value) in [("default-group", "\"sqli\""), ("max-payloads", "3")] {
+        assert!(manifest.setting(name).is_some());
+        given.settings.insert(name.into(), value.into());
+    }
 
     // It imports only the granted `storage` capability and exports the three
     // interfaces the manifest declares.
@@ -87,6 +102,7 @@ fn payloads_example_loads_and_works() {
             .into_iter()
             .collect::<BTreeSet<_>>()
     );
+    manifest.check_shape(&shape).unwrap();
 
     let grants = [Capability::Storage].into_iter().collect();
     let mut ext = host
@@ -97,6 +113,16 @@ fn payloads_example_loads_and_works() {
             Box::new(MemServices::default()),
         )
         .unwrap();
+
+    // The settings count where the fuzzer says nothing.
+    let mut set = host
+        .load(&component, &grants, Limits::default(), Box::new(given))
+        .unwrap();
+    let preset = set.generate("{}").unwrap();
+    assert_eq!(preset.len(), 3);
+    let sqli = set.generate(r#"{"group":"sqli","limit":3}"#).unwrap();
+    assert_eq!(preset, sqli);
+    assert!(set.generate(r#"{"limit":4}"#).unwrap().len() > 3);
 
     // A built-in group emits its set; an unknown group is an error.
     let xss = ext.generate(r#"{"group":"xss"}"#).unwrap();

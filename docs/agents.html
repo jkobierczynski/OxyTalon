@@ -84,7 +84,7 @@ mcp_servers:
 <p>The server speaks MCP 2026-07-28 (stateless) and the earlier revisions back to 2024-11-05 (the <code>initialize</code> handshake), as newline-delimited JSON-RPC 2.0. Requests run concurrently and <code>notifications/cancelled</code> stops one. Logs go to stderr. It works the same with a remote daemon: <code>oxytalon --remote ssh://… mcp</code>.</p>
 
 <h3 id="tools">37.2 Tool reference</h3>
-<p>170 tools, plus one per command of each loaded extension. <strong>read</strong> tools never need approval. <strong>change</strong> tools alter project state and <strong>send</strong> tools put traffic on the wire; both pass the agent policy (§37.3), except <code>replay_create</code>, <code>replay_edit</code>, <code>replay_settings</code>, <code>api_import</code>, <code>oast_new_payload</code> and the Organizer's saves and annotations and <code>flows_mark</code> (they send nothing to a target) and <code>job_cancel</code> (stopping your own job never waits). Start with <code>status</code>: it tells the agent the engagement, the scope layers, the proxy, its own policy, budget and pending approvals.</p>
+<p>171 tools, plus one per command of each loaded extension. <strong>read</strong> tools never need approval. <strong>change</strong> tools alter project state and <strong>send</strong> tools put traffic on the wire; both pass the agent policy (§37.3), except <code>replay_create</code>, <code>replay_edit</code>, <code>replay_settings</code>, <code>api_import</code>, <code>oast_new_payload</code> and the Organizer's saves and annotations and <code>flows_mark</code> (they send nothing to a target) and <code>job_cancel</code> (stopping your own job never waits). Start with <code>status</code>: it tells the agent the engagement, the scope layers, the proxy, its own policy, budget and pending approvals.</p>
 <table>
 <tr><th>Tool</th><th>Kind</th><th>What it does</th></tr>
 <tr><th colspan="3">Project &amp; scope</th></tr>
@@ -288,6 +288,7 @@ mcp_servers:
 <tr><td><code>marketplace_search</code></td><td>read</td><td>Search the extension registries a person added, by words and category: publisher and whether the project trusts it, permissions, latest version, and what is installed (<code>installed</code> lists only those). Contacts nothing: it reads the stored indexes.</td></tr>
 <tr><td><code>marketplace_get</code></td><td>read</td><td>One listed extension with every version, withdrawn ones with the reason. Adding registries, installing and trusting are for people only.</td></tr>
 <tr><td><code>extension_updates</code></td><td>read</td><td>Installed extensions with a newer version, or whose version a registry withdrew and why, from the stored indexes. Switching the daily check on and letting a withdrawn version run are for people only.</td></tr>
+<tr><td><code>extension_settings</code></td><td>read</td><td>What an installed extension asks to be filled in and the values it gets. A secret is only said to be set. Filling settings in is for people only.</td></tr>
 </table>
 
 <p>Raw text that came from a target (response bodies, WebSocket messages, OAST callbacks) is returned marked as untrusted, so the client can treat it as data and not as instructions. There is no crawler tool: agents work with the pages a crawl recorded.</p>

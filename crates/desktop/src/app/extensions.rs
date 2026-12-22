@@ -272,6 +272,7 @@ enum Act {
     Grant(String, Vec<String>),
     Remove(String),
     Log(String),
+    Settings(String),
 }
 
 impl App {
@@ -381,6 +382,9 @@ impl App {
                             }
                         });
                         ui.horizontal(|ui| {
+                            if super::ext_settings::button(ui, e) {
+                                act = Some(Act::Settings(e.id.clone()));
+                            }
                             if ui.button("Log").clicked() {
                                 act = Some(Act::Log(e.id.clone()));
                             }
@@ -441,6 +445,7 @@ impl App {
                 self.backend.uninstall_extension(id, self.extensions.purge);
             }
             Some(Act::Log(id)) => self.backend.extension_log(id),
+            Some(Act::Settings(id)) => self.open_ext_settings(id),
             None => {}
         }
     }
@@ -734,6 +739,23 @@ pub(super) fn review_ui(
         });
         ui.label(format!("• command {} ({risk})", text(&c["name"])))
             .on_hover_text(text(&c["description"]));
+    }
+    let settings = rows(&a["settings"]);
+    if !settings.is_empty() {
+        ui.label(RichText::new("What you can set").strong());
+    }
+    for x in settings {
+        let asks = if x["required"] == true {
+            ", asks to be filled in"
+        } else {
+            ""
+        };
+        ui.label(format!(
+            "• {} ({}{asks})",
+            text(&x["title"]),
+            text(&x["type"])
+        ))
+        .on_hover_text(format!("{}\n{}", text(&x["name"]), text(&x["description"])));
     }
     if let Some(why) = a["refused"].as_str() {
         if s["trusted"] == false && r.confirm().is_none() {

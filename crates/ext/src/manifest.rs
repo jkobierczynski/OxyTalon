@@ -7,6 +7,7 @@ use oxytalon_market::Requires;
 use oxytalon_model::Error;
 use serde::{Deserialize, Serialize};
 
+use crate::setting::{MAX_SETTINGS, SettingDef};
 use crate::{Capability, Export};
 
 /// The file name of a manifest in a bundle directory.
@@ -75,6 +76,10 @@ pub struct Manifest {
     /// in `provides`.
     #[serde(default, rename = "status", skip_serializing_if = "Vec::is_empty")]
     pub statuses: Vec<StatusDef>,
+    /// Its settings (`[[setting]]` tables): clients draw the form, and the
+    /// extension reads the values through the `settings` import.
+    #[serde(default, rename = "setting", skip_serializing_if = "Vec::is_empty")]
+    pub settings: Vec<SettingDef>,
 }
 
 /// Most views one extension may declare.
@@ -450,7 +455,32 @@ impl Manifest {
         self.validate_actions()?;
         self.validate_transforms()?;
         self.validate_columns()?;
-        self.validate_statuses()
+        self.validate_statuses()?;
+        self.validate_settings()
+    }
+
+    fn validate_settings(&self) -> Result<(), Error> {
+        if self.settings.len() > MAX_SETTINGS {
+            return Err(Error::invalid(format!("at most {MAX_SETTINGS} settings")));
+        }
+        let mut seen = std::collections::BTreeSet::new();
+        for s in &self.settings {
+            Self::check_ui_name("setting", &s.name)?;
+            if !seen.insert(s.name.as_str()) {
+                return Err(Error::invalid(format!(
+                    "setting {:?} is named twice",
+                    s.name
+                )));
+            }
+            Self::check_ui_text("setting", &s.name, &s.title, &s.description)?;
+            s.validate()?;
+        }
+        Ok(())
+    }
+
+    /// The setting named `name`.
+    pub fn setting(&self, name: &str) -> Option<&SettingDef> {
+        self.settings.iter().find(|s| s.name == name)
     }
 
     fn validate_categories(&self) -> Result<(), Error> {
@@ -998,7 +1028,17 @@ impl Manifest {
                 )));
             }
         }
-        Ok(())
+        match (shape.settings, self.settings.is_empty()) {
+            (true, true) => Err(Error::invalid(
+                "the component reads settings but the manifest declares none ([[setting]])",
+            )),
+            (false, false) => Err(Error::invalid(format!(
+                "the manifest declares settings but the component does not import {}, so filling \
+                 them in would do nothing",
+                crate::settings_import()
+            ))),
+            _ => Ok(()),
+        }
     }
 }
 
@@ -1048,6 +1088,26 @@ provides = ["passive-check"]
             "unknown keys"
         );
         assert!(Manifest::parse("id = ").is_err(), "not TOML");
+    }
+
+    #[test]
+    fn setting_tables_are_checked() {
+        let one = |t: &str| Manifest::parse(&format!("{BASE}\n{t}"));
+        let m = one("[[setting]]\nname = \"api-key\"\ntitle = \"API key\"\ntype = \"secret\"");
+        assert!(m.unwrap().setting("api-key").unwrap().secret());
+        for bad in [
+            "[[setting]]\nname = \"API\"\ntitle = \"x\"\ntype = \"text\"",
+            "[[setting]]\nname = \"a\"\ntitle = \"\"\ntype = \"text\"",
+            "[[setting]]\nname = \"a\"\ntitle = \"x\"\ntype = \"text\"\n\
+             [[setting]]\nname = \"a\"\ntitle = \"y\"\ntype = \"text\"",
+            "[[setting]]\nname = \"a\"\ntitle = \"x\"\ntype = \"secret\"\ndefault = \"k\"",
+        ] {
+            assert!(one(bad).is_err(), "{bad}");
+        }
+        let many: String = (0..=MAX_SETTINGS)
+            .map(|i| format!("[[setting]]\nname = \"s{i}\"\ntitle = \"x\"\ntype = \"text\"\n"))
+            .collect();
+        assert!(one(&many).is_err());
     }
 
     #[test]

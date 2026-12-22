@@ -2887,6 +2887,7 @@ fn extension_row(x: &pb::ExtensionInfo) -> Value {
         "requires": x.requires.as_ref().map(|r| json!({
             "oxytalon": r.oxytalon, "modules": r.modules, "extensions": r.extensions,
         })),
+        "settings": x.settings, "settings_needed": x.settings_needed,
         "fault": if x.fault.is_empty() { Value::Null } else { json!(x.fault) },
         "commands": x.commands.iter().map(command_row).collect::<Vec<_>>(),
         "hook": x.hook.as_ref().map(|h| json!({

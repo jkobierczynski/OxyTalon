@@ -17,6 +17,8 @@ use super::{Output, st};
 
 #[path = "ext_registry.rs"]
 mod registry;
+#[path = "ext_settings.rs"]
+mod settings;
 
 #[derive(Subcommand)]
 pub(crate) enum ExtCmd {
@@ -136,6 +138,27 @@ pub(crate) enum ExtCmd {
         /// Stop it again.
         #[arg(long)]
         undo: bool,
+    },
+    /// Show an extension's settings, or fill them in (people only). The
+    /// extension reads new values from its next call on.
+    Settings {
+        id: String,
+        /// Set a value; repeat it for more settings, and for each line of a
+        /// list.
+        #[arg(long, value_name = "NAME=VALUE")]
+        set: Vec<String>,
+        /// Clear one, so that its default counts again.
+        #[arg(long, value_name = "NAME")]
+        unset: Vec<String>,
+        /// Set a secret, from --from-env or --stdin. It is never shown.
+        #[arg(long, value_name = "NAME", requires = "source")]
+        secret: Option<String>,
+        /// The environment variable that holds the secret.
+        #[arg(long, value_name = "VAR", group = "source", requires = "secret")]
+        from_env: Option<String>,
+        /// Read the secret from standard input.
+        #[arg(long, group = "source", requires = "secret")]
+        stdin: bool,
     },
     /// Make a signing key (no project needed).
     Keygen {
@@ -326,6 +349,8 @@ pub(crate) fn ext_json(x: &pb::ExtensionInfo) -> Value {
         "previous_version": or_null(&x.previous_version),
         "source": or_null(&x.source),
         "requires": requires_json(x),
+        "settings": x.settings,
+        "settings_needed": x.settings_needed,
         "installed_ms": x.installed_ms, "updated_ms": x.updated_ms,
         "commands": x.commands.iter().map(command_json).collect::<Vec<_>>(),
         "hook": hook_json(x),
@@ -363,6 +388,19 @@ async fn pin(id: String, pinned: bool, c: &mut Client, out: &Output) -> Result<(
     let x = c.pin_extension(r).await.map_err(st)?.into_inner();
     out.ok(&ext_json(&x), || line(&x));
     Ok(())
+}
+
+/// A secret from the environment variable `var`, else all of standard input
+/// without the line break that ends it.
+fn read_secret(var: Option<String>) -> Result<String, Error> {
+    if let Some(var) = var {
+        return std::env::var(&var)
+            .map_err(|_| Error::invalid(format!("the environment variable {var} is not set")));
+    }
+    let text = std::io::read_to_string(std::io::stdin())
+        .map_err(|e| Error::invalid(format!("cannot read standard input: {e}")))?;
+    let text = text.strip_suffix('\n').unwrap_or(&text);
+    Ok(text.strip_suffix('\r').unwrap_or(text).to_string())
 }
 
 fn or_null(s: &str) -> Value {
@@ -423,6 +461,19 @@ fn line(x: &pb::ExtensionInfo) -> String {
         + &transforms_line(x)
         + &columns_line(x)
         + &statuses_line(x)
+        + &settings_line(x)
+}
+
+fn settings_line(x: &pb::ExtensionInfo) -> String {
+    if x.settings.is_empty() {
+        return String::new();
+    }
+    let needed = if x.settings_needed.is_empty() {
+        String::new()
+    } else {
+        format!(" (fill in {})", x.settings_needed.join(", "))
+    };
+    format!("; settings: {}{needed}", x.settings.join(", "))
 }
 
 fn columns_line(x: &pb::ExtensionInfo) -> String {
@@ -732,6 +783,7 @@ fn review_text(r: &Value) -> String {
             s(&c["risk"])
         ));
     }
+    l.extend(settings::review_lines(&r["settings"]));
     match r["refused"].as_str() {
         None => l.push("this project allows installing it".into()),
         Some(why) => l.push(format!("would be refused: {why}")),
@@ -875,6 +927,21 @@ pub(crate) async fn ext(cmd: ExtCmd, c: &mut Client, out: &Output) -> Result<(),
         ExtCmd::AllowWithdrawn { id, version, undo } => {
             let r = json!({ "id": id, "version": version, "allow": !undo });
             registry::allow_withdrawn(&r, c, out).await?;
+        }
+        ExtCmd::Settings {
+            id,
+            set,
+            unset,
+            secret,
+            from_env,
+            stdin: _,
+        } => {
+            let secret = match secret {
+                Some(name) => Some((name, read_secret(from_env)?)),
+                None => None,
+            };
+            let change = settings::Change { set, unset, secret };
+            settings::run(&id, change, c, out).await?;
         }
         ExtCmd::Pin { id } => pin(id, true, c, out).await?,
         ExtCmd::Unpin { id } => pin(id, false, c, out).await?,

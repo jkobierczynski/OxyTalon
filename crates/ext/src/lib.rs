@@ -28,6 +28,7 @@ use wasmtime::{Config, Engine, Store, StoreLimits, StoreLimitsBuilder};
 
 pub mod manifest;
 pub mod samples;
+pub mod setting;
 pub use manifest::{MANIFEST_FILE, Manifest};
 pub use oxytalon_model::ui;
 /// A compiled component, as [`Host::compile`] returns it (cheap to clone).
@@ -50,12 +51,19 @@ pub use bindings::oxytalon::extension::http_send::HttpResponse;
 pub use bindings::oxytalon::extension::log::Level;
 pub use bindings::oxytalon::extension::probe::ProbeResponse;
 pub use bindings::oxytalon::extension::types::{Exchange, Issue, Severity};
-use bindings::oxytalon::extension::{http_send, log, probe, storage};
+use bindings::oxytalon::extension::{http_send, log, probe, settings, storage};
 
 /// The interface version this host implements.
 pub const API_VERSION: &str = "0.1.0";
 /// The WIT package the host offers.
 pub const PACKAGE: &str = "oxytalon:extension";
+
+/// The import an extension reads its settings through. It is no
+/// [`Capability`]: it gives nothing but the values a person typed for this
+/// extension.
+pub(crate) fn settings_import() -> String {
+    format!("{PACKAGE}/settings@{API_VERSION}")
+}
 
 /// What a component may import, by capability name.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -243,6 +251,10 @@ pub trait Services: Send {
     fn storage_get(&mut self, key: &str) -> Option<Vec<u8>>;
     fn storage_set(&mut self, key: &str, value: &[u8]) -> Result<(), String>;
     fn storage_delete(&mut self, key: &str);
+    /// The extension's setting `name`, as JSON text.
+    fn setting(&mut self, _name: &str) -> Option<String> {
+        None
+    }
 }
 
 /// Where a command's sends go: the engine's scope-checked path, set up for
@@ -370,6 +382,15 @@ impl storage::Host for State {
     }
 }
 
+impl settings::Host for State {
+    fn get(&mut self, name: String) -> Option<String> {
+        if name.len() > MAX_KEY {
+            return None;
+        }
+        self.services.setting(&name)
+    }
+}
+
 impl bindings::oxytalon::extension::types::Host for State {}
 
 /// The compiler and runtime shared by every extension of a daemon.
@@ -391,6 +412,8 @@ pub struct Shape {
     pub imports: Grants,
     /// What it exports.
     pub exports: BTreeSet<Export>,
+    /// It reads settings (the `settings` import).
+    pub settings: bool,
 }
 
 fn ext_err(code: ErrorCode, msg: impl Into<String>) -> Error {
@@ -436,8 +459,13 @@ impl Host {
     pub fn shape(&self, component: &Component) -> Result<Shape, Error> {
         let ty = component.component_type();
         let mut imports = Grants::new();
+        let mut settings = false;
         for (name, _) in ty.imports(&self.engine) {
             if name == format!("{PACKAGE}/types@{API_VERSION}") {
+                continue;
+            }
+            if name == settings_import() {
+                settings = true;
                 continue;
             }
             match Capability::ALL
@@ -452,7 +480,7 @@ impl Host {
                         ErrorCode::PermissionDenied,
                         format!(
                             "the component imports {name:?}, which this host does not offer \
-                             (only {PACKAGE}/{{log,storage,http-send,probe}}@{API_VERSION}; no WASI, files or sockets)"
+                             (only {PACKAGE}/{{log,storage,settings,http-send,probe}}@{API_VERSION}; no WASI, files or sockets)"
                         ),
                     ));
                 }
@@ -464,7 +492,11 @@ impl Host {
                 exports.insert(x);
             }
         }
-        Ok(Shape { imports, exports })
+        Ok(Shape {
+            imports,
+            exports,
+            settings,
+        })
     }
 
     /// Instantiate `component` with the `granted` capabilities. Refused
@@ -498,6 +530,10 @@ impl Host {
             |s| s,
         )
         .map_err(|e| Error::internal(describe(&e)))?;
+        if shape.settings {
+            settings::add_to_linker::<State, HasSelf<State>>(&mut linker, |s| s)
+                .map_err(|e| Error::internal(describe(&e)))?;
+        }
         for c in &shape.imports {
             let r = match c {
                 Capability::Log => log::add_to_linker::<State, HasSelf<State>>(&mut linker, |s| s),

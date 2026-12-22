@@ -138,6 +138,48 @@ It then runs only while all of that is there. A requirement gives it no access:
 it cannot call the extensions it names, and shares none of their permissions.
 They must be listed in the same registry as yours.
 
+### Settings
+
+What a person has to fill in (an address, a limit, a key) goes in `[[setting]]`
+tables, at most 40. OxyTalon draws the form, checks and stores the values:
+
+```toml
+[[setting]]
+name = "max-payloads"
+title = "Most payloads per run"
+description = "Empty for no limit."
+type = "integer"            # text | integer | switch | choice | list | secret
+min = 1
+max = 1000
+
+[[setting]]
+name = "api-key"
+title = "API key"
+type = "secret"
+required = true             # shown as "needs a value" until it is filled in
+```
+
+`default` works for every type but `secret`. Also: `multiline` and `max_length`
+for text, `options` for a choice.
+
+Read a value through the `settings` interface, which is not a capability and
+needs no grant (add `import oxytalon:extension/settings@0.1.0;` to the world):
+
+```rust
+let limit = settings::get("max-payloads"); // Some("25"), JSON, or None
+```
+
+It answers with what a person set, else the default, else nothing, and only for
+the settings your own manifest declares. A change counts from the next call.
+`required` does not stop the extension from running, so handle a missing value.
+The component must import `settings` exactly when the manifest has `[[setting]]`
+tables, or the bundle is refused.
+
+A secret is given to your extension and to nobody else: no form, answer, log or
+audit entry of OxyTalon shows it. Do not put it in a view, a log line or an
+error yourself. It is deleted when the extension is removed and when a version
+signed by another publisher replaces yours, so a person fills it in again.
+
 ## 4. Build and install
 
 ```sh
@@ -275,7 +317,8 @@ cut to `limit`), a **tool tab** to browse the built-in sets and build up a
 stored. The custom list lives in the project's per-extension `storage`, so it
 is the first example to request a capability (`storage`); it still sends
 nothing — the generator and `list` only read, `add`/`clear` only write
-storage. The groups and the storage format are pure logic in
+storage. Two **settings** give the group and the limit to use when the Fuzzer
+names none. The groups and the storage format are pure logic in
 [`payloads-core`](../extensions/examples/payloads-core), unit-tested on the
 host.
 

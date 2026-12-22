@@ -33,6 +33,7 @@ pub mod decoder;
 mod discover;
 mod dom;
 mod ext_cells;
+mod ext_settings;
 pub mod ext_views;
 mod extensions;
 mod extract;
@@ -622,6 +623,8 @@ pub struct App {
     workflows: workflows::WorkflowsUi,
     extensions: extensions::ExtensionsUi,
     market: marketplace::MarketUi,
+    /// The open settings form of an extension.
+    ext_form: Option<ext_settings::Form>,
     ext_views: ext_views::ExtViews,
     /// Filled extension cells (History columns and status items).
     ext_cells: ext_cells::ExtCells,
@@ -786,6 +789,7 @@ impl App {
             workflows: workflows::WorkflowsUi::default(),
             extensions: extensions::ExtensionsUi::default(),
             market: marketplace::MarketUi::default(),
+            ext_form: None,
             ext_views: ext_views::ExtViews::default(),
             ext_cells: ext_cells::ExtCells::default(),
             ext_action: None,
@@ -908,6 +912,7 @@ impl App {
         self.search_reset();
         self.extensions_reset();
         self.market = marketplace::MarketUi::default();
+        self.ext_form = None;
         self.modules.reset();
         self.ext_views.reset();
         self.network_reset();
@@ -5553,6 +5558,7 @@ impl App {
         self.history_dialogs(&ctx);
         self.filter_dialog(&ctx);
         self.ext_action_modal(&ctx);
+        self.ext_settings_dialog(&ctx);
         self.appearance_window(&ctx);
         if self.show_log {
             self.log_window(&ctx);

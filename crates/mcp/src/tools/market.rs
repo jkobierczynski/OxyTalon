@@ -46,6 +46,12 @@ pub(super) fn tools() -> Vec<Tool> {
             "What the project's registries say about the installed extensions, from their stored indexes (nothing is contacted): newer versions with the permissions they add, installed versions a registry withdrew and why (those are stopped unless a person let them run), registries whose last check failed, and whether the daily check is on.",
             obj(json!({}), &[]),
         ),
+        ro(
+            "extension_settings",
+            "Show an installed extension's settings",
+            "The settings an installed extension declares: type, title, description, the value it gets, and whether a person set it. A secret is only said to be set. Filling settings in is for a person: say which ones need a value (`needed`) and why.",
+            obj(json!({ "id": { "type": "string" } }), &["id"]),
+        ),
     ]
 }
 
@@ -54,6 +60,7 @@ pub(super) async fn call(ctx: &Ctx, name: &str, a: &Args<'_>) -> Option<R> {
         "marketplace_search" => Some(search(ctx, a).await),
         "marketplace_get" => Some(get(ctx, a).await),
         "extension_updates" => Some(updates(ctx).await),
+        "extension_settings" => Some(settings(ctx, a).await),
         _ => None,
     }
 }
@@ -106,6 +113,15 @@ async fn updates(ctx: &Ctx) -> R {
     let r = ctx
         .client()
         .get_extension_updates(ctx.req(request(Map::new())))
+        .await?
+        .into_inner();
+    noted(&r.json)
+}
+
+async fn settings(ctx: &Ctx, a: &Args<'_>) -> R {
+    let r = ctx
+        .client()
+        .get_extension_settings(ctx.req(request(strings(a, &["id"])?)))
         .await?
         .into_inner();
     noted(&r.json)

@@ -79,6 +79,19 @@ CREATE TABLE extension_previous (
 );
 "#;
 
+/// Migration 43: the values a person gave an extension's settings, as JSON
+/// text. `secret` says the value was given as a secret: it is never shown
+/// again, whatever a later manifest says about the setting.
+pub(crate) const SETTINGS_MIGRATION: &str = r#"
+CREATE TABLE extension_settings (
+    ext     TEXT NOT NULL,
+    name    TEXT NOT NULL,
+    value   TEXT NOT NULL,
+    secret  INTEGER NOT NULL,
+    PRIMARY KEY (ext, name)
+);
+"#;
+
 /// Log lines kept per extension; older ones are dropped.
 pub const EXTENSION_LOG_KEEP: i64 = 1000;
 /// Keys one extension may store.
@@ -160,6 +173,25 @@ pub struct NewExtension {
     pub rollback: bool,
 }
 
+/// A setting's value as a person gave it.
+#[derive(Clone, PartialEq)]
+pub struct SettingValue {
+    pub value: serde_json::Value,
+    pub secret: bool,
+}
+
+impl std::fmt::Debug for SettingValue {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let mut d = f.debug_struct("SettingValue");
+        if self.secret {
+            d.field("value", &"(secret)");
+        } else {
+            d.field("value", &self.value);
+        }
+        d.field("secret", &self.secret).finish()
+    }
+}
+
 /// One extension log line.
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct ExtensionLogLine {
@@ -203,6 +235,22 @@ fn extension(r: &Row<'_>) -> rusqlite::Result<StoredExtension> {
     })
 }
 
+fn setting(r: &Row<'_>) -> rusqlite::Result<SettingValue> {
+    Ok(SettingValue {
+        value: json_col(r, 1)?,
+        secret: r.get(2)?,
+    })
+}
+
+fn forget_secrets(tx: &rusqlite::Transaction<'_>, ext: &str) -> Result<(), Error> {
+    tx.execute(
+        "DELETE FROM extension_settings WHERE ext = ?1 AND secret",
+        [ext],
+    )
+    .map(|_| ())
+    .map_err(db_err)
+}
+
 fn not_found(id: &str) -> Error {
     Error::new(
         ErrorCode::NotFound,
@@ -221,6 +269,9 @@ impl Store {
     /// were given to whoever made the installed version: when the bundle
     /// comes from another key (or gains or loses its signature) none carry
     /// over and it is stored disabled.
+    ///
+    /// Its secret settings were typed for that publisher too, so they are
+    /// deleted then.
     ///
     /// The bundle it replaces is kept as the previous version. Going back
     /// to it is an install like any other, so it gets the grants that
@@ -268,6 +319,9 @@ impl Store {
                 [&x.id],
             )
             .map_err(db_err)?;
+        }
+        if !same_signer {
+            forget_secrets(&tx, &x.id)?;
         }
         tx.execute(
             "INSERT INTO extensions (id, name, version, description, manifest, component, sha256,
@@ -529,7 +583,86 @@ impl Store {
         self.extension(id)
     }
 
-    /// Remove an extension. Its stored data and log stay unless `purge`.
+    /// The values given to extension `ext`'s settings, by name.
+    pub fn extension_settings(
+        &self,
+        ext: &str,
+    ) -> Result<std::collections::BTreeMap<String, SettingValue>, Error> {
+        let mut st = self
+            .conn
+            .prepare("SELECT name, value, secret FROM extension_settings WHERE ext = ?1")
+            .map_err(db_err)?;
+        st.query_map([ext], |r| Ok((r.get(0)?, setting(r)?)))
+            .map_err(db_err)?
+            .collect::<Result<_, _>>()
+            .map_err(db_err)
+    }
+
+    pub fn extension_setting(&self, ext: &str, name: &str) -> Result<Option<SettingValue>, Error> {
+        self.conn
+            .query_row(
+                "SELECT name, value, secret FROM extension_settings WHERE ext = ?1 AND name = ?2",
+                [ext, name],
+                setting,
+            )
+            .optional()
+            .map_err(db_err)
+    }
+
+    /// Set (`Some`) or clear (`None`) settings of an extension, all or none.
+    /// The audit entry (`extension.settings.set`) holds the values, and of a
+    /// secret only that it was set.
+    pub fn set_extension_settings(
+        &mut self,
+        actor: &Origin,
+        ext: &str,
+        changes: &[(String, Option<SettingValue>)],
+    ) -> Result<(), Error> {
+        let version = self.extension(ext)?.version;
+        let tx = self.conn.transaction().map_err(db_err)?;
+        let mut set = serde_json::Map::new();
+        let (mut secrets, mut cleared) = (Vec::new(), Vec::new());
+        for (name, v) in changes {
+            match v {
+                Some(v) => {
+                    tx.execute(
+                        "INSERT OR REPLACE INTO extension_settings (ext, name, value, secret)
+                         VALUES (?1, ?2, ?3, ?4)",
+                        params![ext, name, v.value.to_string(), v.secret],
+                    )
+                    .map_err(db_err)?;
+                    if v.secret {
+                        secrets.push(name);
+                    } else {
+                        set.insert(name.clone(), v.value.clone());
+                    }
+                }
+                None => {
+                    tx.execute(
+                        "DELETE FROM extension_settings WHERE ext = ?1 AND name = ?2",
+                        [ext, name],
+                    )
+                    .map_err(db_err)?;
+                    cleared.push(name);
+                }
+            }
+        }
+        append_audit_tx(
+            &tx,
+            actor,
+            "extension.settings.set",
+            &serde_json::json!({
+                "id": ext, "version": version, "set": set, "secrets_set": secrets,
+                "cleared": cleared,
+            }),
+            "ok",
+        )?;
+        tx.commit().map_err(db_err)
+    }
+
+    /// Remove an extension. Its stored data, settings and log stay unless
+    /// `purge`; its secret settings never do, since the next extension with
+    /// this id may be somebody else's.
     pub fn uninstall_extension(
         &mut self,
         actor: &Origin,
@@ -542,7 +675,10 @@ impl Store {
             .map_err(db_err)?;
         tx.execute("DELETE FROM extension_previous WHERE id = ?1", [id])
             .map_err(db_err)?;
+        forget_secrets(&tx, id)?;
         if purge {
+            tx.execute("DELETE FROM extension_settings WHERE ext = ?1", [id])
+                .map_err(db_err)?;
             tx.execute("DELETE FROM extension_kv WHERE ext = ?1", [id])
                 .map_err(db_err)?;
             tx.execute("DELETE FROM extension_log WHERE ext = ?1", [id])
@@ -709,6 +845,65 @@ mod tests {
             signer: signer.into(),
         });
         x
+    }
+
+    #[test]
+    fn secret_settings_never_pass_to_another_signer() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut s = Store::create(dir.path()).unwrap();
+        let me = Origin::User("t".into());
+        let val = |v: &str, secret| {
+            Some(SettingValue {
+                value: v.into(),
+                secret,
+            })
+        };
+        let give = |s: &mut Store| {
+            s.set_extension_settings(
+                &me,
+                "jwt",
+                &[
+                    ("key".into(), val("hunter2", true)),
+                    ("path".into(), val("/api", false)),
+                ],
+            )
+            .unwrap();
+        };
+        let names = |s: &Store| -> Vec<String> {
+            s.extension_settings("jwt").unwrap().into_keys().collect()
+        };
+        assert!(s.set_extension_settings(&me, "jwt", &[]).is_err());
+        let base = new("jwt", &[], &[]);
+        s.install_extension(&me, &signed(base.clone(), "a"))
+            .unwrap();
+        give(&mut s);
+        let x = s.extension_setting("jwt", "key").unwrap().unwrap();
+        assert!(x.secret && x.value == "hunter2");
+        assert!(!format!("{x:?}").contains("hunter2"));
+        // The same publisher's update keeps both.
+        s.install_extension(&me, &signed(base.clone(), "a"))
+            .unwrap();
+        assert_eq!(names(&s), ["key", "path"]);
+        // Another publisher, and no publisher at all, get no secret.
+        for next in [
+            signed(base.clone(), "b"),
+            base.clone(),
+            signed(base.clone(), "a"),
+        ] {
+            s.install_extension(&me, &next).unwrap();
+            assert_eq!(names(&s), ["path"], "{next:?}");
+            give(&mut s);
+        }
+        // Nor does whoever comes after an uninstall.
+        s.uninstall_extension(&me, "jwt", false).unwrap();
+        assert_eq!(names(&s), ["path"]);
+        s.install_extension(&me, &base).unwrap();
+        give(&mut s);
+        s.uninstall_extension(&me, "jwt", true).unwrap();
+        assert!(names(&s).is_empty());
+        let audit = format!("{:?}", s.audit_entries(1000).unwrap());
+        assert!(audit.contains("extension.settings.set") && audit.contains("/api"));
+        assert!(!audit.contains("hunter2"), "{audit}");
     }
 
     #[test]

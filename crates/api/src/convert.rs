@@ -3647,6 +3647,8 @@ pub fn extension_to_pb(x: oxytalon_core::extensions::ExtensionView) -> pb::Exten
         pinned: x.stored.pinned,
         previous_version: x.stored.previous.unwrap_or_default(),
         source: x.stored.source.unwrap_or_default(),
+        settings: x.settings,
+        settings_needed: x.settings_needed,
         requires: Some(pb::ExtensionRequires {
             oxytalon: x.requires.oxytalon.unwrap_or_default(),
             modules: x.requires.modules,

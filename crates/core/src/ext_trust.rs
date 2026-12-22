@@ -30,6 +30,7 @@
 use std::sync::Arc;
 
 use oxytalon_ext::manifest::Risk;
+use oxytalon_ext::setting::SettingDef;
 use oxytalon_ext::{Capability, Manifest};
 use oxytalon_market::{PublicKey, Signature, Version};
 use oxytalon_model::{Error, ErrorCode, Origin};
@@ -200,6 +201,8 @@ pub struct BundleReview {
     pub provides: Vec<Provided>,
     /// Its commands that change data or send requests.
     pub commands: Vec<CommandReview>,
+    /// The settings it has: what it will ask a person for.
+    pub settings: Vec<SettingDef>,
     /// The version installed now.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub installed: Option<InstalledReview>,
@@ -604,6 +607,7 @@ impl Engine {
                     description: c.description.clone(),
                 })
                 .collect(),
+            settings: m.settings.clone(),
             change: old
                 .as_ref()
                 .map_or("install", |o| change(&m.version, &o.version)),

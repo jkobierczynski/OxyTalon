@@ -1951,6 +1951,12 @@ fn the_marketplace_through_the_client_layer() {
     let v = ask(MarketCall::AllowWithdrawn, run).unwrap();
     assert_eq!(v["withdrawn"][0]["allowed"], true, "{v}");
 
+    // An extension without settings has an empty form, and takes nothing.
+    let v = ask(MarketCall::Settings, json!({ "id": "loud" })).unwrap();
+    assert_eq!(v["settings"], json!([]), "{v}");
+    let r = json!({ "id": "loud", "values": { "nope": 1 } });
+    assert!(ask(MarketCall::SetSettings, r).is_err());
+
     ask(MarketCall::RemoveRegistry, json!({ "name": "lab" })).unwrap();
     let v = ask(MarketCall::Search, json!({})).unwrap();
     assert_eq!(v["registries"], json!([]), "{v}");
