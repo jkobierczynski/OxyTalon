@@ -2454,6 +2454,7 @@ async fn an_agent_runs_a_workflow_under_supervision() {
             assert!(names.iter().any(|n| n == "verb-tampering"), "{lib}");
             let ok = m.ok("workflow_check", json!({ "definition": def }));
             assert_eq!(ok["sends"], true, "{ok}");
+            assert_eq!(ok["policy"]["approval"], "always", "{ok}");
             let bad = m.err(
                 "workflow_check",
                 json!({ "definition": { "name": "x", "steps": [{ "op": "nope" }] } }),
@@ -2476,6 +2477,13 @@ async fn an_agent_runs_a_workflow_under_supervision() {
     .await;
     assert_eq!(pending["action"], "workflow.run");
     assert_eq!(pending["cost"], 2, "{pending}");
+    assert!(
+        pending["summary"]
+            .as_str()
+            .unwrap()
+            .contains("methods GET HEAD OPTIONS"),
+        "the approval names the policy: {pending}"
+    );
     assert!(
         received.lock().unwrap().is_empty(),
         "nothing before approval"

@@ -240,12 +240,18 @@ pub(crate) async fn workflow(cmd: WorkflowCmd, c: &mut Client, out: &Output) -> 
                     .into_inner(),
             )?;
             out.ok(&v, || {
-                format!(
+                let mut t = format!(
                     "ok: {} ({} step(s), {})",
                     v["name"].as_str().unwrap_or_default(),
                     v["steps"],
                     sends_text(&v)
-                )
+                );
+                if v["sends"].as_bool() == Some(true)
+                    && let Some(p) = v["policy_text"].as_str()
+                {
+                    t.push_str(&format!("\n{p}"));
+                }
+                t
             });
         }
         WorkflowCmd::Save { file } => {

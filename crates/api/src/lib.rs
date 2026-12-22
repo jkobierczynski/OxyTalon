@@ -2824,6 +2824,7 @@ impl OxyTalon for Service {
         let def =
             oxytalon_workflow::Workflow::from_json(req.into_inner().definition_json.as_bytes())
                 .map_err(to_status)?;
+        let compiled = def.compile().map_err(to_status)?;
         Ok(json_reply(&serde_json::json!({
             "ok": true,
             "name": def.name,
@@ -2831,6 +2832,10 @@ impl OxyTalon for Service {
             "sends": def.sends(),
             "commands": def.commands(),
             "max_sends": def.max_sends,
+            "policy": compiled.policy,
+            "policy_text": compiled.policy.describe(),
+            "requests": compiled.request_budget(),
+            "widens": compiled.policy.widens(),
         })))
     }
 

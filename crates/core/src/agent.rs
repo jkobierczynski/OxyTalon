@@ -1070,6 +1070,9 @@ impl Engine {
         // an approved job must send what the person saw.
         // Session profiles are copied too: the macros the person sees are
         // the ones that run, and the budget counts their requests.
+        // `hold` makes an action wait for a person even where the agent
+        // policy would run it (a workflow's `approval: always`).
+        let mut hold = false;
         let cost = match &mut action {
             Action::FuzzStart(spec) => {
                 let (target, request) = self.resolve_job_source(&spec.source)?;
@@ -1315,17 +1318,29 @@ impl Engine {
             }
             Action::WorkflowRun(spec) => {
                 let def = self.resolve_workflow(spec)?;
-                def.compile()?;
+                let compiled = def.compile()?;
                 // Refused before anything is held: an agent never runs
                 // shell commands, approved or not.
                 self.workflow_shell_gate(actor, &def, "run")?;
-                let cost = u64::from(def.max_sends);
+                // `approval: always` holds every agent run; a definition
+                // the agent wrote itself (not saved by a person) whose
+                // policy widens methods or tools is held too.
+                hold = compiled.policy.approval == oxytalon_workflow::Approval::Always
+                    || (spec.workflow.is_none() && !compiled.policy.widens().is_empty());
+                let cost = u64::from(compiled.request_budget());
                 spec.resolved = Some(Box::new(def));
                 cost
             }
             Action::WorkflowSave(def) => {
-                def.compile()?;
+                let compiled = def.compile()?;
                 self.workflow_shell_gate(actor, def, "save")?;
+                let widens = compiled.policy.widens();
+                if !widens.is_empty() {
+                    human_only(
+                        actor,
+                        &format!("save a workflow whose policy allows {}", widens.join(", ")),
+                    )?;
+                }
                 0
             }
             Action::ExtensionCommand(spec) => {
@@ -1337,7 +1352,10 @@ impl Engine {
         let verdict = {
             let mut a = self.agents();
             let used = a.used(&who, now_ms());
-            verdict_for(&a.policy, class, used, cost)
+            match verdict_for(&a.policy, class, used, cost) {
+                Verdict::Run if hold => Verdict::Ask,
+                v => v,
+            }
         };
         match verdict {
             Verdict::Refuse(m) => {
@@ -2302,16 +2320,18 @@ impl Engine {
                     (None, Some(u)) => format!(" against {u}"),
                     _ => String::new(),
                 };
+                let policy = def.policy.clone().unwrap_or_default();
                 (
                     format!(
-                        "run workflow {:?}{on}: {} step(s), up to {} request(s){}",
+                        "run workflow {:?}{on}: {} step(s), up to {} request(s){}; {}",
                         def.name,
                         def.steps.len(),
-                        def.max_sends,
+                        def.max_sends.min(policy.max_requests),
                         match def.commands() {
                             c if c.is_empty() => String::new(),
                             c => format!(", runs extension command(s) {}", c.join(", ")),
-                        }
+                        },
+                        policy.describe()
                     ),
                     serde_json::json!({
                         "workflow": def.name,

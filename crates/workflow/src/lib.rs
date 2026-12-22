@@ -41,6 +41,7 @@ use serde::{Deserialize, Serialize};
 
 pub mod cond;
 pub mod library;
+pub mod policy;
 pub mod run;
 pub mod script;
 pub mod template;
@@ -50,6 +51,7 @@ mod tests;
 
 pub use cond::Condition;
 pub use library::{Builtin, builtin, builtins};
+pub use policy::{Approval, Policy};
 pub use run::{
     Checkpoint, ColorMark, CommandDone, CommandRequest, Control, Host, HostError, Report, RunInput,
     RunOptions, RunStatus, SendRecord, SendRequest, Sent, ShellRequest, TraceStep, VarView, run,
@@ -113,6 +115,9 @@ pub struct Workflow {
     /// defaults. A parameter without a default must be given.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub params: BTreeMap<String, Option<String>>,
+    /// What a run may send (see [`policy`]). Absent: the default policy.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub policy: Option<Policy>,
     pub steps: Vec<Step>,
 }
 
@@ -534,9 +539,12 @@ impl Workflow {
                 writes,
             });
         }
+        let mut policy = self.policy.clone().unwrap_or_default();
+        policy.check()?;
         Ok(Compiled {
             def: self.clone(),
             steps,
+            policy,
         })
     }
 }
@@ -908,6 +916,16 @@ fn regex_has_group(re: Option<&regex::bytes::Regex>) -> bool {
 pub struct Compiled {
     pub def: Workflow,
     pub(crate) steps: Vec<run::CStep>,
+    /// The policy its runs follow (the workflow's, checked, or the
+    /// default).
+    pub policy: Policy,
+}
+
+impl Compiled {
+    /// Requests one run may send: `max_sends`, capped by the policy.
+    pub fn request_budget(&self) -> u32 {
+        self.def.max_sends.min(self.policy.max_requests)
+    }
 }
 
 fn at(i: usize, e: Error) -> Error {

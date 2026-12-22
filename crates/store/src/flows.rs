@@ -804,6 +804,26 @@ impl FlowReader {
         }
     }
 
+    /// How many flows `component` recorded since `since_ms` whose test
+    /// starts with `test_prefix` (a workflow's flows are tested
+    /// `<workflow> <step>`). Used for daily caps.
+    pub fn count_component_flows(
+        &self,
+        component: &str,
+        test_prefix: &str,
+        since_ms: i64,
+    ) -> Result<u64, Error> {
+        self.conn
+            .query_row(
+                "SELECT COUNT(*) FROM flows WHERE component = ?1 AND started_ms >= ?3 \
+                 AND substr(COALESCE(test, ''), 1, length(?2)) = ?2",
+                rusqlite::params![component, test_prefix, since_ms],
+                |r| r.get::<_, i64>(0),
+            )
+            .map(|n| n.max(0) as u64)
+            .map_err(db_err)
+    }
+
     /// The component that sent a flow (`crawler`, `active`, ...), if tagged.
     pub fn flow_component(&self, id: i64) -> Result<Option<String>, Error> {
         self.conn

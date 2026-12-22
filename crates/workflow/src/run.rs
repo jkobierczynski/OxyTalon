@@ -96,6 +96,9 @@ pub enum HostError {
     Stopped(String),
     /// Anything else (a request that does not parse, a bad target).
     Failed(String),
+    /// The workflow's policy refused this request: nothing was sent, the
+    /// step's variable is left unset and the run goes on.
+    Refused(String),
 }
 
 /// The only way out of a run.
@@ -886,6 +889,18 @@ pub async fn run_with<H: Host>(
                             break;
                         }
                     }
+                    Err(HostError::Refused(reason)) => {
+                        r.log
+                            .push(format!("{}: refused by policy: {reason}", step.label));
+                        r.sends.push(SendRecord {
+                            step: step.label.clone(),
+                            target,
+                            flow_id: None,
+                            status: None,
+                            error: Some(format!("refused by policy: {reason}")),
+                        });
+                        vars.map.remove(into.as_str());
+                    }
                     Err(HostError::OutOfScope(reason)) => {
                         r.status = RunStatus::OutOfScope {
                             step: step.label.clone(),
@@ -986,7 +1001,7 @@ pub async fn run_with<H: Host>(
                         };
                         break;
                     }
-                    Err(HostError::Failed(e)) => {
+                    Err(HostError::Failed(e) | HostError::Refused(e)) => {
                         r.status = fail(e);
                         break;
                     }
@@ -1115,7 +1130,9 @@ pub async fn run_with<H: Host>(
                         };
                         break;
                     }
-                    Err(HostError::OutOfScope(e) | HostError::Failed(e)) => {
+                    Err(
+                        HostError::OutOfScope(e) | HostError::Failed(e) | HostError::Refused(e),
+                    ) => {
                         r.status = fail(e);
                         break;
                     }

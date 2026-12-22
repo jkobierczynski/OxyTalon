@@ -85,11 +85,12 @@ impl Engine {
             "sends": def.sends(),
             "commands": def.commands(),
             "max_sends": def.max_sends,
+            "policy": compiled.policy,
             "trace": spec.trace,
             "detach": spec.detach,
         });
         let total = if def.acts() {
-            u64::from(def.max_sends)
+            u64::from(compiled.request_budget())
         } else {
             0
         };
@@ -182,6 +183,7 @@ impl WorkflowJob {
             ctl,
             recorded: 0,
         };
+        host.inner.guard.start_clock();
         let opts = oxytalon_workflow::RunOptions { trace: spec.trace };
         let report = oxytalon_workflow::run_with(&compiled, input, &mut host, opts).await;
         host.record_sends(&report.sends);
@@ -205,7 +207,10 @@ impl WorkflowJob {
         }
         {
             let mut p = tracker.lock();
-            p.summary = Some(summary(&run));
+            let mut sum = summary(&run);
+            sum["refused_by_policy"] = host.inner.guard.refused().into();
+            sum["policy"] = serde_json::to_value(&host.inner.guard.policy).unwrap_or_default();
+            p.summary = Some(sum);
         }
         tracker.finish(&live, cancelled, failure);
         run
@@ -252,7 +257,12 @@ impl JobHost {
         }
         let (mut errors, mut refused) = (0u64, 0u64);
         for (seq, s) in sends.iter().enumerate().skip(self.recorded) {
-            let out_of_scope = s.flow_id.is_none() && s.status.is_none() && s.error.is_none();
+            let by_policy = s
+                .error
+                .as_deref()
+                .is_some_and(|e| e.starts_with("refused by policy"));
+            let out_of_scope =
+                by_policy || (s.flow_id.is_none() && s.status.is_none() && s.error.is_none());
             let _ = self.engine.store().insert_job_result(&JobResult {
                 job_id: self.tracker.id,
                 seq: seq as u64,
@@ -273,7 +283,7 @@ impl JobHost {
                 })),
                 outcome: None,
             });
-            if s.error.is_some() {
+            if s.error.is_some() && !by_policy {
                 errors += 1;
             }
             if out_of_scope {
@@ -283,7 +293,10 @@ impl JobHost {
         self.recorded = sends.len();
         {
             let mut p = self.tracker.lock();
-            p.sent = sends.len() as u64;
+            p.sent = sends
+                .iter()
+                .filter(|s| s.flow_id.is_some() || s.status.is_some())
+                .count() as u64;
             p.errors += errors;
             p.refused += refused;
         }
@@ -298,7 +311,7 @@ impl JobHost {
         if !crate::jobs::runnable(&mut self.ctl, &self.tracker).await {
             return Some("the job was cancelled".into());
         }
-        None
+        self.inner.guard.expired()
     }
 }
 

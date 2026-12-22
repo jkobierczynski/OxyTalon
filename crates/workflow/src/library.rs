@@ -195,6 +195,7 @@ const VERB_TAMPERING: &str = r#"{
   "name": "verb-tampering",
   "description": "Replay a GET request with other HTTP methods (POST, PUT, DELETE, PATCH) to find endpoints that do not restrict the verb. Run it on a flow.",
   "max_sends": 4,
+  "policy": {"methods": ["GET", "POST", "PUT", "DELETE", "PATCH"]},
   "steps": [
     {"op": "branch", "when": {"var": "request.method", "equals": "GET", "ignore_case": true}, "then": "loop"},
     {"op": "log", "message": "verb-tampering only rewrites GET requests; this one is {{request.method}}", "next": "end"},
@@ -215,6 +216,7 @@ const DEBUG_PARAMS: &str = r#"{
   "name": "debug-params",
   "description": "Append common debug parameters (debug=1, debug=true, test=1) to the query and flag a response that then leaks debug output. Run it on a flow.",
   "max_sends": 3,
+  "policy": {"methods": ["GET", "HEAD", "OPTIONS", "POST"]},
   "steps": [
     {"op": "extract", "from": "request", "regex": "^(\\S+) (\\S+) (\\S+)\\r?\\n", "group": 2, "part": "head", "into": "tgt"},
     {"op": "branch", "when": {"var": "tgt", "exists": false}, "then": "end"},
@@ -238,6 +240,7 @@ const CORS_ORIGIN_REFLECTION: &str = r#"{
   "name": "cors-origin-reflection",
   "description": "Send the request with an attacker Origin header and flag a CORS policy that reflects it (especially with credentials). Run it on a flow.",
   "max_sends": 1,
+  "policy": {"methods": ["GET", "HEAD", "OPTIONS", "POST"]},
   "steps": [
     {"op": "replace", "input": "{{request}}", "regex": "(?i)\\r\\nOrigin: [^\\r\\n]*", "with": "", "into": "clean"},
     {"op": "replace", "input": "{{clean}}", "regex": "\\r\\n\\r\\n", "with": "\r\nOrigin: https://oxytalon-probe.example\r\n\r\n", "into": "attack"},
@@ -265,6 +268,7 @@ const FORWARDED_HOST_SPOOF: &str = r#"{
   "name": "forwarded-host-spoof",
   "description": "Send the request with an attacker X-Forwarded-Host header and flag the value echoed into a redirect or the body (host-header injection, cache or password-reset poisoning). Run it on a flow.",
   "max_sends": 1,
+  "policy": {"methods": ["GET", "HEAD", "OPTIONS", "POST"]},
   "steps": [
     {"op": "replace", "input": "{{request}}", "regex": "(?i)\\r\\nX-Forwarded-Host: [^\\r\\n]*", "with": "", "into": "clean"},
     {"op": "replace", "input": "{{clean}}", "regex": "\\r\\n\\r\\n", "with": "\r\nX-Forwarded-Host: oxytalon-probe.example\r\n\r\n", "into": "attack"},
@@ -283,6 +287,7 @@ const JWT_NONE: &str = r#"{
   "name": "jwt-none",
   "description": "Take the bearer JWT from the request, forge an unsigned (alg:none) token with the same claims, replay, and flag if it is accepted. Run it on a flow that sends a JWT.",
   "max_sends": 1,
+  "policy": {"methods": ["GET", "HEAD", "OPTIONS", "POST"]},
   "steps": [
     {"op": "extract", "from": "request", "header": "authorization", "regex": "(?i)Bearer +[A-Za-z0-9_-]+\\.([A-Za-z0-9_-]+)\\.", "group": 1, "into": "claims"},
     {"op": "branch", "when": {"var": "claims", "exists": false}, "then": "end"},
@@ -305,6 +310,7 @@ const FORBIDDEN_BYPASS: &str = r#"{
   "name": "forbidden-bypass",
   "description": "When a request was answered 401 or 403, retry path-normalisation variants (trailing slash, /., %2e, double slash) to find an access-control bypass. Run it on a forbidden flow.",
   "max_sends": 6,
+  "policy": {"methods": ["GET", "HEAD", "OPTIONS", "POST"]},
   "steps": [
     {"op": "branch", "when": {"var": "response.status", "in": ["401", "403"]}, "then": "path", "else": "warn"},
     {"id": "warn", "op": "log", "message": "forbidden-bypass expects a 401/403 flow; this one is {{response.status}}", "next": "end"},
@@ -331,6 +337,7 @@ const IDOR_ID_SWAP: &str = r#"{
   "name": "idor-id-swap",
   "description": "Swap the 'id' query parameter for a value you give (--var id=N) and replay, to test for IDOR/BOLA. To test another parameter name, copy this workflow and edit the two regexes. Review whether you read another user's object.",
   "max_sends": 1,
+  "policy": {"methods": ["GET", "HEAD", "OPTIONS", "POST"]},
   "params": {"id": "1"},
   "steps": [
     {"op": "extract", "from": "request", "regex": "[?&]id=([^&\\s]+)", "group": 1, "part": "head", "into": "orig"},
