@@ -111,6 +111,32 @@ struct SuppressRulesReq {
     rules: Vec<oxytalon_store::SuppressRule>,
 }
 
+/// `ClearSearchHistory`: the entries, none for all.
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SearchIdsReq {
+    #[serde(default)]
+    ids: Vec<i64>,
+}
+
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SearchIdReq {
+    id: i64,
+}
+
+/// `ResolveSearchAlerts`: which alerts, and whether to delete them.
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ResolveAlertsReq {
+    #[serde(default)]
+    ids: Vec<i64>,
+    #[serde(default)]
+    search_id: Option<i64>,
+    #[serde(default)]
+    delete: bool,
+}
+
 /// `SetMessagePanes`: the panes, or back to the defaults.
 #[derive(serde::Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -3170,6 +3196,101 @@ impl OxyTalon for Service {
         let r = from_json(&req.into_inner().json, "message panes run")?;
         Ok(json_reply(
             &blocking(&self.engine, move |e| e.run_message_panes(&actor, r)).await?,
+        ))
+    }
+
+    async fn global_search(
+        &self,
+        req: Request<pb::SearchJsonRequest>,
+    ) -> Result<Response<pb::OrganizerJsonReply>, Status> {
+        let actor = self.actor(&req);
+        let r: oxytalon_core::search::GlobalSearchReq =
+            from_json(&req.into_inner().json, "search")?;
+        Ok(json_reply(
+            &blocking(&self.engine, move |e| e.global_search_json(&actor, &r)).await?,
+        ))
+    }
+
+    async fn search_history(
+        &self,
+        _req: Request<pb::SearchJsonRequest>,
+    ) -> Result<Response<pb::OrganizerJsonReply>, Status> {
+        Ok(json_reply(
+            &blocking(&self.engine, |e| e.search_history_json()).await?,
+        ))
+    }
+
+    async fn clear_search_history(
+        &self,
+        req: Request<pb::SearchJsonRequest>,
+    ) -> Result<Response<pb::OrganizerJsonReply>, Status> {
+        let actor = self.actor(&req);
+        let r: SearchIdsReq = from_json(&req.into_inner().json, "search history request")?;
+        Ok(json_reply(
+            &blocking(&self.engine, move |e| {
+                e.clear_search_history(&actor, &r.ids)
+            })
+            .await?,
+        ))
+    }
+
+    async fn list_saved_searches(
+        &self,
+        _req: Request<pb::SearchJsonRequest>,
+    ) -> Result<Response<pb::OrganizerJsonReply>, Status> {
+        Ok(json_reply(
+            &blocking(&self.engine, |e| e.saved_searches_json()).await?,
+        ))
+    }
+
+    async fn save_search(
+        &self,
+        req: Request<pb::SearchJsonRequest>,
+    ) -> Result<Response<pb::OrganizerJsonReply>, Status> {
+        let actor = self.actor(&req);
+        let r: oxytalon_core::search::SaveSearchReq =
+            from_json(&req.into_inner().json, "saved search")?;
+        Ok(json_reply(
+            &blocking(&self.engine, move |e| e.save_search(&actor, &r)).await?,
+        ))
+    }
+
+    async fn delete_saved_search(
+        &self,
+        req: Request<pb::SearchJsonRequest>,
+    ) -> Result<Response<pb::OrganizerJsonReply>, Status> {
+        let actor = self.actor(&req);
+        let r: SearchIdReq = from_json(&req.into_inner().json, "saved search id")?;
+        blocking(&self.engine, move |e| e.delete_saved_search(&actor, r.id)).await?;
+        Ok(json_reply(&serde_json::json!({ "deleted": r.id })))
+    }
+
+    async fn list_search_alerts(
+        &self,
+        req: Request<pb::SearchJsonRequest>,
+    ) -> Result<Response<pb::OrganizerJsonReply>, Status> {
+        let r: oxytalon_core::search::SearchAlertsReq =
+            from_json(&req.into_inner().json, "search alerts request")?;
+        Ok(json_reply(
+            &blocking(&self.engine, move |e| e.search_alerts_json(&r)).await?,
+        ))
+    }
+
+    async fn resolve_search_alerts(
+        &self,
+        req: Request<pb::SearchJsonRequest>,
+    ) -> Result<Response<pb::OrganizerJsonReply>, Status> {
+        let actor = self.actor(&req);
+        let r: ResolveAlertsReq = from_json(&req.into_inner().json, "search alerts change")?;
+        let which = oxytalon_core::search::AlertSelection {
+            ids: r.ids,
+            search_id: r.search_id,
+        };
+        Ok(json_reply(
+            &blocking(&self.engine, move |e| {
+                e.resolve_search_alerts(&actor, &which, r.delete)
+            })
+            .await?,
         ))
     }
 

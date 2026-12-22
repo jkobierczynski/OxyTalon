@@ -592,12 +592,17 @@ impl Engine {
         Ok(Some(out))
     }
 
+    /// Whether no flow waits for the passive scanner.
+    pub(crate) fn passive_queue_empty(&self) -> bool {
+        self.passive.counters.queued.load(Ordering::Relaxed) == 0
+    }
+
     /// Wait until the passive queue is empty (or `max` passed). Returns
     /// whether it emptied.
     pub async fn passive_idle(&self, max: Duration) -> bool {
         let deadline = Instant::now() + max;
         loop {
-            if self.passive.counters.queued.load(Ordering::Relaxed) == 0 {
+            if self.passive_queue_empty() {
                 return true;
             }
             if Instant::now() >= deadline {

@@ -33,6 +33,7 @@ pub mod query;
 pub mod registries;
 mod replay;
 pub mod rules;
+pub mod search;
 mod sessions;
 mod settings;
 pub mod sitemap;
@@ -100,6 +101,10 @@ pub use replay::{
 pub use rules::{
     MatchKind, MatchReplaceRule, RuleDirection, RulePart, RuleSpec, WsMatchReplaceRule,
     WsRuleDirection, WsRuleSpec, added_header_name,
+};
+pub use search::{
+    AlertSelection, SavedSearch, SearchAlert, SearchDoc, SearchFlow, SearchGroup,
+    SearchHistoryEntry, SearchMarks, Span,
 };
 pub use sessions::{SessionFlowLink, StoredProfile};
 pub use sitemap::{SiteMapPage, SiteMapQuery, SiteNode, StatusCounts};
@@ -192,6 +197,7 @@ BEGIN SELECT RAISE(ABORT, 'the audit log is append-only'); END;
     attachments::MIGRATION,
     extensions::SIGNATURE_MIGRATION,
     registries::MIGRATION,
+    search::MIGRATION,
 ];
 
 const GENESIS: &str = "0000000000000000000000000000000000000000000000000000000000000000";

@@ -226,6 +226,19 @@ oxytalon sitemap --filter 'status&gt;=500'                  <span class="c"># fi
 <figcaption>The Site map: hosts and path segments with counts and status classes.</figcaption>
 </figure>
 
+<h3 id="search">6.6 Project search</h3>
+<p>The History filter searches traffic. <strong>Search</strong> (<kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>F</kbd>) searches everything the project holds: URLs, headers, parameters, cookies and tokens, bodies, WebSocket messages, JavaScript, extracted secrets, findings and evidence, comments, workflows, jobs and their results, the Organizer and Replay.</p>
+<pre>oxytalon search find acme-staging                       <span class="c"># everywhere</span>
+oxytalon search find -E 'sk_(live|test)_\w+' -k secret,js,response
+oxytalon search find -x 'de ad ?? ef'                   <span class="c"># bytes in hex, ?? is any byte</span>
+oxytalon search save "staging tenant" acme-staging --alert
+oxytalon search alerts --unseen                         <span class="c"># what came in since</span></pre>
+<p>Pick a kind on the left; the same thing seen again is one result with a count. <kbd>Enter</kbd> or a double-click opens a result where it lives, with the text in the message's Find bar. <strong>History ▾</strong> lists past searches. <strong>Save…</strong> keeps one under a name and can tell you about new matches: the tab then shows how many are new. The credentials the project keeps for its own use (profile secrets, proxy passwords, client keys) are never searched.</p>
+<figure>
+<img src="screenshots/desktop/search.png" alt="The Search view: kinds, saved searches and alerts on the left, results with the match highlighted, and the selected result's matches below" style="max-width:100%;border:1px solid #2a3550;border-radius:8px">
+<figcaption>One search over the whole project.</figcaption>
+</figure>
+
 <h2 id="intercept">7. Intercept &amp; Match/Replace</h2>
 <h3>7.1 The hook pipeline</h3>
 <p>Every proxied request (before it is sent) and every response (before it reaches the client) passes two ordered stages: <strong>match-and-replace</strong>, then <strong>intercept</strong>. Scope is checked before the stages and again on what they produce: no rule or edit can send a request out of scope. A changed <code>Host</code> header, <code>:authority</code> or absolute-form target that points out of scope is refused with a 403 and recorded.</p>

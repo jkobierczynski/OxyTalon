@@ -345,6 +345,27 @@ pub enum GrpcCall {
     Schemas,
 }
 
+/// A global-search call (polled by the caller).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SearchCall {
+    /// `GlobalSearch`: one step of a search.
+    Find,
+    /// `SearchHistory`.
+    History,
+    /// `ClearSearchHistory`.
+    ClearHistory,
+    /// `ListSavedSearches`.
+    Saved,
+    /// `SaveSearch`.
+    Save,
+    /// `DeleteSavedSearch`.
+    Delete,
+    /// `ListSearchAlerts`.
+    Alerts,
+    /// `ResolveSearchAlerts`: mark as seen, or delete.
+    ResolveAlerts,
+}
+
 /// A message-panes call (polled by the caller).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PanesCall {
@@ -1756,6 +1777,31 @@ impl Backend {
             let reply = match call {
                 GrpcCall::Decode => c.grpc_decode(r).await?,
                 GrpcCall::Schemas => c.grpc_schemas(r).await?,
+            }
+            .into_inner();
+            serde_json::from_str(&reply.json).map_err(|e| Status::internal(e.to_string()))
+        })
+    }
+
+    /// A global-search call, polled by the caller.
+    pub fn search_json(
+        &self,
+        call: SearchCall,
+        req: serde_json::Value,
+    ) -> Receiver<Result<serde_json::Value, String>> {
+        self.polled(move |mut c| async move {
+            let r = pb::SearchJsonRequest {
+                json: req.to_string(),
+            };
+            let reply = match call {
+                SearchCall::Find => c.global_search(r).await?,
+                SearchCall::History => c.search_history(r).await?,
+                SearchCall::ClearHistory => c.clear_search_history(r).await?,
+                SearchCall::Saved => c.list_saved_searches(r).await?,
+                SearchCall::Save => c.save_search(r).await?,
+                SearchCall::Delete => c.delete_saved_search(r).await?,
+                SearchCall::Alerts => c.list_search_alerts(r).await?,
+                SearchCall::ResolveAlerts => c.resolve_search_alerts(r).await?,
             }
             .into_inner();
             serde_json::from_str(&reply.json).map_err(|e| Status::internal(e.to_string()))

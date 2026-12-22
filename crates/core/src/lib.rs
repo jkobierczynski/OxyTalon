@@ -75,6 +75,7 @@ pub mod response_mods;
 pub mod retest;
 pub mod scan;
 mod scan_verify;
+pub mod search;
 pub mod sequencer;
 pub mod session;
 pub mod smuggle;
@@ -286,6 +287,14 @@ pub enum EventKind {
     SuppressRulesChanged,
     /// The resource pool table changed (`resource.pools`).
     ResourcePoolsChanged,
+    /// Saved searches or the state of their alerts changed.
+    SavedSearchesChanged,
+    /// A saved search found something new (see [`search`]).
+    SearchAlert {
+        search_id: i64,
+        name: String,
+        new: u64,
+    },
     /// A passive check was enabled or disabled.
     CheckChanged {
         id: String,
@@ -735,6 +744,7 @@ impl Engine {
         engine.load_miner_auto()?;
         mine_auto::start(&engine);
         workflow_triggers::start(&engine);
+        search::start(&engine);
         engine.store().append_audit(
             &Origin::System,
             "engine.start",

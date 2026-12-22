@@ -242,6 +242,16 @@ pub fn event_to_pb(e: Event) -> pb::Event {
         EventKind::ProxyLoggingChanged => Kind::ProxyLoggingChanged(pb::ProxyLoggingChanged {}),
         EventKind::ResponseModsChanged => Kind::ResponseModsChanged(pb::ResponseModsChanged {}),
         EventKind::SuppressRulesChanged => Kind::SuppressRulesChanged(pb::SuppressRulesChanged {}),
+        EventKind::SavedSearchesChanged => Kind::SavedSearchesChanged(pb::SavedSearchesChanged {}),
+        EventKind::SearchAlert {
+            search_id,
+            name,
+            new,
+        } => Kind::SearchAlert(pb::SearchAlert {
+            search_id,
+            name,
+            new,
+        }),
         EventKind::ResourcePoolsChanged => Kind::ResourcePoolsChanged(pb::ResourcePoolsChanged {}),
         EventKind::ProxyConnectionChanged => {
             Kind::ProxyConnectionChanged(pb::ProxyConnectionChanged {})
