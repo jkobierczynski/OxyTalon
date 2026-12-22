@@ -308,7 +308,7 @@ impl App {
             .js_json(JsKind::Items, self.js.items_request(None));
     }
 
-    fn select_js_asset(&mut self, hash: Option<String>) {
+    pub(super) fn select_js_asset(&mut self, hash: Option<String>) {
         self.js.selected = hash.clone();
         self.js.detail = None;
         self.js.fetch_plan = None;

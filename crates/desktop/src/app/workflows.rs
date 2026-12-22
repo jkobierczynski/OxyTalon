@@ -338,6 +338,8 @@ pub struct WorkflowsUi {
     pub(super) error: Option<String>,
     /// The graph editor and debugger.
     pub(super) graph: super::workflow_canvas::GraphUi,
+    /// A workflow to open when the list arrives.
+    wanted: Option<String>,
     /// The background triggers.
     pub(super) triggers: super::workflow_triggers::TriggersUi,
 }
@@ -368,7 +370,12 @@ impl App {
         let w = &mut self.workflows;
         w.error = None;
         match r {
-            WorkflowReply::List(list) => w.list = list,
+            WorkflowReply::List(list) => {
+                w.list = list;
+                if let Some(name) = w.wanted.take() {
+                    self.workflows_open(&name);
+                }
+            }
             WorkflowReply::Checked(v) => {
                 w.check = Some(Ok(format!(
                     "OK: {}, up to {} request(s)",
@@ -438,6 +445,22 @@ impl App {
             _ => w.error = Some(msg),
         }
         true
+    }
+
+    /// Show a saved workflow from another view, once the list is loaded.
+    /// Unsaved changes in the editor are kept: then only the view opens.
+    pub(super) fn open_workflow(&mut self, name: &str) {
+        self.view = super::View::Workflows;
+        if self.workflows.dirty {
+            self.workflows.error = Some(format!(
+                "Save or discard your changes, then open {name:?} in the list"
+            ));
+        } else if self.workflows.list.iter().any(|i| i["name"] == name) {
+            self.workflows_open(name);
+        } else {
+            self.workflows.wanted = Some(name.to_string());
+            self.backend.workflow_list();
+        }
     }
 
     fn workflows_open(&mut self, name: &str) {

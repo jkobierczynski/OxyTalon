@@ -38,6 +38,8 @@ enum Cmd {
     Flow(FlowCmd, i64),
     /// History with this filter.
     Search(String),
+    /// Search the whole project.
+    SearchProject(String),
     HistoryFilter,
     SiteMapFilter,
     ClearFilter,
@@ -224,6 +226,7 @@ fn view_keys(id: &str) -> &'static str {
         "sitemap" => "Ctrl+8",
         "decoder" => "Ctrl+9",
         "sessions" => "Ctrl+0",
+        "search" => "Ctrl+Shift+F",
         _ => "",
     }
 }
@@ -239,6 +242,7 @@ fn view_words(id: &str) -> &'static str {
         "findings" => "issues vulnerabilities",
         "fuzzer" => "fuzzer race attack",
         "dashboard" => "jobs",
+        "search" => "find locator grep project global",
         "sitemap" => "target tree",
         "transform" => "tags hackvertor",
         "sessions" => "cookies login macros",
@@ -355,6 +359,12 @@ impl PaletteUi {
             };
             self.list.add(Cmd::Search(filter), "", title, "").detail =
                 "Replaces History's filter".into();
+            self.hits.push(hit(self.list.cmds.len() - 1));
+            let text = self.query.trim().to_string();
+            let title = format!("Search the project for {text}");
+            self.list
+                .add(Cmd::SearchProject(text), "", title, "")
+                .detail = "Every kind of data".into();
             self.hits.push(hit(self.list.cmds.len() - 1));
         }
     }
@@ -884,6 +894,7 @@ impl App {
             Cmd::Forward => self.nav_forward(1),
             Cmd::OpenFlow(id) => self.open_in_history(id),
             Cmd::Flow(c, id) => self.run_flow_command(c, id),
+            Cmd::SearchProject(text) => self.search_for(text),
             Cmd::Search(q) => {
                 self.view = View::History;
                 self.filter_input = q;
@@ -1073,7 +1084,7 @@ mod tests {
     }
 
     #[test]
-    fn a_number_opens_the_flow_and_text_searches_history() {
+    fn a_number_opens_the_flow_and_text_searches() {
         let mut p = PaletteUi::default();
         p.start(list(), None);
         let cmds = |p: &PaletteUi| -> Vec<Cmd> {
@@ -1084,13 +1095,24 @@ mod tests {
         };
         p.query = "42".into();
         p.search(&[], true);
-        assert_eq!(cmds(&p), [Cmd::OpenFlow(42), Cmd::Search("\"42\"".into())]);
+        assert_eq!(
+            cmds(&p),
+            [
+                Cmd::OpenFlow(42),
+                Cmd::Search("\"42\"".into()),
+                Cmd::SearchProject("42".into())
+            ]
+        );
         // The ones made for "42" are gone, the commands are still there.
         p.query = "replay".into();
         p.search(&[], true);
         assert_eq!(
             cmds(&p),
-            [Cmd::View(View::Replay), Cmd::Search("\"replay\"".into())]
+            [
+                Cmd::View(View::Replay),
+                Cmd::Search("\"replay\"".into()),
+                Cmd::SearchProject("replay".into())
+            ]
         );
         p.query = "42 ".into();
         p.search(&[], false);

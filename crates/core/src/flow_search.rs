@@ -345,7 +345,7 @@ impl Searcher {
     }
 }
 
-fn regex_error(pattern: &str, e: &regex::Error) -> String {
+pub(crate) fn regex_error(pattern: &str, e: &regex::Error) -> String {
     let lookaround = ["(?=", "(?!", "(?<=", "(?<!"]
         .iter()
         .any(|l| pattern.contains(l));

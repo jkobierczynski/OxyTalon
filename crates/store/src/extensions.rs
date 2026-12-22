@@ -56,7 +56,7 @@ ALTER TABLE extensions ADD COLUMN signature TEXT;
 ALTER TABLE extensions ADD COLUMN signer TEXT;
 "#;
 
-/// Migration 41: where an extension came from (a registry's name, NULL for
+/// Migration 42: where an extension came from (a registry's name, NULL for
 /// files), whether it is pinned, and the version it replaced, kept so that a
 /// person can go back to it. Its grants are not kept: see
 /// [`Store::install_extension`].

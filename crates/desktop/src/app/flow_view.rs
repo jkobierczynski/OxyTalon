@@ -190,6 +190,22 @@ impl FlowView {
         self.resp.original = false;
     }
 
+    /// Search the flow shown for `s`: on one side when the match's side is
+    /// known, else on both.
+    pub fn find(&mut self, response: Option<bool>, s: &crate::find::Search) {
+        for (side, pane) in [(false, &mut self.req), (true, &mut self.resp)] {
+            if response.is_none_or(|r| r == side) {
+                pane.view.set_search(s);
+                if matches!(pane.mode, DetailMode::Render | DetailMode::Grpc) {
+                    pane.mode = DetailMode::Pretty;
+                }
+            }
+        }
+        if let Some(r) = response {
+            self.show_response = r;
+        }
+    }
+
     /// Draw the toolbar, the Inspector (unless hidden) and the two sides.
     pub fn show(
         &mut self,

@@ -406,6 +406,29 @@ service OxyTalon {
   // sent or stored). JSON {"flow"? | "request" (base64), "response"?,
   // "location"?, "only"?, "panes"? (a draft), "include_empty"?}.
   rpc RunMessagePanes(PanesJsonRequest) returns (OrganizerJsonReply);
+  // Global search over everything in the project (a read; a person's
+  // search is remembered in the history). JSON {"search": {"text", "mode"?
+  // text|regex|hex, "case_sensitive"?, "kinds"?, "host"?, "filter"?},
+  // "per_kind"?, "budget_ms"?, "cursor"?, "no_history"?}. A call stops
+  // after its time budget: go on with "cursor" set to the reply's "next".
+  rpc GlobalSearch(SearchJsonRequest) returns (OrganizerJsonReply);
+  // Past searches, the last used first (a read). JSON {}.
+  rpc SearchHistory(SearchJsonRequest) returns (OrganizerJsonReply);
+  // Forget past searches (person-only, audited). JSON {"ids"?}; none: all.
+  rpc ClearSearchHistory(SearchJsonRequest) returns (OrganizerJsonReply);
+  // Saved searches with their alert counts (a read). JSON {}.
+  rpc ListSavedSearches(SearchJsonRequest) returns (OrganizerJsonReply);
+  // Create or change a saved search (person-only, audited search.save).
+  // JSON {"id"?, "name", "search", "alert"?}.
+  rpc SaveSearch(SearchJsonRequest) returns (OrganizerJsonReply);
+  // Delete a saved search and its alerts (person-only, audited). JSON {"id"}.
+  rpc DeleteSavedSearch(SearchJsonRequest) returns (OrganizerJsonReply);
+  // What saved searches found since they began to watch (a read). JSON
+  // {"search_id"?, "unseen"?, "limit"?}.
+  rpc ListSearchAlerts(SearchJsonRequest) returns (OrganizerJsonReply);
+  // Mark alerts as seen or delete them (person-only). JSON {"ids"?,
+  // "search_id"?, "delete"?}; neither ids nor search_id: all.
+  rpc ResolveSearchAlerts(SearchJsonRequest) returns (OrganizerJsonReply);
   // Content discovery: wordlists, not-found fingerprints, recursion,
   // backups, configuration files, routes and parameters (a Send action).
   rpc StartDiscovery(StartDiscoveryRequest) returns (Job);
@@ -2870,6 +2893,8 @@ message Event {
     ProxyConnectionChanged proxy_connection_changed = 64;
     SuppressRulesChanged suppress_rules_changed = 65;
     ResourcePoolsChanged resource_pools_changed = 66;
+    SavedSearchesChanged saved_searches_changed = 67;
+    SearchAlert search_alert = 68;
   }
 }
 // The findings' suppression rules changed and were applied to the stored
@@ -2878,6 +2903,17 @@ message SuppressRulesChanged {}
 // The project CA was imported or regenerated: call GetCaInfo again, and
 // relaunch managed browsers (the leaf key changed).
 message CaChanged {}
+// Saved searches, or which of their alerts are seen, changed: call
+// ListSavedSearches again.
+message SavedSearchesChanged {}
+// A saved search found something new among what was stored: call
+// ListSearchAlerts.
+message SearchAlert {
+  int64 search_id = 1;
+  string name = 2;
+  // Alerts that are new; the same thing seen again only counts up.
+  uint64 new = 3;
+}
 // The resource pool table changed: call GetResourcePools again.
 message ResourcePoolsChanged {}
 // The proxy listener table changed: call GetProxyListeners again.
@@ -4674,6 +4710,8 @@ message JsJsonRequest { string json = 1; }
 
 message DomJsonRequest { string json = 1; }
 message PanesJsonRequest { string json = 1; }
+// A global search request as JSON; its fields are given at each call.
+message SearchJsonRequest { string json = 1; }
 message MarketJsonRequest { string json = 1; }
 
 message StartJsMapFetchRequest {

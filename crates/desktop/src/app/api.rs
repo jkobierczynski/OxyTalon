@@ -481,6 +481,21 @@ impl App {
         self.reload_api_tab();
     }
 
+    /// Show an operation of a stored model from another view.
+    pub(super) fn open_api_operation(&mut self, api: i64, op: String) {
+        self.view = View::Api;
+        self.apiwb.tab = Tab::Operations;
+        self.select_api(api);
+        self.apiwb.untested_only = false;
+        self.apiwb.tag.clear();
+        self.apiwb.path.clear();
+        self.apiwb.op = Some(op);
+        self.reload_api_tab();
+        if !self.apiwb.loaded {
+            self.reload_apis();
+        }
+    }
+
     fn select_api(&mut self, id: i64) {
         if self.apiwb.selected != Some(id) {
             self.apiwb.coverage = None;

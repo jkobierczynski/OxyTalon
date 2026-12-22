@@ -38,6 +38,11 @@ pub const KNOWN_VIEWS: &[(&str, &str, &str)] = &[
         "Agent approvals, policy and kill switch (Ctrl+5)",
     ),
     ("findings", "Findings", "Findings and triage (Ctrl+6)"),
+    (
+        "search",
+        "Search",
+        "Find text, patterns or bytes anywhere in the project (Ctrl+Shift+F)",
+    ),
     ("fuzzer", "Intruder", "Fuzz and race attacks (Ctrl+7)"),
     (
         "dashboard",

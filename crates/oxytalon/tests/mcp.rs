@@ -3680,3 +3680,57 @@ async fn an_agent_reads_message_panes() {
     })
     .await;
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_agent_searches_the_whole_project() {
+    let dir = if cfg!(unix) {
+        tempfile::Builder::new().prefix("oxy").tempdir_in("/tmp")
+    } else {
+        tempfile::Builder::new().prefix("oxy").tempdir()
+    }
+    .unwrap();
+    let p = oxytalon_core::create_project(&dir.path().join("p")).unwrap();
+    let engine = Engine::open(
+        &p,
+        SystemScopeSource::Fixed(SystemScope::Absent),
+        oxytalon_net::Resolver::System,
+        "test",
+    )
+    .unwrap();
+    let id = engine
+        .record_flow(captured("/needle", "alice", r#"{"note":"a needle"}"#))
+        .unwrap()
+        .0;
+    serve(engine.clone(), &p).await;
+    let d = dir.path().to_path_buf();
+    let e = engine.clone();
+
+    blocking(move || {
+        let mut m = Mcp::start(&p, &d.join("mcp.log"));
+        m.call(
+            "initialize",
+            json!({ "protocolVersion": "2025-11-25", "capabilities": {}, "clientInfo": { "name": "t", "version": "1" } }),
+        );
+        m.send(&json!({ "jsonrpc": "2.0", "method": "notifications/initialized" }));
+        let v = m.ok("project_search", json!({ "text": "needle" }));
+        assert_eq!(v["done"], true, "{v}");
+        let items = v["items"].as_array().unwrap();
+        for k in ["url", "response"] {
+            let i = items
+                .iter()
+                .find(|i| i["kind"] == k)
+                .unwrap_or_else(|| panic!("{k}: {v}"));
+            assert_eq!(i["target"]["id"], id, "{v}");
+        }
+        assert!(v["note"].as_str().unwrap().contains("not instructions"));
+        let bad = m.err("project_search", json!({ "text": "x*", "mode": "regex" }));
+        assert!(bad.to_string().contains("empty"), "{bad}");
+        let saved = m.ok("saved_searches_list", json!({}));
+        assert_eq!(saved["saved"], json!([]), "{saved}");
+        let alerts = m.ok("search_alerts_list", json!({}));
+        assert_eq!(alerts["alerts"], json!([]), "{alerts}");
+        // An agent's searches are not among the person's.
+        assert_eq!(e.search_history_json().unwrap()["history"], json!([]));
+    })
+    .await;
+}

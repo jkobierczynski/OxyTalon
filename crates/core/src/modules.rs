@@ -424,6 +424,19 @@ const BUILTINS: &[Builtin] = &[
         actions: &[],
     },
     Builtin {
+        id: "search",
+        name: "Search",
+        kind: C,
+        description: "Search everything in the project: traffic, JavaScript, secrets, findings, comments, workflows, jobs and the Organizer",
+        views: &[(
+            "search",
+            "Search",
+            85,
+            "Search everything in the project, saved searches and alerts",
+        )],
+        actions: &[],
+    },
+    Builtin {
         id: "fuzzer",
         name: "Fuzzer and race",
         kind: C,

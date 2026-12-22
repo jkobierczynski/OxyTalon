@@ -16,7 +16,7 @@ Every feature is available from the CLI, the desktop app and (where it makes sen
 1. [Getting started](#getting-started)
    [First steps](#first-steps) · [Scope](#scope) · [Managed browser](#managed-browser) · [Remote daemon (Hostinger/VPS)](#remote-daemon-hostingervps) · [Windows notes](#windows-notes)
 2. [Proxy and traffic](#proxy-and-traffic)
-   [Flows](#flows) · [Query language](#query-language) · [Hook pipeline](#hook-pipeline) · [Decoded views](#decoded-views) · [Match and replace](#match-and-replace) · [Intercept](#intercept) · [Proxy settings](#proxy-settings) · [WebSockets](#websockets) · [Site map](#site-map)
+   [Flows](#flows) · [Query language](#query-language) · [Hook pipeline](#hook-pipeline) · [Decoded views](#decoded-views) · [Match and replace](#match-and-replace) · [Intercept](#intercept) · [Proxy settings](#proxy-settings) · [WebSockets](#websockets) · [Site map](#site-map) · [Project search](#project-search)
 3. [Manual testing](#manual-testing)
    [Replay](#replay) · [Decoder](#decoder) · [Transform tags](#transform-tags) · [Comparer (response differential analysis)](#comparer-response-differential-analysis) · [Sequencer (token randomness)](#sequencer-token-randomness) · [Session handling (CSRF tokens, cookie jar, macros)](#session-handling-csrf-tokens-cookie-jar-macros) · [Auth workbench (JWT, OAuth 2.0, OIDC, SAML)](#auth-workbench-jwt-oauth-20-oidc-saml)
 4. [Scanning and attacks](#scanning-and-attacks)
@@ -385,6 +385,29 @@ oxytalon sitemap --filter 'status>=500'           # only flows matching a field 
 ```
 
 Agents get the same through the read-only MCP tool `sitemap`. In the desktop app's **Site map** view (Ctrl+8), hosts are coloured by scope (green in scope, amber refused by the working scope, red refused by the engagement or the system scope); clicking a node lists its flows beside the tree (**Open in History** filters History to it, **Active scan…** and **Run templates…** scan that subtree), and the tree refreshes as flows are recorded. Screenshot: `docs/screenshots/desktop/sitemap.png`.
+
+### Project search
+
+`oxytalon search` and the desktop's **Search** view (Ctrl+Shift+F) look for one thing everywhere the project keeps anything: URLs, headers, parameters, cookies and tokens, request and response bodies (decoded), WebSocket messages, JavaScript assets and what JS Miner found in them, extracted secrets, findings with their evidence, comments, workflow definitions, jobs and their results, Organizer items and their notes, and Replay sessions.
+
+```
+oxytalon search find acme-staging                      # everywhere
+oxytalon search find -E 'sk_(live|test)_\w+' -k secret,js,response
+oxytalon search find -x 'de ad ?? ef'                  # bytes in hex, ?? is any byte
+oxytalon search find admin --host api. --filter 'status:200'
+oxytalon search history                                # past searches
+oxytalon search save "staging tenant" acme-staging --alert
+oxytalon search saved                                  # list; run ID, alert ID, rm ID
+oxytalon search alerts --unseen                        # what came in since
+```
+
+- **Exact.** Text (any case unless `-s`), a regular expression over bytes, or a hex pattern. Bodies are searched decoded, in full, without an index, so binary data and partial words are found too. Small tables answer first, then the traffic, newest first; results show while the search goes on, and it can be stopped.
+- **Grouped.** Results come by kind, 200 per kind (`-m`, at most 5000). The same thing seen again, such as a cookie in every request, is one result with a count.
+- **Saved searches** keep a search under a name. With `--alert` the daemon looks for new matches every few seconds and keeps them as alerts until you mark them seen or delete them. Alerts cover what is stored from then on, not later edits to things that were there already.
+- **What is not searched**: the credentials the project keeps for its own use (session profile secrets, proxy passwords, client keys) and settings. Tokens and secrets in captured traffic are shown in full.
+- **Agents** search with the read-only MCP tool `project_search` and read `saved_searches_list` and `search_alerts_list`. Saving, alerts and clearing are for a person and are audited; agents' searches stay out of your history.
+
+In the desktop view, pick a kind on the left, move with the arrow keys and press Enter or double-click: the result opens where it lives (History, Replay, WebSockets, Findings, JS Miner, Workflows, the Organizer...), with the same text in the message's Find bar and its first match selected. The tab shows how many alerts are new.
 
 ## Manual testing
 
@@ -1173,7 +1196,7 @@ The server speaks MCP 2026-07-28 (stateless: each request names its protocol ver
 | Area | Tools |
 |---|---|
 | Start here | `status` (project, engagement, scope layers, proxy, your policy, budget and pending approvals), `scope_check` |
-| Traffic | `flows_query`, `flow_get`, `flows_grep` (matches with context in stored heads and bodies), `flow_diff`, `sitemap`, `audit_tail`, `flows_mark` (change: highlight and comment flows) |
+| Traffic | `flows_query`, `flow_get`, `flows_grep` (matches with context in stored heads and bodies), `flow_diff`, `sitemap`, `project_search` (everything the project holds), `saved_searches_list`, `search_alerts_list`, `audit_tail`, `flows_mark` (change: highlight and comment flows) |
 | Replay | `replay_list`, `replay_get`, `replay_create` (change), `replay_edit`, `replay_settings` (changes), `replay_send` (send) |
 | Intercept and rules | `intercept_list`, `intercept_get`, `intercept_forward` (send), `intercept_drop` (change), `rules_list`, `rule_add`, `rule_set_enabled`, `rule_remove` (changes) |
 | Jobs | `fuzz_start`, `race_start`, `active_scan_start`, `template_scan_start`, `sequencer_capture` (sends); `jobs_list`, `job_status`, `job_results`, `job_clusters`, `job_cancel`, `jobs_delete` (change); `active_rules_list`, `templates_list`, `templates_dirs`; `templates_dirs_set` (change) |
@@ -1365,7 +1388,8 @@ Limits are enforced by the host: fuel per call, memory, output sizes. A faulting
 - **Syntax colours** in every message editor: the HTTP head, and HTML, JavaScript, JSON and CSS bodies, with 18 colour schemes (or the theme's own).
 - **Layout**: request and response side by side, stacked or in tabs, with a split you drag (Replay has its own Rows/Columns switch); Normal, Compact or Dense rows in History and the Site map; the view menu as a top row or a left column with the status at its foot, with or without icons; resizable Decoder panes.
 - **Pane zoom**: Ctrl+wheel over a pane zooms only that pane (50% to 300%); Ctrl+middle-click resets it.
-- **Command Palette** (Ctrl+Shift+P, Cmd+Shift+P on macOS, or the magnifier beside **Aa**): type to find and run a view, an action on the selected flow, a setting, a theme, a Replay session, a job or a recent project; a number opens that flow, and other text can be searched for in History.
+- **Project search** (Ctrl+Shift+F): one search over traffic, scripts, secrets, findings, comments, workflows, jobs, the Organizer and Replay, with history, saved searches and alerts ([Project search](#project-search)).
+- **Command Palette** (Ctrl+Shift+P, Cmd+Shift+P on macOS, or the magnifier beside **Aa**): type to find and run a view, an action on the selected flow, a setting, a theme, a Replay session, a job or a recent project; a number opens that flow, and other text can be searched for in History or in the whole project.
 - **Keyboard**: arrows, Page Up/Down and Home/End move through every list or scroll the pane under the pointer.
 
 Screenshots of every view are in [screenshots/desktop/](screenshots/desktop/).
