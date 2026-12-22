@@ -1792,6 +1792,140 @@ fn network_settings_through_the_client_layer() {
     assert_eq!(code, "invalid_argument");
 }
 
+/// As the Marketplace view does it: show a registry's key, add it with that
+/// key, search, review, trust, install what was reviewed, pin and go back.
+#[test]
+fn the_marketplace_through_the_client_layer() {
+    use oxytalon_desktop::client::{MarketCall, PublisherCall};
+    use oxytalon_market::index::{Candidate, INDEX_FILE, Publisher, Release, build};
+    use oxytalon_market::{SecretKey, sha256_hex, sign};
+    use serde_json::{Value, json};
+
+    let dir = tempfile::tempdir().unwrap();
+    let project = oxytalon_core::create_project(&dir.path().join("p")).unwrap();
+    let files = dir.path().join("registry");
+    let (root, acme) = (
+        SecretKey::generate().unwrap(),
+        SecretKey::generate().unwrap(),
+    );
+    let put = |version: &str| {
+        let text = oxytalon_ext::samples::manifest("loud", &["payload-generator"], &["log"])
+            .replace("0.1.0", version);
+        let body = oxytalon_ext::samples::logging_generator();
+        let path = format!("loud/{version}");
+        let at = files.join(&path);
+        std::fs::create_dir_all(&at).unwrap();
+        std::fs::write(at.join("oxytalon-extension.toml"), &text).unwrap();
+        std::fs::write(at.join("loud.wat"), &body).unwrap();
+        let sig = sign(&acme, "Acme", "loud", version, &text, body.as_bytes()).unwrap();
+        std::fs::write(at.join("oxytalon-extension.sig"), sig.to_text()).unwrap();
+        Candidate {
+            id: "loud".into(),
+            name: "Loud".into(),
+            description: "Makes noise".into(),
+            categories: vec!["fuzzing".into()],
+            publisher: Publisher {
+                name: "Acme".into(),
+                key: acme.public(),
+            },
+            release: Release {
+                version: version.into(),
+                path,
+                component: "loud.wat".into(),
+                manifest_sha256: sha256_hex(text.as_bytes()),
+                sha256: sha256_hex(body.as_bytes()),
+                size: body.len() as u64,
+                permissions: vec!["log".into()],
+                provides: vec!["payload-generator".into()],
+                requires: Default::default(),
+                released_ms: 0,
+                withdrawn: None,
+            },
+        }
+    };
+    let all = vec![put("1.0.0"), put("1.1.0")];
+    let index = build(None, "Lab", all, &[], oxytalon_store::now_ms(), 30).unwrap();
+    std::fs::write(files.join(INDEX_FILE), index.sign(&root).unwrap()).unwrap();
+
+    let backend = Backend::new(|| {}).unwrap();
+    let one = backend
+        .block_on(oxytalon_api::in_process(
+            &project,
+            SystemScopeSource::Fixed(SystemScope::Absent),
+        ))
+        .unwrap();
+    backend.attach(one.client.clone());
+    let deadline = Instant::now() + Duration::from_secs(20);
+    while !backend.is_connected() {
+        assert!(Instant::now() < deadline, "not connected");
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    let wait = Duration::from_secs(30);
+    let ask = |call: MarketCall, r: Value| backend.market_json(call, r).recv_timeout(wait).unwrap();
+
+    let mut add = json!({ "name": "lab", "location": files.to_str().unwrap() });
+    let v = ask(MarketCall::AddRegistry, add.clone()).unwrap();
+    assert_eq!(v["added"], false, "{v}");
+    add["key"] = v["registry"]["key"].clone();
+    let v = ask(MarketCall::AddRegistry, add).unwrap();
+    assert_eq!(v["added"], true, "{v}");
+    let v = ask(MarketCall::Search, json!({ "query": "noise" })).unwrap();
+    assert_eq!(v["extensions"][0]["latest"]["version"], "1.1.0", "{v}");
+    let v = ask(MarketCall::Get, json!({ "id": "loud" })).unwrap();
+    assert_eq!(v["extensions"][0]["versions"][1]["version"], "1.0.0", "{v}");
+
+    // Listed is not trusted.
+    let old = json!({ "id": "loud", "registry": "lab", "version": "1.0.0" });
+    let v = ask(MarketCall::Review, old.clone()).unwrap();
+    assert!(v["items"][0]["refused"].is_string(), "{v}");
+    let mut install = old.clone();
+    install["confirm"] = v["confirm"].clone();
+    assert!(ask(MarketCall::Install, install.clone()).is_err());
+    let key = acme.public().to_string();
+    let name = "Acme".to_owned();
+    backend
+        .extension_publishers(PublisherCall::Trust { name, key })
+        .recv_timeout(wait)
+        .unwrap()
+        .unwrap();
+    let v = ask(MarketCall::Review, old).unwrap();
+    install["confirm"] = v["confirm"].clone();
+    let v = ask(MarketCall::Install, install).unwrap();
+    // Neither granted nor switched on: nobody asked for it.
+    assert_eq!(v["installed"][0]["enabled"], false, "{v}");
+    let v = ask(MarketCall::Search, json!({ "installed": true })).unwrap();
+    assert_eq!(v["extensions"][0]["installed"]["update"], true, "{v}");
+
+    let new = json!({ "id": "loud", "registry": "lab" });
+    let v = ask(MarketCall::Review, new.clone()).unwrap();
+    assert_eq!(v["items"][0]["change"], "update", "{v}");
+    let mut install = new;
+    install["confirm"] = v["confirm"].clone();
+    install["grant"] = true.into();
+    install["enable"] = true.into();
+    let pin = |on: bool| {
+        let r = backend.pin_extension("loud".into(), on);
+        r.recv_timeout(wait).unwrap().unwrap()
+    };
+    assert!(pin(true).pinned);
+    assert!(ask(MarketCall::Install, install.clone()).is_err());
+    pin(false);
+    let v = ask(MarketCall::Install, install).unwrap();
+    assert_eq!(v["installed"][0]["loaded"], true, "{v}");
+    let x = backend
+        .roll_back_extension("loud".into(), "1.0.0".into(), false)
+        .recv_timeout(wait)
+        .unwrap()
+        .unwrap();
+    assert_eq!((&*x.version, &*x.previous_version), ("1.0.0", "1.1.0"));
+
+    let v = ask(MarketCall::Refresh, json!({ "name": null })).unwrap();
+    assert_eq!(v["results"][0]["state"], "unchanged", "{v}");
+    ask(MarketCall::RemoveRegistry, json!({ "name": "lab" })).unwrap();
+    let v = ask(MarketCall::Search, json!({})).unwrap();
+    assert_eq!(v["registries"], json!([]), "{v}");
+}
+
 #[test]
 fn extensions_through_the_client_layer() {
     let dir = tempfile::tempdir().unwrap();

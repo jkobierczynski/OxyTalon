@@ -21,6 +21,7 @@ pub(super) fn tools() -> Vec<Tool> {
                     "query": { "type": "string" },
                     "category": { "type": "string", "description": "Only this category (see `categories` in the reply)." },
                     "registry": { "type": "string", "description": "Only this registry, by name." },
+                    "installed": { "type": "boolean", "description": "Only what is installed in this project, to see which updates are offered." },
                     "limit": { "type": "integer", "description": "Default 20, at most 50." },
                     "offset": { "type": "integer" }
                 }),
@@ -77,6 +78,10 @@ fn noted(json: &str) -> R {
 
 async fn search(ctx: &Ctx, a: &Args<'_>) -> R {
     let mut m = strings(a, &["query", "category", "registry"])?;
+    m.insert(
+        "installed".into(),
+        json!(a.bool("installed")?.unwrap_or(false)),
+    );
     m.insert(
         "limit".into(),
         json!(a.int("limit")?.unwrap_or(20).clamp(1, 50)),

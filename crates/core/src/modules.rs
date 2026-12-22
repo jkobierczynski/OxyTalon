@@ -534,6 +534,19 @@ const BUILTINS: &[Builtin] = &[
         actions: &[("logger.trace", "Trace in Logger", Flows, Some("logger"))],
     },
     Builtin {
+        id: "marketplace",
+        name: "Extension marketplace",
+        kind: C,
+        description: "Find, review, install and update extensions from the registries a person added",
+        views: &[(
+            "marketplace",
+            "Marketplace",
+            230,
+            "Find, review, install and update extensions",
+        )],
+        actions: &[],
+    },
+    Builtin {
         id: "scanner.passive",
         name: "Passive scanner",
         kind: B,

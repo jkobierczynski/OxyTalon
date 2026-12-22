@@ -168,6 +168,7 @@ pub fn icon(view_id: &str) -> &'static str {
         "smuggler" => "🚢",
         "dom" => "🌐",
         "logger" => "📋",
+        "marketplace" => "📦",
         _ if view_id.starts_with("ext:") => "🔩",
         _ => "▪",
     }

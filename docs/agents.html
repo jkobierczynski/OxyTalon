@@ -285,7 +285,7 @@ mcp_servers:
 <tr><td><code>extension_generate</code></td><td>read</td><td>Run an extension's payload generator; sends nothing.</td></tr>
 <tr><td><code>extension_view</code></td><td>read</td><td>Render an extension view as text (a message view needs a flow, a finding view a finding).</td></tr>
 <tr><td><code>extension_command</code></td><td>change / send</td><td>Run an extension command; read runs at once, change and send follow the policy, send costs its <code>max_sends</code>. Every command is also listed as its own tool, <code>ext_&lt;id&gt;_&lt;command&gt;</code>.</td></tr>
-<tr><td><code>marketplace_search</code></td><td>read</td><td>Search the extension registries a person added, by words and category: publisher and whether the project trusts it, permissions, latest version, and what is installed. Contacts nothing: it reads the stored indexes.</td></tr>
+<tr><td><code>marketplace_search</code></td><td>read</td><td>Search the extension registries a person added, by words and category: publisher and whether the project trusts it, permissions, latest version, and what is installed (<code>installed</code> lists only those). Contacts nothing: it reads the stored indexes.</td></tr>
 <tr><td><code>marketplace_get</code></td><td>read</td><td>One listed extension with every version, withdrawn ones with the reason. Adding registries, installing and trusting are for people only.</td></tr>
 </table>
 

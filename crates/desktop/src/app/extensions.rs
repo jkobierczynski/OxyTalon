@@ -23,7 +23,7 @@ use serde_json::Value;
 use super::{AMBER, App, GREEN, RED};
 use crate::client::{BundleSource, ExtensionBundle, PublisherCall};
 
-type Pending<T> = Option<Receiver<Result<T, String>>>;
+pub(super) type Pending<T> = Option<Receiver<Result<T, String>>>;
 
 #[derive(Debug, Default)]
 pub struct ExtensionsUi {
@@ -62,22 +62,37 @@ pub struct ExtensionsUi {
 #[derive(Debug)]
 struct Review {
     bundle: ExtensionBundle,
-    answer: Value,
+    item: ReviewItem,
     /// Grant the permissions shown.
     grant: bool,
+}
+
+/// What the daemon says installing one bundle would do, and the person's
+/// answers to it. The marketplace shows one per extension it would install.
+#[derive(Debug)]
+pub(super) struct ReviewItem {
+    pub(super) answer: Value,
     /// The confirmation the review asks for was given.
-    confirmed: bool,
+    pub(super) confirmed: bool,
     /// The name to trust its publisher under.
     trust_as: String,
 }
 
 impl Review {
     fn new(bundle: ExtensionBundle, answer: Value) -> Self {
-        let trust_as = text(&answer["signature"]["publisher"]);
         Review {
             bundle,
-            answer,
+            item: ReviewItem::new(answer),
             grant: false,
+        }
+    }
+}
+
+impl ReviewItem {
+    pub(super) fn new(answer: Value) -> Self {
+        let trust_as = text(&answer["signature"]["publisher"]);
+        ReviewItem {
+            answer,
             confirmed: false,
             trust_as,
         }
@@ -85,17 +100,17 @@ impl Review {
 
     /// Whether Install may be clicked: allowed, or refused only for
     /// something the person has now confirmed.
-    fn may_install(&self) -> bool {
+    pub(super) fn may_install(&self) -> bool {
         self.answer["refused"].is_null() || (self.confirm().is_some() && self.confirmed)
     }
 
     /// The confirmation the review asks for.
-    fn confirm(&self) -> Option<String> {
+    pub(super) fn confirm(&self) -> Option<String> {
         self.answer["confirm"].as_str().map(str::to_owned)
     }
 
     /// The permissions it asks for that it does not have yet.
-    fn new_permissions(&self) -> usize {
+    pub(super) fn new_permissions(&self) -> usize {
         rows(&self.answer["permissions"])
             .iter()
             .filter(|p| p["granted"] != true)
@@ -103,16 +118,16 @@ impl Review {
     }
 }
 
-fn text(v: &Value) -> String {
+pub(super) fn text(v: &Value) -> String {
     v.as_str().unwrap_or_default().to_owned()
 }
 
-fn rows(v: &Value) -> &[Value] {
+pub(super) fn rows(v: &Value) -> &[Value] {
     v.as_array().map(Vec::as_slice).unwrap_or_default()
 }
 
 /// The answer of a polled call, once it is there.
-fn answer<T>(rx: &mut Pending<T>) -> Option<Result<T, String>> {
+pub(super) fn answer<T>(rx: &mut Pending<T>) -> Option<Result<T, String>> {
     let r = match rx.as_ref()?.try_recv() {
         Ok(r) => r,
         Err(TryRecvError::Empty) => return None,
@@ -274,7 +289,16 @@ impl App {
     }
 
     pub(super) fn extensions_section(&mut self, ui: &mut egui::Ui) {
-        ui.heading("Extensions");
+        ui.horizontal(|ui| {
+            ui.heading("Extensions");
+            if ui
+                .button("Marketplace…")
+                .on_hover_text("Find, install and update extensions from a registry")
+                .clicked()
+            {
+                self.view = super::View::Marketplace;
+            }
+        });
         ui.label(
             RichText::new(
                 "WebAssembly extensions installed in this project. An extension runs only with the \
@@ -511,10 +535,16 @@ impl App {
         let mut install = false;
         if let Some(r) = &mut self.extensions.review {
             egui::Frame::group(ui.style()).show(ui, |ui| {
-                review_ui(ui, r, &mut trust);
+                review_ui(ui, &mut r.item, &mut trust);
+                if r.item.new_permissions() > 0 {
+                    ui.checkbox(&mut r.grant, "Grant these permissions now")
+                        .on_hover_text(
+                            "Otherwise it is installed switched off until you grant them.",
+                        );
+                }
                 ui.horizontal(|ui| {
                     install = ui
-                        .add_enabled(!busy && r.may_install(), egui::Button::new("Install"))
+                        .add_enabled(!busy && r.item.may_install(), egui::Button::new("Install"))
                         .clicked();
                     close = ui.button("Cancel").clicked();
                 });
@@ -525,7 +555,7 @@ impl App {
             self.extensions.installing = Some(self.backend.install_extension(
                 r.bundle.clone(),
                 r.grant,
-                r.confirm().filter(|_| r.confirmed),
+                r.item.confirm().filter(|_| r.item.confirmed),
             ));
         }
         if close {
@@ -617,7 +647,7 @@ impl App {
 
 /// The start of a fingerprint in groups of four, enough to tell keys apart
 /// in a list; the whole one is in the tooltip.
-fn short_fingerprint(f: &str) -> String {
+pub(super) fn short_fingerprint(f: &str) -> String {
     let short: Vec<char> = f.chars().take(16).collect();
     short
         .chunks(4)
@@ -627,7 +657,11 @@ fn short_fingerprint(f: &str) -> String {
 }
 
 /// What a person sees before installing: who made it, what it may do.
-fn review_ui(ui: &mut egui::Ui, r: &mut Review, trust: &mut Option<(String, String)>) {
+pub(super) fn review_ui(
+    ui: &mut egui::Ui,
+    r: &mut ReviewItem,
+    trust: &mut Option<(String, String)>,
+) {
     let a = r.answer.clone();
     ui.label(RichText::new(format!("{} {}", text(&a["name"]), text(&a["version"]))).strong());
     ui.label(text(&a["description"]));
@@ -700,10 +734,6 @@ fn review_ui(ui: &mut egui::Ui, r: &mut Review, trust: &mut Option<(String, Stri
         });
         ui.label(format!("• command {} ({risk})", text(&c["name"])))
             .on_hover_text(text(&c["description"]));
-    }
-    if r.new_permissions() > 0 {
-        ui.checkbox(&mut r.grant, "Grant these permissions now")
-            .on_hover_text("Otherwise it is installed switched off until you grant them.");
     }
     if let Some(why) = a["refused"].as_str() {
         if s["trusted"] == false && r.confirm().is_none() {
@@ -861,12 +891,12 @@ mod tests {
 
     #[test]
     fn install_waits_for_what_the_review_asks() {
-        let review = |v: Value| Review::new(ExtensionBundle::default(), v);
+        let review = ReviewItem::new;
         let permission = serde_json::json!([{ "capability": "log", "granted": false }]);
         let r = review(serde_json::json!({ "permissions": permission }));
         assert!(r.may_install());
-        // Nothing is granted unless the person ticks it.
-        assert!(!r.grant && r.new_permissions() == 1);
+        assert_eq!(r.new_permissions(), 1);
+        assert!(!Review::new(ExtensionBundle::default(), r.answer).grant);
         // A refusal nobody can confirm away stays one.
         let mut r = review(serde_json::json!({ "refused": "not trusted" }));
         r.confirmed = true;

@@ -245,6 +245,9 @@ pub struct SearchReq {
     pub category: Option<String>,
     #[serde(default)]
     pub registry: Option<String>,
+    /// Only what is installed here, whoever made it.
+    #[serde(default)]
+    pub installed: bool,
     #[serde(default)]
     pub offset: usize,
     #[serde(default)]
@@ -658,6 +661,9 @@ impl Engine {
                 continue;
             }
             for x in &index.extensions {
+                if req.installed && installed.iter().all(|i| i.id != x.id) {
+                    continue;
+                }
                 let publisher = publisher_view(index, x, &trust);
                 let Some(score) = x.score(&words, &publisher.name) else {
                     continue;

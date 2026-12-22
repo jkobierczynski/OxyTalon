@@ -242,6 +242,7 @@ fn view_words(id: &str) -> &'static str {
         "findings" => "issues vulnerabilities",
         "fuzzer" => "fuzzer race attack",
         "dashboard" => "jobs",
+        "marketplace" => "extensions plugins bapp store install update",
         "search" => "find locator grep project global",
         "sitemap" => "target tree",
         "transform" => "tags hackvertor",

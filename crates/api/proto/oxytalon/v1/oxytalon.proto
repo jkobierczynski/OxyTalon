@@ -49,7 +49,7 @@ service OxyTalon {
   rpc RemoveExtensionRegistry(MarketJsonRequest) returns (OrganizerJsonReply);
   // {"name"?}, all without one. Audited extension.registry.refresh.
   rpc RefreshExtensionRegistries(MarketJsonRequest) returns (OrganizerJsonReply);
-  // {"query"?, "category"?, "registry"?, "offset"?, "limit"?}
+  // {"query"?, "category"?, "registry"?, "installed"?, "offset"?, "limit"?}
   rpc SearchMarketplace(MarketJsonRequest) returns (OrganizerJsonReply);
   // {"id", "registry"?}: every version.
   rpc GetMarketplaceExtension(MarketJsonRequest) returns (OrganizerJsonReply);

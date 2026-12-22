@@ -366,6 +366,26 @@ pub enum SearchCall {
     ResolveAlerts,
 }
 
+/// A marketplace call (polled by the caller). Only `AddRegistry`,
+/// `Refresh`, `Review` and `Install` make the daemon contact a registry.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MarketCall {
+    /// `SearchMarketplace`: from the stored indexes.
+    Search,
+    /// `GetMarketplaceExtension`.
+    Get,
+    /// `AddExtensionRegistry`; without a key it only shows the key.
+    AddRegistry,
+    /// `RemoveExtensionRegistry`.
+    RemoveRegistry,
+    /// `RefreshExtensionRegistries`.
+    Refresh,
+    /// `ReviewMarketInstall`: stores nothing.
+    Review,
+    /// `MarketInstall`: exactly what a review showed.
+    Install,
+}
+
 /// A message-panes call (polled by the caller).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PanesCall {
@@ -1805,6 +1825,59 @@ impl Backend {
             }
             .into_inner();
             serde_json::from_str(&reply.json).map_err(|e| Status::internal(e.to_string()))
+        })
+    }
+
+    /// A marketplace call, polled by the caller.
+    pub fn market_json(
+        &self,
+        call: MarketCall,
+        req: serde_json::Value,
+    ) -> Receiver<Result<serde_json::Value, String>> {
+        self.polled(move |mut c| async move {
+            let r = pb::MarketJsonRequest {
+                json: req.to_string(),
+            };
+            let reply = match call {
+                MarketCall::Search => c.search_marketplace(r).await?,
+                MarketCall::Get => c.get_marketplace_extension(r).await?,
+                MarketCall::AddRegistry => c.add_extension_registry(r).await?,
+                MarketCall::RemoveRegistry => c.remove_extension_registry(r).await?,
+                MarketCall::Refresh => c.refresh_extension_registries(r).await?,
+                MarketCall::Review => c.review_market_install(r).await?,
+                MarketCall::Install => c.market_install(r).await?,
+            }
+            .into_inner();
+            serde_json::from_str(&reply.json).map_err(|e| Status::internal(e.to_string()))
+        })
+    }
+
+    /// Keep an extension at its version, or let it change again.
+    pub fn pin_extension(
+        &self,
+        id: String,
+        pinned: bool,
+    ) -> Receiver<Result<pb::ExtensionInfo, String>> {
+        self.polled(move |mut c| async move {
+            let r = c.pin_extension(pb::PinExtensionRequest { id, pinned });
+            Ok(r.await?.into_inner())
+        })
+    }
+
+    /// Go back to `version`, the one the daemon kept.
+    pub fn roll_back_extension(
+        &self,
+        id: String,
+        version: String,
+        accept_publisher_change: bool,
+    ) -> Receiver<Result<pb::ExtensionInfo, String>> {
+        self.polled(move |mut c| async move {
+            let r = c.roll_back_extension(pb::RollBackExtensionRequest {
+                id,
+                version,
+                accept_publisher_change,
+            });
+            Ok(r.await?.into_inner())
         })
     }
 
