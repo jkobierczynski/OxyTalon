@@ -493,7 +493,26 @@ impl App {
         });
         ui.horizontal_wrapped(|ui| {
             ui.weak("Add:");
+            // The row's right edge before any chip: a chip wider than the
+            // room left widens the Ui, so later checks must not use it.
+            let right = ui.max_rect().right();
             for op in OPS {
+                // A framed chip does not wrap by itself in a wrapped row (it
+                // would squeeze into what is left of the line, a letter
+                // wide), so start a new row when it does not fit.
+                let text_w = ui
+                    .painter()
+                    .layout_no_wrap(
+                        op.to_string(),
+                        egui::TextStyle::Body.resolve(ui.style()),
+                        egui::Color32::WHITE,
+                    )
+                    .size()
+                    .x;
+                let chip = text_w + 12.0 + ui.spacing().item_spacing.x;
+                if ui.cursor().min.x + chip > right {
+                    ui.end_row();
+                }
                 let id = egui::Id::unique(("wf-palette", op));
                 let r = ui
                     .dnd_drag_source(id, op.to_string(), |ui| {
@@ -501,7 +520,9 @@ impl App {
                             .fill(op_color(op).gamma_multiply(0.35))
                             .corner_radius(4.0)
                             .inner_margin(egui::Margin::symmetric(6, 2))
-                            .show(ui, |ui| ui.label(op));
+                            .show(ui, |ui| {
+                                ui.add(egui::Label::new(op).wrap_mode(egui::TextWrapMode::Extend))
+                            });
                     })
                     .response;
                 if r.on_hover_text("Drag onto the canvas, or click to add")
@@ -538,12 +559,12 @@ impl App {
                 self.graph_commit(d);
             }
         });
-        ui.horizontal(|ui| {
+        ui.horizontal_wrapped(|ui| {
             let g = &mut self.workflows.graph;
             ui.weak("File:");
             ui.add(
                 egui::TextEdit::singleline(&mut g.path)
-                    .desired_width(z(260.0))
+                    .desired_width(z(260.0).min(ui.available_width() - z(40.0)).max(z(80.0)))
                     .hint_text("path to a .json file"),
             );
             let mut note = None;

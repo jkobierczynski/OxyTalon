@@ -444,7 +444,8 @@ impl App {
             .default_open(self.workflows.show_builtins)
             .show(ui, |ui| {
                 ui.weak(
-                    "Ready-made workflows. Preview loads one into the editor; Copy saves a                      copy into the project you can edit and run.",
+                    "Ready-made workflows. Preview loads one into the editor; Copy saves a \
+                     copy into the project you can edit and run.",
                 );
                 let mut preview: Option<(String, Value)> = None;
                 let mut copy: Option<String> = None;
@@ -452,21 +453,39 @@ impl App {
                     let name = b["name"].as_str().unwrap_or_default().to_string();
                     let kind = b["kind"].as_str().unwrap_or("");
                     let desc = b["description"].as_str().unwrap_or("");
+                    // Copy sits at the right edge and the name is cut to
+                    // what is left, so a narrow pane never hides the button.
                     ui.horizontal(|ui| {
-                        let tag = if kind == "active" { "active" } else { "passive" };
+                        let tag = if kind == "active" {
+                            "active"
+                        } else {
+                            "passive"
+                        };
                         ui.weak(format!("[{tag}]"));
-                        let r = ui.selectable_label(false, &name);
-                        let r = if desc.is_empty() { r } else { r.on_hover_text(desc) };
-                        if r.clicked() {
-                            preview = Some((name.clone(), b["definition"].clone()));
-                        }
-                        if ui
-                            .small_button("Copy")
-                            .on_hover_text("Save a copy into this project")
-                            .clicked()
-                        {
-                            copy = Some(name.clone());
-                        }
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            if ui
+                                .small_button("Copy")
+                                .on_hover_text("Save a copy into this project")
+                                .clicked()
+                            {
+                                copy = Some(name.clone());
+                            }
+                            ui.with_layout(
+                                egui::Layout::left_to_right(egui::Align::Center),
+                                |ui| {
+                                    let r =
+                                        ui.add(egui::Button::selectable(false, &name).truncate());
+                                    let r = if desc.is_empty() {
+                                        r.on_hover_text(&name)
+                                    } else {
+                                        r.on_hover_text(format!("{name}\n{desc}"))
+                                    };
+                                    if r.clicked() {
+                                        preview = Some((name.clone(), b["definition"].clone()));
+                                    }
+                                },
+                            );
+                        });
                     });
                 }
                 (preview, copy)
@@ -572,6 +591,16 @@ impl App {
             self.workflows_open(&name);
         }
         ui.separator();
+        // Below the list everything scrolls, so a short or narrow window
+        // still reaches the library, the passive workflows and the switch.
+        egui::ScrollArea::vertical()
+            .id_salt("workflows-lower-scroll")
+            .auto_shrink(false)
+            .show(ui, |ui| self.workflows_lower(ui));
+    }
+
+    /// The starter library, the passive workflows and the shell switch.
+    fn workflows_lower(&mut self, ui: &mut egui::Ui) {
         self.workflows_builtins_section(ui);
         ui.separator();
         ui.label(RichText::new("Passive workflows").strong())
@@ -582,7 +611,7 @@ impl App {
         let mut remove = None;
         for h in &self.workflows.hooks {
             let name = h["workflow"].as_str().unwrap_or_default().to_string();
-            ui.horizontal(|ui| {
+            ui.horizontal_wrapped(|ui| {
                 ui.label(&name);
                 ui.weak(h["filter"].as_str().unwrap_or("every flow"));
                 if ui
@@ -599,7 +628,7 @@ impl App {
                 .workflow_hooks_set(hooks_without(&self.workflows.hooks, &name));
         }
         if let Some(name) = self.workflows.selected.clone() {
-            ui.horizontal(|ui| {
+            ui.horizontal_wrapped(|ui| {
                 ui.add(
                     egui::TextEdit::singleline(&mut self.workflows.hook_filter)
                         .hint_text("filter, e.g. host:api.test")
