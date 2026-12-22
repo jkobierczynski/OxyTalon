@@ -20,7 +20,8 @@ use oxytalon_model::{Error, Origin};
 use oxytalon_store::{JobProgress, JobRecord, JobResult, now_ms};
 use oxytalon_workflow::{
     Checkpoint, CommandDone, CommandRequest, Compiled, Control as RunControl, Host, HostError,
-    RunInput, RunStatus, SendRecord, SendRequest, Sent, ShellRequest, Workflow,
+    JobDone, JobRequest, RunInput, RunStatus, SendRecord, SendRequest, Sent, ShellRequest,
+    Workflow,
 };
 use tokio::sync::watch;
 
@@ -84,6 +85,7 @@ impl Engine {
             "params": spec.params,
             "sends": def.sends(),
             "commands": def.commands(),
+            "tools": def.tools(),
             "max_sends": def.max_sends,
             "policy": compiled.policy,
             "trace": spec.trace,
@@ -182,6 +184,8 @@ impl WorkflowJob {
             tracker: tracker.clone(),
             ctl,
             recorded: 0,
+            children: Vec::new(),
+            child_sent: 0,
         };
         host.inner.guard.start_clock();
         let opts = oxytalon_workflow::RunOptions { trace: spec.trace };
@@ -210,6 +214,8 @@ impl WorkflowJob {
             let mut sum = summary(&run);
             sum["refused_by_policy"] = host.inner.guard.refused().into();
             sum["policy"] = serde_json::to_value(&host.inner.guard.policy).unwrap_or_default();
+            sum["jobs"] = serde_json::Value::Array(host.children.clone());
+            sum["job_requests"] = host.child_sent.into();
             p.summary = Some(sum);
         }
         tracker.finish(&live, cancelled, failure);
@@ -247,6 +253,10 @@ struct JobHost {
     ctl: watch::Receiver<Control>,
     /// Sends already written as job results.
     recorded: usize,
+    /// The jobs its job steps started: step, tool, id, requests sent.
+    children: Vec<serde_json::Value>,
+    /// Requests those jobs sent.
+    child_sent: u64,
 }
 
 impl JobHost {
@@ -296,7 +306,8 @@ impl JobHost {
             p.sent = sends
                 .iter()
                 .filter(|s| s.flow_id.is_some() || s.status.is_some())
-                .count() as u64;
+                .count() as u64
+                + self.child_sent;
             p.errors += errors;
             p.refused += refused;
         }
@@ -328,6 +339,38 @@ impl Host for JobHost {
             return Err(HostError::Stopped("the job was cancelled".into()));
         }
         self.inner.command(req).await
+    }
+
+    async fn job(&mut self, req: JobRequest) -> Result<JobDone, HostError> {
+        if *self.ctl.borrow() == Control::Cancel {
+            return Err(HostError::Stopped("the job was cancelled".into()));
+        }
+        let ctl = self.ctl.clone();
+        let stop = move || *ctl.borrow() == Control::Cancel;
+        let engine = self.engine.clone();
+        let actor = self.actor.clone();
+        let (step, tool) = (req.step.clone(), req.tool.clone());
+        let before = self.inner.guard.remaining();
+        let done =
+            crate::workflow_tools::run_job_step(&engine, &actor, &mut self.inner.guard, req, &stop)
+                .await;
+        // A cancelled child still sent requests: the guard counted them.
+        let sent = before.saturating_sub(self.inner.guard.remaining());
+        if sent > 0 || matches!(&done, Ok(d) if d.job_id.is_some()) {
+            self.child_sent += u64::from(sent);
+            self.children.push(serde_json::json!({
+                "step": step,
+                "tool": tool,
+                "job": done.as_ref().ok().and_then(|d| d.job_id),
+                "sent": sent,
+            }));
+            {
+                let mut p = self.tracker.lock();
+                p.sent += u64::from(sent);
+            }
+            self.tracker.flush(false);
+        }
+        done
     }
 
     async fn shell(&mut self, req: ShellRequest) -> Result<Result<Vec<u8>, String>, HostError> {

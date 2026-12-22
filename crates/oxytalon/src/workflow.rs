@@ -246,7 +246,20 @@ pub(crate) async fn workflow(cmd: WorkflowCmd, c: &mut Client, out: &Output) -> 
                     v["steps"],
                     sends_text(&v)
                 );
-                if v["sends"].as_bool() == Some(true)
+                let tools = v["tools"].as_array().map_or(0, Vec::len);
+                if tools > 0 {
+                    t.push_str(&format!(
+                        "\nstarts jobs: {}",
+                        v["tools"]
+                            .as_array()
+                            .into_iter()
+                            .flatten()
+                            .filter_map(Value::as_str)
+                            .collect::<Vec<_>>()
+                            .join(", ")
+                    ));
+                }
+                if (v["sends"].as_bool() == Some(true) || tools > 0)
                     && let Some(p) = v["policy_text"].as_str()
                 {
                     t.push_str(&format!("\n{p}"));

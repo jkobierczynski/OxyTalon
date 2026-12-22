@@ -12,6 +12,8 @@ struct FakeHost {
     stop_after: Option<usize>,
     commands: Vec<CommandRequest>,
     command_answers: Vec<Result<CommandDone, HostError>>,
+    jobs: Vec<JobRequest>,
+    job_answers: Vec<Result<JobDone, HostError>>,
 }
 
 impl Host for FakeHost {
@@ -37,6 +39,19 @@ impl Host for FakeHost {
             Err(HostError::Failed("no answer".into()))
         } else {
             self.command_answers.remove(0)
+        };
+        async move { a }
+    }
+
+    fn job(
+        &mut self,
+        req: JobRequest,
+    ) -> impl std::future::Future<Output = Result<JobDone, HostError>> + Send {
+        self.jobs.push(req);
+        let a = if self.job_answers.is_empty() {
+            Err(HostError::Failed("no answer".into()))
+        } else {
+            self.job_answers.remove(0)
         };
         async move { a }
     }
@@ -396,8 +411,8 @@ fn definitions_are_checked() {
             "max_sends is 0",
         ),
         (
-            r#"{"name":"x","max_sends":5000,"steps":[{"op":"stop"}]}"#,
-            "at most 1000",
+            r#"{"name":"x","max_sends":500000,"steps":[{"op":"stop"}]}"#,
+            "at most 100000",
         ),
         (
             r#"{"name":"x","steps":[{"op":"stop","if":{"var":"request"}}]}"#,
@@ -520,6 +535,112 @@ fn command_steps_pass_params_and_keep_output_and_errors() {
     // Offline runs refuse commands.
     let r = run_offline(&c, RunInput::default());
     assert!(matches!(r.status, RunStatus::Failed { .. }), "{r:?}");
+}
+
+#[test]
+fn job_steps_start_tools_and_hand_on_their_results() {
+    let c = wf(r#"{"name":"chain","max_sends":100,
+        "policy":{"tools":["browser_crawl","active_scan"],"max_requests":60},
+        "steps":[
+        {"op":"job","tool":"browser_crawl","params":"{\"seeds\":[\"https://app.test/\"]}","into":"crawl"},
+        {"op":"each","id":"loop","list":"{{crawl.urls}}","var":"u","done":"scan"},
+        {"op":"log","message":"url {{u}}","next":"loop"},
+        {"op":"job","id":"scan","tool":"active_scan","params":"{\"flows\":\"{{crawl.flows}}\"}","into":"s","error":"why"},
+        {"op":"output","value":"{{crawl.endpoints.0.method}} {{crawl.state}} {{crawl.summary.states}}|{{why}}"}
+    ]}"#);
+    assert!(c.def.acts() && !c.def.sends());
+    assert_eq!(c.def.tools(), ["active_scan", "browser_crawl"]);
+    let crawl = serde_json::json!({
+        "job": 9, "state": "done", "sent": 25, "flows": [3, 4],
+        "urls": ["https://app.test/a", "https://app.test/b"],
+        "endpoints": [{"method": "POST", "url": "https://app.test/api"}],
+        "summary": {"states": 4}
+    });
+    let mut host = FakeHost {
+        job_answers: vec![
+            Ok(JobDone {
+                output: Ok(crawl.to_string()),
+                job_id: Some(9),
+                sent: 25,
+            }),
+            Ok(JobDone {
+                output: Err("the scan failed".into()),
+                job_id: Some(10),
+                sent: 5,
+            }),
+        ],
+        ..Default::default()
+    };
+    let r = block_on(run(&c, RunInput::default(), &mut host));
+    assert_eq!(r.status, RunStatus::Completed, "{r:?}");
+    assert_eq!(host.jobs[0].tool, "browser_crawl");
+    // The budget is the smaller of max_sends and the policy's max_requests.
+    assert_eq!(host.jobs[0].requests_left, 60);
+    assert_eq!(host.jobs[1].requests_left, 35, "the crawl's requests count");
+    assert_eq!(host.jobs[1].params, "{\"flows\":\"3\n4\"}");
+    assert!(
+        r.log.iter().any(|l| l.ends_with("url https://app.test/b")),
+        "{:?}",
+        r.log
+    );
+    assert!(
+        r.log
+            .iter()
+            .any(|l| l.contains("browser_crawl job #9 sent 25"))
+    );
+    assert_eq!(
+        r.output.as_deref(),
+        Some(&b"POST done 4|the scan failed"[..])
+    );
+
+    // A refusal without an error variable fails the run; a stop stops it.
+    let c = wf(
+        r#"{"name":"strict","max_sends":5,"policy":{"tools":["discover"]},
+        "steps":[{"op":"job","tool":"discover","into":"d"}]}"#,
+    );
+    let mut host = FakeHost {
+        job_answers: vec![Err(HostError::Refused("hosts".into()))],
+        ..Default::default()
+    };
+    let r = block_on(run(&c, RunInput::default(), &mut host));
+    assert!(
+        matches!(&r.status, RunStatus::Failed { error, .. } if error.contains("refused by policy: hosts")),
+        "{r:?}"
+    );
+    let mut host = FakeHost {
+        job_answers: vec![Err(HostError::Stopped("budget".into()))],
+        ..Default::default()
+    };
+    let r = block_on(run(&c, RunInput::default(), &mut host));
+    assert!(matches!(r.status, RunStatus::Stopped { .. }), "{r:?}");
+    // Offline runs never start jobs.
+    let r = run_offline(&c, RunInput::default());
+    assert!(matches!(r.status, RunStatus::Failed { .. }), "{r:?}");
+}
+
+#[test]
+fn job_steps_are_checked() {
+    for (bad, why) in [
+        (
+            r#"{"name":"x","max_sends":5,"steps":[{"op":"job","tool":"discover","into":"a"}]}"#,
+            "policy does not allow",
+        ),
+        (
+            r#"{"name":"x","max_sends":5,"policy":{"tools":["ffuf"]},"steps":[{"op":"job","tool":"ffuf","into":"a"}]}"#,
+            "unknown tool",
+        ),
+        (
+            r#"{"name":"x","max_sends":0,"policy":{"tools":["crawl"]},"steps":[{"op":"job","tool":"crawl","into":"a"}]}"#,
+            "max_sends is 0",
+        ),
+        (
+            r#"{"name":"x","max_sends":5,"policy":{"tools":["crawl"]},"steps":[{"op":"job","tool":"crawl","into":"a","error":"a"}]}"#,
+            "must differ",
+        ),
+    ] {
+        let e = err(bad);
+        assert!(e.contains(why), "{bad}: {e}");
+    }
 }
 
 #[test]

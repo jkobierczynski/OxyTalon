@@ -67,6 +67,29 @@ pub struct CommandDone {
     pub flow_ids: Vec<i64>,
 }
 
+/// A tool a `job` step wants to start.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct JobRequest {
+    pub step: String,
+    /// One of [`crate::JOB_TOOLS`].
+    pub tool: String,
+    /// The tool's options, JSON text (an object).
+    pub params: String,
+    /// Requests the workflow has left; the job is given at most these.
+    pub requests_left: u32,
+}
+
+/// How a job ended.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct JobDone {
+    /// What it found (JSON text), or why it could not start or failed.
+    pub output: Result<String, String>,
+    /// The job, when one was started.
+    pub job_id: Option<i64>,
+    /// Requests it sent.
+    pub sent: u32,
+}
+
 /// A shell command a step wants to run.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ShellRequest {
@@ -110,6 +133,14 @@ pub trait Host {
         &mut self,
         req: CommandRequest,
     ) -> impl Future<Output = Result<CommandDone, HostError>> + Send;
+
+    /// Start a tool as a job and wait for it to end. The default refuses:
+    /// only the engine's hosts start jobs.
+    fn job(&mut self, _req: JobRequest) -> impl Future<Output = Result<JobDone, HostError>> + Send {
+        std::future::ready(Err(HostError::Failed(
+            "job steps cannot run here (only active workflow runs start jobs)".into(),
+        )))
+    }
 
     /// Run a shell command; `Ok(Err(reason))` when it ran and failed. The
     /// default refuses: only hosts a person allowed shell steps for run them.
@@ -391,6 +422,12 @@ pub(crate) enum COp {
         into: String,
         error: Option<String>,
     },
+    Job {
+        tool: String,
+        params: Option<Template>,
+        into: String,
+        error: Option<String>,
+    },
     Finding {
         check: String,
         title: Template,
@@ -438,6 +475,7 @@ impl COp {
             COp::Branch { .. } => "branch",
             COp::Send { .. } => "send",
             COp::Command { .. } => "command",
+            COp::Job { .. } => "job",
             COp::Finding { .. } => "finding",
             COp::Each { .. } => "each",
             COp::Color { .. } => "color",
@@ -470,7 +508,7 @@ impl COp {
                     None => out.push("target".into()),
                 }
             }
-            COp::Command { params, .. } => {
+            COp::Command { params, .. } | COp::Job { params, .. } => {
                 if let Some(p) = params {
                     t(p);
                 }
@@ -599,8 +637,12 @@ impl Vars {
     }
 }
 
-/// `head`, `body`, `status`, `method`, `target`, `path`, `header.NAME`.
+/// `head`, `body`, `status`, `method`, `target`, `path`, `header.NAME` of a
+/// message, or a path into a JSON value (a job step's result).
 fn message_part(raw: &[u8], part: &str) -> Option<Vec<u8>> {
+    if let Some(v) = json_of(raw) {
+        return json_part(&v, part);
+    }
     let m = Message::parse(raw);
     match part {
         "head" => Some(m.head().to_vec()),
@@ -625,6 +667,47 @@ fn message_part(raw: &[u8], part: &str) -> Option<Vec<u8>> {
             let name = part.strip_prefix("header.")?;
             m.header(name).map(String::into_bytes)
         }
+    }
+}
+
+/// A value that is a JSON object or array (an HTTP message never starts
+/// with `{` or `[`).
+fn json_of(raw: &[u8]) -> Option<serde_json::Value> {
+    let first = raw.iter().find(|b| !b.is_ascii_whitespace())?;
+    if *first != b'{' && *first != b'[' {
+        return None;
+    }
+    serde_json::from_slice(raw).ok()
+}
+
+/// `a.b.0.c` into a JSON value: a string as it is, a list one item per line
+/// (objects in it as JSON text, so `each` walks it), anything else as JSON
+/// text. `null` and a missing key are not set.
+fn json_part(v: &serde_json::Value, path: &str) -> Option<Vec<u8>> {
+    use serde_json::Value as J;
+    let mut cur = v;
+    for seg in path.split('.') {
+        cur = match cur {
+            J::Object(m) => m.get(seg)?,
+            J::Array(a) => a.get(seg.parse::<usize>().ok()?)?,
+            _ => return None,
+        };
+    }
+    let text = |x: &J| match x {
+        J::String(s) => s.clone(),
+        other => other.to_string(),
+    };
+    match cur {
+        J::Null => None,
+        J::Array(a) => Some(
+            a.iter()
+                .filter(|x| !x.is_null())
+                .map(|x| text(x).replace(['\r', '\n'], " "))
+                .collect::<Vec<_>>()
+                .join("\n")
+                .into_bytes(),
+        ),
+        other => Some(text(other).into_bytes()),
     }
 }
 
@@ -1005,6 +1088,83 @@ pub async fn run_with<H: Host>(
                         r.status = fail(e);
                         break;
                     }
+                }
+            }
+            COp::Job {
+                tool,
+                params,
+                into,
+                error,
+            } => {
+                let params = match params {
+                    Some(t) => match t.render(&get) {
+                        Ok(v) => lossy(&v),
+                        Err(e) => {
+                            r.status = fail(e);
+                            break;
+                        }
+                    },
+                    None => "{}".to_string(),
+                };
+                let req = JobRequest {
+                    step: step.label.clone(),
+                    tool: tool.clone(),
+                    params,
+                    requests_left: wf.request_budget().saturating_sub(sends),
+                };
+                let outcome = match host.job(req).await {
+                    Ok(done) => {
+                        sends = sends.saturating_add(done.sent);
+                        if let Some(id) = done.job_id
+                            && r.log.len() < MAX_LOG
+                        {
+                            r.log.push(format!(
+                                "{}: {tool} job #{id} sent {} request(s)",
+                                step.label, done.sent
+                            ));
+                        }
+                        done.output
+                    }
+                    Err(HostError::Refused(reason)) => Err(format!("refused by policy: {reason}")),
+                    Err(HostError::OutOfScope(reason)) => {
+                        r.status = RunStatus::OutOfScope {
+                            step: step.label.clone(),
+                            reason,
+                        };
+                        break;
+                    }
+                    Err(HostError::Stopped(reason)) => {
+                        r.status = RunStatus::Stopped {
+                            step: step.label.clone(),
+                            reason,
+                        };
+                        break;
+                    }
+                    Err(HostError::Failed(e)) => Err(e),
+                };
+                match outcome {
+                    Ok(out) => {
+                        if let Some(e) = error {
+                            vars.map.remove(e.as_str());
+                        }
+                        if let Err(e) = vars.set(into, out.into_bytes(), None) {
+                            r.status = fail(e);
+                            break;
+                        }
+                    }
+                    Err(msg) => match error {
+                        Some(e) => {
+                            vars.map.remove(into.as_str());
+                            if let Err(e) = vars.set(e, msg.into_bytes(), None) {
+                                r.status = fail(e);
+                                break;
+                            }
+                        }
+                        None => {
+                            r.status = fail(format!("{tool} job: {msg}"));
+                            break;
+                        }
+                    },
                 }
             }
             COp::Finding {
