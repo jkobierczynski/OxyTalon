@@ -3,6 +3,7 @@
 //! component is checked against it at install: it may import only what
 //! the manifest asks for and must export what it says it provides.
 
+use oxytalon_market::Requires;
 use oxytalon_model::Error;
 use serde::{Deserialize, Serialize};
 
@@ -36,6 +37,10 @@ pub struct Manifest {
     /// 5, lowercase letters, digits and `-`.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub categories: Vec<String>,
+    /// What must be there for it to run (`[requires]`): `oxytalon` (the
+    /// oldest version), `modules` and `[requires.extensions]`.
+    #[serde(default, skip_serializing_if = "Requires::is_empty")]
+    pub requires: Requires,
     /// Its commands (`[[command]]` tables), when it provides `command`.
     #[serde(default, rename = "command", skip_serializing_if = "Vec::is_empty")]
     pub commands: Vec<CommandDef>,
@@ -432,6 +437,12 @@ impl Manifest {
             }
         }
         self.validate_categories()?;
+        if let Some(k) = self.requires.unknown.keys().next() {
+            return Err(Error::invalid(format!(
+                "requires {k:?}: use oxytalon, modules or [requires.extensions]"
+            )));
+        }
+        self.requires.check(&self.id)?;
         self.validate_hook()?;
         self.validate_rules()?;
         self.validate_views()?;

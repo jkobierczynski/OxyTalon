@@ -40,8 +40,9 @@ use sha2::{Digest, Sha256};
 
 use crate::agent::human_only;
 use crate::ext_hooks::{HookCfg, HookSlot, ServicesFn};
+use crate::ext_install::requires_of;
 use crate::ext_rules::{ExtActiveRule, RuleSlot};
-use crate::ext_trust::{InstallOptions, SignatureView, Trust};
+use crate::ext_trust::{Bundle, InstallOptions, SignatureView, Trust};
 use crate::replay::{ReplaySource, target_of};
 use crate::{Engine, EventKind};
 
@@ -111,6 +112,8 @@ pub struct ExtensionView {
     /// Why this project does not let it run, whatever its switch says.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub blocked: Option<String>,
+    /// What it needs to be there.
+    pub requires: oxytalon_market::Requires,
 }
 
 impl ExtensionView {
@@ -118,6 +121,7 @@ impl ExtensionView {
     pub fn removed(stored: StoredExtension) -> Self {
         Self {
             missing_grants: stored.missing_grants(),
+            requires: requires_of(&stored),
             stored,
             loaded: false,
             fault: None,
@@ -218,18 +222,34 @@ impl Engine {
     pub fn extensions(&self) -> Result<Vec<ExtensionView>, Error> {
         let stored = self.store().extensions()?;
         let trust = self.ext_trust();
+        let mut blocked = self.ext_blocked(&stored, &trust);
         Ok(stored
             .into_iter()
-            .map(|s| self.ext_view(s, &trust))
+            .map(|s| {
+                let why = blocked.remove(&s.id);
+                self.ext_view(s, &trust, why)
+            })
             .collect())
     }
 
     pub fn extension(&self, id: &str) -> Result<ExtensionView, Error> {
         let s = self.store().extension(id)?;
-        Ok(self.ext_view(s, &self.ext_trust()))
+        let why = self.why_blocked(id)?;
+        Ok(self.ext_view(s, &self.ext_trust(), why))
     }
 
-    fn ext_view(&self, stored: StoredExtension, trust: &Trust) -> ExtensionView {
+    /// Why extension `id` may not run here.
+    fn why_blocked(&self, id: &str) -> Result<Option<String>, Error> {
+        let all = self.store().extensions()?;
+        Ok(self.ext_blocked(&all, &self.ext_trust()).remove(id))
+    }
+
+    fn ext_view(
+        &self,
+        stored: StoredExtension,
+        trust: &Trust,
+        blocked: Option<String>,
+    ) -> ExtensionView {
         let rt = self.ext_rt();
         let live = rt.loaded.get(&stored.id).cloned();
         let failed = rt.failed.get(&stored.id).cloned();
@@ -262,9 +282,10 @@ impl Engine {
                 })
                 .unwrap_or_default();
         ExtensionView {
+            requires: requires_of(&stored),
             missing_grants: stored.missing_grants(),
             signature: trust.view_stored(&stored),
-            blocked: trust.gate(&stored).err().map(|e| e.message),
+            blocked,
             stored,
             loaded,
             fault,
@@ -313,6 +334,7 @@ impl Engine {
         self.may_install(&b, opts)?;
         self.check_component(&b.manifest, &component)?;
         let m = b.manifest;
+        let source = opts.source.clone();
         let requested: Vec<String> = m.capabilities().iter().map(|c| c.as_str().into()).collect();
         let x = NewExtension {
             id: m.id.clone(),
@@ -333,14 +355,55 @@ impl Engine {
                 signature: s.to_text(),
                 signer: s.key.to_string(),
             }),
+            source,
+            rollback: false,
         };
-        let stored = self.store().install_extension(actor, &x)?;
+        self.store_install(actor, &x)
+    }
+
+    /// Install a bundle the project kept, by the same rules: its signature
+    /// is checked over what is stored now.
+    pub(crate) fn install_kept(
+        &self,
+        actor: &Origin,
+        x: NewExtension,
+        opts: &InstallOptions,
+    ) -> Result<ExtensionView, Error> {
+        let b = match &x.signed {
+            Some(s) => {
+                self.check_bundle(&s.manifest_text, &x.component, Some(s.signature.as_str()))?
+            }
+            None => Bundle {
+                manifest: Manifest::parse_value(&x.manifest)?,
+                signature: None,
+            },
+        };
+        // The columns must say what the bundle says: they are what runs.
+        let m = serde_json::to_value(&b.manifest).map_err(|e| Error::internal(e.to_string()))?;
+        let same = m == x.manifest
+            && sha256_hex(&x.component) == x.sha256
+            && b.manifest.id == x.id
+            && b.manifest.version == x.version
+            && b.signature.as_ref().map(|s| s.key.to_string())
+                == x.signed.as_ref().map(|s| s.signer.clone());
+        if !same {
+            return Err(Error::permission_denied(format!(
+                "{} {}: the version kept was changed in the project; install it again from its \
+                 source",
+                x.id, x.version
+            )));
+        }
+        self.may_install(&b, opts)?;
+        self.check_component(&b.manifest, &x.component)?;
+        self.store_install(actor, &x)
+    }
+
+    fn store_install(&self, actor: &Origin, x: &NewExtension) -> Result<ExtensionView, Error> {
+        let stored = self.store().install_extension(actor, x)?;
         // An update replaces the running instance (or stops it when it now
         // asks for more than is granted).
         self.unload_extension(&stored.id);
-        if stored.enabled {
-            self.load_extension(&stored);
-        }
+        self.sync_extensions();
         self.publish(actor, EventKind::ModulesChanged);
         self.extension(&stored.id)
     }
@@ -382,11 +445,9 @@ impl Engine {
                 )));
             }
         }
-        let stored = self.store().set_extension_grants(actor, id, &granted)?;
+        self.store().set_extension_grants(actor, id, &granted)?;
         self.unload_extension(id);
-        if stored.enabled {
-            self.load_extension(&stored);
-        }
+        self.sync_extensions();
         self.publish(actor, EventKind::ModulesChanged);
         self.extension(id)
     }
@@ -402,6 +463,12 @@ impl Engine {
         if enabled {
             let stored = self.store().extension(id)?;
             self.ext_trust().gate(&stored)?;
+            if let Some(why) = self.why_blocked(id)? {
+                return Err(Error::new(
+                    oxytalon_model::ErrorCode::Conflict,
+                    format!("{id} cannot run: it {why}"),
+                ));
+            }
             if !stored.missing_grants().is_empty() {
                 // The store refuses with the details.
                 self.store().set_extension_enabled(actor, id, true)?;
@@ -416,6 +483,7 @@ impl Engine {
             self.store().set_extension_enabled(actor, id, false)?;
             self.unload_extension(id);
         }
+        self.sync_extensions();
         self.publish(actor, EventKind::ModulesChanged);
         self.extension(id)
     }
@@ -431,6 +499,7 @@ impl Engine {
         let x = self.store().uninstall_extension(actor, id, purge)?;
         self.unload_extension(id);
         self.ext_rt().failed.remove(id);
+        self.sync_extensions();
         self.publish(actor, EventKind::ModulesChanged);
         Ok(x)
     }
@@ -599,12 +668,8 @@ impl Engine {
         Ok(())
     }
 
-    /// Load `stored`, recording why when it fails. One this project does
-    /// not trust stays off; its view says so.
+    /// Load `stored`, recording why when it fails.
     fn load_extension(&self, stored: &StoredExtension) {
-        if self.ext_trust().gate(stored).is_err() {
-            return;
-        }
         if let Err(e) = self.try_load(stored) {
             tracing::warn!(extension = %stored.id, error = %e, "extension failed to load");
             self.ext_log_line(
@@ -619,8 +684,9 @@ impl Engine {
     }
 
     /// Make the running extensions match the switches and what this project
-    /// trusts: at engine start, and when the loadable list or the trusted
-    /// publishers change. Each extension is judged by itself.
+    /// trusts: at engine start, and whenever an extension, a module, the
+    /// loadable list or the trusted publishers change. One that is on and
+    /// may not run ([`Engine::ext_blocked`]) stops; its view says why.
     pub(crate) fn sync_extensions(&self) {
         let stored = match self.store().extensions() {
             Ok(s) => s,
@@ -632,14 +698,20 @@ impl Engine {
                 return;
             }
         };
-        let trust = self.ext_trust();
+        let blocked = self.ext_blocked(&stored, &self.ext_trust());
         for s in stored {
-            if !s.enabled || trust.gate(&s).is_err() {
+            if !s.enabled || blocked.contains_key(&s.id) {
                 self.unload_extension(&s.id);
-            } else if !self.ext_rt().loaded.contains_key(&s.id) {
+            } else if !self.ext_is_tried(&s.id) {
                 self.load_extension(&s);
             }
         }
+    }
+
+    /// Whether it runs, or failed to load and would again.
+    fn ext_is_tried(&self, id: &str) -> bool {
+        let rt = self.ext_rt();
+        rt.loaded.contains_key(id) || rt.failed.contains_key(id)
     }
 
     pub(crate) fn has_extension_checks(&self) -> bool {

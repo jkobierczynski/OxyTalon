@@ -627,7 +627,7 @@ fn base_tools() -> Vec<Tool> {
         ro(
             "extensions_list",
             "List extensions",
-            "WebAssembly extensions installed in this project: id, version, pinned SHA-256, capabilities asked for and granted, what each provides (passive-check, payload-generator, command, traffic-hook, active-rule), its active rules (rule ids for the active-scan policy), its traffic hook (directions, bodies, when, suspended), its commands (risk, params schema), who signed it and whether this project trusts them (signature, null when unsigned), whether it is loaded and why not (blocked: this project does not let it run). Installing, granting and trusting a publisher are for people only.",
+            "WebAssembly extensions installed in this project: id, version, pinned SHA-256, capabilities asked for and granted, what each provides (passive-check, payload-generator, command, traffic-hook, active-rule), its active rules (rule ids for the active-scan policy), its traffic hook (directions, bodies, when, suspended), its commands (risk, params schema), who signed it and whether this project trusts them (signature, null when unsigned), whether it is loaded and why not (blocked: this project does not let it run, or something it requires is missing), whether a person pinned its version, and the registry it came from (source). Installing, granting and trusting a publisher are for people only.",
             obj(json!({}), &[]),
         ),
         Tool {
@@ -2876,6 +2876,12 @@ fn extension_row(x: &pb::ExtensionInfo) -> Value {
             "publisher": s.publisher, "trusted": s.trusted, "fingerprint": s.fingerprint,
         })),
         "blocked": if x.blocked.is_empty() { Value::Null } else { json!(x.blocked) },
+        "pinned": x.pinned,
+        "previous_version": if x.previous_version.is_empty() { Value::Null } else { json!(x.previous_version) },
+        "source": if x.source.is_empty() { Value::Null } else { json!(x.source) },
+        "requires": x.requires.as_ref().map(|r| json!({
+            "oxytalon": r.oxytalon, "modules": r.modules, "extensions": r.extensions,
+        })),
         "fault": if x.fault.is_empty() { Value::Null } else { json!(x.fault) },
         "commands": x.commands.iter().map(command_row).collect::<Vec<_>>(),
         "hook": x.hook.as_ref().map(|h| json!({

@@ -1,4 +1,4 @@
-//! `oxytalon ext registry|search|info`: the registries a project looks
+//! `oxytalon ext registry|search|info|get`: the registries a project looks
 //! extensions up in, and making the index of one.
 
 use std::path::{Path, PathBuf};
@@ -170,6 +170,7 @@ fn row_text(x: &Value) -> String {
         i if i["same_publisher"] != true => {
             "  [another extension with this id is installed]".into()
         }
+        i if i["pinned"] == true => format!("  [{} installed, pinned]", s(&i["version"])),
         i if i["update"] == true => format!("  [{} installed, update]", s(&i["version"])),
         i => format!("  [{} installed]", s(&i["version"])),
     };
@@ -242,6 +243,9 @@ pub(super) async fn info(
                 ));
             }
             l.push(format!("  provides: {}", names(&x["latest"]["provides"])));
+            if let Some(needs) = x["latest"].get("requires") {
+                l.push(format!("  requires: {needs}"));
+            }
             for r in rows(&x["versions"]) {
                 let gone = r["withdrawn"].as_str().map(|w| format!("  WITHDRAWN: {w}"));
                 l.push(format!(
@@ -253,6 +257,133 @@ pub(super) async fn info(
                 ));
             }
         }
+        plain(&l.join("\n"))
+    });
+    Ok(())
+}
+
+/// What a review from a registry shows of one extension.
+fn item_text(i: &Value) -> String {
+    let sig = &i["signature"];
+    let mut l = vec![format!(
+        "{} {} ({}){}",
+        s(&i["id"]),
+        s(&i["version"]),
+        match i["installed"]["version"].as_str() {
+            Some(v) => format!("{} from {v}", s(&i["change"])),
+            None => s(&i["change"]).to_owned(),
+        },
+        match rows(&i["needed_by"]) {
+            [] => String::new(),
+            by => format!(
+                ", needed by {}",
+                by.iter().map(s).collect::<Vec<_>>().join(", ")
+            ),
+        }
+    )];
+    l.push(format!(
+        "  by {} ({}), key fingerprint {}",
+        s(&sig["publisher"]),
+        if sig["trusted"] == true {
+            "trusted"
+        } else {
+            "NOT trusted here"
+        },
+        s(&sig["fingerprint"])
+    ));
+    if i["publisher_changed"] == true {
+        l.push("  ANOTHER PUBLISHER made the installed version; its grants are dropped".into());
+    }
+    if rows(&i["permissions"]).is_empty() {
+        l.push("  permissions: none".into());
+    }
+    for p in rows(&i["permissions"]) {
+        l.push(format!(
+            "  permission {}: {}{}",
+            s(&p["capability"]),
+            s(&p["description"]),
+            if p["granted"] == true {
+                " (granted already)"
+            } else {
+                ""
+            }
+        ));
+    }
+    for c in rows(&i["commands"]) {
+        l.push(format!("  command {} ({})", s(&c["name"]), s(&c["risk"])));
+    }
+    if let Some(why) = i["refused"].as_str() {
+        l.push(format!("  REFUSED: {why}"));
+    }
+    l.join("\n")
+}
+
+fn plan_text(v: &Value) -> String {
+    let mut l: Vec<String> = rows(&v["items"]).iter().map(item_text).collect();
+    let list = |v: &Value| rows(v).iter().map(s).collect::<Vec<_>>().join(", ");
+    if !rows(&v["off"]).is_empty() {
+        l.push(format!(
+            "needs, installed and off: {} (--enable switches them on)",
+            list(&v["off"])
+        ));
+    }
+    if !rows(&v["modules_off"]).is_empty() {
+        l.push(format!(
+            "needs modules that are off: {}",
+            list(&v["modules_off"])
+        ));
+    }
+    for x in rows(&v["stops"]) {
+        l.push(format!("{} will STOP: it {}", s(&x["id"]), s(&x["why"])));
+    }
+    // A refusal no flag lifts leaves nothing to run.
+    let refused = |i: &&Value| i["refused"].is_string();
+    let mut flags = String::new();
+    for i in rows(&v["items"]).iter().filter(refused) {
+        let flag = match i["confirm"].as_str() {
+            Some("publisher_change") => " --accept-publisher-change",
+            Some("downgrade") => " --allow-downgrade",
+            _ => return plain(&(l.join("\n") + "\nnothing was installed, and it cannot be")),
+        };
+        if !flags.contains(flag) {
+            flags.push_str(flag);
+        }
+    }
+    l.push(format!(
+        "nothing was installed; to install exactly this, grant the permissions above and switch \
+         it on:\n  oxytalon ext get {}@{} --registry {} --grant --enable{flags} --confirm {}",
+        s(&v["id"]),
+        s(&v["version"]),
+        s(&v["registry"]),
+        s(&v["confirm"])
+    ));
+    plain(&l.join("\n"))
+}
+
+/// `ext get`: the review, or with a `confirm` the install.
+pub(super) async fn get(r: &Value, c: &mut Client, out: &Output) -> Result<(), Error> {
+    if r["confirm"].is_null() {
+        let r = json!({ "id": r["id"], "version": r["version"], "registry": r["registry"] });
+        let v = reply(c.review_market_install(req(&r)).await.map_err(st)?)?;
+        out.ok(&v, || plan_text(&v));
+        return Ok(());
+    }
+    let v = reply(c.market_install(req(r)).await.map_err(st)?)?;
+    out.ok(&v, || {
+        let mut l: Vec<String> = rows(&v["installed"])
+            .iter()
+            .map(|x| {
+                let missing: Vec<&str> = rows(&x["missing_grants"]).iter().map(s).collect();
+                let state = match x["blocked"].as_str() {
+                    Some(why) => format!("not running: {why}"),
+                    None if x["loaded"] == true => "loaded".into(),
+                    None if !missing.is_empty() => format!("needs grant: {}", missing.join(", ")),
+                    None => "off".into(),
+                };
+                format!("installed {} {}: {state}", s(&x["id"]), s(&x["version"]))
+            })
+            .collect();
+        l.extend(rows(&v["notes"]).iter().map(|n| s(n).to_owned()));
         plain(&l.join("\n"))
     });
     Ok(())
@@ -317,6 +448,7 @@ fn candidate(dir: &Path, rel: String) -> Result<Candidate, Error> {
             size: b.component.len() as u64,
             permissions: m.capabilities,
             provides: m.provides,
+            requires: m.requires,
             version: m.version,
             released_ms: 0,
             withdrawn: None,

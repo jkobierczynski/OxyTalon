@@ -59,6 +59,7 @@ fn listed(key: &SecretKey, id: &str, version: &str, category: &str) -> Candidate
             size: component.len() as u64,
             permissions: vec!["log".into(), "from-the-future".into()],
             provides: vec!["payload-generator".into()],
+            requires: Default::default(),
             released_ms: 0,
             withdrawn: None,
         },

@@ -20,6 +20,15 @@ pub struct Version {
     pub build: String,
 }
 
+impl Version {
+    /// Whether this version will do where `min` is asked for: not older,
+    /// and compatible as Semantic Versioning promises it, so with the same
+    /// major version (before 1.0, the same minor version).
+    pub fn serves(&self, min: &Version) -> bool {
+        self >= min && self.major == min.major && (self.major > 0 || self.minor == min.minor)
+    }
+}
+
 impl FromStr for Version {
     type Err = Error;
     fn from_str(s: &str) -> Result<Self, Error> {

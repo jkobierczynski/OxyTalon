@@ -11,11 +11,13 @@
 
 pub mod index;
 pub mod keys;
+pub mod requires;
 pub mod signature;
 pub mod version;
 
 pub use index::{INDEX_FILE, Index};
 pub use keys::{PublicKey, SecretKey};
+pub use requires::Requires;
 pub use signature::{SIGNATURE_FILE, Signature, sign, verify};
 pub use version::Version;
 

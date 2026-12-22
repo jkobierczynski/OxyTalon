@@ -1093,6 +1093,8 @@ impl Engine {
         if !enabled && let Some(m) = self.registry.module_impls().find(|m| m.id() == id) {
             m.shutdown();
         }
+        // Extensions that need the module stop or start with it.
+        self.sync_extensions();
         self.publish(actor, crate::EventKind::ModulesChanged);
         self.module_info(id)
     }

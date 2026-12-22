@@ -8,7 +8,8 @@
 //! gone back and it has not expired.
 //!
 //! **Nothing here runs by itself.** The daemon contacts a registry when a
-//! person adds or refreshes it, and at no other time; search answers from
+//! person adds or refreshes it, or reviews or installs something from it
+//! ([`crate::ext_install`]), and at no other time; search answers from
 //! the index stored in the project. What is sent is a plain `GET` naming
 //! OxyTalon's version.
 //!
@@ -30,7 +31,7 @@ use std::time::Duration;
 
 use oxytalon_ext::{Capability, Export};
 use oxytalon_market::index::{Extension, INDEX_FILE, Index, MAX_INDEX, Release, claimed_key};
-use oxytalon_market::{PublicKey, Version, sha256_hex};
+use oxytalon_market::{PublicKey, Requires, Version, sha256_hex};
 use oxytalon_model::{Error, ErrorCode, Origin};
 use oxytalon_oast::ServerUrl;
 use oxytalon_store::extensions::StoredExtension;
@@ -48,9 +49,11 @@ pub const MAX_REGISTRIES: usize = 20;
 pub const MAX_RESULTS: usize = 200;
 const DEFAULT_RESULTS: usize = 50;
 const TIMEOUT: Duration = Duration::from_secs(30);
+/// For files over a megabyte.
+const LONG_TIMEOUT: Duration = Duration::from_secs(300);
 
 /// A stored registry and its index, or why that cannot be used.
-type Opened = (StoredRegistry, Result<Index, Error>);
+pub(crate) type Opened = (StoredRegistry, Result<Index, Error>);
 
 /// Where a registry's files are.
 #[derive(Debug, Clone, PartialEq)]
@@ -110,7 +113,8 @@ impl Location {
         match self {
             Location::Web { server, base } => {
                 let path = format!("{base}/{file}");
-                let r = oxytalon_oast::http::get(server, &path, max, TIMEOUT).await?;
+                let wait = if max > 1 << 20 { LONG_TIMEOUT } else { TIMEOUT };
+                let r = oxytalon_oast::http::get(server, &path, max, wait).await?;
                 match (r.status, r.location) {
                     (200, _) => Ok(r.body.to_vec()),
                     (404, _) => Err(Error::new(
@@ -289,7 +293,8 @@ pub struct MarketExtension {
     pub description: String,
     pub categories: Vec<String>,
     pub publisher: MarketPublisher,
-    /// The version offered; none when every version was withdrawn.
+    /// The version offered: the newest that works with this OxyTalon, when
+    /// one does; none when every version was withdrawn.
     pub latest: Option<ReleaseView>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub installed: Option<MarketInstalled>,
@@ -312,6 +317,8 @@ pub struct ReleaseView {
     pub size: u64,
     pub permissions: Vec<Described>,
     pub provides: Vec<Described>,
+    #[serde(skip_serializing_if = "Requires::is_empty")]
+    pub requires: Requires,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub withdrawn: Option<String>,
 }
@@ -330,6 +337,8 @@ pub struct MarketInstalled {
     pub same_publisher: bool,
     /// The version offered is newer.
     pub update: bool,
+    /// A person keeps it at the installed version.
+    pub pinned: bool,
     /// Why the registry withdrew the installed version.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub withdrawn: Option<String>,
@@ -367,6 +376,7 @@ fn release_view(r: &Release) -> ReleaseView {
                 name: p.clone(),
             })
             .collect(),
+        requires: r.requires.clone(),
         withdrawn: r.withdrawn.clone(),
     }
 }
@@ -463,7 +473,7 @@ fn audit_args(r: &StoredRegistry, index: &Index) -> serde_json::Value {
 
 impl Engine {
     /// Each registry with its index, checked again against the accepted key.
-    fn open_registries(&self) -> Result<Vec<Opened>, Error> {
+    pub(crate) fn open_registries(&self) -> Result<Vec<Opened>, Error> {
         let list = self.store().extension_registries()?;
         Ok(list
             .into_iter()
@@ -722,7 +732,7 @@ impl Engine {
     }
 }
 
-fn named_registry(all: &[Opened], name: Option<&str>) -> Result<(), Error> {
+pub(crate) fn named_registry(all: &[Opened], name: Option<&str>) -> Result<(), Error> {
     match name {
         Some(n) if all.iter().all(|(r, _)| r.name != n) => Err(Error::new(
             ErrorCode::NotFound,
@@ -754,13 +764,17 @@ fn listed(
     installed: &[StoredExtension],
     now: i64,
 ) -> MarketExtension {
-    let latest = x.latest();
+    let running = crate::ext_install::running();
+    let latest = x
+        .newest(|r| r.requires.too_new_for(&running).is_none())
+        .or_else(|| x.latest());
     let installed = installed.iter().find(|i| i.id == x.id).map(|i| {
         let same = i.signer.as_deref() == Some(publisher.key.as_str());
         let have = i.version.parse::<Version>().ok();
         let offered = latest.and_then(|l| l.version.parse::<Version>().ok());
         MarketInstalled {
             same_publisher: same,
+            pinned: i.pinned,
             update: same && matches!((have, offered), (Some(h), Some(o)) if o > h),
             withdrawn: x
                 .versions

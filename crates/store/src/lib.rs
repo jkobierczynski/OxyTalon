@@ -192,6 +192,7 @@ BEGIN SELECT RAISE(ABORT, 'the audit log is append-only'); END;
     attachments::MIGRATION,
     extensions::SIGNATURE_MIGRATION,
     registries::MIGRATION,
+    extensions::VERSIONS_MIGRATION,
 ];
 
 const GENESIS: &str = "0000000000000000000000000000000000000000000000000000000000000000";

@@ -56,6 +56,29 @@ ALTER TABLE extensions ADD COLUMN signature TEXT;
 ALTER TABLE extensions ADD COLUMN signer TEXT;
 "#;
 
+/// Migration 41: where an extension came from (a registry's name, NULL for
+/// files), whether it is pinned, and the version it replaced, kept so that a
+/// person can go back to it. Its grants are not kept: see
+/// [`Store::install_extension`].
+pub(crate) const VERSIONS_MIGRATION: &str = r#"
+ALTER TABLE extensions ADD COLUMN source TEXT;
+ALTER TABLE extensions ADD COLUMN pinned INTEGER NOT NULL DEFAULT 0;
+CREATE TABLE extension_previous (
+    id             TEXT PRIMARY KEY,
+    name           TEXT NOT NULL,
+    version        TEXT NOT NULL,
+    description    TEXT NOT NULL,
+    manifest       TEXT NOT NULL,
+    component      BLOB NOT NULL,
+    sha256         TEXT NOT NULL,
+    requested      TEXT NOT NULL,
+    manifest_text  TEXT,
+    signature      TEXT,
+    signer         TEXT,
+    source         TEXT
+);
+"#;
+
 /// Log lines kept per extension; older ones are dropped.
 pub const EXTENSION_LOG_KEEP: i64 = 1000;
 /// Keys one extension may store.
@@ -86,6 +109,12 @@ pub struct StoredExtension {
     /// The key that signed it.
     #[serde(skip)]
     pub signer: Option<String>,
+    /// The registry it was installed from; `None` when from files.
+    pub source: Option<String>,
+    /// Stays at this version: installing another is refused.
+    pub pinned: bool,
+    /// The version it replaced, which it can go back to.
+    pub previous: Option<String>,
 }
 
 /// The manifest and signature of a signed bundle, kept as installed.
@@ -125,6 +154,10 @@ pub struct NewExtension {
     pub granted: Vec<String>,
     /// Its signature, already checked; `None` for an unsigned bundle.
     pub signed: Option<SignedBundle>,
+    /// The registry it comes from.
+    pub source: Option<String>,
+    /// It is the version kept from before (audited `extension.rollback`).
+    pub rollback: bool,
 }
 
 /// One extension log line.
@@ -137,7 +170,9 @@ pub struct ExtensionLogLine {
 }
 
 const COLS: &str = "id, name, version, description, manifest, sha256, length(component), \
-                    requested, granted, enabled, installed_ms, updated_ms, signature, signer";
+                    requested, granted, enabled, installed_ms, updated_ms, signature, signer, \
+                    source, pinned, \
+                    (SELECT version FROM extension_previous p WHERE p.id = extensions.id)";
 
 fn json_col<T: serde::de::DeserializeOwned>(r: &Row<'_>, i: usize) -> rusqlite::Result<T> {
     let text: String = r.get(i)?;
@@ -162,6 +197,9 @@ fn extension(r: &Row<'_>) -> rusqlite::Result<StoredExtension> {
         updated_ms: r.get(11)?,
         signature: r.get(12)?,
         signer: r.get(13)?,
+        source: r.get(14)?,
+        pinned: r.get(15)?,
+        previous: r.get(16)?,
     })
 }
 
@@ -183,6 +221,10 @@ impl Store {
     /// were given to whoever made the installed version: when the bundle
     /// comes from another key (or gains or loses its signature) none carry
     /// over and it is stored disabled.
+    ///
+    /// The bundle it replaces is kept as the previous version. Going back
+    /// to it is an install like any other, so it gets the grants that
+    /// stand now, never those it had then.
     pub fn install_extension(
         &mut self,
         actor: &Origin,
@@ -212,11 +254,26 @@ impl Store {
         granted.retain(|g| x.requested.contains(g));
         let complete = x.requested.iter().all(|c| granted.contains(c));
         let enabled = old.as_ref().is_some_and(|o| o.enabled) && complete && same_signer;
+        let same_bundle = old
+            .as_ref()
+            .is_some_and(|o| same_signer && o.sha256 == x.sha256 && o.manifest == x.manifest);
+        if old.is_some() && !same_bundle {
+            tx.execute(
+                "INSERT OR REPLACE INTO extension_previous
+                    (id, name, version, description, manifest, component, sha256, requested,
+                     manifest_text, signature, signer, source)
+                 SELECT id, name, version, description, manifest, component, sha256, requested,
+                        manifest_text, signature, signer, source
+                 FROM extensions WHERE id = ?1",
+                [&x.id],
+            )
+            .map_err(db_err)?;
+        }
         tx.execute(
             "INSERT INTO extensions (id, name, version, description, manifest, component, sha256,
                                      requested, granted, enabled, installed_ms, updated_ms,
-                                     manifest_text, signature, signer)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?11, ?12, ?13, ?14)
+                                     manifest_text, signature, signer, source)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?11, ?12, ?13, ?14, ?15)
              ON CONFLICT(id) DO UPDATE SET
                 name = excluded.name, version = excluded.version,
                 description = excluded.description, manifest = excluded.manifest,
@@ -224,7 +281,7 @@ impl Store {
                 requested = excluded.requested, granted = excluded.granted,
                 enabled = excluded.enabled, updated_ms = excluded.updated_ms,
                 manifest_text = excluded.manifest_text, signature = excluded.signature,
-                signer = excluded.signer",
+                signer = excluded.signer, source = excluded.source",
             params![
                 x.id,
                 x.name,
@@ -240,13 +297,18 @@ impl Store {
                 x.signed.as_ref().map(|s| &s.manifest_text),
                 x.signed.as_ref().map(|s| &s.signature),
                 signer,
+                x.source,
             ],
         )
         .map_err(db_err)?;
         append_audit_tx(
             &tx,
             actor,
-            "extension.install",
+            if x.rollback {
+                "extension.rollback"
+            } else {
+                "extension.install"
+            },
             &serde_json::json!({
                 "id": x.id,
                 "version": x.version,
@@ -255,6 +317,7 @@ impl Store {
                 "granted": granted,
                 "replaced": old.as_ref().map(|o| &o.version),
                 "enabled": enabled,
+                "source": x.source,
                 "signer": signer,
                 "signer_changed": !same_signer,
             }),
@@ -311,6 +374,82 @@ impl Store {
             .optional()
             .map_err(db_err)?
             .ok_or_else(|| not_found(id))
+    }
+
+    /// The version `id` replaced, ready to install again. Grants nothing.
+    pub fn extension_previous(&self, id: &str) -> Result<NewExtension, Error> {
+        self.extension(id)?;
+        self.conn
+            .query_row(
+                "SELECT id, name, version, description, manifest, component, sha256, requested,
+                        manifest_text, signature, signer, source
+                 FROM extension_previous WHERE id = ?1",
+                [id],
+                |r| {
+                    let signed: (Option<String>, Option<String>, Option<String>) =
+                        (r.get(8)?, r.get(9)?, r.get(10)?);
+                    Ok(NewExtension {
+                        id: r.get(0)?,
+                        name: r.get(1)?,
+                        version: r.get(2)?,
+                        description: r.get(3)?,
+                        manifest: json_col(r, 4)?,
+                        component: r.get(5)?,
+                        sha256: r.get(6)?,
+                        requested: json_col(r, 7)?,
+                        granted: Vec::new(),
+                        signed: match signed {
+                            (Some(manifest_text), Some(signature), Some(signer)) => {
+                                Some(SignedBundle {
+                                    manifest_text,
+                                    signature,
+                                    signer,
+                                })
+                            }
+                            _ => None,
+                        },
+                        source: r.get(11)?,
+                        rollback: true,
+                    })
+                },
+            )
+            .optional()
+            .map_err(db_err)?
+            .ok_or_else(|| {
+                Error::new(
+                    ErrorCode::NotFound,
+                    format!("no earlier version of {id} is kept"),
+                )
+            })
+    }
+
+    /// Keep an extension at its version, or let it change again.
+    pub fn set_extension_pinned(
+        &mut self,
+        actor: &Origin,
+        id: &str,
+        pinned: bool,
+    ) -> Result<StoredExtension, Error> {
+        let x = self.extension(id)?;
+        let tx = self.conn.transaction().map_err(db_err)?;
+        tx.execute(
+            "UPDATE extensions SET pinned = ?2 WHERE id = ?1",
+            params![id, pinned],
+        )
+        .map_err(db_err)?;
+        append_audit_tx(
+            &tx,
+            actor,
+            if pinned {
+                "extension.pin"
+            } else {
+                "extension.unpin"
+            },
+            &serde_json::json!({ "id": id, "version": x.version, "sha256": x.sha256 }),
+            "ok",
+        )?;
+        tx.commit().map_err(db_err)?;
+        self.extension(id)
     }
 
     /// Replace the granted capabilities (each must be requested). Taking a
@@ -400,6 +539,8 @@ impl Store {
         let x = self.extension(id)?;
         let tx = self.conn.transaction().map_err(db_err)?;
         tx.execute("DELETE FROM extensions WHERE id = ?1", [id])
+            .map_err(db_err)?;
+        tx.execute("DELETE FROM extension_previous WHERE id = ?1", [id])
             .map_err(db_err)?;
         if purge {
             tx.execute("DELETE FROM extension_kv WHERE ext = ?1", [id])
@@ -556,6 +697,8 @@ mod tests {
             requested: requested.iter().map(|s| s.to_string()).collect(),
             granted: granted.iter().map(|s| s.to_string()).collect(),
             signed: None,
+            source: None,
+            rollback: false,
         }
     }
 
@@ -662,6 +805,60 @@ mod tests {
         ] {
             assert!(actions.iter().any(|x| x == a), "{a} in {actions:?}");
         }
+    }
+
+    #[test]
+    fn going_back_brings_no_grant_back() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut s = Store::create(dir.path()).unwrap();
+        let me = Origin::User("t".into());
+        let version = |v: &str, asks: &[&str], component: &[u8]| {
+            let mut x = signed(new("jwt", asks, &[]), "a");
+            (x.version, x.sha256, x.component) = (v.into(), v.repeat(8), component.to_vec());
+            x
+        };
+        let mut one = version("1.0.0", &["log", "storage"], b"one");
+        one.granted = vec!["log".into(), "storage".into()];
+        s.install_extension(&me, &one).unwrap();
+        assert_eq!(
+            s.extension_previous("jwt").unwrap_err().code,
+            ErrorCode::NotFound
+        );
+        // The same bundle again replaces nothing.
+        assert_eq!(s.install_extension(&me, &one).unwrap().previous, None);
+        s.set_extension_enabled(&me, "jwt", true).unwrap();
+        let x = s
+            .install_extension(&me, &version("2.0.0", &["log"], b"two"))
+            .unwrap();
+        assert!(x.enabled);
+        assert_eq!(x.previous.as_deref(), Some("1.0.0"));
+
+        let back = s.extension_previous("jwt").unwrap();
+        assert_eq!(
+            (back.component.as_slice(), back.signed.is_some()),
+            (&b"one"[..], true)
+        );
+        let x = s.install_extension(&me, &back).unwrap();
+        // 2.0.0 did not have `storage`, so 1.0.0 has to be given it again.
+        assert_eq!((x.version.as_str(), x.enabled), ("1.0.0", false));
+        assert_eq!(x.missing_grants(), vec!["storage".to_string()]);
+        assert_eq!(x.previous.as_deref(), Some("2.0.0"), "and forth again");
+
+        assert!(s.set_extension_pinned(&me, "jwt", true).unwrap().pinned);
+        s.uninstall_extension(&me, "jwt", false).unwrap();
+        let x = s.install_extension(&me, &one).unwrap();
+        assert!(
+            !x.pinned && x.previous.is_none(),
+            "nothing outlives a removal"
+        );
+        let actions: Vec<String> = s
+            .audit_entries(20)
+            .unwrap()
+            .into_iter()
+            .map(|a| a.action)
+            .collect();
+        assert!(actions.iter().any(|a| a == "extension.rollback"));
+        assert!(actions.iter().any(|a| a == "extension.pin"));
     }
 
     #[test]

@@ -75,6 +75,48 @@ pub(crate) enum ExtCmd {
         #[arg(long)]
         registry: Option<String>,
     },
+    /// Install or update an extension from a registry (people only), with
+    /// the extensions it needs. Without --confirm it installs nothing: it
+    /// shows who made them and what they ask for, and the command that
+    /// installs exactly that.
+    #[command(visible_alias = "update")]
+    Get {
+        /// The extension, or ID@VERSION for one version.
+        id: String,
+        /// Which registry, when more than one lists it.
+        #[arg(long)]
+        registry: Option<String>,
+        /// The hash the review printed.
+        #[arg(long)]
+        confirm: Option<String>,
+        /// Grant the permissions the review showed.
+        #[arg(long, requires = "confirm")]
+        grant: bool,
+        /// Load them once installed.
+        #[arg(long, requires = "confirm")]
+        enable: bool,
+        /// Install although the installed version came from another
+        /// publisher. Its grants do not carry over.
+        #[arg(long, requires = "confirm")]
+        accept_publisher_change: bool,
+        /// Install although a newer version is installed.
+        #[arg(long, requires = "confirm")]
+        allow_downgrade: bool,
+    },
+    /// Keep an extension at its version (people only).
+    Pin { id: String },
+    /// Let it change again (people only).
+    Unpin { id: String },
+    /// Go back to the version it had before (people only). It keeps the
+    /// permissions granted now, and its data stays as it is.
+    Rollback {
+        id: String,
+        /// The version gone back to; `ext show ID` says which is kept.
+        version: String,
+        /// Its publisher is another than the installed version's.
+        #[arg(long)]
+        accept_publisher_change: bool,
+    },
     /// Make a signing key (no project needed).
     Keygen {
         /// File for the private key; must not exist yet.
@@ -260,6 +302,10 @@ pub(crate) fn ext_json(x: &pb::ExtensionInfo) -> Value {
             "fingerprint": s.fingerprint,
         })),
         "blocked": if x.blocked.is_empty() { Value::Null } else { json!(x.blocked) },
+        "pinned": x.pinned,
+        "previous_version": or_null(&x.previous_version),
+        "source": or_null(&x.source),
+        "requires": requires_json(x),
         "installed_ms": x.installed_ms, "updated_ms": x.updated_ms,
         "commands": x.commands.iter().map(command_json).collect::<Vec<_>>(),
         "hook": hook_json(x),
@@ -292,6 +338,25 @@ pub(crate) fn ext_json(x: &pb::ExtensionInfo) -> Value {
     })
 }
 
+async fn pin(id: String, pinned: bool, c: &mut Client, out: &Output) -> Result<(), Error> {
+    let r = pb::PinExtensionRequest { id, pinned };
+    let x = c.pin_extension(r).await.map_err(st)?.into_inner();
+    out.ok(&ext_json(&x), || line(&x));
+    Ok(())
+}
+
+fn or_null(s: &str) -> Value {
+    if s.is_empty() { Value::Null } else { json!(s) }
+}
+
+fn requires_json(x: &pb::ExtensionInfo) -> Value {
+    x.requires.as_ref().map_or(Value::Null, |r| {
+        json!({
+            "oxytalon": or_null(&r.oxytalon), "modules": r.modules, "extensions": r.extensions,
+        })
+    })
+}
+
 pub(crate) fn hook_json(x: &pb::ExtensionInfo) -> Value {
     match &x.hook {
         None => Value::Null,
@@ -318,9 +383,10 @@ fn line(x: &pb::ExtensionInfo) -> String {
         "off".into()
     };
     format!(
-        "{:<20} {:<10} {} {} [{}] {}",
+        "{:<20} {:<10}{} {} {} [{}] {}",
         x.id,
         x.version,
+        if x.pinned { " (pinned)" } else { "" },
         &x.sha256[..x.sha256.len().min(12)],
         match &x.signature {
             None => "unsigned".to_string(),
@@ -761,6 +827,45 @@ pub(crate) async fn ext(cmd: ExtCmd, c: &mut Client, out: &Output) -> Result<(),
             registry::search(&req, c, out).await?;
         }
         ExtCmd::Info { id, registry } => registry::info(&id, registry, c, out).await?,
+        ExtCmd::Get {
+            id,
+            registry,
+            confirm,
+            grant,
+            enable,
+            accept_publisher_change,
+            allow_downgrade,
+        } => {
+            let (id, version) = match id.split_once('@') {
+                Some((id, v)) => (id, Some(v)),
+                None => (id.as_str(), None),
+            };
+            let r = json!({
+                "id": id, "version": version, "registry": registry, "confirm": confirm,
+                "grant": grant, "enable": enable,
+                "accept_publisher_change": accept_publisher_change,
+                "allow_downgrade": allow_downgrade,
+            });
+            registry::get(&r, c, out).await?
+        }
+        ExtCmd::Pin { id } => pin(id, true, c, out).await?,
+        ExtCmd::Unpin { id } => pin(id, false, c, out).await?,
+        ExtCmd::Rollback {
+            id,
+            version,
+            accept_publisher_change,
+        } => {
+            let x = c
+                .roll_back_extension(pb::RollBackExtensionRequest {
+                    id,
+                    version,
+                    accept_publisher_change,
+                })
+                .await
+                .map_err(st)?
+                .into_inner();
+            one(x, out);
+        }
         ExtCmd::Publishers(cmd) => publishers(cmd, c, out).await?,
         ExtCmd::Review { dir } => {
             let b = read_bundle(&dir)?;
