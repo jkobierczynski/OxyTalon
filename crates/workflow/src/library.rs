@@ -89,6 +89,51 @@ const BUILTINS: &[Builtin] = &[
         json: SECRET_IN_RESPONSE,
     },
     Builtin {
+        name: "missing-security-headers",
+        kind: Kind::Passive,
+        json: MISSING_SECURITY_HEADERS,
+    },
+    Builtin {
+        name: "insecure-cookie",
+        kind: Kind::Passive,
+        json: INSECURE_COOKIE,
+    },
+    Builtin {
+        name: "cacheable-sensitive",
+        kind: Kind::Passive,
+        json: CACHEABLE_SENSITIVE,
+    },
+    Builtin {
+        name: "directory-listing",
+        kind: Kind::Passive,
+        json: DIRECTORY_LISTING,
+    },
+    Builtin {
+        name: "csp-unsafe",
+        kind: Kind::Passive,
+        json: CSP_UNSAFE,
+    },
+    Builtin {
+        name: "graphql-introspection",
+        kind: Kind::Passive,
+        json: GRAPHQL_INTROSPECTION,
+    },
+    Builtin {
+        name: "server-error-5xx",
+        kind: Kind::Passive,
+        json: SERVER_ERROR_5XX,
+    },
+    Builtin {
+        name: "open-redirect-reflected",
+        kind: Kind::Passive,
+        json: OPEN_REDIRECT_REFLECTED,
+    },
+    Builtin {
+        name: "basic-auth-cleartext",
+        kind: Kind::Passive,
+        json: BASIC_AUTH_CLEARTEXT,
+    },
+    Builtin {
         name: "verb-tampering",
         kind: Kind::Active,
         json: VERB_TAMPERING,
@@ -122,6 +167,36 @@ const BUILTINS: &[Builtin] = &[
         name: "idor-id-swap",
         kind: Kind::Active,
         json: IDOR_ID_SWAP,
+    },
+    Builtin {
+        name: "trace-method",
+        kind: Kind::Active,
+        json: TRACE_METHOD,
+    },
+    Builtin {
+        name: "sensitive-files",
+        kind: Kind::Active,
+        json: SENSITIVE_FILES,
+    },
+    Builtin {
+        name: "backup-file-probe",
+        kind: Kind::Active,
+        json: BACKUP_FILE_PROBE,
+    },
+    Builtin {
+        name: "reflected-value",
+        kind: Kind::Active,
+        json: REFLECTED_VALUE,
+    },
+    Builtin {
+        name: "options-allow",
+        kind: Kind::Active,
+        json: OPTIONS_ALLOW,
+    },
+    Builtin {
+        name: "security-txt",
+        kind: Kind::Active,
+        json: SECURITY_TXT,
     },
     Builtin {
         name: "new-target-sweep",
@@ -475,6 +550,832 @@ const INFRASTRUCTURE_SWEEP: &str = r#"{
     {"op": "job", "tool": "active_scan", "params": "{\"url\": \"{{seed}}\", \"rules\": [\"active/host-header\"]}", "into": "host_header", "error": "host_header_error"},
     {"op": "findings", "params": "{\"host\": \"{{host}}\", \"tiers\": [\"confirmed\", \"likely\", \"tentative\"]}", "into": "known"},
     {"op": "output", "value": "{{known.count}} finding(s) on {{host}}"}
+  ]
+}"#;
+
+// --- Added starter workflows (monitoring & pentest) ----------------------
+
+const MISSING_SECURITY_HEADERS: &str = r#"{
+  "name": "missing-security-headers",
+  "description": "Flag an HTML response that is missing common security headers (X-Content-Type-Options, X-Frame-Options, Content-Security-Policy). Useful as a passive hook for posture monitoring.",
+  "max_sends": 0,
+  "steps": [
+    {
+      "op": "branch",
+      "when": {
+        "var": "response",
+        "exists": false
+      },
+      "then": "end"
+    },
+    {
+      "op": "branch",
+      "when": {
+        "not": {
+          "var": "response.header.content-type",
+          "contains": "text/html",
+          "ignore_case": true
+        }
+      },
+      "then": "end"
+    },
+    {
+      "op": "finding",
+      "if": {
+        "any": [
+          {
+            "var": "response.header.x-content-type-options",
+            "exists": false
+          },
+          {
+            "var": "response.header.x-frame-options",
+            "exists": false
+          },
+          {
+            "var": "response.header.content-security-policy",
+            "exists": false
+          }
+        ]
+      },
+      "check": "missing-headers",
+      "title": "Missing security headers at {{request.path}}",
+      "severity": "low",
+      "confidence": "high",
+      "param": "headers",
+      "detail": "The HTML response is missing one or more of X-Content-Type-Options, X-Frame-Options or Content-Security-Policy. Review the site's security-header posture."
+    },
+    {
+      "id": "end",
+      "op": "stop"
+    }
+  ]
+}"#;
+
+const INSECURE_COOKIE: &str = r#"{
+  "name": "insecure-cookie",
+  "description": "Flag a Set-Cookie that is missing the Secure or HttpOnly attribute. Useful as a passive hook.",
+  "max_sends": 0,
+  "steps": [
+    {
+      "op": "branch",
+      "when": {
+        "var": "response",
+        "exists": false
+      },
+      "then": "end"
+    },
+    {
+      "op": "branch",
+      "when": {
+        "var": "response.header.set-cookie",
+        "exists": false
+      },
+      "then": "end"
+    },
+    {
+      "op": "finding",
+      "if": {
+        "any": [
+          {
+            "not": {
+              "var": "response.header.set-cookie",
+              "contains": "Secure",
+              "ignore_case": true
+            }
+          },
+          {
+            "not": {
+              "var": "response.header.set-cookie",
+              "contains": "HttpOnly",
+              "ignore_case": true
+            }
+          }
+        ]
+      },
+      "check": "insecure-cookie",
+      "title": "Cookie without Secure/HttpOnly at {{request.path}}",
+      "severity": "medium",
+      "confidence": "low",
+      "param": "Set-Cookie",
+      "detail": "A Set-Cookie header lacks the Secure or HttpOnly attribute, exposing the cookie to theft over cleartext or via script.",
+      "evidence": "{{response.header.set-cookie}}"
+    },
+    {
+      "id": "end",
+      "op": "stop"
+    }
+  ]
+}"#;
+
+const CACHEABLE_SENSITIVE: &str = r#"{
+  "name": "cacheable-sensitive",
+  "description": "Flag an authenticated or cookie-bearing 200 response that is cacheable (no no-store/private Cache-Control), which can leak private data from shared caches. Useful as a passive hook.",
+  "max_sends": 0,
+  "steps": [
+    {
+      "op": "branch",
+      "when": {
+        "var": "response",
+        "exists": false
+      },
+      "then": "end"
+    },
+    {
+      "op": "finding",
+      "if": {
+        "all": [
+          {
+            "var": "response.status",
+            "equals": "200"
+          },
+          {
+            "any": [
+              {
+                "var": "response.header.set-cookie",
+                "exists": true
+              },
+              {
+                "var": "request.header.authorization",
+                "exists": true
+              }
+            ]
+          },
+          {
+            "not": {
+              "var": "response.header.cache-control",
+              "matches": "(?i)(no-store|private|no-cache)"
+            }
+          }
+        ]
+      },
+      "check": "cacheable-sensitive",
+      "title": "Authenticated response is cacheable at {{request.path}}",
+      "severity": "medium",
+      "confidence": "low",
+      "param": "Cache-Control",
+      "detail": "The response carries a cookie or was sent with Authorization, yet its Cache-Control does not forbid shared caching. A cache could serve one user's private response to another."
+    },
+    {
+      "id": "end",
+      "op": "stop"
+    }
+  ]
+}"#;
+
+const DIRECTORY_LISTING: &str = r#"{
+  "name": "directory-listing",
+  "description": "Flag an auto-generated directory listing (Apache 'Index of /', nginx autoindex, Python SimpleHTTPServer). Useful as a passive hook.",
+  "max_sends": 0,
+  "steps": [
+    {
+      "op": "branch",
+      "when": {
+        "var": "response",
+        "exists": false
+      },
+      "then": "end"
+    },
+    {
+      "op": "finding",
+      "if": {
+        "var": "response.body",
+        "matches": "(?i)(<title>Index of /|<h1>Index of /|Directory listing for )"
+      },
+      "check": "directory-listing",
+      "title": "Directory listing exposed at {{request.path}}",
+      "severity": "low",
+      "confidence": "high",
+      "param": "path",
+      "detail": "The response is an auto-generated directory listing, which can disclose files that were not meant to be browsable."
+    },
+    {
+      "id": "end",
+      "op": "stop"
+    }
+  ]
+}"#;
+
+const CSP_UNSAFE: &str = r#"{
+  "name": "csp-unsafe",
+  "description": "Flag a Content-Security-Policy that weakens itself with unsafe-inline or unsafe-eval. Useful as a passive hook.",
+  "max_sends": 0,
+  "steps": [
+    {
+      "op": "branch",
+      "when": {
+        "var": "response",
+        "exists": false
+      },
+      "then": "end"
+    },
+    {
+      "op": "branch",
+      "when": {
+        "var": "response.header.content-security-policy",
+        "exists": false
+      },
+      "then": "end"
+    },
+    {
+      "op": "finding",
+      "if": {
+        "var": "response.header.content-security-policy",
+        "matches": "(?i)(unsafe-inline|unsafe-eval)"
+      },
+      "check": "csp-unsafe",
+      "title": "Weak Content-Security-Policy at {{request.path}}",
+      "severity": "low",
+      "confidence": "medium",
+      "param": "Content-Security-Policy",
+      "detail": "The CSP allows unsafe-inline or unsafe-eval, which largely defeats its protection against cross-site scripting.",
+      "evidence": "{{response.header.content-security-policy}}"
+    },
+    {
+      "id": "end",
+      "op": "stop"
+    }
+  ]
+}"#;
+
+const GRAPHQL_INTROSPECTION: &str = r#"{
+  "name": "graphql-introspection",
+  "description": "Flag a GraphQL response that exposes its schema through introspection (__schema with queryType). Useful as a passive hook.",
+  "max_sends": 0,
+  "steps": [
+    {
+      "op": "branch",
+      "when": {
+        "var": "response",
+        "exists": false
+      },
+      "then": "end"
+    },
+    {
+      "op": "finding",
+      "if": {
+        "all": [
+          {
+            "var": "response.body",
+            "contains": "__schema"
+          },
+          {
+            "var": "response.body",
+            "contains": "queryType"
+          }
+        ]
+      },
+      "check": "introspection-enabled",
+      "title": "GraphQL introspection enabled at {{request.path}}",
+      "severity": "medium",
+      "confidence": "high",
+      "param": "query",
+      "detail": "The endpoint answered a GraphQL introspection query, exposing the full schema. Disable introspection in production."
+    },
+    {
+      "id": "end",
+      "op": "stop"
+    }
+  ]
+}"#;
+
+const SERVER_ERROR_5XX: &str = r#"{
+  "name": "server-error-5xx",
+  "description": "Flag any 5xx server-error response. Useful as a passive hook to monitor stability and to surface endpoints that break under test input.",
+  "max_sends": 0,
+  "steps": [
+    {
+      "op": "branch",
+      "when": {
+        "var": "response",
+        "exists": false
+      },
+      "then": "end"
+    },
+    {
+      "op": "finding",
+      "if": {
+        "all": [
+          {
+            "var": "response.status",
+            "greater_than": 499
+          },
+          {
+            "var": "response.status",
+            "less_than": 600
+          }
+        ]
+      },
+      "check": "server-error",
+      "title": "Server error {{response.status}} at {{request.path}}",
+      "severity": "low",
+      "confidence": "high",
+      "param": "status",
+      "detail": "The server returned a 5xx response. For monitoring, repeated or input-triggered 5xx errors can indicate instability or an unhandled edge an attacker can reach."
+    },
+    {
+      "id": "end",
+      "op": "stop"
+    }
+  ]
+}"#;
+
+const OPEN_REDIRECT_REFLECTED: &str = r#"{
+  "name": "open-redirect-reflected",
+  "description": "Flag a redirect (3xx) whose Location echoes an off-site URL taken from a redirect-style query parameter (url, next, redirect, return, dest, continue). Passive, low confidence: confirm it is not an intended same-site redirect.",
+  "max_sends": 0,
+  "steps": [
+    {
+      "op": "branch",
+      "when": {
+        "var": "response",
+        "exists": false
+      },
+      "then": "end"
+    },
+    {
+      "op": "branch",
+      "when": {
+        "not": {
+          "var": "response.status",
+          "in": [
+            "301",
+            "302",
+            "303",
+            "307",
+            "308"
+          ]
+        }
+      },
+      "then": "end"
+    },
+    {
+      "op": "extract",
+      "from": "request",
+      "regex": "[?&](?:url|next|redirect|redir|return|returnurl|returnUrl|dest|destination|continue|callback)=([^&\\s]+)",
+      "group": 1,
+      "part": "head",
+      "into": "val"
+    },
+    {
+      "op": "branch",
+      "when": {
+        "var": "val",
+        "exists": false
+      },
+      "then": "end"
+    },
+    {
+      "op": "codec",
+      "input": "{{val}}",
+      "ops": [
+        "url decode"
+      ],
+      "into": "decval"
+    },
+    {
+      "op": "finding",
+      "if": {
+        "all": [
+          {
+            "var": "decval",
+            "matches": "(?i)(^//|^https?://|%2f%2f)"
+          },
+          {
+            "any": [
+              {
+                "var": "response.header.location",
+                "contains": "{{decval}}"
+              },
+              {
+                "var": "response.header.location",
+                "contains": "{{val}}"
+              }
+            ]
+          }
+        ]
+      },
+      "check": "open-redirect",
+      "title": "Redirect reflects an off-site URL parameter at {{request.path}}",
+      "severity": "medium",
+      "confidence": "low",
+      "param": "redirect",
+      "detail": "A redirect-style query parameter held an absolute or protocol-relative URL that was echoed into the Location header. If the destination is attacker-controlled this is an open redirect; confirm it is not an intended same-site redirect.",
+      "evidence": "{{decval}}"
+    },
+    {
+      "id": "end",
+      "op": "stop"
+    }
+  ]
+}"#;
+
+const BASIC_AUTH_CLEARTEXT: &str = r#"{
+  "name": "basic-auth-cleartext",
+  "description": "Flag HTTP Basic credentials sent over cleartext (http://). Useful as a passive hook.",
+  "max_sends": 0,
+  "steps": [
+    {
+      "op": "finding",
+      "if": {
+        "all": [
+          {
+            "var": "target",
+            "starts_with": "http://"
+          },
+          {
+            "var": "request.header.authorization",
+            "starts_with": "Basic",
+            "ignore_case": true
+          }
+        ]
+      },
+      "check": "cleartext-basic-auth",
+      "title": "HTTP Basic credentials over cleartext at {{request.path}}",
+      "severity": "medium",
+      "confidence": "high",
+      "param": "Authorization",
+      "detail": "The request carried an Authorization: Basic header over plain HTTP, so the base64-encoded credentials travel in the clear."
+    },
+    {
+      "op": "stop"
+    }
+  ]
+}"#;
+
+const TRACE_METHOD: &str = r#"{
+  "name": "trace-method",
+  "description": "Send the request as TRACE with a probe header and flag it being echoed back (Cross-Site Tracing). Run it on a flow.",
+  "max_sends": 1,
+  "policy": {
+    "methods": [
+      "GET",
+      "HEAD",
+      "OPTIONS",
+      "TRACE"
+    ]
+  },
+  "steps": [
+    {
+      "op": "replace",
+      "input": "{{request}}",
+      "regex": "^\\S+ ",
+      "with": "TRACE ",
+      "into": "a1"
+    },
+    {
+      "op": "replace",
+      "input": "{{a1}}",
+      "regex": "\r\n\r\n",
+      "with": "\r\nX-Oxy-Probe: oxytalonxst\r\n\r\n",
+      "into": "attack"
+    },
+    {
+      "op": "send",
+      "request": "{{attack}}",
+      "into": "reply"
+    },
+    {
+      "op": "finding",
+      "if": {
+        "all": [
+          {
+            "var": "reply.status",
+            "equals": "200"
+          },
+          {
+            "var": "reply.body",
+            "contains": "oxytalonxst"
+          }
+        ]
+      },
+      "check": "xst",
+      "title": "TRACE method enabled (Cross-Site Tracing) at {{request.path}}",
+      "severity": "low",
+      "confidence": "high",
+      "flow": "reply",
+      "param": "TRACE",
+      "evidence": "oxytalonxst",
+      "detail": "The server answered TRACE and echoed the request headers, including the probe header. TRACE should be disabled; combined with another flaw it enables Cross-Site Tracing."
+    },
+    {
+      "id": "end",
+      "op": "stop"
+    }
+  ]
+}"#;
+
+const SENSITIVE_FILES: &str = r#"{
+  "name": "sensitive-files",
+  "description": "Request a handful of commonly exposed sensitive files at the target root (.git/config, .env, config backups, cloud credentials, server-status) and flag any that are served. Run it on a flow or --url.",
+  "max_sends": 6,
+  "steps": [
+    {
+      "op": "replace",
+      "input": "{{target}}",
+      "regex": "^[a-zA-Z0-9+.-]+://",
+      "with": "",
+      "into": "authority"
+    },
+    {
+      "id": "loop",
+      "op": "each",
+      "items": [
+        "/.git/config",
+        "/.env",
+        "/config.php.bak",
+        "/.aws/credentials",
+        "/server-status",
+        "/.svn/entries"
+      ],
+      "var": "path",
+      "done": "end"
+    },
+    {
+      "op": "set",
+      "var": "attack",
+      "value": "GET {{path}} HTTP/1.1\r\nHost: {{authority}}\r\nUser-Agent: oxytalon\r\nAccept: */*\r\nConnection: close\r\n\r\n"
+    },
+    {
+      "op": "send",
+      "request": "{{attack}}",
+      "into": "reply"
+    },
+    {
+      "op": "finding",
+      "if": {
+        "all": [
+          {
+            "var": "reply.status",
+            "equals": "200"
+          },
+          {
+            "var": "reply.body",
+            "matches": "(?i)(\\[core\\]|DB_[A-Z]|APP_KEY|SECRET|BEGIN [A-Z ]*PRIVATE KEY|aws_access_key|<\\?php|Apache Server Status)"
+          }
+        ]
+      },
+      "check": "sensitive-file",
+      "title": "Sensitive file exposed: {{path}} at {{target}}",
+      "severity": "high",
+      "confidence": "low",
+      "flow": "reply",
+      "param": "{{path}}",
+      "detail": "Requesting {{path}} returned 200 with content that looks like a secret or source file. Confirm whether it is actually exposed."
+    },
+    {
+      "op": "set",
+      "var": "_",
+      "value": "",
+      "next": "loop"
+    },
+    {
+      "id": "end",
+      "op": "stop"
+    }
+  ]
+}"#;
+
+const BACKUP_FILE_PROBE: &str = r#"{
+  "name": "backup-file-probe",
+  "description": "Append backup/source suffixes (~, .bak, .old, .orig, .save) to the request path and flag one that is served, which can disclose source or old versions. Run it on a flow.",
+  "max_sends": 5,
+  "policy": {
+    "methods": [
+      "GET",
+      "HEAD",
+      "OPTIONS",
+      "POST"
+    ]
+  },
+  "steps": [
+    {
+      "id": "loop",
+      "op": "each",
+      "items": [
+        "~",
+        ".bak",
+        ".old",
+        ".orig",
+        ".save"
+      ],
+      "var": "sfx",
+      "done": "end"
+    },
+    {
+      "op": "replace",
+      "input": "{{request}}",
+      "regex": "^(\\S+ \\S+?)(\\?\\S*)?( HTTP/\\d[^\\r\\n]*)",
+      "with": "$1{{sfx}}$2$3",
+      "into": "attack"
+    },
+    {
+      "op": "send",
+      "request": "{{attack}}",
+      "into": "reply"
+    },
+    {
+      "op": "finding",
+      "if": {
+        "var": "reply.status",
+        "equals": "200"
+      },
+      "check": "backup-file",
+      "title": "Backup/source file may be exposed: {{request.path}}{{sfx}} ({{reply.status}})",
+      "severity": "medium",
+      "confidence": "low",
+      "flow": "reply",
+      "param": "{{sfx}}",
+      "detail": "Appending {{sfx}} to the path returned 200; it may expose source code or an old version. Compare the body with the original response to confirm."
+    },
+    {
+      "op": "set",
+      "var": "_",
+      "value": "",
+      "next": "loop"
+    },
+    {
+      "id": "end",
+      "op": "stop"
+    }
+  ]
+}"#;
+
+const REFLECTED_VALUE: &str = r#"{
+  "name": "reflected-value",
+  "description": "Replace each query-parameter value with a canary and resend, flagging the canary reflected unencoded in the response (a reflected-XSS indicator). Run it on a flow with a query string.",
+  "max_sends": 1,
+  "policy": {
+    "methods": [
+      "GET",
+      "HEAD",
+      "OPTIONS",
+      "POST"
+    ]
+  },
+  "steps": [
+    {
+      "op": "extract",
+      "from": "request",
+      "regex": "^\\S+ (\\S+)",
+      "group": 1,
+      "part": "head",
+      "into": "tgt"
+    },
+    {
+      "op": "branch",
+      "when": {
+        "var": "tgt",
+        "exists": false
+      },
+      "then": "end"
+    },
+    {
+      "op": "branch",
+      "when": {
+        "not": {
+          "var": "tgt",
+          "contains": "?"
+        }
+      },
+      "then": "end"
+    },
+    {
+      "op": "replace",
+      "input": "{{request}}",
+      "regex": "([?&][^=&\\s]+=)[^&\\s]*",
+      "with": "${1}oxyRxZ9k",
+      "into": "attack"
+    },
+    {
+      "op": "send",
+      "request": "{{attack}}",
+      "into": "reply"
+    },
+    {
+      "op": "finding",
+      "if": {
+        "var": "reply.body",
+        "contains": "oxyRxZ9k"
+      },
+      "check": "reflected-input",
+      "title": "Query input reflected unencoded at {{request.path}}",
+      "severity": "low",
+      "confidence": "low",
+      "flow": "reply",
+      "param": "query",
+      "evidence": "oxyRxZ9k",
+      "detail": "A canary placed in the query parameters was reflected verbatim in the response, so the endpoint may be vulnerable to reflected XSS. Confirm the reflection context and whether it is escaped."
+    },
+    {
+      "id": "end",
+      "op": "stop"
+    }
+  ]
+}"#;
+
+const OPTIONS_ALLOW: &str = r#"{
+  "name": "options-allow",
+  "description": "Send an OPTIONS request and flag the Allow header advertising state-changing or risky methods (PUT, DELETE, PATCH, TRACE, CONNECT). Run it on a flow.",
+  "max_sends": 1,
+  "steps": [
+    {
+      "op": "replace",
+      "input": "{{request}}",
+      "regex": "^\\S+ ",
+      "with": "OPTIONS ",
+      "into": "attack"
+    },
+    {
+      "op": "send",
+      "request": "{{attack}}",
+      "into": "reply"
+    },
+    {
+      "op": "extract",
+      "from": "reply",
+      "header": "allow",
+      "into": "allow"
+    },
+    {
+      "op": "branch",
+      "when": {
+        "var": "allow",
+        "exists": false
+      },
+      "then": "end"
+    },
+    {
+      "op": "finding",
+      "if": {
+        "var": "allow",
+        "matches": "(?i)(PUT|DELETE|PATCH|TRACE|CONNECT)"
+      },
+      "check": "dangerous-methods",
+      "title": "Risky HTTP methods allowed at {{request.path}}",
+      "severity": "low",
+      "confidence": "low",
+      "flow": "reply",
+      "param": "Allow",
+      "evidence": "{{allow}}",
+      "detail": "The OPTIONS response advertises methods that can change or disclose data. Verify they are intended and access-controlled."
+    },
+    {
+      "id": "end",
+      "op": "stop"
+    }
+  ]
+}"#;
+
+const SECURITY_TXT: &str = r#"{
+  "name": "security-txt",
+  "description": "Check whether the target publishes /.well-known/security.txt (RFC 9116) and flag its absence. Run it on a flow or --url; useful for posture monitoring.",
+  "max_sends": 1,
+  "steps": [
+    {
+      "op": "replace",
+      "input": "{{target}}",
+      "regex": "^[a-zA-Z0-9+.-]+://",
+      "with": "",
+      "into": "authority"
+    },
+    {
+      "op": "set",
+      "var": "attack",
+      "value": "GET /.well-known/security.txt HTTP/1.1\r\nHost: {{authority}}\r\nUser-Agent: oxytalon\r\nAccept: */*\r\nConnection: close\r\n\r\n"
+    },
+    {
+      "op": "send",
+      "request": "{{attack}}",
+      "into": "reply"
+    },
+    {
+      "op": "branch",
+      "when": {
+        "var": "reply",
+        "exists": false
+      },
+      "then": "end"
+    },
+    {
+      "op": "finding",
+      "if": {
+        "not": {
+          "var": "reply.status",
+          "equals": "200"
+        }
+      },
+      "check": "no-security-txt",
+      "title": "No security.txt published ({{reply.status}}) at {{target}}",
+      "severity": "info",
+      "confidence": "high",
+      "flow": "reply",
+      "param": "security.txt",
+      "detail": "GET /.well-known/security.txt did not return 200, so the site publishes no security.txt (RFC 9116) describing how to report vulnerabilities. A best-practice gap, useful for posture monitoring."
+    },
+    {
+      "id": "end",
+      "op": "stop"
+    }
   ]
 }"#;
 

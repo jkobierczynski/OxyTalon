@@ -300,7 +300,7 @@ oxytalon workflow passive add debug-leak --filter 'path:/api/*'
 
 A set of ready-made workflows ship built in, as a read-only catalogue. They are not stored in any project: `oxytalon workflow library` lists them, `oxytalon workflow show NAME` prints one, and `oxytalon workflow run NAME ...` runs one by name (a saved workflow of the same name wins). To change one, copy it into the project first — `oxytalon workflow copy NAME [--as NEW]` saves an editable copy — then edit and run that. In the desktop **Workflows** view they are under **Starter library**: click one to preview it in the editor, or **Copy** to save it into the project.
 
-The passive ones (`max_sends` 0) read a flow and raise findings without sending; they can be used as passive workflows. The active ones send probes, so running one is one approval whose cost is its `max_sends`.
+The passive ones (`max_sends` 0) read a flow and raise findings without sending; they can be used as passive workflows. Several (missing headers, insecure cookies, 5xx errors, security.txt) are written for monitoring: run them as passive workflows or on a schedule to watch a target's posture over time. The active ones send probes, so running one is one approval whose cost is its `max_sends`.
 
 | Name | Kind | What it does |
 | --- | --- | --- |
@@ -308,6 +308,15 @@ The passive ones (`max_sends` 0) read a flow and raise findings without sending;
 | `internal-ip-leak` | passive | Flags a private/internal IP address in a response body or header. |
 | `tech-version-disclosure` | passive | Flags server/framework version banners (`Server`, `X-Powered-By`, generator tags). |
 | `secret-in-response` | passive | Flags an API key, token or private-key block echoed in a response. |
+| `missing-security-headers` | passive | Flags an HTML response missing X-Content-Type-Options, X-Frame-Options or CSP (posture monitoring). |
+| `insecure-cookie` | passive | Flags a `Set-Cookie` without the `Secure` or `HttpOnly` attribute. |
+| `cacheable-sensitive` | passive | Flags a cookie-bearing or authenticated 200 response that is cacheable (no `no-store`/`private`). |
+| `directory-listing` | passive | Flags an auto-generated directory listing (Apache/nginx/Python). |
+| `csp-unsafe` | passive | Flags a CSP weakened by `unsafe-inline` or `unsafe-eval`. |
+| `graphql-introspection` | passive | Flags a GraphQL response that exposes its schema through introspection. |
+| `server-error-5xx` | passive | Flags any 5xx response (stability and error-rate monitoring). |
+| `open-redirect-reflected` | passive | Flags a 3xx whose `Location` echoes an off-site URL from a redirect-style query parameter (low confidence). |
+| `basic-auth-cleartext` | passive | Flags HTTP Basic credentials sent over cleartext `http://`. |
 | `verb-tampering` | active | Replays the request with other HTTP methods (`each` over a verb list) and flags one that is accepted where it should not be. |
 | `debug-params` | active | Adds common debug/trace parameters (`debug=1`, `test=1`, …) and flags a changed response. |
 | `cors-origin-reflection` | active | Sends an attacker `Origin` and flags a reflected `Access-Control-Allow-Origin` with credentials. |
@@ -315,6 +324,12 @@ The passive ones (`max_sends` 0) read a flow and raise findings without sending;
 | `jwt-none` | active | Re-signs a bearer JWT with `alg:none` and flags the request being accepted. |
 | `forbidden-bypass` | active | Retries a 401/403 path with bypass headers and path tricks (`each`) and flags one that succeeds. |
 | `idor-id-swap` | active | Swaps the `id` parameter to another value (`--var id=N`) and flags another object being returned (low confidence; copy and tune). |
+| `trace-method` | active | Sends the request as `TRACE` with a probe header and flags it echoed back (Cross-Site Tracing). |
+| `sensitive-files` | active | Requests commonly exposed files at the root (`.git/config`, `.env`, config backups, cloud creds, `server-status`) and flags any served. |
+| `backup-file-probe` | active | Appends backup/source suffixes (`~`, `.bak`, `.old`, …) to the path and flags one that is served. |
+| `reflected-value` | active | Replaces query values with a canary and flags it reflected unencoded (reflected-XSS indicator). |
+| `options-allow` | active | Sends `OPTIONS` and flags the `Allow` header advertising risky methods (PUT, DELETE, PATCH, TRACE, CONNECT). |
+| `security-txt` | active | Checks for `/.well-known/security.txt` (RFC 9116) and flags its absence (posture monitoring). |
 
 | `new-target-sweep` | playbook | `--var seed=URL`: browser crawl with JS Miner seeds, source maps, content discovery, Param Miner and an active scan of the seed's subtree with the inputs mining found; outputs the count of confirmed and likely findings. |
 | `api-assessment` | playbook | `--var api=ID`: refresh the model's coverage, probe for undocumented endpoints, run the authorization matrix and actively scan the model's operations. |
