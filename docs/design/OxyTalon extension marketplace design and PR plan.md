@@ -80,5 +80,5 @@ Each PR works on its own and is useful without the next one.
 
 None of these block X1 to X6.
 
-- [ ] **Where does the public registry live, and how do ratings work?** Recommended: a public GitHub repository, with ratings taken from reactions and comments on one GitHub Discussion per extension. It costs nothing to run and people sign in with GitHub. A service of our own would allow richer reviews but needs hosting, accounts and moderation. Leaving ratings out is also possible.
+- [x] **Where does the public registry live, and how do ratings work?** Decided 22 December 2026: a public GitHub repository, with ratings and reviews through GitHub Discussions.
 - [ ] **Who holds the registry’s signing key?** Recommended: you, offline. Signing in GitHub Actions is easier, but anyone who takes over the repository could then sign a false index.

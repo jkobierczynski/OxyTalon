@@ -1168,7 +1168,7 @@ Any other MCP client (Claude Desktop, Cursor, Codex, ...), in the usual `mcpServ
 
 The server speaks MCP 2026-07-28 (stateless: each request names its protocol version in `_meta`; `server/discover`) and the earlier revisions back to 2024-11-05 (the `initialize` handshake), newline-delimited JSON-RPC 2.0. Requests run concurrently and `notifications/cancelled` stops one. Logs go to stderr.
 
-**Tools.** 168 built in (plus one per command of each loaded extension), grouped by what they work on (all reads unless marked; *send* = puts traffic on the wire and passes the agent policy; *change* = changes project state and passes the policy):
+**Tools.** 170 built in (plus one per command of each loaded extension), grouped by what they work on (all reads unless marked; *send* = puts traffic on the wire and passes the agent policy; *change* = changes project state and passes the policy):
 
 | Area | Tools |
 |---|---|
@@ -1195,7 +1195,7 @@ The server speaks MCP 2026-07-28 (stateless: each request names its protocol ver
 | Request smuggling | `smuggle_techniques_list`; `smuggle_scan_start` (send) |
 | Transform tags | `transform_tags_list`, `transform_expand` |
 | Workflows | `workflows_list`, `workflow_get`, `workflow_check`, `workflow_hooks_list`, `workflows_builtins`; `workflow_save`, `workflow_copy`, `workflow_delete` (changes); `workflow_run` (send when it sends) |
-| Modules and extensions | `modules_list`, `module_set` (change); `extensions_list`, `extension_set` (change), `extension_generate`, `extension_view`, `extension_command` |
+| Modules and extensions | `modules_list`, `module_set` (change); `extensions_list`, `extension_set` (change), `extension_generate`, `extension_view`, `extension_command`; `marketplace_search`, `marketplace_get` |
 | Proxy settings | `intercept_rules_list`, `intercept_rules_set` (change), `ca_info`, `proxy_listeners_list`, `proxy_logging_show`, `response_mods_show`, `proxy_connection_show`, `project_defaults_show`, `rule_presets_list`, `network_settings` |
 | Approvals | `approval_status` |
 
@@ -1325,6 +1325,19 @@ oxytalon ext view jwt editor
 ```
 
 A bundle runs only when a publisher the project trusts signed it, or while the project allows unsigned bundles; one changed after signing never does. Trust adds no permission: each still needs a person's grant. An update must come from the same publisher and must not be older, unless a person accepts it. `ext keygen`, `ext sign` and `ext verify` make and check signatures. The desktop's Project view shows the same review before its Install button.
+
+**Registries** say where extensions can be found. A registry is a set of static files, on a web server or in a directory: a signed index and the signed bundles it lists.
+
+```
+oxytalon ext registry add lab https://example.org/ext                  # shows the registry's key, adds nothing
+oxytalon ext registry add lab https://example.org/ext --key ed25519:...
+oxytalon ext registry refresh                   # read the indexes again
+oxytalon ext search jwt --category auth
+oxytalon ext info jwt                           # permissions, every version, withdrawn ones
+oxytalon ext registry build ./registry --key registry.pem --name "Lab"   # make one
+```
+
+Only a person adds, refreshes or removes a registry. It is contacted at those moments and never in the background; searching reads the index stored in the project. An index counts only when the accepted key signed it, it has not expired and it is not older than the one already read. Being listed gives an extension nothing: its publisher still has to be trusted and its permissions granted. Installing straight from a registry is the next step of the marketplace; for now, get the bundle and use `ext install`.
 
 Limits are enforced by the host: fuel per call, memory, output sizes. A faulting extension stops alone, a traffic hook that is late or fails leaves the message unchanged, and every send goes through the connector and the agent policy. Each command is also an MCP tool. A Rust SDK and two examples (a JWT workbench and a payload library) are in `extensions/`; see [EXTENSION_SDK.md](EXTENSION_SDK.md). A TypeScript/JavaScript template is in `extensions/templates/typescript`.and [EXTENSION_UI.md](EXTENSION_UI.md).
 

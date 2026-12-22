@@ -3697,6 +3697,70 @@ impl OxyTalon for Service {
         Ok(json_reply(&review))
     }
 
+    async fn list_extension_registries(
+        &self,
+        _req: Request<pb::MarketJsonRequest>,
+    ) -> Result<Response<pb::OrganizerJsonReply>, Status> {
+        Ok(json_reply(
+            &blocking(&self.engine, |e| e.extension_registries()).await?,
+        ))
+    }
+
+    async fn add_extension_registry(
+        &self,
+        req: Request<pb::MarketJsonRequest>,
+    ) -> Result<Response<pb::OrganizerJsonReply>, Status> {
+        let actor = self.actor(&req);
+        let r = from_json(&req.into_inner().json, "registry")?;
+        let added = self.engine.add_extension_registry(&actor, r).await;
+        Ok(json_reply(&added.map_err(to_status)?))
+    }
+
+    async fn remove_extension_registry(
+        &self,
+        req: Request<pb::MarketJsonRequest>,
+    ) -> Result<Response<pb::OrganizerJsonReply>, Status> {
+        let actor = self.actor(&req);
+        let r: oxytalon_core::ext_registry::RemoveReq =
+            from_json(&req.into_inner().json, "registry")?;
+        Ok(json_reply(
+            &blocking(&self.engine, move |e| {
+                e.remove_extension_registry(&actor, &r.name)
+            })
+            .await?,
+        ))
+    }
+
+    async fn refresh_extension_registries(
+        &self,
+        req: Request<pb::MarketJsonRequest>,
+    ) -> Result<Response<pb::OrganizerJsonReply>, Status> {
+        let actor = self.actor(&req);
+        let r = from_json(&req.into_inner().json, "registry refresh")?;
+        let done = self.engine.refresh_extension_registries(&actor, r).await;
+        Ok(json_reply(&done.map_err(to_status)?))
+    }
+
+    async fn search_marketplace(
+        &self,
+        req: Request<pb::MarketJsonRequest>,
+    ) -> Result<Response<pb::OrganizerJsonReply>, Status> {
+        let r = from_json(&req.into_inner().json, "marketplace search")?;
+        Ok(json_reply(
+            &blocking(&self.engine, move |e| e.search_marketplace(&r)).await?,
+        ))
+    }
+
+    async fn get_marketplace_extension(
+        &self,
+        req: Request<pb::MarketJsonRequest>,
+    ) -> Result<Response<pb::OrganizerJsonReply>, Status> {
+        let r = from_json(&req.into_inner().json, "marketplace request")?;
+        Ok(json_reply(
+            &blocking(&self.engine, move |e| e.marketplace_extension(&r)).await?,
+        ))
+    }
+
     async fn list_extension_publishers(
         &self,
         _req: Request<pb::ListExtensionPublishersRequest>,

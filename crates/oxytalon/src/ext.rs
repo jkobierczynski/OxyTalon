@@ -15,6 +15,9 @@ use serde_json::{Value, json};
 
 use super::{Output, st};
 
+#[path = "ext_registry.rs"]
+mod registry;
+
 #[derive(Subcommand)]
 pub(crate) enum ExtCmd {
     /// Installed extensions: version, pinned hash, grants, whether loaded.
@@ -47,6 +50,31 @@ pub(crate) enum ExtCmd {
     /// The publishers whose signed extensions this project runs.
     #[command(subcommand)]
     Publishers(PublishersCmd),
+    /// Where this project looks extensions up.
+    #[command(subcommand)]
+    Registry(RegistryCmd),
+    /// Search the extensions its registries list. Contacts no registry: it
+    /// answers from the indexes last read (`ext registry refresh`).
+    Search {
+        /// Words to find in the name, description, categories or publisher;
+        /// without any, everything.
+        query: Vec<String>,
+        #[arg(long)]
+        category: Option<String>,
+        /// Only this registry.
+        #[arg(long)]
+        registry: Option<String>,
+        #[arg(long, default_value_t = 50)]
+        limit: usize,
+        #[arg(long, default_value_t = 0)]
+        offset: usize,
+    },
+    /// One extension as the registries list it, with every version.
+    Info {
+        id: String,
+        #[arg(long)]
+        registry: Option<String>,
+    },
     /// Make a signing key (no project needed).
     Keygen {
         /// File for the private key; must not exist yet.
@@ -159,12 +187,55 @@ pub(crate) enum PublishersCmd {
     },
 }
 
+#[derive(Subcommand)]
+pub(crate) enum RegistryCmd {
+    /// The registries, their keys and how old their indexes are.
+    List,
+    /// Add a registry (people only) and read its index. Without --key it is
+    /// not added: the key it shows is printed, to compare with the one its
+    /// keeper gives somewhere you already trust.
+    Add {
+        /// What to call it in this project.
+        name: String,
+        /// An https:// address, or the full path of a directory on the
+        /// daemon's host.
+        location: String,
+        /// The registry's public key, `ed25519:...`.
+        #[arg(long)]
+        key: Option<String>,
+    },
+    /// Forget a registry (people only). What came from it stays installed.
+    Rm { name: String },
+    /// Read the indexes again (people only): one registry, or all.
+    Refresh { name: Option<String> },
+    /// Make or renew the signed index of a registry you keep (no project
+    /// needed). Lists every signed bundle directory below DIR.
+    Build {
+        dir: PathBuf,
+        /// The registry's private key file, from `ext keygen`.
+        #[arg(long)]
+        key: PathBuf,
+        /// The registry's name; kept from the last index when left out.
+        #[arg(long)]
+        name: Option<String>,
+        /// Days until the index must be renewed.
+        #[arg(long, default_value_t = 90, value_parser = clap::value_parser!(u32).range(1..=400))]
+        valid_days: u32,
+        /// Withdraw a version, as ID@VERSION=REASON. It stays withdrawn.
+        #[arg(long)]
+        withdraw: Vec<String>,
+    },
+}
+
 impl ExtCmd {
     /// Whether it works on files alone, without a project.
     pub(crate) fn is_local(&self) -> bool {
         matches!(
             self,
-            ExtCmd::Keygen { .. } | ExtCmd::Sign { .. } | ExtCmd::Verify { .. }
+            ExtCmd::Keygen { .. }
+                | ExtCmd::Sign { .. }
+                | ExtCmd::Verify { .. }
+                | ExtCmd::Registry(RegistryCmd::Build { .. })
         )
     }
 }
@@ -504,6 +575,13 @@ pub(crate) fn ext_local(cmd: ExtCmd, out: &Output) -> Result<(), Error> {
                 )
             });
         }
+        ExtCmd::Registry(RegistryCmd::Build {
+            dir,
+            key,
+            name,
+            valid_days,
+            withdraw,
+        }) => registry::build(&dir, &key, name, valid_days, &withdraw, out)?,
         _ => return Err(Error::invalid("this command needs a project")),
     }
     Ok(())
@@ -572,11 +650,13 @@ fn review_text(r: &Value) -> String {
         None => l.push("this project allows installing it".into()),
         Some(why) => l.push(format!("would be refused: {why}")),
     }
-    // The bundle wrote some of this text: nothing in it may drive the
-    // terminal.
     l.retain(|x| !x.is_empty());
-    l.join("\n")
-        .chars()
+    plain(&l.join("\n"))
+}
+
+/// Text a bundle or a registry wrote: nothing in it may drive the terminal.
+fn plain(s: &str) -> String {
+    s.chars()
         .map(|c| if c.is_control() && c != '\n' { ' ' } else { c })
         .collect()
 }
@@ -664,7 +744,23 @@ pub(crate) async fn ext(cmd: ExtCmd, c: &mut Client, out: &Output) -> Result<(),
                 })?;
             one(x, out);
         }
-        ExtCmd::Keygen { .. } | ExtCmd::Sign { .. } | ExtCmd::Verify { .. } => ext_local(cmd, out)?,
+        cmd if cmd.is_local() => ext_local(cmd, out)?,
+        ExtCmd::Keygen { .. } | ExtCmd::Sign { .. } | ExtCmd::Verify { .. } => {}
+        ExtCmd::Registry(cmd) => registry::run(cmd, c, out).await?,
+        ExtCmd::Search {
+            query,
+            category,
+            registry,
+            limit,
+            offset,
+        } => {
+            let req = json!({
+                "query": query.join(" "), "category": category, "registry": registry,
+                "limit": limit, "offset": offset,
+            });
+            registry::search(&req, c, out).await?;
+        }
+        ExtCmd::Info { id, registry } => registry::info(&id, registry, c, out).await?,
         ExtCmd::Publishers(cmd) => publishers(cmd, c, out).await?,
         ExtCmd::Review { dir } => {
             let b = read_bundle(&dir)?;

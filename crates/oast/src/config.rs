@@ -421,6 +421,17 @@ pub fn parse_server(s: &str) -> Result<ServerUrl> {
     parse_url(s.trim(), true, "interactsh server")
 }
 
+/// A server named by a full URL without a path: `http://` or `https://`,
+/// host and port. `what` names it in errors.
+pub fn parse_origin(s: &str, what: &str) -> Result<ServerUrl> {
+    if !(s.starts_with("http://") || s.starts_with("https://")) {
+        return Err(Error::invalid(format!(
+            "invalid {what} {s:?}: start it with https:// (or http://)"
+        )));
+    }
+    parse_url(s, true, what)
+}
+
 /// A self-hosted listener's public URL: `http://` or `https://` (a TLS
 /// front end in front of the plain-HTTP listener), host and port only.
 pub fn validate_public_url(s: &str) -> Result<ServerUrl> {
