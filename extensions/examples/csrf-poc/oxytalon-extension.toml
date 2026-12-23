@@ -1,6 +1,6 @@
 id = "csrf-poc"
 name = "CSRF PoC generator"
-version = "0.1.0"
+version = "0.1.1"
 description = "Builds the HTML proof-of-concept for a captured request: an auto-posting form, or a fetch PoC for JSON and other requests a form cannot send. Warns about SameSite, anti-CSRF tokens and CORS."
 api = "0.1"
 component = "csrf-poc.wasm"
@@ -29,4 +29,4 @@ title = "CSRF PoC"
 kind = "message"
 description = "Build a CSRF proof-of-concept for a state-changing request."
 # State-changing requests only, so the tab does not clutter every GET.
-when = "method != \"GET\" AND method != \"HEAD\""
+when = "method!=GET AND method!=HEAD"
