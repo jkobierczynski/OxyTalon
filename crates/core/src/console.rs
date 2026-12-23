@@ -56,12 +56,22 @@ pub struct ConsoleInfo {
 }
 
 /// One slice of a console's output, in arrival order.
+///
+/// The bytes are serialized as a UTF-8-lossy `text` field (not a raw byte
+/// array), which is what the CLI and the desktop read; a console streams
+/// text, so this is what every client wants.
 #[derive(Debug, Clone, Serialize)]
 pub struct ConsoleChunk {
     pub seq: u64,
     /// `stdout` or `stderr`.
     pub stream: String,
+    #[serde(rename = "text", serialize_with = "data_as_text")]
     pub data: Vec<u8>,
+}
+
+/// Serialize a chunk's bytes as a string, so clients read `chunk["text"]`.
+fn data_as_text<S: serde::Serializer>(data: &[u8], s: S) -> Result<S::Ok, S::Error> {
+    s.serialize_str(&String::from_utf8_lossy(data))
 }
 
 /// A console's output since a given sequence number (see [`Engine::get_console`]).
@@ -638,6 +648,37 @@ mod tests {
                 assert!(text.contains("oops"), "stderr: {text:?}");
                 assert_eq!(out.info.state, "exited");
                 assert_eq!(out.info.exit, Some(0));
+                break;
+            }
+            assert!(ms() - start < 10_000, "console never ended");
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    }
+
+    // The CLI and the desktop read each chunk's output from a `text` string
+    // field; a byte-array `data` field would leave their output panes empty
+    // (as happened before this was fixed). Assert the serialized JSON shape,
+    // not the Rust struct — that is what the clients actually see.
+    #[test]
+    fn output_chunks_serialize_a_text_field() {
+        let dir = tempfile::tempdir().unwrap();
+        let engine = engine(dir.path());
+        let me = Origin::User("t".into());
+        engine.set_console_shell(&me, true).unwrap();
+        let info = engine.start_console(&me, echo_both()).unwrap();
+        let start = ms();
+        loop {
+            let out = engine.get_console(&me, info.id, 0).unwrap();
+            if out.info.state != "running" {
+                let v = serde_json::to_value(&out).unwrap();
+                let chunks = v["chunks"].as_array().expect("chunks array");
+                assert!(!chunks.is_empty(), "no chunks: {v}");
+                let joined: String = chunks.iter().filter_map(|c| c["text"].as_str()).collect();
+                assert!(joined.contains("hello"), "text field missing output: {v}");
+                for c in chunks {
+                    assert!(c["text"].is_string(), "chunk has no text string: {c}");
+                    assert!(c["data"].is_null(), "chunk still serializes raw data: {c}");
+                }
                 break;
             }
             assert!(ms() - start < 10_000, "console never ended");

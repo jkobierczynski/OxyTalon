@@ -3672,6 +3672,32 @@ fn console_through_the_client_layer() {
     let consoles = listed["consoles"].as_array().unwrap();
     assert!(consoles.iter().any(|c| c["id"] == id), "{listed}");
 
+    // Poll the output: a chunk must carry its text in a `text` string field
+    // (what the desktop and CLI read), or the output pane stays empty.
+    let start = std::time::Instant::now();
+    let mut seen = String::new();
+    loop {
+        let out = answer(h.backend.console("get", json!({"id": id, "after": 0})));
+        if let Some(chunks) = out["chunks"].as_array() {
+            for c in chunks {
+                assert!(c["text"].is_string(), "chunk has no text string: {c}");
+                seen.push_str(c["text"].as_str().unwrap_or(""));
+            }
+        }
+        if out["info"]["state"] != "running" {
+            break;
+        }
+        assert!(
+            start.elapsed() < Duration::from_secs(10),
+            "console never ended"
+        );
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    assert!(
+        seen.contains("client-hi"),
+        "output not seen through text field: {seen:?}"
+    );
+
     // Switch off again.
     let off = answer(h.backend.console("shell", json!({"enabled": false})));
     assert_eq!(off["shell_enabled"], false, "{off}");
