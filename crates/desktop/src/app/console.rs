@@ -29,8 +29,9 @@ pub(super) struct ConsoleRow {
     pub state: String,
     #[serde(default)]
     pub exit: Option<i64>,
+    /// Output bytes dropped from the front of the buffer (0 while it fits).
     #[serde(default)]
-    pub dropped: bool,
+    pub dropped: u64,
 }
 
 #[derive(Default)]
@@ -249,7 +250,7 @@ impl App {
             if let Some(code) = row.exit {
                 ui.label(RichText::new(format!("exit {code}")).weak());
             }
-            if row.dropped {
+            if row.dropped > 0 {
                 ui.label(
                     RichText::new("(early output dropped — buffer full)")
                         .small()
@@ -394,6 +395,43 @@ mod tests {
         assert_eq!(ui.consoles.len(), 2);
         ui.selected = Some(1);
         assert_eq!(ui.selected_row().unwrap().exit, Some(0));
+    }
+
+    #[test]
+    fn the_engine_console_shape_deserialises() {
+        // The daemon serialises `ConsoleInfo` with a numeric `dropped` count and
+        // extra fields (`started_ms`, `ended_ms`). A row must still parse, or the
+        // list silently empties and nothing ever shows.
+        let v = json!({
+            "id": 3,
+            "command": "ping -n 5 127.0.0.1",
+            "state": "exited",
+            "started_ms": 1_700_000_000_000i64,
+            "ended_ms": 1_700_000_005_000i64,
+            "exit": 0,
+            "dropped": 0,
+        });
+        let row: ConsoleRow = serde_json::from_value(v).expect("engine row must parse");
+        assert_eq!(row.id, 3);
+        assert_eq!(row.state, "exited");
+        assert_eq!(row.dropped, 0);
+
+        // And from the list reply, which is the path the Console view uses.
+        let list = json!({
+            "shell_enabled": true,
+            "consoles": [{
+                "id": 1, "command": "ipconfig /all", "state": "running",
+                "started_ms": 1i64, "ended_ms": null, "exit": null, "dropped": 2,
+            }],
+        });
+        let rows: Vec<ConsoleRow> = list["consoles"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|c| serde_json::from_value(c.clone()).ok())
+            .collect();
+        assert_eq!(rows.len(), 1, "a real console must survive the filter_map");
+        assert_eq!(rows[0].dropped, 2);
     }
 
     #[test]
