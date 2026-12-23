@@ -1124,6 +1124,103 @@ fn shell_steps_go_through_the_host_and_are_refused_by_default() {
     }
 }
 
+/// A host that opens consoles, recording each request and handing back an id.
+struct Console(Vec<ConsoleRequest>);
+
+impl Host for Console {
+    async fn send(&mut self, _req: SendRequest) -> Result<Sent, HostError> {
+        Err(HostError::Failed("no sends".into()))
+    }
+    async fn command(&mut self, _req: CommandRequest) -> Result<CommandDone, HostError> {
+        Err(HostError::Failed("no commands".into()))
+    }
+    async fn console(&mut self, req: ConsoleRequest) -> Result<u64, HostError> {
+        let id = 7 + self.0.len() as u64;
+        self.0.push(req);
+        Ok(id)
+    }
+}
+
+#[test]
+fn console_argv_passes_each_value_as_one_argument() {
+    // The argv form: templates are allowed in the arguments (not the program),
+    // and a value lands as one whole argument — no shell, so metacharacters
+    // in a flow value cannot inject a command.
+    let c = wf(r#"{"name":"recon","params":{"host":null},"steps":[
+        {"op":"console","args":["ping","-n","4","{{host}}"],"into":"con"},
+        {"op":"output","value":"console {{con}}"}
+    ]}"#);
+    assert!(c.def.shells() && !c.def.acts());
+    let mut host = Console(Vec::new());
+    let mut params = BTreeMap::new();
+    // A value a target might put in a flow, carrying shell metacharacters.
+    let tricky = "evil.test; echo split && whoami";
+    params.insert("host".to_string(), tricky.to_string());
+    let r = run_sync(
+        &c,
+        RunInput {
+            params,
+            ..Default::default()
+        },
+        &mut host,
+    );
+    assert_eq!(r.status, RunStatus::Completed, "{r:?}");
+    assert_eq!(r.output.as_deref(), Some(&b"console 7"[..]));
+    let req = &host.0[0];
+    assert_eq!(req.command, "", "argv form carries no shell command");
+    assert_eq!(
+        req.args.as_deref(),
+        Some(
+            &[
+                "ping".to_string(),
+                "-n".to_string(),
+                "4".to_string(),
+                tricky.to_string(),
+            ][..]
+        ),
+        "the value is one whole argument, not split or interpreted",
+    );
+}
+
+#[test]
+fn console_shell_form_still_runs_a_fixed_command() {
+    let c = wf(r#"{"name":"c","steps":[
+        {"op":"console","command":"whoami","into":"con"}
+    ]}"#);
+    let mut host = Console(Vec::new());
+    let r = run_sync(&c, RunInput::default(), &mut host);
+    assert_eq!(r.status, RunStatus::Completed, "{r:?}");
+    assert_eq!(host.0[0].command, "whoami");
+    assert!(host.0[0].args.is_none());
+    // A host that does not allow consoles refuses them.
+    let r = run_offline(&c, RunInput::default());
+    assert!(
+        matches!(&r.status, RunStatus::Failed { error, .. } if error.contains("console steps")),
+        "{r:?}"
+    );
+}
+
+#[test]
+fn console_step_shapes_are_checked() {
+    for bad in [
+        // Both a command and args.
+        r#"{"op":"console","command":"ping","args":["ping","x"],"into":"a"}"#,
+        // A template in the program (argv[0]).
+        r#"{"op":"console","args":["{{host}}","x"],"into":"a"}"#,
+        // An empty program.
+        r#"{"op":"console","args":["","x"],"into":"a"}"#,
+        // Neither a command nor args.
+        r#"{"op":"console","into":"a"}"#,
+        // A fixed command with a template.
+        r#"{"op":"console","command":"ping {{host}}","into":"a"}"#,
+        // into and error the same.
+        r#"{"op":"console","command":"ping","into":"a","error":"a"}"#,
+    ] {
+        let text = format!(r#"{{"name":"bad","params":{{"host":null}},"steps":[{bad}]}}"#);
+        assert!(Workflow::from_json(text.as_bytes()).is_err(), "{bad}");
+    }
+}
+
 #[test]
 fn javascript_steps_compute_from_variables_and_input() {
     let c = wf(r#"{"name":"js","steps":[
