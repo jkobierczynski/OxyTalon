@@ -28,6 +28,9 @@ pub(crate) enum WorkflowCmd {
     Rm { name: String },
     /// The built-in starter workflows (read-only catalogue).
     Library,
+    /// The port-schema catalogue: every op's typed input and output ports,
+    /// for wiring data-flow connections between steps.
+    Ports,
     /// The workflows a right-click menu may offer (saved and built-in),
     /// for one menu or all: name, label, where it appears and what it does.
     Menu {
@@ -427,6 +430,45 @@ pub(crate) async fn workflow(cmd: WorkflowCmd, c: &mut Client, out: &Output) -> 
                             b["name"].as_str().unwrap_or_default(),
                             b["kind"].as_str().unwrap_or_default(),
                             b["description"].as_str().unwrap_or_default()
+                        )
+                    })
+                    .collect::<Vec<_>>()
+                    .join("\n")
+            });
+        }
+        WorkflowCmd::Ports => {
+            let v = parse(
+                c.workflow_ports(pb::WorkflowListRequest {})
+                    .await
+                    .map_err(st)?
+                    .into_inner(),
+            )?;
+            out.ok(&v, || {
+                let port_list = |ports: &Value| {
+                    ports
+                        .as_array()
+                        .into_iter()
+                        .flatten()
+                        .map(|p| {
+                            format!(
+                                "{}:{}",
+                                p["name"].as_str().unwrap_or_default(),
+                                p["type"].as_str().unwrap_or_default()
+                            )
+                        })
+                        .collect::<Vec<_>>()
+                        .join(", ")
+                };
+                v["ops"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .map(|o| {
+                        format!(
+                            "{:<10} in[{}]  out[{}]",
+                            o["op"].as_str().unwrap_or_default(),
+                            port_list(&o["inputs"]),
+                            port_list(&o["outputs"])
                         )
                     })
                     .collect::<Vec<_>>()

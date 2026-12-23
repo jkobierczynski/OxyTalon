@@ -262,6 +262,15 @@ impl Engine {
             .collect()
     }
 
+    /// The port-schema catalogue: every op's typed input and output ports and
+    /// the type lattice a client checks a connection against. A static read.
+    pub fn workflow_ports(&self) -> serde_json::Value {
+        serde_json::json!({
+            "ops": oxytalon_workflow::ports::catalogue(),
+            "types": oxytalon_workflow::ports::type_lattice(),
+        })
+    }
+
     /// Copy a built-in into the saved set so a person can edit it, under its
     /// own name or a new one. A change like any other save.
     pub fn copy_builtin_workflow(

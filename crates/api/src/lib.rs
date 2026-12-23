@@ -2864,7 +2864,17 @@ impl OxyTalon for Service {
             "policy_text": compiled.policy.describe(),
             "requests": compiled.request_budget(),
             "widens": compiled.policy.widens(),
+            "connections": def.connections,
         })))
+    }
+
+    async fn workflow_ports(
+        &self,
+        _req: Request<pb::WorkflowListRequest>,
+    ) -> Result<Response<pb::OrganizerJsonReply>, Status> {
+        Ok(json_reply(
+            &blocking(&self.engine, |e| Ok(e.workflow_ports())).await?,
+        ))
     }
 
     async fn workflow_save(

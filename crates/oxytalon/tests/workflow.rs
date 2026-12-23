@@ -131,11 +131,28 @@ async fn workflows_from_the_cli() {
         r#"{"name":"ro","steps":[{"op":"log","message":"{{request.path}}"}]}"#,
     )
     .unwrap();
+    // A valid data-flow wire: a set step's string value feeds a log step's
+    // message. It lowers to a template, so the check passes.
+    let wired = dir.path().join("wired.json");
+    std::fs::write(
+        &wired,
+        r#"{"name":"wired","steps":[{"op":"set","id":"a","var":"u","value":"hi"},{"op":"log","id":"b","message":""}],"connections":[{"from":{"step":"a","port":"value"},"to":{"step":"b","port":"message"}}]}"#,
+    )
+    .unwrap();
+    // A type-incompatible wire: a string value into a url target.
+    let badwire = dir.path().join("badwire.json");
+    std::fs::write(
+        &badwire,
+        "{\"name\":\"badwire\",\"steps\":[{\"op\":\"set\",\"id\":\"a\",\"var\":\"u\",\"value\":\"x\"},{\"op\":\"send\",\"id\":\"b\",\"request\":\"GET / HTTP/1.1\\r\\nHost: x\\r\\n\\r\\n\",\"into\":\"r\"}],\"connections\":[{\"from\":{\"step\":\"a\",\"port\":\"value\"},\"to\":{\"step\":\"b\",\"port\":\"target\"}}]}",
+    )
+    .unwrap();
     let url = format!("http://127.0.0.1:{port}");
-    let (file, bad, ro) = (
+    let (file, bad, ro, wired, badwire) = (
         file.to_str().unwrap().to_string(),
         bad.to_str().unwrap().to_string(),
         ro.to_str().unwrap().to_string(),
+        wired.to_str().unwrap().to_string(),
+        badwire.to_str().unwrap().to_string(),
     );
     blocking(move || {
         let ok = |args: &[&str]| {
@@ -384,6 +401,55 @@ async fn workflows_from_the_cli() {
                 .iter()
                 .any(|t| t == "finding")),
             "{only}"
+        );
+
+        // The port catalogue: every op with its typed ports, and the type
+        // lattice a client checks a wire against.
+        let ports = ok(&["workflow", "ports"]);
+        let op = |name: &str| {
+            ports["ops"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|o| o["op"] == name)
+                .unwrap_or_else(|| panic!("op {name} in catalogue: {ports}"))
+                .clone()
+        };
+        let job = op("job");
+        assert!(
+            job["outputs"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|p| p["name"] == "endpoints" && p["type"] == "endpoints"),
+            "{job}"
+        );
+        let endpoints_ty = ports["types"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|t| t["type"] == "endpoints")
+            .expect("endpoints in the lattice")
+            .clone();
+        assert!(
+            endpoints_ty["assignable_to"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|t| t == "list<json>"),
+            "{endpoints_ty}"
+        );
+
+        // A valid wire passes the check and the connection is reported.
+        let v = ok(&["workflow", "check", &wired]);
+        assert_eq!(v["connections"].as_array().unwrap().len(), 1, "{v}");
+        // An incompatible wire fails the check, naming the port and type.
+        let (code, v) = oxy(&p, &["--json", "workflow", "check", &badwire]);
+        assert_ne!(code, 0);
+        let msg = v["error"]["message"].as_str().unwrap();
+        assert!(
+            msg.contains("b.target") && msg.contains("not compatible"),
+            "{v}"
         );
 
         ok(&["workflow", "rm", "debug-banner"]);
