@@ -73,7 +73,7 @@ Steps run in order. Every step may have:
 | `findings` | `params`, `into` | Reads stored findings into `into` as JSON. See [Read steps](#read-steps). |
 | `endpoints` | `params`, `into` | Reads the endpoint inventory of a host into `into` as JSON. See [Read steps](#read-steps). |
 | `shell` | `command`, `input`, `into`, `error` | Runs `command` with the shell of the daemon's host (`/bin/sh -c`, `cmd /C` on Windows) with `input` (a template, default nothing) on its standard input, and keeps its standard output in `into`. The command is fixed text: it may not hold `{{`, so values reach it only through its input. A non-zero exit or a run past 10 seconds fails the run, unless `error` names a variable for the reason. **Off unless a person switches shell steps on** (`oxytalon workflow shell on`, audited `workflows.shell.set`); while off, a workflow with a shell step cannot be saved or run, and a saved one's shell step fails. **Agents never save, run or debug workflows with shell steps.** Passive workflows may run them (as `system`); payload processors and message panes may not. |
-| `console` | `command`, `into`, `error` | Opens a streaming console: starts `command` on the daemon's host (`/bin/sh -c`, `cmd /C` on Windows) and keeps the console's id in `into`, without waiting for it. The command is fixed text (no `{{`). The console runs in the background; its output streams in the Console view, where a person can watch it and stop it. A `console` step counts as a shell step, so it is gated by the same `workflows.shell` switch and refused for agents. There is no interactive input and no terminal. |
+| `console` | `command` or `args`, `into`, `error` | Opens a streaming console and keeps its id in `into`, without waiting for it; its output streams in the Console view, where a person can watch it and stop it. Two forms. `command` is a fixed shell line (no `{{`) run through `/bin/sh -c` (`cmd /C` on Windows). `args` is an argument vector run with **no shell**: the first element is the program (fixed text, no `{{`) and the rest are its arguments, each a template, so a value taken from a flow (`{{host}}`, `{{url}}`) is passed as one whole argument and can never be split or read as a command — use this form whenever an argument comes from the target. Set one of `command` or `args`, not both (at most 64 args). A `console` step counts as a shell step, so it is gated by the same `workflows.shell` switch and refused for agents. There is no interactive input and no terminal. |
 | `log` | `message` | Adds a line to the run's log. |
 | `output` | `value` | Sets the run's output. |
 | `stop` | | Ends the run. |
@@ -304,6 +304,8 @@ A set of ready-made workflows ship built in, as a read-only catalogue. They are 
 
 The passive ones (`max_sends` 0) read a flow and raise findings without sending; they can be used as passive workflows. Several (missing headers, insecure cookies, 5xx errors, security.txt) are written for monitoring: run them as passive workflows or on a schedule to watch a target's posture over time. The active ones send probes, so running one is one approval whose cost is its `max_sends`.
 
+The **console recon** workflows (`max_sends` 0, kind `console`) send no HTTP; each runs one recon command on the daemon's host and streams its output to the Console view. They take the host or URL from the flow or site-map node you run them on, and pass it as a single `args` argument with no shell, so a target-controlled value can never inject a command. They need the `workflows.shell` switch on and never run for agents. They name only standard tools (`nslookup`, `ping`, `tracert`/`traceroute`, `curl`); `curl` is locked to `http`/`https` with a timeout. Right-click a request in History or a node in the Site map and pick one under **Run workflow ▸**.
+
 | Name | Kind | What it does |
 | --- | --- | --- |
 | `error-stack-trace` | passive | Flags a response that leaks a stack trace or framework exception. |
@@ -334,6 +336,16 @@ The passive ones (`max_sends` 0) read a flow and raise findings without sending;
 | `reflected-value` | active | Replaces query values with a canary and flags it reflected unencoded (reflected-XSS indicator). |
 | `options-allow` | active | Sends `OPTIONS` and flags the `Allow` header advertising risky methods (PUT, DELETE, PATCH, TRACE, CONNECT). |
 | `security-txt` | active | Checks for `/.well-known/security.txt` (RFC 9116) and flags its absence (posture monitoring). |
+| `dns-lookup` | console | `nslookup {{host}}` — resolves the host. |
+| `dns-mx` | console | `nslookup -type=MX {{host}}` — the host's mail exchangers. |
+| `dns-txt` | console | `nslookup -type=TXT {{host}}` — TXT records (SPF, verification). |
+| `dns-ns` | console | `nslookup -type=NS {{host}}` — the authoritative name servers. |
+| `ping-host` | console | `ping` (4 packets) — reachability and round-trip time. |
+| `traceroute` | console | `tracert`/`traceroute` — the network path to the host. |
+| `http-headers` | console | `curl -I` — the response headers only (`http`/`https` locked). |
+| `http-fetch` | console | `curl -i -L` — the response with headers, following redirects. |
+| `tls-handshake` | console | `curl -v -I` over `https` — the TLS handshake and certificate. |
+| `http-timing` | console | `curl -w` — DNS, connect, TLS and time-to-first-byte timings. |
 
 | `new-target-sweep` | playbook | `--var seed=URL`: browser crawl with JS Miner seeds, source maps, content discovery, Param Miner and an active scan of the seed's subtree with the inputs mining found; outputs the count of confirmed and likely findings. |
 | `api-assessment` | playbook | `--var api=ID`: refresh the model's coverage, probe for undocumented endpoints, run the authorization matrix and actively scan the model's operations. |

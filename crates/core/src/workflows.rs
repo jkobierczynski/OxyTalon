@@ -930,7 +930,7 @@ impl Host for EngineHost {
     async fn console(&mut self, req: ConsoleRequest) -> Result<u64, HostError> {
         // `start_console` enforces the agent refusal and the console switch.
         self.engine
-            .start_console_for_workflow(&self.actor, &req.command)
+            .start_console_for_workflow(&self.actor, &req.command, req.args.as_deref())
             .map_err(|e| HostError::Failed(e.message))
     }
 

@@ -113,8 +113,13 @@ pub struct ShellRequest {
 /// A `console` step's request (see [`Host::console`]).
 pub struct ConsoleRequest {
     pub step: String,
-    /// The step's command, as written (fixed text).
+    /// The step's command, as written (fixed text). Empty when `args` is set.
     pub command: String,
+    /// When set, the program and its arguments are spawned directly with no
+    /// shell (argv[0] is the program). Each element is a rendered template, so
+    /// a value taken from a flow lands as one whole argument and can never
+    /// inject a shell command. Mutually exclusive with `command`.
+    pub args: Option<Vec<String>>,
 }
 
 /// A flow a `color` step coloured, for the engine to apply.
@@ -556,6 +561,7 @@ pub(crate) enum COp {
     },
     Console {
         command: String,
+        args: Option<Vec<Template>>,
         into: String,
         error: Option<String>,
     },
@@ -1559,12 +1565,37 @@ pub async fn run_with<H: Host>(
             }
             COp::Console {
                 command,
+                args,
                 into,
                 error,
             } => {
+                let rendered_args = match args {
+                    Some(templates) => {
+                        let mut out = Vec::with_capacity(templates.len());
+                        let mut failed = None;
+                        for t in templates {
+                            match t.render(&get) {
+                                Ok(bytes) => {
+                                    out.push(String::from_utf8_lossy(&bytes).into_owned());
+                                }
+                                Err(e) => {
+                                    failed = Some(e);
+                                    break;
+                                }
+                            }
+                        }
+                        if let Some(e) = failed {
+                            r.status = fail(e);
+                            break;
+                        }
+                        Some(out)
+                    }
+                    None => None,
+                };
                 let req = ConsoleRequest {
                     step: step.label.clone(),
                     command: command.clone(),
+                    args: rendered_args,
                 };
                 match host.console(req).await {
                     Ok(id) => {

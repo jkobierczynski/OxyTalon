@@ -272,6 +272,33 @@ async fn a_filter_resolves_to_the_newest_matching_flow() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_url_only_target_fills_host_and_path() {
+    // A site-map node runs a workflow with only a URL (no flow). The host and
+    // path parameters are filled from the URL, so a console recon script can
+    // use {{host}} without a captured flow.
+    let (port, _seen) = origin().await;
+    let dir = tempfile::tempdir().unwrap();
+    let e = engine(dir.path(), port);
+    e.save_workflow(&me(), &echo()).unwrap();
+
+    let url = format!("http://127.0.0.1:{port}/node/here");
+    let r = e
+        .run_workflow(
+            &me(),
+            WorkflowRunSpec {
+                workflow: Some("echo".into()),
+                url: Some(url),
+                ..WorkflowRunSpec::default()
+            },
+        )
+        .await
+        .unwrap();
+    let out = String::from_utf8(r.report.output.clone().unwrap_or_default()).unwrap();
+    assert!(out.contains("host=127.0.0.1"), "{out}");
+    assert!(out.contains("path=/node/here"), "{out}");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn an_agent_run_on_a_finding_is_resolved_before_approval() {
     let (port, seen) = origin().await;
     let dir = tempfile::tempdir().unwrap();
