@@ -45,6 +45,12 @@ pub(super) fn tools() -> Vec<Tool> {
             obj(json!({}), &[]),
         ),
         ro(
+            "workflow_ports",
+            "Workflow step port catalogue",
+            "The typed data-flow ports of every workflow step op: `ops` (each op's input and output ports with their types) and `types` (each type and the types it is assignable to). A connection in a workflow's `connections` joins one step's output port to another's input port; wiring is validated against this catalogue (a list-like output into a scalar input needs an `each` between them). A static read.",
+            obj(json!({}), &[]),
+        ),
+        ro(
             "workflow_menu",
             "Workflows for a right-click menu",
             "The workflows a right-click 'Run workflow' menu offers (saved and built-in), for one menu or all. Each: name, label, on (request/finding/endpoint/result), source (saved/builtin), kind, acts (sends or starts a job), request_budget, tools, shell, and asks (parameters a run would still need). Run one with workflow_run and a finding_id, result (job_id+result_seq), filter or flow_id target.",
@@ -178,6 +184,7 @@ pub(super) async fn call(ctx: &Ctx, name: &str, a: &Args<'_>) -> Option<R> {
         "workflow_hooks_list" => hooks(ctx).await,
         "workflow_triggers_list" => triggers(ctx).await,
         "workflows_builtins" => builtins(ctx).await,
+        "workflow_ports" => ports(ctx).await,
         "workflow_menu" => menu(ctx, a).await,
         "workflow_copy" => copy(ctx, a).await,
         "workflow_get" => get(ctx, a).await,
@@ -229,6 +236,15 @@ async fn list(ctx: &Ctx) -> R {
         .await?
         .into_inner();
     Ok(json!({ "workflows": super::json_or_text(&r.json) }))
+}
+
+async fn ports(ctx: &Ctx) -> R {
+    let r = ctx
+        .client()
+        .workflow_ports(ctx.req(pb::WorkflowListRequest {}))
+        .await?
+        .into_inner();
+    Ok(super::json_or_text(&r.json))
 }
 
 async fn menu(ctx: &Ctx, a: &Args<'_>) -> R {

@@ -112,6 +112,8 @@ Ports are typed. The types are `string`, `number`, `bool`, `json`, `list<T>`, an
 
 A list output (such as a job's `endpoints` or `urls`) cannot feed a single value directly: put an `each` node between them and wire the list to `each.list`, then wire `each.item` onward. The item takes the list's element type (`list<url>` → `item` is a `url`). A field that is both hand-set and wired, or wired twice, is a save error.
 
+`oxytalon workflow ports` (API `WorkflowPorts`, MCP `workflow_ports`) prints the catalogue a wire is checked against: every op's input and output ports with their types, and the type lattice (each type and the types it is assignable to). `oxytalon workflow check` (API `WorkflowCheck`, MCP `workflow_check`) validates a definition without saving it and reports a bad wire, naming the two ends and their types; a valid definition's check echoes its `connections`.
+
 ## Conditions
 
 ```json

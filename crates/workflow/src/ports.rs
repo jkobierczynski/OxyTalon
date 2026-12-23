@@ -294,3 +294,208 @@ pub fn set_input(op: &mut Op, port: &str, template: String) -> Result<(), Error>
         ))),
     }
 }
+
+// ---- DP2: the port-schema catalogue ----
+
+/// A port in the catalogue: a name and its type as text (e.g. `list<json>`).
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+pub struct PortInfo {
+    pub name: String,
+    #[serde(rename = "type")]
+    pub ty: String,
+}
+
+/// One op's input and output ports, for the DP2 catalogue.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+pub struct OpPorts {
+    pub op: &'static str,
+    pub inputs: Vec<PortInfo>,
+    pub outputs: Vec<PortInfo>,
+}
+
+/// One type and the types a value of it may feed, for the DP2 catalogue. A
+/// client greys out an end whose type is not in the sink's `assignable_from`
+/// (equivalently: the source type's `assignable_to`).
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+pub struct TypeInfo {
+    #[serde(rename = "type")]
+    pub ty: String,
+    pub assignable_to: Vec<String>,
+}
+
+fn port_infos(ports: Vec<Port>) -> Vec<PortInfo> {
+    ports
+        .into_iter()
+        .map(|p| PortInfo {
+            name: p.name.to_string(),
+            ty: p.ty.as_str(),
+        })
+        .collect()
+}
+
+/// One representative op of every kind. Only the variant matters: [`inputs`]
+/// and [`outputs`] read the variant, never the field values. A test keeps
+/// this in step with [`Op::name`], so a new op forces a new sample.
+fn samples() -> Vec<Op> {
+    use oxytalon_model::{Confidence, Severity};
+
+    use crate::{Condition, FindingMode, Op};
+    vec![
+        Op::Set {
+            var: String::new(),
+            value: String::new(),
+        },
+        Op::Extract {
+            from: String::new(),
+            into: String::new(),
+            header: None,
+            cookie: None,
+            json: None,
+            form: None,
+            meta: None,
+            regex: None,
+            group: None,
+            part: None,
+        },
+        Op::Codec {
+            input: String::new(),
+            ops: Vec::new(),
+            into: String::new(),
+        },
+        Op::Replace {
+            input: String::new(),
+            regex: String::new(),
+            with: String::new(),
+            into: String::new(),
+        },
+        Op::Branch {
+            cond: Condition::default(),
+            then: None,
+            otherwise: None,
+        },
+        Op::Send {
+            request: String::new(),
+            target: None,
+            into: String::new(),
+            update_content_length: true,
+        },
+        Op::Command {
+            extension: String::new(),
+            command: String::new(),
+            params: None,
+            into: String::new(),
+            error: None,
+        },
+        Op::Job {
+            tool: String::new(),
+            params: None,
+            into: String::new(),
+            error: None,
+        },
+        Op::Findings {
+            params: None,
+            into: String::new(),
+        },
+        Op::Endpoints {
+            params: None,
+            into: String::new(),
+        },
+        Op::Finding {
+            check: String::new(),
+            title: String::new(),
+            severity: Severity::Info,
+            confidence: Confidence::Medium,
+            detail: String::new(),
+            evidence: None,
+            flow: None,
+            param: None,
+            mode: FindingMode::default(),
+            flows: None,
+            screenshot: None,
+            reproduction: None,
+            steps: Vec::new(),
+            verified: None,
+            into: None,
+        },
+        Op::Each {
+            items: None,
+            list: None,
+            sep: None,
+            var: String::new(),
+            index: None,
+            done: String::new(),
+        },
+        Op::Color {
+            color: String::new(),
+            flow: None,
+        },
+        Op::Shell {
+            command: String::new(),
+            input: None,
+            into: String::new(),
+            error: None,
+        },
+        Op::Console {
+            command: String::new(),
+            args: None,
+            into: String::new(),
+            error: None,
+        },
+        Op::Javascript {
+            code: String::new(),
+            input: None,
+            into: String::new(),
+            error: None,
+        },
+        Op::Log {
+            message: String::new(),
+        },
+        Op::Output {
+            value: String::new(),
+        },
+        Op::Stop {},
+    ]
+}
+
+/// The port signature of every op kind: its inputs and outputs with types.
+/// `each.item` is shown as `string`, its default element type; the real type
+/// follows the list wired into the `each`.
+pub fn catalogue() -> Vec<OpPorts> {
+    samples()
+        .iter()
+        .map(|op| OpPorts {
+            op: op.name(),
+            inputs: port_infos(inputs(op)),
+            outputs: port_infos(outputs(op, &PortType::String)),
+        })
+        .collect()
+}
+
+/// Every type that appears on a port, with the types it is assignable to. A
+/// client validates a wire with this instead of re-deriving the lattice.
+pub fn type_lattice() -> Vec<TypeInfo> {
+    // Gather the distinct types used by any port, keeping one of each.
+    let mut types: Vec<PortType> = Vec::new();
+    for op in samples() {
+        for p in inputs(&op)
+            .into_iter()
+            .chain(outputs(&op, &PortType::String))
+        {
+            if !types.contains(&p.ty) {
+                types.push(p.ty);
+            }
+        }
+    }
+    types.sort_by_key(PortType::as_str);
+    types
+        .iter()
+        .map(|from| TypeInfo {
+            ty: from.as_str(),
+            assignable_to: types
+                .iter()
+                .filter(|to| from.assignable(to))
+                .map(|to| to.as_str())
+                .collect(),
+        })
+        .collect()
+}

@@ -2455,6 +2455,21 @@ async fn an_agent_runs_a_workflow_under_supervision() {
             let ok = m.ok("workflow_check", json!({ "definition": def }));
             assert_eq!(ok["sends"], true, "{ok}");
             assert_eq!(ok["policy"]["approval"], "always", "{ok}");
+            // The port catalogue is a read: every op with its typed ports.
+            let ports = m.ok("workflow_ports", json!({}));
+            assert!(
+                ports["ops"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .any(|o| o["op"] == "job"
+                        && o["outputs"]
+                            .as_array()
+                            .unwrap()
+                            .iter()
+                            .any(|pt| pt["name"] == "endpoints")),
+                "{ports}"
+            );
             let bad = m.err(
                 "workflow_check",
                 json!({ "definition": { "name": "x", "steps": [{ "op": "nope" }] } }),

@@ -785,8 +785,12 @@ service OxyTalon {
   // that never sends runs at once. Returns a WorkflowRun.
   rpc WorkflowRun(WorkflowRunRequest) returns (OrganizerJsonReply);
   // Check a definition without saving it; returns {"ok":true,"sends":...}
-  // or an invalid-argument error naming the step.
+  // or an invalid-argument error naming the step. A bad data-flow
+  // connection fails here, naming the step and port.
   rpc WorkflowCheck(WorkflowSaveRequest) returns (OrganizerJsonReply);
+  // The port-schema catalogue: every op's typed input and output ports and
+  // the type lattice, for wiring data-flow connections. A static read.
+  rpc WorkflowPorts(WorkflowListRequest) returns (OrganizerJsonReply);
   // The passive workflows ("hooks" in the RPC names, kept for older
   // clients): saved workflows (that never send) run on every flow the
   // passive scanner scans, optionally filtered by a flow query.

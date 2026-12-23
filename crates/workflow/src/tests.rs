@@ -1614,3 +1614,74 @@ fn the_type_lattice_is_one_directional() {
     assert_eq!(Url.as_str(), "url");
     assert_eq!(PortType::list_json().as_str(), "list<json>");
 }
+
+/// The catalogue names every op kind exactly once, and a known op's ports are
+/// the ones a client expects to wire.
+#[test]
+fn the_catalogue_lists_every_op_with_its_ports() {
+    let cat = ports::catalogue();
+    // One entry per op kind, each name unique.
+    let names: std::collections::BTreeSet<&str> = cat.iter().map(|o| o.op).collect();
+    assert_eq!(names.len(), cat.len(), "duplicate op in the catalogue");
+    for want in [
+        "set",
+        "extract",
+        "codec",
+        "replace",
+        "branch",
+        "send",
+        "command",
+        "job",
+        "findings",
+        "endpoints",
+        "finding",
+        "each",
+        "color",
+        "shell",
+        "console",
+        "javascript",
+        "log",
+        "output",
+        "stop",
+    ] {
+        assert!(names.contains(want), "catalogue is missing {want:?}");
+    }
+    assert_eq!(names.len(), 19, "a new op needs a catalogue sample");
+
+    // A discover job's outputs carry the typed endpoint list a scanner reads.
+    let job = cat.iter().find(|o| o.op == "job").unwrap();
+    assert!(
+        job.outputs
+            .iter()
+            .any(|p| p.name == "endpoints" && p.ty == "endpoints"),
+        "{job:?}"
+    );
+    // active_scan is a job step, so a send step's target is the scalar url input.
+    let send = cat.iter().find(|o| o.op == "send").unwrap();
+    assert!(
+        send.inputs
+            .iter()
+            .any(|p| p.name == "target" && p.ty == "url"),
+        "{send:?}"
+    );
+    // Stop has neither ports.
+    let stop = cat.iter().find(|o| o.op == "stop").unwrap();
+    assert!(stop.inputs.is_empty() && stop.outputs.is_empty());
+}
+
+/// The type lattice the catalogue ships agrees with `assignable`: `endpoints`
+/// feeds `list<json>` and `json`, a scalar never feeds a list.
+#[test]
+fn the_catalogue_type_lattice_matches_assignability() {
+    let lat = ports::type_lattice();
+    let row = |t: &str| lat.iter().find(|r| r.ty == t).expect("type in lattice");
+    let ep = row("endpoints");
+    assert!(ep.assignable_to.contains(&"list<json>".to_string()));
+    assert!(ep.assignable_to.contains(&"json".to_string()));
+    assert!(ep.assignable_to.contains(&"endpoints".to_string()));
+    // url widens to string and json, never the other way.
+    assert!(row("url").assignable_to.contains(&"string".to_string()));
+    assert!(!row("string").assignable_to.contains(&"url".to_string()));
+    // json is the top type.
+    assert!(row("json").assignable_to == vec!["json".to_string()]);
+}
