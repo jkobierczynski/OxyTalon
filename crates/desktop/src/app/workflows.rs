@@ -14,7 +14,7 @@ use super::{AMBER, App, GREEN, RED};
 use crate::client::{ApiError, WorkflowReply};
 
 /// The step operations, in the order the insert menu shows them.
-pub const OPS: [&str; 18] = [
+pub const OPS: [&str; 19] = [
     "set",
     "extract",
     "codec",
@@ -28,6 +28,7 @@ pub const OPS: [&str; 18] = [
     "endpoints",
     "command",
     "shell",
+    "console",
     "finding",
     "color",
     "log",
@@ -97,6 +98,9 @@ pub fn step_template(op: &str) -> Value {
         "shell" => json!({
             "op": "shell", "command": "jq -r .token", "input": "{{response.body}}",
             "into": "token", "error": "failure"
+        }),
+        "console" => json!({
+            "op": "console", "args": ["nslookup", "{{host}}"], "into": "console_id"
         }),
         "log" => json!({"op": "log", "message": "{{reply.status}}"}),
         "output" => json!({"op": "output", "value": "{{payload}}"}),
@@ -208,8 +212,8 @@ pub fn outline(text: &str) -> Result<Vec<String>, String> {
                 ),
                 "each" => format!("each → {}", s["var"].as_str().unwrap_or("?")),
                 "finding" => s["check"].as_str().unwrap_or("?").to_string(),
-                "send" | "extract" | "codec" | "replace" | "javascript" | "shell" | "findings"
-                | "endpoints" => {
+                "send" | "extract" | "codec" | "replace" | "javascript" | "shell" | "console"
+                | "findings" | "endpoints" => {
                     format!("→ {}", s["into"].as_str().unwrap_or("?"))
                 }
                 "color" => s["color"].as_str().unwrap_or("?").to_string(),
@@ -1122,6 +1126,22 @@ mod tests {
         }
         assert!(insert_step("[1]", "log").is_err());
         assert!(insert_step("{", "log").is_err());
+    }
+
+    #[test]
+    fn the_console_step_is_in_the_menu_and_fully_wired() {
+        // Regression: the `console` op was in the engine but missing from the
+        // editor's Add menu, so it could not be added from the graph.
+        assert!(OPS.contains(&"console"));
+        let t = step_template("console");
+        assert_eq!(t["op"], "console");
+        // The default uses the safe argv form (no shell), so a flow value can
+        // never inject a shell command.
+        assert!(t["args"].is_array());
+        assert!(t.get("command").is_none());
+        // The inspector shows editable fields and the graph a real summary.
+        assert!(!crate::workflow_graph::fields("console").is_empty());
+        assert_ne!(crate::workflow_graph::summary(&t), "console");
     }
 
     #[test]
