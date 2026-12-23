@@ -408,7 +408,11 @@ fn session_cookie_example_loads_and_works() {
 
     // decode: detect the framework and read the session.
     let out = ext
-        .run_command("decode", &format!(r#"{{"form":{{"cookie":"{FLASK}"}}}}"#), None)
+        .run_command(
+            "decode",
+            &format!(r#"{{"form":{{"cookie":"{FLASK}"}}}}"#),
+            None,
+        )
         .unwrap();
     let decoded = out.result.expect("decode ok");
     assert!(decoded.contains(r#""framework":"Flask""#), "{decoded}");
@@ -417,10 +421,17 @@ fn session_cookie_example_loads_and_works() {
 
     // crack: the default wordlist finds the weak secret.
     let out = ext
-        .run_command("crack", &format!(r#"{{"form":{{"cookie":"{FLASK}","wordlist":""}}}}"#), None)
+        .run_command(
+            "crack",
+            &format!(r#"{{"form":{{"cookie":"{FLASK}","wordlist":""}}}}"#),
+            None,
+        )
         .unwrap();
     let cracked = out.result.expect("crack ok");
-    assert!(cracked.contains(r#""secret":"dev-secret-key""#), "{cracked}");
+    assert!(
+        cracked.contains(r#""secret":"dev-secret-key""#),
+        "{cracked}"
+    );
 
     // sign: re-sign a modified session, reproducing the Flask format.
     let params = r#"{"form":{"framework":"Flask","payload":"{\"user\":\"root\",\"id\":0}","secret":"dev-secret-key","timestamp":"1798056607"}}"#;
@@ -438,21 +449,34 @@ fn session_cookie_example_loads_and_works() {
     ui::check(&tree, &["decode", "crack", "sign"]).expect("valid workbench tree");
 
     let out = ext
-        .run_command("decode", &format!(r#"{{"form":{{"cookie":"{FLASK}"}}}}"#), None)
+        .run_command(
+            "decode",
+            &format!(r#"{{"form":{{"cookie":"{FLASK}"}}}}"#),
+            None,
+        )
         .unwrap();
     let decoded = out.result.unwrap();
     let ctx = format!(
         r#"{{"form":{{"cookie":"{FLASK}"}},"result":{{"command":"decode","ok":true,"output":{decoded}}}}}"#
     );
-    let tree = ext.render("workbench", &ctx).unwrap().expect("workbench view ok");
+    let tree = ext
+        .render("workbench", &ctx)
+        .unwrap()
+        .expect("workbench view ok");
     let node = ui::check(&tree, &["decode", "crack", "sign"]).expect("valid tree");
-    assert!(ui::to_text(&node).contains("admin"), "decoded session shown");
+    assert!(
+        ui::to_text(&node).contains("admin"),
+        "decoded session shown"
+    );
 
     // The message view decodes a session cookie from a flow's request head.
     let flow = format!(
         r#"{{"flow":{{"request":{{"head":"GET /app HTTP/1.1\r\nCookie: session={FLASK}\r\n\r\n"}}}}}}"#
     );
-    let tree = ext.render("cookie", &flow).unwrap().expect("cookie view ok");
+    let tree = ext
+        .render("cookie", &flow)
+        .unwrap()
+        .expect("cookie view ok");
     let node = ui::check(&tree, &[]).expect("valid cookie tree");
     assert!(
         ui::to_text(&node).contains("Flask"),
