@@ -853,3 +853,67 @@ async fn color_javascript_and_shell_steps_with_the_shell_switch() {
     );
     assert_eq!(seen.load(Ordering::SeqCst), 0, "nothing was sent");
 }
+
+/// A `console` step opens a streaming console on the daemon's host. It is a
+/// shell step, so it is gated by the `workflows.shell` switch and refused for
+/// agents; a person's run starts a console that the Console view then shows.
+fn opener() -> Workflow {
+    Workflow::from_json(
+        serde_json::json!({
+            "name": "opener", "max_sends": 0,
+            "steps": [
+                {"op": "console", "command": "echo console-ran", "into": "cid"}
+            ]
+        })
+        .to_string()
+        .as_bytes(),
+    )
+    .unwrap()
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_console_step_opens_a_console_gated_by_the_shell_switch() {
+    let (port, _seen) = origin().await;
+    let dir = tempfile::tempdir().unwrap();
+    let e = engine(dir.path(), port);
+
+    // A console step is a shell step: off by default, person-only switch.
+    let err = e.save_workflow(&me(), &opener()).unwrap_err();
+    assert_eq!(err.code, ErrorCode::PermissionDenied, "{}", err.message);
+    e.set_workflow_shell(&me(), true).unwrap();
+    e.save_workflow(&me(), &opener()).unwrap();
+
+    // Agents can neither save nor run a workflow with a console step.
+    assert!(e.save_workflow(&bot(), &opener()).is_err());
+    let err = e
+        .run_workflow(
+            &bot(),
+            WorkflowRunSpec {
+                workflow: Some("opener".into()),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap_err();
+    assert_eq!(err.code, ErrorCode::PermissionDenied, "{}", err.message);
+
+    // A person's run opens a console the Console view can list.
+    let run = e
+        .run_workflow(
+            &me(),
+            WorkflowRunSpec {
+                workflow: Some("opener".into()),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+    assert_eq!(run.report.status, RunStatus::Completed, "{:?}", run.report);
+    let consoles = e.list_consoles(&me()).unwrap();
+    assert!(
+        consoles.iter().any(|c| c.command == "echo console-ran"),
+        "{consoles:?}"
+    );
+    // Agents cannot read consoles either.
+    assert!(e.list_consoles(&bot()).is_err());
+}

@@ -28,6 +28,7 @@ pub mod browser_crawl;
 pub mod collaborator;
 pub mod compare;
 pub mod connection;
+pub mod console;
 pub mod crawl;
 pub mod defaults;
 pub mod discover;
@@ -548,6 +549,8 @@ pub struct Engine {
     /// Automatic Param Miner: settings, daily count and the running job.
     auto: mine_auto::AutoState,
     ext_updates: ext_updates::State,
+    /// Running shell consoles (see [`console`]).
+    consoles: Mutex<console::Consoles>,
     /// Who holds `store` and `reader` now (see [`lockwatch`]).
     store_held: lockwatch::Holder,
     reader_held: lockwatch::Holder,
@@ -732,6 +735,7 @@ impl Engine {
             replay_pool: Arc::new(oxytalon_replay::Pool::new()),
             auto: mine_auto::AutoState::default(),
             ext_updates: ext_updates::State::default(),
+            consoles: Mutex::new(console::Consoles::default()),
             store_held: lockwatch::Holder::default(),
             reader_held: lockwatch::Holder::default(),
         });
@@ -1130,6 +1134,7 @@ impl Engine {
         let _ = self.stop_listeners(actor, |_| true);
         // Normally closed already (see `close_oast`); never leave it running.
         self.stop_oast();
+        self.stop_all_consoles();
         self.drain_passive();
         let _ = self
             .store()

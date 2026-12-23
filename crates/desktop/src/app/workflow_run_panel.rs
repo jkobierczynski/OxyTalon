@@ -188,6 +188,7 @@ impl App {
         }
 
         let mut open_dashboard = None;
+        let mut open_console = false;
         let mut window_open = true;
         egui::Window::new("Workflow run")
             .collapsible(false)
@@ -244,6 +245,16 @@ impl App {
                     {
                         open_dashboard = panel.job;
                     }
+                    if ui
+                        .button("Open console")
+                        .on_hover_text(
+                            "Open the Console view to watch any shell command this \
+                             workflow started",
+                        )
+                        .clicked()
+                    {
+                        open_console = true;
+                    }
                     if ui.button("Close").clicked() {
                         panel.closed = true;
                     }
@@ -256,6 +267,9 @@ impl App {
         if let Some(id) = open_dashboard {
             self.open_job(id);
             panel.closed = true;
+        }
+        if open_console {
+            self.view = crate::app::View::Console;
         }
         if !window_open {
             panel.closed = true;

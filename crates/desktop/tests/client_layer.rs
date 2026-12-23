@@ -3626,6 +3626,58 @@ fn message_panes_through_the_client_layer() {
 }
 
 #[test]
+fn console_through_the_client_layer() {
+    use serde_json::json;
+
+    fn answer<T>(rx: std::sync::mpsc::Receiver<Result<T, String>>) -> T {
+        rx.recv_timeout(Duration::from_secs(30))
+            .expect("an answer")
+            .unwrap_or_else(|e| panic!("{e}"))
+    }
+
+    let dir = tempfile::tempdir().unwrap();
+    let project = oxytalon_core::create_project(&dir.path().join("p")).unwrap();
+    let backend = Backend::new(|| {}).unwrap();
+    let one = backend
+        .block_on(oxytalon_api::in_process(
+            &project,
+            SystemScopeSource::Fixed(SystemScope::Absent),
+        ))
+        .unwrap();
+    backend.attach(one.client.clone());
+    let mut h = Harness {
+        backend,
+        history: History::default(),
+        queue: InterceptQueue::default(),
+    };
+    h.wait("connected", |_, m| {
+        matches!(m, Msg::Conn(ConnState::Connected)).then_some(())
+    });
+
+    // Off by default.
+    let got = answer(h.backend.console("list", json!({})));
+    assert_eq!(got["shell_enabled"], false, "{got}");
+
+    // Switch on, run a command, see the console listed.
+    let on = answer(h.backend.console("shell", json!({"enabled": true})));
+    assert_eq!(on["shell_enabled"], true, "{on}");
+    let started = answer(
+        h.backend
+            .console("start", json!({"command": "echo client-hi"})),
+    );
+    assert_eq!(started["command"], "echo client-hi", "{started}");
+    let id = started["id"].as_u64().expect("an id");
+
+    let listed = answer(h.backend.console("list", json!({})));
+    let consoles = listed["consoles"].as_array().unwrap();
+    assert!(consoles.iter().any(|c| c["id"] == id), "{listed}");
+
+    // Switch off again.
+    let off = answer(h.backend.console("shell", json!({"enabled": false})));
+    assert_eq!(off["shell_enabled"], false, "{off}");
+}
+
+#[test]
 fn project_search_through_the_client_layer() {
     use oxytalon_desktop::client::SearchCall;
     use serde_json::json;

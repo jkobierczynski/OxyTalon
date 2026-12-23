@@ -53,10 +53,10 @@ pub use cond::Condition;
 pub use library::{Builtin, PLAYBOOKS, builtin, builtins};
 pub use policy::{Approval, Policy};
 pub use run::{
-    Checkpoint, ColorMark, CommandDone, CommandRequest, Control, FindingDone, Host, HostError,
-    JobDone, JobRequest, RaisedFinding, ReadRequest, Report, RunInput, RunOptions, RunStatus,
-    SendRecord, SendRequest, Sent, ShellRequest, TraceStep, VarView, run, run_offline, run_sync,
-    run_with,
+    Checkpoint, ColorMark, CommandDone, CommandRequest, ConsoleRequest, Control, FindingDone, Host,
+    HostError, JobDone, JobRequest, RaisedFinding, ReadRequest, Report, RunInput, RunOptions,
+    RunStatus, SendRecord, SendRequest, Sent, ShellRequest, TraceStep, VarView, run, run_offline,
+    run_sync, run_with,
 };
 pub use template::Template;
 
@@ -481,6 +481,17 @@ pub enum Op {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         error: Option<String>,
     },
+    /// Open a streaming shell console on the daemon's host and go on at once
+    /// (the command keeps running in the console). `into` gets the console's
+    /// id, so a client — the workflow run panel — can take the person to it.
+    /// Like the shell step the command is fixed text, a person must switch
+    /// consoles on, and agents never run one.
+    Console {
+        command: String,
+        into: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        error: Option<String>,
+    },
     /// Run JavaScript in an embedded interpreter with no way out (no
     /// network, files, timers or console). The script sees `vars` (every
     /// variable, as text) and `input` (the rendered `input` template); the
@@ -603,7 +614,9 @@ impl Workflow {
     /// Whether any step runs a shell command (a person must allow those, and
     /// agents never run them).
     pub fn shells(&self) -> bool {
-        self.steps.iter().any(|s| matches!(s.op, Op::Shell { .. }))
+        self.steps
+            .iter()
+            .any(|s| matches!(s.op, Op::Shell { .. } | Op::Console { .. }))
     }
 
     /// Whether a run can act outside itself: it sends, or runs extension
@@ -781,6 +794,7 @@ impl Op {
             | Op::Findings { into, .. }
             | Op::Endpoints { into, .. }
             | Op::Shell { into, .. }
+            | Op::Console { into, .. }
             | Op::Javascript { into, .. } => Some(into),
             Op::Each { var, .. } => Some(var),
             Op::Finding { into, .. } => into.as_deref(),
@@ -794,6 +808,7 @@ impl Op {
             Op::Command { error, .. }
             | Op::Job { error, .. }
             | Op::Shell { error, .. }
+            | Op::Console { error, .. }
             | Op::Javascript { error, .. } => error.as_deref(),
             Op::Each { index, .. } => index.as_deref(),
             _ => None,
@@ -816,6 +831,7 @@ impl Op {
             Op::Each { .. } => "each",
             Op::Color { .. } => "color",
             Op::Shell { .. } => "shell",
+            Op::Console { .. } => "console",
             Op::Javascript { .. } => "javascript",
             Op::Log { .. } => "log",
             Op::Output { .. } => "output",
@@ -1146,6 +1162,37 @@ impl Op {
                 run::COp::Shell {
                     command: command.clone(),
                     input: input.as_deref().map(t).transpose()?,
+                    into: into.clone(),
+                    error: error.clone(),
+                }
+            }
+            Op::Console {
+                command,
+                into,
+                error,
+            } => {
+                if command.trim().is_empty() {
+                    return Err(Error::invalid("console step: give a command"));
+                }
+                if command.len() > SHELL_COMMAND_MAX {
+                    return Err(Error::invalid(format!(
+                        "console step: the command is {} bytes; at most {SHELL_COMMAND_MAX}",
+                        command.len()
+                    )));
+                }
+                if command.contains("{{") {
+                    return Err(Error::invalid(
+                        "console step: the command is fixed text (no templates)",
+                    ));
+                }
+                if command.bytes().any(|b| b == 0) {
+                    return Err(Error::invalid("console step: the command holds a NUL byte"));
+                }
+                if error.as_deref() == Some(into.as_str()) {
+                    return Err(Error::invalid("console step: into and error must differ"));
+                }
+                run::COp::Console {
+                    command: command.clone(),
                     into: into.clone(),
                     error: error.clone(),
                 }

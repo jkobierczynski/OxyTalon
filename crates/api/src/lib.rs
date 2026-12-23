@@ -3222,6 +3222,63 @@ impl OxyTalon for Service {
         ))
     }
 
+    async fn console_list(
+        &self,
+        req: Request<pb::ConsoleJsonRequest>,
+    ) -> Result<Response<pb::OrganizerJsonReply>, Status> {
+        let actor = self.actor(&req);
+        Ok(json_reply(
+            &blocking(&self.engine, move |e| e.console_list_json(&actor)).await?,
+        ))
+    }
+
+    async fn console_get(
+        &self,
+        req: Request<pb::ConsoleJsonRequest>,
+    ) -> Result<Response<pb::OrganizerJsonReply>, Status> {
+        let actor = self.actor(&req);
+        let json = req.into_inner().json;
+        Ok(json_reply(
+            &blocking(&self.engine, move |e| e.console_get_json(&actor, &json)).await?,
+        ))
+    }
+
+    async fn console_start(
+        &self,
+        req: Request<pb::ConsoleJsonRequest>,
+    ) -> Result<Response<pb::OrganizerJsonReply>, Status> {
+        let actor = self.actor(&req);
+        let json = req.into_inner().json;
+        Ok(json_reply(
+            &blocking(&self.engine, move |e| e.console_start_json(&actor, &json)).await?,
+        ))
+    }
+
+    async fn console_stop(
+        &self,
+        req: Request<pb::ConsoleJsonRequest>,
+    ) -> Result<Response<pb::OrganizerJsonReply>, Status> {
+        let actor = self.actor(&req);
+        let json = req.into_inner().json;
+        Ok(json_reply(
+            &blocking(&self.engine, move |e| e.console_stop_json(&actor, &json)).await?,
+        ))
+    }
+
+    async fn console_shell_set(
+        &self,
+        req: Request<pb::ConsoleJsonRequest>,
+    ) -> Result<Response<pb::OrganizerJsonReply>, Status> {
+        let actor = self.actor(&req);
+        let json = req.into_inner().json;
+        Ok(json_reply(
+            &blocking(&self.engine, move |e| {
+                e.console_shell_set_json(&actor, &json)
+            })
+            .await?,
+        ))
+    }
+
     async fn global_search(
         &self,
         req: Request<pb::SearchJsonRequest>,

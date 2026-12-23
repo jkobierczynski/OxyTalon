@@ -110,6 +110,13 @@ pub struct ShellRequest {
     pub input: Vec<u8>,
 }
 
+/// A `console` step's request (see [`Host::console`]).
+pub struct ConsoleRequest {
+    pub step: String,
+    /// The step's command, as written (fixed text).
+    pub command: String,
+}
+
 /// A flow a `color` step coloured, for the engine to apply.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct ColorMark {
@@ -173,6 +180,19 @@ pub trait Host {
         std::future::ready(Err(HostError::Failed(
             "shell steps are not allowed here: a person allows them in the project \
              (oxytalon workflow shell on), and agents never run them"
+                .into(),
+        )))
+    }
+
+    /// Open a streaming console and return its id. The default refuses: only
+    /// hosts a person allowed shell steps for open one, and agents never do.
+    fn console(
+        &mut self,
+        _req: ConsoleRequest,
+    ) -> impl Future<Output = Result<u64, HostError>> + Send {
+        std::future::ready(Err(HostError::Failed(
+            "console steps are not allowed here: a person allows them in the project \
+             (oxytalon console allow), and agents never run them"
                 .into(),
         )))
     }
@@ -534,6 +554,11 @@ pub(crate) enum COp {
         into: String,
         error: Option<String>,
     },
+    Console {
+        command: String,
+        into: String,
+        error: Option<String>,
+    },
     Javascript {
         code: String,
         input: Option<Template>,
@@ -561,6 +586,7 @@ impl COp {
             COp::Each { .. } => "each",
             COp::Color { .. } => "color",
             COp::Shell { .. } => "shell",
+            COp::Console { .. } => "console",
             COp::Javascript { .. } => "javascript",
             COp::Log(_) => "log",
             COp::Output(_) => "output",
@@ -636,6 +662,7 @@ impl COp {
                     t(x);
                 }
             }
+            COp::Console { .. } => {}
             COp::Log(x) | COp::Output(x) => t(x),
             COp::Stop => {}
         }
@@ -1512,6 +1539,38 @@ pub async fn run_with<H: Host>(
                     Ok(out) => {
                         if let Err(e) = keep_result(&mut vars, into, error.as_deref(), out) {
                             r.status = fail(format!("shell: {e}"));
+                            break;
+                        }
+                    }
+                    Err(HostError::Stopped(reason)) => {
+                        r.status = RunStatus::Stopped {
+                            step: step.label.clone(),
+                            reason,
+                        };
+                        break;
+                    }
+                    Err(
+                        HostError::OutOfScope(e) | HostError::Failed(e) | HostError::Refused(e),
+                    ) => {
+                        r.status = fail(e);
+                        break;
+                    }
+                }
+            }
+            COp::Console {
+                command,
+                into,
+                error,
+            } => {
+                let req = ConsoleRequest {
+                    step: step.label.clone(),
+                    command: command.clone(),
+                };
+                match host.console(req).await {
+                    Ok(id) => {
+                        let out = Ok(id.to_string().into_bytes());
+                        if let Err(e) = keep_result(&mut vars, into, error.as_deref(), out) {
+                            r.status = fail(format!("console: {e}"));
                             break;
                         }
                     }

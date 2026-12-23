@@ -517,6 +517,12 @@ const BUILTINS: &[Builtin] = &[
                 215,
                 "Chains of jobs (sweeps, API assessment, roles) and their runs",
             ),
+            (
+                "console",
+                "Console",
+                216,
+                "Streaming shell consoles on the daemon's host (person-only, off by default)",
+            ),
         ],
         actions: &[],
     },

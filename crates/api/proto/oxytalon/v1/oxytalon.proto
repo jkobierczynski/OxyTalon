@@ -423,6 +423,21 @@ service OxyTalon {
   // sent or stored). JSON {"flow"? | "request" (base64), "response"?,
   // "location"?, "only"?, "panes"? (a draft), "include_empty"?}.
   rpc RunMessagePanes(PanesJsonRequest) returns (OrganizerJsonReply);
+  // Streaming shell consoles: run a long command on the daemon's host and
+  // watch its output live (person-only, off unless switched on, never for
+  // agents). Every console and whether consoles are on (a read). JSON {}.
+  rpc ConsoleList(ConsoleJsonRequest) returns (OrganizerJsonReply);
+  // A console's state and new output since a sequence number (a read).
+  // JSON {"id", "after"?}. Output bytes come back as a (lossy) string.
+  rpc ConsoleGet(ConsoleJsonRequest) returns (OrganizerJsonReply);
+  // Start a console (person-only, audited console.start). JSON {"command"}.
+  rpc ConsoleStart(ConsoleJsonRequest) returns (OrganizerJsonReply);
+  // Stop a console, killing its process (person-only, audited console.stop).
+  // JSON {"id"}.
+  rpc ConsoleStop(ConsoleJsonRequest) returns (OrganizerJsonReply);
+  // Switch consoles on or off (person-only, audited console.shell.set).
+  // JSON {"enabled"}.
+  rpc ConsoleShellSet(ConsoleJsonRequest) returns (OrganizerJsonReply);
   // Global search over everything in the project (a read; a person's
   // search is remembered in the history). JSON {"search": {"text", "mode"?
   // text|regex|hex, "case_sensitive"?, "kinds"?, "host"?, "filter"?},
@@ -4738,6 +4753,7 @@ message JsJsonRequest { string json = 1; }
 
 message DomJsonRequest { string json = 1; }
 message PanesJsonRequest { string json = 1; }
+message ConsoleJsonRequest { string json = 1; }
 // A global search request as JSON; its fields are given at each call.
 message SearchJsonRequest { string json = 1; }
 message MarketJsonRequest { string json = 1; }
