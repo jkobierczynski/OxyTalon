@@ -77,9 +77,9 @@ impl Density {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum MenuPlacement {
     /// A row along the top, beside the status.
-    #[default]
     Top,
     /// A column on the left.
+    #[default]
     Left,
 }
 
@@ -92,10 +92,10 @@ impl MenuPlacement {
     }
 
     pub fn from_config(s: &str) -> Self {
-        if s == "left" {
-            MenuPlacement::Left
-        } else {
+        if s == "top" {
             MenuPlacement::Top
+        } else {
+            MenuPlacement::Left
         }
     }
 }
@@ -123,8 +123,8 @@ impl Layout {
         c.history_rows = self.history_rows.to_config();
         c.sitemap_rows = self.sitemap_rows.to_config();
         c.menu_placement = match self.menu {
-            MenuPlacement::Top => String::new(),
-            MenuPlacement::Left => "left".into(),
+            MenuPlacement::Top => "top".into(),
+            MenuPlacement::Left => String::new(),
         };
         c.menu_icons = self.menu_icons;
     }
@@ -206,7 +206,7 @@ mod tests {
         let l = Layout {
             history_rows: Density::Dense,
             sitemap_rows: Density::Compact,
-            menu: MenuPlacement::Left,
+            menu: MenuPlacement::Top,
             menu_icons: true,
         };
         let mut c = crate::config::Config::default();
@@ -226,7 +226,7 @@ mod tests {
             assert!(!json.contains(key), "{json}");
         }
         assert_eq!(Density::from_config("bogus"), Density::Normal);
-        assert_eq!(MenuPlacement::from_config(""), MenuPlacement::Top);
+        assert_eq!(MenuPlacement::from_config(""), MenuPlacement::Left);
     }
 
     #[test]

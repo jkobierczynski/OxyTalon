@@ -20,7 +20,7 @@ pub enum Group {
     Tabs,
 }
 
-/// Every group, in the sidebar's default order (the status at its foot).
+/// Every group.
 pub const ALL: [Group; 5] = [
     Group::Intercept,
     Group::Held,
@@ -70,36 +70,42 @@ pub struct Toolbars {
     pub side: Vec<Group>,
 }
 
+impl Default for Toolbars {
+    fn default() -> Self {
+        Self::default_for(Bar::Side)
+    }
+}
+
 impl Toolbars {
-    /// Every group in one bar, in that bar's default order: on top the
-    /// status goes before the tabs (under the buttons when the tabs wrap),
-    /// in the sidebar after them (at its foot).
-    pub fn all_in(bar: Bar) -> Self {
-        let all = ALL.to_vec();
-        match bar {
-            Bar::Top => Toolbars {
-                top: vec![
-                    Group::Intercept,
-                    Group::Held,
-                    Group::Nav,
-                    Group::Status,
-                    Group::Tabs,
-                ],
-                side: Vec::new(),
-            },
+    /// The default arrangement with the tabs in `tabs`. In the sidebar
+    /// (the default): the Intercept switch, Forward/Drop and Back/Forward
+    /// along the top, the tabs down the side and the status at its foot.
+    /// On top: everything there, the status before the tabs (under the
+    /// buttons when the tabs wrap).
+    pub fn default_for(tabs: Bar) -> Self {
+        let mut top = vec![Group::Intercept, Group::Held, Group::Nav];
+        match tabs {
+            Bar::Top => {
+                top.extend([Group::Status, Group::Tabs]);
+                Toolbars {
+                    top,
+                    side: Vec::new(),
+                }
+            }
             Bar::Side => Toolbars {
-                top: Vec::new(),
-                side: all,
+                top,
+                side: vec![Group::Tabs, Group::Status],
             },
         }
     }
 
-    /// From `desktop.json`: nothing kept means every group in `default`
-    /// (the bar the menu placement names). Unknown ids and repeats are
-    /// dropped; a group not named is added to `default`.
-    pub fn from_config(top: &[String], side: &[String], default: Bar) -> Self {
+    /// From `desktop.json`: nothing kept means the default arrangement
+    /// with the tabs in `tabs` (the bar the menu placement names). Unknown
+    /// ids and repeats are dropped; a group not named is added to the bar
+    /// it has by default.
+    pub fn from_config(top: &[String], side: &[String], tabs: Bar) -> Self {
         if top.is_empty() && side.is_empty() {
-            return Self::all_in(default);
+            return Self::default_for(tabs);
         }
         let mut seen = Vec::new();
         let mut take = |ids: &[String]| -> Vec<Group> {
@@ -118,16 +124,16 @@ impl Toolbars {
         };
         for g in ALL {
             if !t.top.contains(&g) && !t.side.contains(&g) {
-                t.list_mut(default).push(g);
+                t.list_mut(Self::default_for(tabs).bar_of(g)).push(g);
             }
         }
         t
     }
 
-    /// For `desktop.json`: nothing when every group is in `default` in the
-    /// default order, so the menu placement alone says where they are.
-    pub fn to_config(&self, default: Bar) -> (Vec<String>, Vec<String>) {
-        if *self == Self::all_in(default) {
+    /// For `desktop.json`: nothing for the default arrangement, so the
+    /// menu placement alone says where the groups are.
+    pub fn to_config(&self, tabs: Bar) -> (Vec<String>, Vec<String>) {
+        if *self == Self::default_for(tabs) {
             return (Vec::new(), Vec::new());
         }
         let ids = |l: &[Group]| l.iter().map(|g| g.id().to_string()).collect();
@@ -255,10 +261,14 @@ mod tests {
     }
 
     #[test]
-    fn nothing_kept_puts_every_group_where_the_menu_is() {
+    fn nothing_kept_gives_the_default_arrangement() {
         let t = Toolbars::from_config(&[], &[], Bar::Side);
-        assert!(t.top.is_empty());
-        assert_eq!(ids(&t.side), ["intercept", "held", "nav", "tabs", "status"]);
+        assert_eq!(t, Toolbars::default());
+        assert_eq!(ids(&t.top), ["intercept", "held", "nav"]);
+        assert_eq!(ids(&t.side), ["tabs", "status"]);
+        let on_top = Toolbars::from_config(&[], &[], Bar::Top);
+        assert!(on_top.side.is_empty());
+        assert_eq!(on_top.to_config(Bar::Top), (vec![], vec![]));
         assert_eq!(t.to_config(Bar::Side), (vec![], vec![]));
     }
 
@@ -275,7 +285,7 @@ mod tests {
 
     #[test]
     fn groups_move_within_and_between_bars() {
-        let mut t = Toolbars::all_in(Bar::Top);
+        let mut t = Toolbars::default_for(Bar::Top);
         assert_eq!(ids(&t.top), ["intercept", "held", "nav", "status", "tabs"]);
         // Status before the Intercept switch.
         assert!(t.move_to(Group::Status, Bar::Top, 0));

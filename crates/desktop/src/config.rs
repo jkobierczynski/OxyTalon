@@ -78,6 +78,10 @@ pub struct Config {
         skip_serializing_if = "crate::history_filter::HistoryFilter::is_default"
     )]
     pub history_filter: crate::history_filter::HistoryFilter,
+    /// Filters applied by hand in History, newest first
+    /// (`crate::filter_recent`).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub history_filters_recent: Vec<String>,
     /// The Site map's filter settings (same window, its own values).
     #[serde(
         default,
@@ -116,13 +120,13 @@ pub struct Config {
     /// How tightly the Site map tree's rows are packed.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub sitemap_rows: String,
-    /// Where the view menu goes: empty for a row on top, `left` for a
-    /// column on the left.
+    /// Where the view menu goes: `top` for a row on top, empty or
+    /// `left` for a column on the left.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub menu_placement: String,
     /// The groups of the view menu in the top bar and in the sidebar, by
-    /// id (`crate::toolbars`); both empty means all of them where
-    /// `menu_placement` says.
+    /// id (`crate::toolbars`); both empty means the default
+    /// arrangement for `menu_placement`.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub toolbar_top: Vec<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
