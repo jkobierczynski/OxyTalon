@@ -15,6 +15,7 @@ TARGET="wasm32-wasip2"
 declare -A EXAMPLES=(
   [oxytalon-ext-jwt]=jwt
   [oxytalon-ext-payloads]=payloads
+  [oxytalon-ext-csrf]=csrf-poc
 )
 
 # Make sure the component target is installed for the toolchain cargo will
