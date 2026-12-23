@@ -1428,6 +1428,10 @@ fn menu_entries_are_checked() {
         vec![MenuTarget::Request, MenuTarget::Finding]
     );
     assert!(with(r#"{"on": ["result"]}"#).is_ok());
+    // A `/`-separated path label is allowed (clients nest it into submenus).
+    let p = with(r#"{"label": "Recon/DNS lookup", "on": ["request"]}"#).unwrap();
+    assert_eq!(p.menu.unwrap().label.as_deref(), Some("Recon/DNS lookup"));
+    assert!(with(r#"{"label": "Infra/HTTP/Smuggling", "on": ["request"]}"#).is_ok());
     for bad in [
         r#"{"on": []}"#,
         r#"{"on": ["request", "request"]}"#,
@@ -1435,6 +1439,10 @@ fn menu_entries_are_checked() {
         r#"{"label": " ", "on": ["request"]}"#,
         r#"{"label": "a\nb", "on": ["request"]}"#,
         r#"{"on": ["request"], "extra": 1}"#,
+        // Empty path segments (leading, trailing or doubled slash).
+        r#"{"label": "Recon/", "on": ["request"]}"#,
+        r#"{"label": "/Recon", "on": ["request"]}"#,
+        r#"{"label": "A//B", "on": ["request"]}"#,
     ] {
         assert!(with(bad).is_err(), "{bad}");
     }

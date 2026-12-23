@@ -34,4 +34,5 @@ pub mod text_color;
 pub mod theme;
 pub mod toolbars;
 pub mod versions;
+pub mod workflow_data;
 pub mod workflow_graph;

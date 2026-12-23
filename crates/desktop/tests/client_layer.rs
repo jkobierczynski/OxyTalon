@@ -1356,6 +1356,19 @@ fn workflows_through_the_client_layer() {
     assert!(b.len() >= 10, "{b:?}");
     assert!(b.iter().any(|w| w["name"] == "verb-tampering"), "{b:?}");
 
+    // The typed data-port catalogue (DP3), for the graph editor's data ports.
+    h.backend.workflow_ports();
+    let Ok(WorkflowReply::Ports(p)) = reply(&mut h, "ports") else {
+        panic!("no ports")
+    };
+    let cat = oxytalon_desktop::workflow_data::Catalogue::parse(&p);
+    assert!(!cat.is_empty());
+    // `each` has a `list` input and an `item` output; one-directional types.
+    assert!(cat.inputs("each").iter().any(|d| d.name == "list"), "{p}");
+    assert!(cat.outputs("each").iter().any(|d| d.name == "item"), "{p}");
+    assert!(cat.assignable("url", "string"));
+    assert!(!cat.assignable("string", "url"));
+
     // The right-click menu catalogue: starters with a menu block are pinned.
     h.backend.workflow_menu();
     let Ok(WorkflowReply::Menu(menu)) = reply(&mut h, "menu") else {
