@@ -1367,6 +1367,14 @@ oxytalon ext registry build ./registry --key registry.pem --name "Lab"   # make 
 oxytalon ext registry check ./registry          # check submissions and show what the next index changes
 ```
 
+**The public registry** is [oxytalon-extensions](https://github.com/jkobierczynski/oxytalon-extensions). OxyTalon does not add it by itself; in the desktop app use **Marketplace > Registries**, or:
+
+```
+oxytalon ext registry add public https://raw.githubusercontent.com/jkobierczynski/oxytalon-extensions/main --key ed25519:akaTcgTZAz0spANHD7++vzN1hw4SOkAjW2TneZ3ILXI=
+```
+
+Its public key is `ed25519:akaTcgTZAz0spANHD7++vzN1hw4SOkAjW2TneZ3ILXI=` (fingerprint `5e1b690869db8b8427f0c10a47c04667aac3126c7e4f89cf8f9f40ff751b4098`). If OxyTalon shows another key for this address, do not accept it.
+
 Only a person adds, refreshes or removes a registry. It is contacted at those moments, for a review or an install, and once a day if you switch that on; searching reads the index stored in the project. An index counts only when the accepted key signed it, it has not expired and it is not older than the one already read. Being listed gives an extension nothing: its publisher still has to be trusted and its permissions granted.
 
 **Keeping a registry.** `ext registry check` needs no key: every bundle must be signed, match its manifest and leave published versions alone. It lists new publishers, extensions, versions and added permissions, and `build` prints the same list for what it signs. [`extensions/registry-template`](../extensions/registry-template) is a GitHub repository ready to use as a registry: submissions by pull request with this check, and ratings counted from GitHub Discussions. The index is signed on the keeper's own computer.
