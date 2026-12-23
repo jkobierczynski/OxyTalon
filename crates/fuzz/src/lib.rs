@@ -26,6 +26,7 @@
 pub mod attack;
 pub mod generate;
 pub mod grep;
+pub mod library;
 pub mod payload;
 pub mod rate;
 pub mod template;
@@ -34,6 +35,7 @@ pub mod throttle;
 pub use attack::{Attack, Plan, Slot};
 pub use generate::{CaseMode, DateUnit, VariantKind};
 pub use grep::{Grep, GrepKind, RecursiveGrep, count_lines, count_words};
+pub use library::{Group, Item};
 pub use payload::{HashAlg, PayloadSet, Processor, Source};
 pub use rate::RateLimiter;
 pub use template::{AutoKind, Markers, Point, Template};

@@ -87,6 +87,15 @@ fn payloads_example_loads_and_works() {
         given.settings.insert(name.into(), value.into());
     }
 
+    // It declares its payload groups, which surface in the library as
+    // ext:payloads/<name> and run the generator with these params.
+    let groups: Vec<_> = manifest.payloads.iter().map(|p| p.name.as_str()).collect();
+    assert_eq!(groups, ["xss", "sqli", "traversal", "custom"]);
+    assert_eq!(
+        manifest.payload_group("custom").unwrap().params,
+        r#"{"group":"custom"}"#
+    );
+
     // It imports only the granted `storage` capability and exports the three
     // interfaces the manifest declares.
     let shape = host.shape(&component).unwrap();

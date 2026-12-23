@@ -394,6 +394,10 @@ pub(crate) fn ext_json(x: &pb::ExtensionInfo) -> Value {
             "name": s.name, "status_id": s.status_id, "title": s.title,
             "description": s.description, "command": s.command,
         })).collect::<Vec<_>>(),
+        "payloads": x.payloads.iter().map(|p| json!({
+            "name": p.name, "group_id": p.group_id, "title": p.title,
+            "description": p.description, "params": p.params,
+        })).collect::<Vec<_>>(),
     })
 }
 

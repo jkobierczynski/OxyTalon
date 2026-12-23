@@ -3783,3 +3783,57 @@ async fn an_agent_searches_the_whole_project() {
     })
     .await;
 }
+
+#[tokio::test]
+async fn an_agent_reads_payload_groups() {
+    let dir = if cfg!(unix) {
+        tempfile::Builder::new().prefix("oxy").tempdir_in("/tmp")
+    } else {
+        tempfile::Builder::new().prefix("oxy").tempdir()
+    }
+    .unwrap();
+    let p = oxytalon_core::create_project(&dir.path().join("p")).unwrap();
+    let engine = Engine::open(
+        &p,
+        SystemScopeSource::Fixed(SystemScope::Absent),
+        oxytalon_net::Resolver::System,
+        "test",
+    )
+    .unwrap();
+    serve(engine.clone(), &p).await;
+    let d = dir.path().to_path_buf();
+
+    blocking(move || {
+        let mut m = Mcp::start(&p, &d.join("mcp.log"));
+        m.call(
+            "initialize",
+            json!({ "protocolVersion": "2025-11-25", "capabilities": {}, "clientInfo": { "name": "t", "version": "1" } }),
+        );
+        m.send(&json!({ "jsonrpc": "2.0", "method": "notifications/initialized" }));
+        // The read tools are listed.
+        let names: Vec<String> = m.call("tools/list", json!({}))["result"]["tools"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|t| t["name"].as_str().map(str::to_string))
+            .collect();
+        for want in ["payloads_list", "payloads_show"] {
+            assert!(names.iter().any(|n| n == want), "{want} not listed");
+        }
+        // The built-in library is listed, with xss among it.
+        let list = m.ok("payloads_list", json!({}));
+        let groups = list["groups"].as_array().unwrap();
+        let xss = groups
+            .iter()
+            .find(|g| g["id"] == "xss")
+            .unwrap_or_else(|| panic!("xss group not listed: {list}"));
+        assert_eq!(xss["source"], "builtin", "{list}");
+        // Its payloads come back.
+        let show = m.ok("payloads_show", json!({ "id": "xss" }));
+        assert!(show["payloads"].as_array().unwrap().len() >= 4, "{show}");
+        // An unknown group is an error.
+        let bad = m.err("payloads_show", json!({ "id": "no-such-group" }));
+        assert!(!bad.to_string().is_empty(), "{bad}");
+    })
+    .await;
+}

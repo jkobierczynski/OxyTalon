@@ -552,7 +552,20 @@ pub(crate) fn payload_set(spec: &str, process: &[String]) -> Result<pb::PayloadS
     let src = |s: S| pb::PayloadSource { source: Some(s) };
     let mut sources = Vec::new();
     for part in spec.split('+') {
-        let source = if let Some(items) = base_items(part)? {
+        let source = if let Some(g) = part.strip_prefix("lib:") {
+            // A built-in library group: lib:xss, lib:sqli, ...
+            src(S::Library(pb::LibraryPayloads {
+                group: g.to_string(),
+                params: String::new(),
+            }))
+        } else if let Some(rest) = part.strip_prefix("ext:") {
+            // An extension group: ext:<id>[/<name>][:JSON].
+            let (group, params) = match rest.split_once(':') {
+                Some((g, json)) => (format!("ext:{g}"), json.to_string()),
+                None => (part.to_string(), String::new()),
+            };
+            src(S::Library(pb::LibraryPayloads { group, params }))
+        } else if let Some(items) = base_items(part)? {
             src(S::List(pb::PayloadList { items }))
         } else if let Some(r) = part.strip_prefix("range:") {
             range(r, false)?
@@ -586,7 +599,7 @@ pub(crate) fn payload_set(spec: &str, process: &[String]) -> Result<pb::PayloadS
             src(S::Variants(v))
         } else {
             return Err(Error::invalid(format!(
-                "bad payload spec {part:?}: use file:PATH, list:a,b,c, -, range:FROM:TO[:STEP[:WIDTH]], hex:FROM:TO, dates:FROM:TO[:STEP], brute:CHARSET:MIN:MAX, null:COUNT, subst:BASE, case:BASE, flip:BASE, users:BASE or copy:POINT"
+                "bad payload spec {part:?}: use lib:GROUP, ext:ID[/NAME][:JSON], file:PATH, list:a,b,c, -, range:FROM:TO[:STEP[:WIDTH]], hex:FROM:TO, dates:FROM:TO[:STEP], brute:CHARSET:MIN:MAX, null:COUNT, subst:BASE, case:BASE, flip:BASE, users:BASE or copy:POINT"
             )));
         };
         sources.push(source);

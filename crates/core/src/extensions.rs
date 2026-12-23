@@ -108,6 +108,8 @@ pub struct ExtensionView {
     pub columns: Vec<oxytalon_ext::manifest::ColumnDef>,
     /// Its status-bar items (`[[status]]` tables).
     pub statuses: Vec<oxytalon_ext::manifest::StatusDef>,
+    /// Its payload groups (`[[payloads]]` tables).
+    pub payloads: Vec<oxytalon_ext::manifest::PayloadDef>,
     /// Who signed it; `None` for an unsigned bundle.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub signature: Option<SignatureView>,
@@ -142,6 +144,7 @@ impl ExtensionView {
             transforms: Vec::new(),
             columns: Vec::new(),
             statuses: Vec::new(),
+            payloads: Vec::new(),
             signature: None,
             blocked: None,
             settings: Vec::new(),
@@ -325,22 +328,33 @@ impl Engine {
                 )
             })
             .unwrap_or_default();
-        let (provides, commands, hook, rules, views, actions, transforms, columns, statuses) =
-            Manifest::parse_value(&stored.manifest)
-                .map(|m| {
-                    (
-                        m.provides,
-                        m.commands,
-                        m.hook,
-                        m.rules,
-                        m.views,
-                        m.actions,
-                        m.transforms,
-                        m.columns,
-                        m.statuses,
-                    )
-                })
-                .unwrap_or_default();
+        let (
+            provides,
+            commands,
+            hook,
+            rules,
+            views,
+            actions,
+            transforms,
+            columns,
+            statuses,
+            payloads,
+        ) = Manifest::parse_value(&stored.manifest)
+            .map(|m| {
+                (
+                    m.provides,
+                    m.commands,
+                    m.hook,
+                    m.rules,
+                    m.views,
+                    m.actions,
+                    m.transforms,
+                    m.columns,
+                    m.statuses,
+                    m.payloads,
+                )
+            })
+            .unwrap_or_default();
         ExtensionView {
             requires: requires_of(&stored),
             missing_grants: stored.missing_grants(),
@@ -359,6 +373,7 @@ impl Engine {
             transforms,
             columns,
             statuses,
+            payloads,
             settings,
             settings_needed,
         }

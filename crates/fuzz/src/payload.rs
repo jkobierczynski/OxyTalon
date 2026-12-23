@@ -67,6 +67,18 @@ pub enum Source {
         #[serde(skip)]
         index: Index,
     },
+    /// A built-in library group (`library::GROUPS`) or an extension's
+    /// payload group, named by `group`. The engine fills `items` before the
+    /// set is planned (from the library for a built-in id, or by running the
+    /// extension's generator with `params`); `group` and `params` are kept
+    /// so the set can be shown and continued by name, not by its bytes.
+    Library {
+        group: String,
+        #[serde(default, skip_serializing_if = "String::is_empty")]
+        params: String,
+        #[serde(default)]
+        items: Vec<Vec<u8>>,
+    },
 }
 
 fn one() -> u32 {
@@ -103,6 +115,7 @@ impl Source {
                 index,
             }
             .len(),
+            Source::Library { items, .. } => items.len() as u64,
         }
     }
 
@@ -134,6 +147,7 @@ impl Source {
             Source::BruteForce { .. } => "brute_force",
             Source::Null { .. } => "null",
             Source::Variants { variant, .. } => variant.name(),
+            Source::Library { .. } => "library",
         }
     }
 
@@ -188,6 +202,7 @@ impl Source {
                 index,
             }
             .get(i),
+            Source::Library { items, .. } => items[i as usize].clone(),
         }
     }
 
@@ -241,6 +256,17 @@ impl Source {
                         "a payload list holds more than {} MiB",
                         MAX_LIST_BYTES >> 20
                     )));
+                }
+            }
+            Source::Library { group, items, .. } => {
+                if items.iter().map(Vec::len).sum::<usize>() > MAX_LIST_BYTES {
+                    return Err(Error::invalid(format!(
+                        "a payload list holds more than {} MiB",
+                        MAX_LIST_BYTES >> 20
+                    )));
+                }
+                if group.is_empty() {
+                    return Err(Error::invalid("a library payload source needs a group"));
                 }
             }
         }
@@ -879,6 +905,31 @@ mod tests {
                     max_len: 8,
                 }],
                 processors: vec![],
+            }
+            .validate()
+            .is_err()
+        );
+    }
+
+    #[test]
+    fn library_source_reads_its_filled_items() {
+        // A library source carries the items the engine filled in (so a
+        // continue or an agent approval reproduces the same bytes).
+        let s = Source::Library {
+            group: "xss".into(),
+            params: String::new(),
+            items: vec![b"<script>".to_vec(), b"' OR 1=1".to_vec()],
+        };
+        assert_eq!(s.kind(), "library");
+        assert_eq!(s.len(), 2);
+        assert_eq!(s.get(1), b"' OR 1=1".to_vec());
+        s.validate().unwrap();
+        // An empty group is refused even once items are present.
+        assert!(
+            Source::Library {
+                group: String::new(),
+                params: String::new(),
+                items: vec![b"x".to_vec()],
             }
             .validate()
             .is_err()

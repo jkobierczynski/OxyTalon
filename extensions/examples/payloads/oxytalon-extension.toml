@@ -26,6 +26,33 @@ name = "list"
 description = "The custom list and its count."
 risk = "read"
 
+# The payload groups this extension contributes to the library (the
+# "Insert payload" menu and the Intruder's Library source). Each runs the
+# generator with its own `params`; the ids are ext:payloads/<name>.
+[[payloads]]
+name = "xss"
+title = "XSS (extension)"
+description = "The extension's built-in cross-site scripting set."
+params = '{"group":"xss"}'
+
+[[payloads]]
+name = "sqli"
+title = "SQLi (extension)"
+description = "The extension's built-in SQL-injection set."
+params = '{"group":"sqli"}'
+
+[[payloads]]
+name = "traversal"
+title = "Path traversal (extension)"
+description = "The extension's built-in directory-traversal set."
+params = '{"group":"traversal"}'
+
+[[payloads]]
+name = "custom"
+title = "Custom list"
+description = "The custom payloads you built up in this project."
+params = '{"group":"custom"}'
+
 # What a person can set. The form is drawn by OxyTalon; the extension reads
 # the values through the `settings` import, which needs no capability.
 [[setting]]

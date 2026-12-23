@@ -452,6 +452,12 @@ fn set_json(s: &PayloadSet) -> serde_json::Value {
                 "base_len": base.len(),
                 "len": src.len(),
             }),
+            oxytalon_fuzz::Source::Library { group, params, .. } => serde_json::json!({
+                "type": "library",
+                "group": group,
+                "params": params,
+                "len": src.len(),
+            }),
             other => serde_json::to_value(other).unwrap_or_default(),
         }).collect::<Vec<_>>(),
         "processors": s.processors.iter().map(|p| p.label()).collect::<Vec<_>>(),
@@ -696,10 +702,12 @@ impl Engine {
         if let Some(rg) = &spec.recursive {
             return self.prepare_recursive(spec, target, template, markers, matchers, rg);
         }
+        let mut sets = spec.sets.clone();
+        self.resolve_payload_sources(&mut sets)?;
         let plan = Plan::with_copies(
             spec.attack,
             template.points.len(),
-            spec.sets.clone(),
+            sets,
             spec.copies.clone(),
         )?;
         let attack_count = plan.count();
@@ -901,7 +909,16 @@ impl Engine {
         }
         let (target, request) = self.resolve_job_source(&spec.source)?;
         let template = Template::parse(&request, &spec.markers)?;
-        let requests: Vec<Vec<u8>> = match &spec.payloads {
+        let payloads = match &spec.payloads {
+            Some(set) => {
+                let mut sets = [set.clone()];
+                self.resolve_payload_sources(&mut sets)?;
+                let [set] = sets;
+                Some(set)
+            }
+            None => None,
+        };
+        let requests: Vec<Vec<u8>> = match &payloads {
             Some(set) => {
                 set.validate()?;
                 if template.points.is_empty() {
@@ -979,8 +996,9 @@ impl Engine {
     pub fn start_fuzz(
         self: &Arc<Self>,
         actor: &Origin,
-        spec: FuzzSpec,
+        mut spec: FuzzSpec,
     ) -> Result<JobRecord, Error> {
+        self.resolve_payload_sources(&mut spec.sets)?;
         let prep = self.prepare_fuzz(&spec)?;
         let session = spec
             .session
@@ -1057,8 +1075,14 @@ impl Engine {
     pub fn start_race(
         self: &Arc<Self>,
         actor: &Origin,
-        spec: RaceSpec,
+        mut spec: RaceSpec,
     ) -> Result<JobRecord, Error> {
+        if let Some(set) = &mut spec.payloads {
+            let mut sets = [std::mem::take(set)];
+            self.resolve_payload_sources(&mut sets)?;
+            let [resolved] = sets;
+            *set = resolved;
+        }
         let prep = self.prepare_race(&spec)?;
         let session = spec
             .session

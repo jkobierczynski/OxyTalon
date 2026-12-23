@@ -182,6 +182,47 @@ impl MessageAction {
     }
 }
 
+/// A one-line menu label for a payload: its bytes as text, control bytes
+/// shown as escapes, cut to a readable length.
+fn payload_label(p: &[u8]) -> String {
+    let mut s = String::new();
+    for &b in p.iter().take(80) {
+        match b {
+            b'\t' => s.push_str("\\t"),
+            b'\n' => s.push_str("\\n"),
+            b'\r' => s.push_str("\\r"),
+            0x20..=0x7e => s.push(b as char),
+            _ => s.push('\u{fffd}'),
+        }
+    }
+    if p.len() > 80 {
+        s.push('…');
+    }
+    if s.is_empty() {
+        "(empty)".to_string()
+    } else {
+        s
+    }
+}
+
+/// A group of payloads the **Insert payload** menu offers: the built-in
+/// starter library or an extension's payloads, loaded once from the daemon
+/// ([`crate::client::Backend::payload_library`]) and shared by reference
+/// with every editable editor. The editor only inserts bytes; the app
+/// fetches them.
+#[derive(Clone, Default, Debug)]
+pub struct PayloadLibrary {
+    pub groups: Vec<PayloadGroup>,
+}
+
+#[derive(Clone, Debug)]
+pub struct PayloadGroup {
+    pub id: String,
+    pub title: String,
+    /// The payloads, as bytes (shown truncated; inserted whole).
+    pub items: Vec<Vec<u8>>,
+}
+
 pub struct ByteEditor {
     pub buf: ByteBuffer,
     /// The side of an exchange this editor shows: its background takes
@@ -220,6 +261,9 @@ pub struct ByteEditor {
     /// (editable editors whose bytes are sent with tags expanded). The app
     /// turns it off while the `transform` module is.
     pub tags_button: bool,
+    /// The payload library for the **Insert payload** menu (editable
+    /// editors only). The app sets it each frame; `None` hides the menu.
+    payloads: Option<std::rc::Rc<PayloadLibrary>>,
     /// The selection (or everything) and its range, when that button was
     /// pressed.
     to_decoder: Option<(Vec<u8>, Range<usize>)>,
@@ -278,6 +322,7 @@ impl ByteEditor {
             section_signs: false,
             decoder_button: false,
             tags_button: false,
+            payloads: None,
             to_decoder: None,
             actions: Vec::new(),
             action: None,
@@ -356,6 +401,13 @@ impl ByteEditor {
         self.sel = range.start..range.start + with.len();
         self.push_cursor = true;
         true
+    }
+
+    /// Offer the **Insert payload** menu from this library (editable
+    /// editors only). Called each frame; the library is shared by `Rc`, so
+    /// this is cheap.
+    pub fn set_payloads(&mut self, library: std::rc::Rc<PayloadLibrary>) {
+        self.payloads = Some(library);
     }
 
     /// Offer the **Tags** menu (see [`ByteEditor::tags_button`]).
@@ -1024,6 +1076,46 @@ impl ByteEditor {
                 });
                 if let Some(t) = picked {
                     changed |= self.wrap_in_tag(t);
+                }
+            }
+            if let Some(lib) = self.payloads.clone().filter(|l| !l.groups.is_empty()) {
+                {
+                    let mut pick: Option<Vec<u8>> = None;
+                    ui.menu_button("Insert payload", |ui| {
+                        if !has_sel {
+                            ui.label(
+                                egui::RichText::new(
+                                    "Replaces the selection, or inserts at the cursor",
+                                )
+                                .small()
+                                .weak(),
+                            );
+                        }
+                        for g in &lib.groups {
+                            ui.menu_button(format!("{} ({})", g.title, g.items.len()), |ui| {
+                                egui::ScrollArea::vertical()
+                                    .max_height(360.0)
+                                    .show(ui, |ui| {
+                                        for p in &g.items {
+                                            let label = payload_label(p);
+                                            if ui
+                                                .button(egui::RichText::new(label).monospace())
+                                                .clicked()
+                                            {
+                                                pick = Some(p.clone());
+                                                ui.close();
+                                            }
+                                        }
+                                    });
+                            });
+                        }
+                    });
+                    if let Some(bytes) = pick {
+                        let r = self.sel.start.min(n)..self.sel.end.min(n);
+                        let len = bytes.len();
+                        changed |= self.replace(r.clone(), &bytes);
+                        self.select(r.start..r.start + len);
+                    }
                 }
             }
         }
