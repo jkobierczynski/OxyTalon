@@ -78,8 +78,8 @@
 <br><b>Transform tags</b>. Nested encoding tags expanded at send time, with a live preview.
 </td>
 <td width="50%" valign="top">
-<a href="docs/screenshots/desktop/render-page.png"><img src="docs/screenshots/desktop/render-page.png" alt="Render"></a>
-<br><b>Render</b>. Responses drawn by a headless browser, offline unless you allow loads.
+<a href="docs/screenshots/desktop/dashboard.png"><img src="docs/screenshots/desktop/dashboard.png" alt="Dashboard"></a>
+<br><b>Dashboard</b>. Every tool's jobs in one place, findings at a glance, and shared rate and concurrency pools.
 </td>
 </tr>
 </table>
@@ -147,12 +147,13 @@ Each module links to its section in **[docs/FEATURES.md](docs/FEATURES.md)**, wh
 | [**Highlighter & Extractor**](docs/FEATURES.md#highlighter--extractor) | Regex rules colour History and keep the values they match. |
 | [**Organizer**](docs/FEATURES.md#organizer-structured-investigation) | Collections, tags, notes and links for evidence; export to Markdown or JSON. |
 | [**Logger**](docs/FEATURES.md#logger-traffic-observability) | One timeline of everything the daemon did, with a trace from request to finding. |
+| [**Project search**](docs/FEATURES.md#project-search) | One search over traffic, findings, workflows, jobs and more, with saved searches and alerts. |
 
 ### 🤖 AI agents
 
 | Module | What it does |
 | --- | --- |
-| [**MCP server**](docs/FEATURES.md#ai-agents-mcp) | 171 tools for Claude Code, Codex, Cursor or any MCP client, with bounded results. |
+| [**MCP server**](docs/FEATURES.md#ai-agents-mcp) | 183 tools for Claude Code, Codex, Cursor or any MCP client, with bounded results. |
 | [**Agent policy**](docs/FEATURES.md#approvals-and-agent-policy) | Ask or auto mode, approval queue with exact bytes, hourly budgets, kill switch; every action attributed and audited. |
 
 ### 🧩 Modules and extensibility
@@ -160,9 +161,10 @@ Each module links to its section in **[docs/FEATURES.md](docs/FEATURES.md)**, wh
 | Module | What it does |
 | --- | --- |
 | [**Modules**](docs/FEATURES.md#modules) | Every feature switched per project; intrusive ones start off. |
-| [**Workflows**](docs/FEATURES.md#workflows) | JSON step programs: send, extract, decode, branch, loop, raise findings; as passive hooks or payload processors; a starter library of eleven. |
+| [**Workflows**](docs/FEATURES.md#workflows) | JSON step programs: send, extract, decode, branch, loop, raise findings, run tools and shell commands; a visual graph editor, a step debugger, a starter library of 42, and event-triggered background runs. |
+| [**Console**](docs/FEATURES.md#workflows) | Stream a shell command's output live in the app or from a workflow step (person-only, off by default). |
 | [**Playbooks**](docs/FEATURES.md#playbooks) | Chains of jobs (crawl, discovery, mining, scans, API tests, report) under one approval, with four built in. |
-| [**Extensions**](docs/FEATURES.md#extensions-webassembly) | Sandboxed WebAssembly components: checks, hooks, active rules, commands and views; Rust SDK included. |
+| [**Extensions & marketplace**](docs/FEATURES.md#extensions-webassembly) | Sandboxed WebAssembly components: checks, hooks, active rules, commands and views; signed bundles from a registry with a desktop marketplace; Rust SDK and three examples. |
 | [**Desktop app**](docs/FEATURES.md#the-desktop-app) | egui app with dark and light themes, syntax colours, per-pane zoom, find bars, a selection menu, an Inspector and keyboard navigation everywhere. |
 | [**Remote daemon**](docs/FEATURES.md#remote-daemon-hostingervps) | Run the daemon on a VPS and drive it over ssh from any client. |
 

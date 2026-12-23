@@ -19,7 +19,7 @@ Every gap the outside review named on 2026-12-05 has been closed (the DNS OAST l
 | WebSockets relayed, not captured | Captured, intercepted, match-and-replace, replayed and fuzzed (phase 1). |
 | No crawler | Static crawler and content discovery (phase 4). |
 | No Postman or GraphQL import | Done (phase 3). |
-| Extensions young | WebAssembly host with checks, hooks, commands, active rules, views, context actions, columns, status items and Decoder transforms; Rust SDK, two examples and a TypeScript template (phase 7). |
+| Extensions young | WebAssembly host with checks, hooks, commands, active rules, views, context actions, columns, status items and Decoder transforms; Rust SDK, three examples and a TypeScript template (phase 7). |
 | No scan-to-scan comparison | `findings diff` (phase 6). |
 | — | Added since: request smuggling (25 techniques, HTTP/1.x and HTTP/2 downgrade), Auth workbench (JWT, OAuth/OIDC, PKCE, SAML), Param Miner with cache-key (poisoning) analysis, JS Miner, Highlighter & Extractor, Hackvertor-style transform tags, Burp-style proxy settings, a Render tab drawn by headless Chromium, the API security workbench, a JavaScript-aware browser crawler, a DOM security scanner (DOM XSS, open redirect, prototype pollution, postMessage), finding verification with suppression, retest and proofs, and PwnFox container colours. |
 
