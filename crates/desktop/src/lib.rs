@@ -12,6 +12,7 @@ pub mod daemon;
 pub mod diff;
 pub mod editor;
 pub mod export;
+pub mod filter_recent;
 pub mod find;
 pub mod fonts;
 pub mod history_filter;

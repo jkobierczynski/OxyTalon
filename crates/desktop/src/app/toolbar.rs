@@ -38,6 +38,13 @@ fn bar_of(menu: MenuPlacement) -> Bar {
     }
 }
 
+fn placement(tabs: Bar) -> MenuPlacement {
+    match tabs {
+        Bar::Top => MenuPlacement::Top,
+        Bar::Side => MenuPlacement::Left,
+    }
+}
+
 impl App {
     /// The top bar, the status bar and the sidebar, around the view.
     pub(super) fn menus(&mut self, ui: &mut egui::Ui) {
@@ -70,7 +77,7 @@ impl App {
     }
 
     /// Follow the Appearance window's menu placement: it says where the
-    /// tabs go (and everything else with them while nothing was moved).
+    /// tabs go (and the rest with them while nothing was moved).
     fn sync_toolbars(&mut self) {
         let menu = self.appearance.applied.layout.menu;
         let Some(last) = self.tb.menu else {
@@ -80,6 +87,11 @@ impl App {
                 &self.config.toolbar_side,
                 bar_of(menu),
             );
+            // Kept bars win over the placement (files written before the
+            // sidebar became the default name no placement for the top).
+            let menu = placement(self.toolbars.bar_of(Group::Tabs));
+            self.appearance.applied.layout.menu = menu;
+            self.tb.menu = Some(menu);
             return;
         };
         if last == menu {
@@ -87,8 +99,8 @@ impl App {
         }
         self.tb.menu = Some(menu);
         let bar = bar_of(menu);
-        if self.toolbars == Toolbars::all_in(bar_of(last)) {
-            self.toolbars = Toolbars::all_in(bar);
+        if self.toolbars == Toolbars::default_for(bar_of(last)) {
+            self.toolbars = Toolbars::default_for(bar);
         } else if self.toolbars.bar_of(Group::Tabs) != bar {
             self.toolbars.move_to(Group::Tabs, bar, 0);
         }
@@ -99,10 +111,7 @@ impl App {
     /// the tabs.
     fn save_toolbars(&mut self) {
         let bar = self.toolbars.bar_of(Group::Tabs);
-        let menu = match bar {
-            Bar::Top => MenuPlacement::Top,
-            Bar::Side => MenuPlacement::Left,
-        };
+        let menu = placement(bar);
         self.appearance.applied.layout.menu = menu;
         self.tb.menu = Some(menu);
         self.appearance.applied.layout.store(&mut self.config);
@@ -341,6 +350,70 @@ impl App {
         }
     }
 
+    /// The proxy's switch in the status, like the Intercept one: a click
+    /// starts or stops it, a right-click leads to its settings. As wide as
+    /// the sidebar, or as its text in the top bar.
+    pub(super) fn proxy_button(&mut self, ui: &mut egui::Ui) {
+        let Some(p) = &self.proxy else { return };
+        let running = p.running;
+        let at = super::listening(p);
+        // The sidebar is narrow: a loopback address shows its port only (the
+        // hint has it whole).
+        let wide = ui.layout().is_horizontal();
+        let short = if wide { &at } else { short_address(&at) };
+        let text = if running {
+            RichText::new(format!("● Proxy {short}"))
+                .strong()
+                .color(Color32::BLACK)
+        } else {
+            RichText::new("● Proxy off").strong()
+        };
+        let mut button = egui::Button::new(text)
+            .corner_radius(5.0)
+            .min_size(Vec2::new(0.0, z(26.0)));
+        button = if running {
+            button
+                .fill(super::GREEN)
+                .stroke(Stroke::new(2.0, super::GREEN))
+        } else {
+            button.stroke(Stroke::new(2.0, Color32::GRAY))
+        };
+        let hint = if running {
+            format!(
+                "The proxy is listening on {at}. Click to stop every listener; right-click for its settings"
+            )
+        } else {
+            "The proxy is stopped. Click to start it (the saved listeners that start with the \
+             project, else one on the default address); right-click for its settings"
+                .to_string()
+        };
+        let connected = self.backend.is_connected();
+        let r = ui
+            .add_enabled_ui(connected, |ui| {
+                if wide {
+                    ui.add(button)
+                } else {
+                    ui.add_sized([ui.available_width(), z(28.0)], button.truncate())
+                }
+            })
+            .inner
+            .on_hover_text(hint);
+        if r.clicked() {
+            if running {
+                self.backend.stop_proxy();
+            } else {
+                self.backend
+                    .start_proxy_as_saved(self.listen_input.trim().to_string());
+            }
+        }
+        r.context_menu(|ui| {
+            if ui.button("Proxy settings…").clicked() {
+                self.open_proxy_settings();
+                ui.close();
+            }
+        });
+    }
+
     /// The handle a group is dragged by (six dots), with a menu to send
     /// it to the other bar or put every group back.
     fn grip(&mut self, ui: &mut egui::Ui, g: Group, bar: Bar) {
@@ -381,10 +454,10 @@ impl App {
                 moved |= self.toolbars.move_to(g, other, usize::MAX);
                 ui.close();
             }
-            let at = Toolbars::all_in(self.toolbars.bar_of(Group::Tabs));
+            let at = Toolbars::default();
             if ui
                 .add_enabled(self.toolbars != at, egui::Button::new("Reset toolbars"))
-                .on_hover_text("Every group back in the bar of the tabs, in the first order")
+                .on_hover_text("The default arrangement: Intercept, Forward / Drop and Back / Forward on top, the tabs and the status in the sidebar")
                 .clicked()
             {
                 self.toolbars = at;
@@ -480,4 +553,26 @@ fn drop_strip(ui: &mut egui::Ui, text: &str) {
     ui.add_space(4.0);
     ui.label(RichText::new(text).weak().italics());
     ui.add_space(4.0);
+}
+
+/// `:8080` for an IPv4 loopback address, anything else as it is.
+fn short_address(at: &str) -> &str {
+    match at.strip_prefix("127.0.0.1") {
+        Some(port) if port.starts_with(':') && !port.contains(' ') => port,
+        _ => at,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::short_address;
+
+    #[test]
+    fn only_a_single_loopback_address_is_shortened() {
+        assert_eq!(short_address("127.0.0.1:8080"), ":8080");
+        assert_eq!(short_address("192.168.1.4:8080"), "192.168.1.4:8080");
+        assert_eq!(short_address("[::1]:8080"), "[::1]:8080");
+        let two = "127.0.0.1:8080, 127.0.0.1:8081";
+        assert_eq!(short_address(two), two);
+    }
 }

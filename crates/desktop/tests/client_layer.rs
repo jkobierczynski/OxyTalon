@@ -1707,6 +1707,46 @@ fn network_settings_through_the_client_layer() {
         Reply::ProxyListeners(l) if l.listeners[0].running.is_empty() => Some(()),
         _ => None,
     });
+    // The menu's proxy button: with no row that starts with the daemon it
+    // starts one on the address given, with one it starts that row.
+    let proxy_is = |h: &mut Harness, what: &str, running: bool| {
+        h.reply(what, |r| match r {
+            Reply::Proxy(p) if p.running == running => Some(p.clone()),
+            _ => None,
+        })
+    };
+    h.backend.start_proxy_as_saved("127.0.0.1:0".into());
+    proxy_is(&mut h, "an unsaved listener started", true);
+    h.backend.proxy_listeners();
+    h.reply("the saved row stays off", |r| match r {
+        Reply::ProxyListeners(l) if !l.adhoc_listen.is_empty() => {
+            assert!(l.listeners[0].running.is_empty());
+            Some(())
+        }
+        _ => None,
+    });
+    h.backend.stop_proxy();
+    proxy_is(&mut h, "all stopped", false);
+    h.backend.set_proxy_listeners(vec![pb::ProxyListener {
+        start_with_daemon: true,
+        ..l.listeners[0].clone()
+    }]);
+    h.reply("row starts with the daemon", |r| match r {
+        Reply::ProxyListeners(l) if l.listeners[0].start_with_daemon => Some(()),
+        _ => None,
+    });
+    h.backend.start_proxy_as_saved(String::new());
+    proxy_is(&mut h, "the saved row started", true);
+    h.backend.proxy_listeners();
+    h.reply("only the saved row runs", |r| match r {
+        Reply::ProxyListeners(l) if !l.listeners[0].running.is_empty() => {
+            assert!(l.adhoc_listen.is_empty());
+            Some(())
+        }
+        _ => None,
+    });
+    h.backend.stop_proxy();
+    proxy_is(&mut h, "stopped again", false);
     // History logging: read, pause, and the reply says so.
     h.backend.proxy_logging();
     let lg = h.reply("logging read", |r| match r {

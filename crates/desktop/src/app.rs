@@ -11,6 +11,7 @@ use crate::client::{ApiError, Backend, ConnState, Endpoint, FlowPurpose, Msg, Re
 use crate::config::{self, Config};
 use crate::diff::{self, DiffRow, Kind};
 use crate::editor::{ByteEditor, MessageAction};
+use crate::filter_recent::Act;
 use crate::state::{
     self, History, InterceptQueue, Log, VIEW_BYTES, decoded_message, decoding_label, held_bytes,
 };
@@ -497,6 +498,8 @@ pub struct App {
     history: History,
     filter_input: String,
     focus_filter: bool,
+    /// History's filter field, with the filters used before.
+    filter_field: crate::filter_recent::FilterField,
     hist: history::HistoryUi,
     /// History's filter settings window, while open.
     filter_dialog: Option<history_filter::FilterDialog>,
@@ -698,6 +701,7 @@ impl App {
             history,
             filter_input: String::new(),
             focus_filter: false,
+            filter_field: Default::default(),
             hist,
             filter_dialog: None,
             list_for_sitemap: false,
@@ -708,7 +712,7 @@ impl App {
             scroll_to_selected: false,
             reveal_flow: None,
             reveal_quiet: false,
-            toolbars: crate::toolbars::Toolbars::all_in(crate::toolbars::Bar::Top),
+            toolbars: crate::toolbars::Toolbars::default(),
             tb: Default::default(),
             queue: InterceptQueue::default(),
             icpt_filter_input: String::new(),
@@ -1819,6 +1823,13 @@ impl App {
         self.start_history(q, self.history.oldest_first);
     }
 
+    /// Apply the filter a person typed or picked, and remember it once the
+    /// daemon accepts it.
+    fn apply_typed_filter(&mut self) {
+        self.filter_field.applied(&self.filter_input);
+        self.apply_filter();
+    }
+
     fn set_intercept(&mut self, enabled: bool) {
         let filter = self.icpt_filter_input.trim();
         self.backend.set_intercept(pb::InterceptSettings {
@@ -2360,16 +2371,9 @@ impl App {
                 .on_hover_text("History logging is paused: the proxy forwards, nothing is stored (Proxy > Settings)");
             any = true;
         }
-        match &self.proxy {
-            Some(p) if p.running => {
-                ui.label(RichText::new(format!("proxy {}", listening(p))).color(GREEN));
-                any = true;
-            }
-            Some(_) => {
-                ui.label(RichText::new("proxy stopped").weak());
-                any = true;
-            }
-            None => {}
+        if self.proxy.is_some() {
+            self.proxy_button(ui);
+            any = true;
         }
         if any {
             status_separator(ui);
@@ -2393,8 +2397,15 @@ impl App {
             _ => {}
         }
         status_separator(ui);
-        if ui
-            .selectable_label(self.palette.is_open(), "🔍")
+        if ui.layout().is_horizontal() {
+            self.palette_and_appearance(ui);
+        } else {
+            ui.horizontal(|ui| self.palette_and_appearance(ui));
+        }
+    }
+
+    fn palette_and_appearance(&mut self, ui: &mut egui::Ui) {
+        if dictionary_button(ui, self.palette.is_open())
             .on_hover_text(
                 "Command Palette: find a view, action, flow or session by typing (Ctrl+Shift+P)",
             )
@@ -2409,6 +2420,11 @@ impl App {
         {
             self.toggle_appearance();
         }
+    }
+
+    fn open_proxy_settings(&mut self) {
+        self.view = View::Proxy;
+        self.proxy_pane = ProxyPane::Settings;
     }
 
     fn status_bar(&mut self, ui: &mut egui::Ui) {
@@ -2672,8 +2688,7 @@ impl App {
                     )
                     .clicked()
                 {
-                    self.view = View::Proxy;
-                    self.proxy_pane = ProxyPane::Settings;
+                    self.open_proxy_settings();
                 }
             });
             ui.separator();
@@ -2872,27 +2887,45 @@ impl App {
     // ---- History view ---------------------------------------------------
 
     fn history_view(&mut self, ui: &mut egui::Ui) {
-        // Wrapped, so the flow buttons move down on a narrow window instead
-        // of running off the edge.
+        let failed = self.history.filter_error.is_some();
+        if let Some(f) = self.filter_field.settled(self.history.is_loading(), failed)
+            && crate::filter_recent::remember(&mut self.config.history_filters_recent, &f)
+        {
+            self.save_config();
+        }
         ui.horizontal_wrapped(|ui| {
             ui.label("Filter");
-            let r = ui.add(
-                egui::TextEdit::singleline(&mut self.filter_input)
-                    .id_salt("history-filter")
-                    .desired_width(crate::panes::z(420.0))
-                    .font(crate::fonts::code(13.0))
-                    .hint_text("host:example.com AND status>=500   (Enter applies)"),
+            let (r, act) = self.filter_field.show(
+                ui,
+                &mut self.filter_input,
+                &self.config.history_filters_recent,
+                |text| {
+                    egui::TextEdit::singleline(text)
+                        .id_salt("history-filter")
+                        .desired_width(crate::panes::z(420.0))
+                        .font(crate::fonts::code(13.0))
+                        .hint_text("host:example.com AND status>=500   (Enter applies)")
+                },
             );
             if self.focus_filter {
                 r.request_focus();
                 self.focus_filter = false;
             }
             self.filter_button(ui, crate::history_filter::Target::History);
-            if r.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter)) {
-                self.apply_filter();
+            match act {
+                Some(Act::Apply) => self.apply_typed_filter(),
+                Some(Act::Forget(f)) => {
+                    self.config.history_filters_recent.retain(|r| *r != f);
+                    self.save_config();
+                }
+                Some(Act::ForgetAll) => {
+                    self.config.history_filters_recent.clear();
+                    self.save_config();
+                }
+                None => {}
             }
             if ui.button("Apply").clicked() {
-                self.apply_filter();
+                self.apply_typed_filter();
             }
             if ui.button("Clear").clicked() {
                 self.filter_input.clear();
@@ -2931,17 +2964,57 @@ impl App {
                     " · scroll for more"
                 }
             ));
-            if let Some(id) = self.selected_flow {
-                ui.separator();
+        });
+        self.history_actions(ui);
+        if let Some(e) = &self.history.filter_error {
+            // Point at the error position under the applied query.
+            let msg = e.message.clone();
+            let pos = e.query_position();
+            ui.horizontal(|ui| {
+                ui.add_space(crate::panes::z(46.0));
+                ui.vertical(|ui| {
+                    if let Some(p) = pos {
+                        let q = &self.history.query;
+                        let caret: String = q.chars().take(p).map(|_| ' ').collect();
+                        ui.label(RichText::new(q).monospace().color(RED));
+                        ui.label(RichText::new(format!("{caret}^")).monospace().color(RED));
+                    }
+                    ui.label(RichText::new(format!("[invalid_argument] {msg}")).color(RED));
+                });
+            });
+        }
+        crate::panes::Pane::bottom("flow-detail")
+            .resizable(true)
+            .default_size(430.0)
+            .min_size(120.0)
+            .show(ui, |ui| {
+                // Fill the panel, so it keeps its size while empty.
+                ui.set_min_size(ui.available_size());
+                self.flow_detail(ui)
+            });
+        crate::panes::rest(ui, "flow-detail", true, |ui| self.flow_table(ui));
+    }
+
+    /// The selected flow's actions, in rows of their own under the filter.
+    /// Without a selection they are greyed out, so the table stays put.
+    fn history_actions(&mut self, ui: &mut egui::Ui) {
+        let selected = self.selected_flow;
+        let id = selected.unwrap_or_default();
+        let named = |before: &str, after: &str| match selected {
+            Some(id) => format!("{before} #{id}{after}"),
+            None => format!("{before}{after}"),
+        };
+        ui.add_enabled_ui(selected.is_some(), |ui| {
+            ui.horizontal_wrapped(|ui| {
                 if ui
-                    .button(format!("Send #{id} to Replay"))
+                    .button(named("Send", " to Replay"))
                     .on_hover_text("Ctrl+R")
                     .clicked()
                 {
                     self.backend.create_replay(id);
                 }
                 if ui
-                    .button(format!("Fuzz #{id}"))
+                    .button(named("Fuzz", ""))
                     .on_hover_text("Load this request into Intruder")
                     .clicked()
                 {
@@ -3088,35 +3161,8 @@ impl App {
                         ui.close();
                     }
                 });
-            }
+            });
         });
-        if let Some(e) = &self.history.filter_error {
-            // Point at the error position under the applied query.
-            let msg = e.message.clone();
-            let pos = e.query_position();
-            ui.horizontal(|ui| {
-                ui.add_space(crate::panes::z(46.0));
-                ui.vertical(|ui| {
-                    if let Some(p) = pos {
-                        let q = &self.history.query;
-                        let caret: String = q.chars().take(p).map(|_| ' ').collect();
-                        ui.label(RichText::new(q).monospace().color(RED));
-                        ui.label(RichText::new(format!("{caret}^")).monospace().color(RED));
-                    }
-                    ui.label(RichText::new(format!("[invalid_argument] {msg}")).color(RED));
-                });
-            });
-        }
-        crate::panes::Pane::bottom("flow-detail")
-            .resizable(true)
-            .default_size(430.0)
-            .min_size(120.0)
-            .show(ui, |ui| {
-                // Fill the panel, so it keeps its size while empty.
-                ui.set_min_size(ui.available_size());
-                self.flow_detail(ui)
-            });
-        crate::panes::rest(ui, "flow-detail", true, |ui| self.flow_table(ui));
     }
 
     /// Move History's selection (also the Site map's flow list) by a key.
@@ -5631,6 +5677,50 @@ fn status_separator(ui: &mut egui::Ui) {
     } else {
         ui.separator();
     }
+}
+
+/// The Command Palette's button: a dictionary, a closed book with an A on
+/// its cover (painted: the magnifier is the Search view's).
+fn dictionary_button(ui: &mut egui::Ui, open: bool) -> egui::Response {
+    let side = ui.spacing().interact_size.y;
+    let r = ui.add(
+        egui::Button::new("")
+            .selected(open)
+            .frame_when_inactive(open)
+            .min_size(Vec2::splat(side)),
+    );
+    r.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, true, open, "Command Palette"));
+    let color = ui.style().interact_selectable(&r, open).text_color();
+    // On a 24 by 24 grid.
+    let k = side * 0.86 / 24.0;
+    let o = r.rect.center() - Vec2::splat(12.0 * k);
+    let at = |x: f32, y: f32| o + Vec2::new(x, y) * k;
+    let stroke = egui::Stroke::new((2.0 * k).max(1.2), color);
+    let p = ui.painter();
+    // The cover, rounded at the spine, and the pages' edge at its foot.
+    p.add(egui::Shape::closed_line(
+        vec![
+            at(20.0, 2.0),
+            at(6.5, 2.0),
+            at(4.7, 2.8),
+            at(4.0, 4.5),
+            at(4.0, 19.5),
+            at(4.7, 21.2),
+            at(6.5, 22.0),
+            at(20.0, 22.0),
+        ],
+        stroke,
+    ));
+    p.add(egui::Shape::line(
+        vec![at(4.0, 19.5), at(4.7, 17.8), at(6.5, 17.0), at(20.0, 17.0)],
+        stroke,
+    ));
+    p.add(egui::Shape::line(
+        vec![at(8.7, 13.8), at(12.0, 5.6), at(15.3, 13.8)],
+        stroke,
+    ));
+    p.line_segment([at(9.8, 11.0), at(14.2, 11.0)], stroke);
+    r
 }
 
 fn separator_of(ui: &mut egui::Ui, height: f32) {

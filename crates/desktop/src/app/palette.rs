@@ -936,7 +936,7 @@ impl App {
             Cmd::DropHeld(id) => self.backend.drop_held(id),
             Cmd::StartProxy => self
                 .backend
-                .start_proxy(self.listen_input.trim().to_string()),
+                .start_proxy_as_saved(self.listen_input.trim().to_string()),
             Cmd::StopProxy => self.backend.stop_proxy(),
             Cmd::PauseRecording(paused) => {
                 if let Some(s) = self.proxy_settings.logging_with_paused(paused) {

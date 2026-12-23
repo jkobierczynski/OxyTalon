@@ -1311,6 +1311,45 @@ impl Backend {
         });
     }
 
+    /// Start the proxy as the daemon would: the saved listeners that start
+    /// with it, or, when there are none, one on `listen` (empty: the
+    /// daemon's default).
+    pub fn start_proxy_as_saved(&self, listen: String) {
+        self.call("StartProxy", |mut c| async move {
+            let saved = c
+                .get_proxy_listeners(pb::GetProxyListenersRequest {})
+                .await?
+                .into_inner()
+                .listeners;
+            let mut rows = saved.into_iter().filter(|l| l.start_with_daemon).peekable();
+            if rows.peek().is_none() {
+                let r = c
+                    .start_proxy(pb::StartProxyRequest {
+                        listen,
+                        allow_remote: false,
+                    })
+                    .await?;
+                return Ok(Reply::Proxy(r.into_inner()));
+            }
+            // One that cannot start does not keep the others from it.
+            let mut failed = None;
+            for l in rows {
+                let req = pb::ProxyListenerName { name: l.name };
+                if let Err(e) = c.start_proxy_listener(req).await {
+                    failed.get_or_insert(e);
+                }
+            }
+            if let Some(e) = failed {
+                return Err(e.into());
+            }
+            Ok(Reply::Proxy(
+                c.proxy_status(pb::ProxyStatusRequest {})
+                    .await?
+                    .into_inner(),
+            ))
+        });
+    }
+
     pub fn stop_proxy(&self) {
         self.call("StopProxy", |mut c| async move {
             Ok(Reply::Proxy(

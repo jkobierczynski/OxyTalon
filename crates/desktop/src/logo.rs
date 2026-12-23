@@ -1,6 +1,6 @@
 //! The OxyTalon window and taskbar icon: the falcon from
-//! `docs/oxytalon-logo.svg` in light grey with its blue eye, on a rounded
-//! navy tile.
+//! `docs/oxytalon-logo.svg` in near-white with a navy eye, on a rounded
+//! bright blue tile.
 //!
 //! The `.exe` (Windows, MSVC) and the macOS app bundle carry the same icon
 //! from `assets/icon.ico` and `assets/OxyTalon.icns` (`build.rs`,
