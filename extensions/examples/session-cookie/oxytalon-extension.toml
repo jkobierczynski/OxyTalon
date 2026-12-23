@@ -1,0 +1,44 @@
+id = "session-cookie"
+name = "Session cookie workbench"
+version = "0.1.0"
+description = "Decode Flask, Django and Rails signed session cookies, crack a weak signing secret from a wordlist, and re-sign a modified session — like the JWT workbench, for framework cookies."
+api = "0.1"
+component = "session-cookie.wasm"
+categories = ["manual-tools", "exploitation"]
+# No capabilities: it only computes over a cookie you already captured. It
+# sends nothing and keeps no state, so the host grants it nothing and it
+# imports nothing.
+capabilities = []
+provides = ["command", "ui"]
+
+[[command]]
+name = "decode"
+description = "Detect the framework and decode a session cookie's payload, timestamp and signature."
+risk = "read"
+params = { type = "object", properties = { cookie = { type = "string" } } }
+
+[[command]]
+name = "crack"
+description = "Try each secret in a wordlist against the cookie and report the one that signed it."
+risk = "read"
+params = { type = "object", properties = { cookie = { type = "string" }, wordlist = { type = "string" }, salt = { type = "string" } } }
+
+[[command]]
+name = "sign"
+description = "Re-sign a session payload for a framework with a secret, reproducing the cookie's format."
+risk = "read"
+params = { type = "object", properties = { framework = { type = "string" }, payload = { type = "string" }, secret = { type = "string" }, salt = { type = "string" }, digest = { type = "string" }, timestamp = { type = "string" }, rails_pbkdf2 = { type = "boolean" } } }
+
+[[view]]
+name = "workbench"
+title = "Session cookies"
+kind = "tool"
+description = "Decode a Flask/Django/Rails session cookie, crack its secret and re-sign it."
+
+[[view]]
+name = "cookie"
+title = "Session cookie"
+kind = "message"
+description = "Decode a Flask/Django/Rails session cookie found in a request."
+# Show the tab on flows carrying a cookie that looks like a session cookie.
+when = "req.head~\"session=\" OR req.head~\"sessionid=\" OR resp.head~\"session=\""

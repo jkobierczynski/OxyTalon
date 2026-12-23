@@ -12,6 +12,8 @@ members = [
     "examples/payloads-core",
     "examples/csrf-poc",
     "examples/csrf-core",
+    "examples/session-cookie",
+    "examples/session-cookie-core",
 ]
 
 [workspace.package]
