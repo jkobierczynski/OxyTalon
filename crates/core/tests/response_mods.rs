@@ -138,6 +138,21 @@ async fn flow(e: &Engine, q: &str) -> oxytalon_core::FlowDetail {
     panic!("no flow for {q}");
 }
 
+/// Let go of the engine and wait until it is gone. Its background workers
+/// hold it for a moment while they look for work, and the project stays
+/// locked until the last one lets go.
+async fn closed(e: Arc<Engine>) {
+    let weak = Arc::downgrade(&e);
+    drop(e);
+    for _ in 0..1000 {
+        if weak.strong_count() == 0 {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    panic!("the engine is still in use");
+}
+
 fn mods(on: &[(&str, Option<&str>)]) -> ResponseMods {
     ResponseMods {
         mods: on
@@ -272,7 +287,7 @@ async fn responses_are_modified_as_the_toggles_say() {
     );
     let before = e.response_mods().unwrap().mods;
     e.shutting_down(&Origin::System);
-    drop(e);
+    closed(e).await;
     let e = Engine::open(
         dir.path(),
         SystemScopeSource::Fixed(SystemScope::Absent),
