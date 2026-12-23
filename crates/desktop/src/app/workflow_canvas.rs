@@ -17,6 +17,7 @@ use super::workflows::{OPS, pretty_definition, run_spec};
 use super::{AMBER, App, GREEN, RED};
 use crate::client::DebugCall;
 use crate::panes::z;
+use crate::workflow_data as g2;
 use crate::workflow_graph as g;
 use g::{FieldKind, NodeState, Port};
 
@@ -83,6 +84,12 @@ pub struct GraphUi {
     pub selected: Option<usize>,
     /// An output port being wired.
     wire: Option<(usize, Port)>,
+    /// A data output port being wired (step index, port name).
+    data_wire: Option<(usize, String)>,
+    /// The typed data-port catalogue from the daemon, and whether it has
+    /// been asked for yet this session.
+    pub ports: crate::workflow_data::Catalogue,
+    ports_requested: bool,
     /// Steps to pause at (indices).
     pub breakpoints: BTreeSet<usize>,
     /// The inspector's text fields while they are edited.
@@ -112,6 +119,9 @@ impl Default for GraphUi {
             fitted: false,
             selected: None,
             wire: None,
+            data_wire: None,
+            ports: crate::workflow_data::Catalogue::default(),
+            ports_requested: false,
             breakpoints: BTreeSet::new(),
             buf: BTreeMap::new(),
             buf_for: None,
@@ -204,6 +214,23 @@ fn port_color(p: Port) -> Color32 {
 
 /// A curve from an output port (a node's bottom) to an input port (a
 /// node's top), as points. A wire going back up loops round to the right.
+/// Data connections are drawn in one colour (teal), apart from the
+/// control-flow wires, which are coloured by port.
+const DATA_WIRE: Color32 = Color32::from_rgb(0x2a, 0xa8, 0xa0);
+
+/// A left-to-right cubic between a right-edge output port and a left-edge
+/// input port (data wires run sideways, control-flow wires top-to-bottom).
+fn wire_points_h(a: Pos2, b: Pos2) -> Vec<Pos2> {
+    let dx = ((b.x - a.x).abs() * 0.5).max(40.0);
+    let c = egui::epaint::CubicBezierShape::from_points_stroke(
+        [a, pos2(a.x + dx, a.y), pos2(b.x - dx, b.y), b],
+        false,
+        Color32::TRANSPARENT,
+        Stroke::NONE,
+    );
+    c.flatten(Some(0.5))
+}
+
 fn wire_points(a: Pos2, b: Pos2, side: f32) -> Vec<Pos2> {
     let dy = ((b.y - a.y).abs() * 0.5).max(40.0);
     let back = if b.y < a.y + 20.0 { side } else { 0.0 };
@@ -651,6 +678,11 @@ impl App {
     /// The canvas with the inspector beside it.
     pub(super) fn graph_view(&mut self, ui: &mut egui::Ui) {
         self.graph_sync();
+        // The typed data-port catalogue, fetched once from the daemon.
+        if !self.workflows.graph.ports_requested && self.backend.is_connected() {
+            self.workflows.graph.ports_requested = true;
+            self.backend.workflow_ports();
+        }
         if let Some(e) = self.workflows.graph.parse_error.clone() {
             ui.colored_label(RED, format!("The graph needs valid JSON: {e}"));
             if ui.button("Edit as JSON").clicked() {
@@ -727,6 +759,15 @@ impl App {
             pos2(x, r.bottom())
         };
         let side = (g::NODE_W * 0.75) * s;
+        // Typed data ports sit on the left (inputs) and right (outputs)
+        // edges, spread down the node; the control-flow ports stay top and
+        // bottom. The catalogue is the daemon's (empty until it arrives).
+        let cat = gs.ports.clone();
+        let data_port_at = |i: usize, k: usize, cnt: usize, right: bool| {
+            let r = node_rect(i);
+            let y = r.top() + r.height() * (k as f32 + 1.0) / (cnt as f32 + 1.0);
+            pos2(if right { r.right() } else { r.left() }, y)
+        };
 
         // Pan: drag the background, or scroll.
         if bg.dragged() && gs.wire.is_none() {
@@ -805,6 +846,32 @@ impl App {
             }
         }
 
+        // Data connections (DP3): a wire from one step's output port to
+        // another's input port, drawn sideways in one colour.
+        if !cat.is_empty() {
+            for e in g2::data_edges(&doc) {
+                if e.from >= n || e.to >= n {
+                    continue;
+                }
+                let outs = cat.outputs(g::op_of(&g::steps(&doc)[e.from]));
+                let ins = cat.inputs(g::op_of(&g::steps(&doc)[e.to]));
+                let (Some(fk), Some(tk)) = (
+                    outs.iter().position(|p| p.name == e.from_port),
+                    ins.iter().position(|p| p.name == e.to_port),
+                ) else {
+                    continue;
+                };
+                let a = data_port_at(e.from, fk, outs.len(), true);
+                let b = data_port_at(e.to, tk, ins.len(), false);
+                draw_wire(
+                    &painter,
+                    &wire_points_h(a, b),
+                    Stroke::new(stroke_w, DATA_WIRE),
+                    false,
+                );
+            }
+        }
+
         // Nodes.
         let mut moved: Option<(usize, [f32; 2])> = None;
         let mut clicked: Option<usize> = None;
@@ -812,6 +879,9 @@ impl App {
         let mut delete: Option<usize> = None;
         let mut start_wire: Option<(usize, Port)> = None;
         let mut cut_wire: Option<(usize, Port)> = None;
+        let mut start_data: Option<(usize, String)> = None;
+        let mut cut_data: Option<(usize, String)> = None;
+        let mut data_in_rects: Vec<(usize, String, Rect)> = Vec::new();
         for (i, step) in g::steps(&doc).iter().enumerate() {
             let op = g::op_of(step);
             let r = node_rect(i);
@@ -951,6 +1021,71 @@ impl App {
                     cut_wire = Some((i, port));
                 }
             }
+            // Typed data ports (DP3): inputs on the left edge, outputs on
+            // the right. Names show when the node is hovered or selected so
+            // the canvas stays clean otherwise.
+            let labels = (resp.hovered() || selected) && s >= 0.5;
+            let ins = cat.inputs(op);
+            for (k, dp) in ins.iter().enumerate() {
+                let p = data_port_at(i, k, ins.len(), false);
+                let pr = Rect::from_center_size(p, vec2(12.0, 12.0) * s.max(0.8));
+                let dresp = ui.interact(
+                    pr,
+                    ui.scope_id().with(("wf-din", i, k)),
+                    Sense::click_and_drag(),
+                );
+                let wired = g2::input_wired(&doc, i, &dp.name);
+                let hot = dresp.hovered() || gs.data_wire.is_some();
+                painter.circle_filled(p, if hot { 5.5 } else { 4.0 } * s, DATA_WIRE);
+                if !wired {
+                    painter.circle_filled(p, 2.0 * s, visuals.panel_fill);
+                }
+                if labels {
+                    painter.text(
+                        p + vec2(7.0 * s, 0.0),
+                        egui::Align2::LEFT_CENTER,
+                        &dp.name,
+                        crate::fonts::body(9.5 * s),
+                        DATA_WIRE,
+                    );
+                }
+                data_in_rects.push((i, dp.name.clone(), pr));
+                let dresp = dresp.on_hover_text(format!(
+                    "{} ({}) — data input; drop a data output here, right-click to clear",
+                    dp.name, dp.ty
+                ));
+                if dresp.secondary_clicked() && wired {
+                    cut_data = Some((i, dp.name.clone()));
+                }
+            }
+            let outs = cat.outputs(op);
+            for (k, dp) in outs.iter().enumerate() {
+                let p = data_port_at(i, k, outs.len(), true);
+                let pr = Rect::from_center_size(p, vec2(12.0, 12.0) * s.max(0.8));
+                let dresp = ui.interact(
+                    pr,
+                    ui.scope_id().with(("wf-dout", i, k)),
+                    Sense::click_and_drag(),
+                );
+                let hot = dresp.hovered() || dresp.dragged();
+                painter.circle_filled(p, if hot { 6.0 } else { 4.5 } * s, DATA_WIRE);
+                if labels {
+                    painter.text(
+                        p - vec2(7.0 * s, 0.0),
+                        egui::Align2::RIGHT_CENTER,
+                        &dp.name,
+                        crate::fonts::body(9.5 * s),
+                        DATA_WIRE,
+                    );
+                }
+                if dresp.drag_started() {
+                    start_data = Some((i, dp.name.clone()));
+                }
+                dresp.on_hover_text(format!(
+                    "{} ({}) — data output; drag to a data input",
+                    dp.name, dp.ty
+                ));
+            }
         }
 
         // A wire being drawn.
@@ -972,6 +1107,41 @@ impl App {
                     && let Some(t) = (0..n).find(|t| node_rect(*t).contains(p))
                 {
                     match g::connect(&mut doc, from, port, t) {
+                        Ok(()) => {
+                            self.graph_commit(doc);
+                            return;
+                        }
+                        Err(e) => self.workflows.graph.field_error = Some(e),
+                    }
+                }
+            }
+        }
+
+        // A data wire being drawn (DP3). A fresh borrow: the block above
+        // writes `self.workflows.graph` through method calls.
+        let gs = &mut self.workflows.graph;
+        if let Some(w) = start_data {
+            gs.data_wire = Some(w);
+        }
+        if let Some((from, port)) = gs.data_wire.clone() {
+            let outs = cat.outputs(g::op_of(&g::steps(&doc)[from]));
+            let fk = outs.iter().position(|p| p.name == port).unwrap_or(0);
+            let a = data_port_at(from, fk, outs.len(), true);
+            if let Some(p) = pointer {
+                draw_wire(
+                    &painter,
+                    &wire_points_h(a, p),
+                    Stroke::new(stroke_w * 1.5, DATA_WIRE),
+                    false,
+                );
+            }
+            if released {
+                gs.data_wire = None;
+                if let Some(p) = pointer
+                    && let Some((ti, tport, _)) =
+                        data_in_rects.iter().find(|(_, _, r)| r.contains(p))
+                {
+                    match g2::data_connect(&mut doc, &cat, from, &port, *ti, tport) {
                         Ok(()) => {
                             self.graph_commit(doc);
                             return;
@@ -1005,6 +1175,12 @@ impl App {
         }
         if let Some((i, port)) = cut_wire
             && g::disconnect(&mut doc, i, port).is_ok()
+        {
+            self.graph_commit(doc);
+            return;
+        }
+        if let Some((i, port)) = cut_data
+            && g2::data_disconnect(&mut doc, i, &port)
         {
             self.graph_commit(doc);
             return;
@@ -1045,8 +1221,13 @@ impl App {
             ui.weak(
                 "Click a step to edit it. Drag a step from the Add row onto the canvas; drag \
                  from a port at a step's foot to another step to connect them; right-click a \
-                 port to clear its jump. Double-click a step to set a breakpoint.",
+                 port to clear its jump. Drag a data output (right edge) onto a data input \
+                 (left edge) to wire values between steps. Double-click a step to set a \
+                 breakpoint.",
             );
+            if let Some(e) = &self.workflows.graph.field_error {
+                ui.colored_label(RED, e);
+            }
             ui.separator();
             if let Some(d) = self.graph_settings(ui, &doc) {
                 self.graph_commit(d);

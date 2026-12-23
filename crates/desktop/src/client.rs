@@ -1038,6 +1038,9 @@ pub enum WorkflowReply {
     Menu(Vec<serde_json::Value>),
     /// The built-in starter workflows (BuiltinWorkflow list).
     Builtins(Vec<serde_json::Value>),
+    /// The typed-port catalogue and type lattice (`{"ops","types"}`), for
+    /// the graph editor's data ports.
+    Ports(Box<serde_json::Value>),
     /// A built-in was copied into the project (StoredWorkflow).
     Copied(Box<serde_json::Value>),
     /// The passive workflows (PassiveHook list), after a read or a change.
@@ -3871,6 +3874,20 @@ impl Backend {
             Ok(Reply::Workflow(WorkflowReply::Builtins(json_list(
                 json_of(r, "builtins")?,
             ))))
+        });
+    }
+
+    /// The typed data-port catalogue and type lattice (for the graph
+    /// editor's data ports and its client-side type check).
+    pub fn workflow_ports(&self) {
+        self.call("WorkflowPorts", move |mut c| async move {
+            let r = c
+                .workflow_ports(pb::WorkflowListRequest {})
+                .await?
+                .into_inner();
+            Ok(Reply::Workflow(WorkflowReply::Ports(Box::new(json_of(
+                r, "ports",
+            )?))))
         });
     }
 

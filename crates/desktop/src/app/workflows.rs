@@ -438,6 +438,9 @@ impl App {
                 w.confirm_shell = false;
             }
             WorkflowReply::Builtins(b) => w.builtins = b,
+            WorkflowReply::Ports(v) => {
+                w.graph.ports = crate::workflow_data::Catalogue::parse(&v);
+            }
             WorkflowReply::Debug(v) => self.graph_debug_reply(*v),
             WorkflowReply::Triggers(v) => w.triggers.take(&v),
             WorkflowReply::Copied(v) => {

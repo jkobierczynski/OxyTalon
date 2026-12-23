@@ -290,6 +290,11 @@ pub fn rename(def: &mut Value, i: usize, new: &str) -> Result<(), String> {
         steps(def)
             .iter()
             .any(|s| JUMPS.iter().any(|k| s[*k].as_str() == Some(id)))
+            || def["connections"].as_array().is_some_and(|a| {
+                a.iter().any(|c| {
+                    c["from"]["step"].as_str() == Some(id) || c["to"]["step"].as_str() == Some(id)
+                })
+            })
     };
     if new.is_empty() {
         if let Some(o) = &old
@@ -315,6 +320,18 @@ pub fn rename(def: &mut Value, i: usize, new: &str) -> Result<(), String> {
             }
         }
     }
+    // Data connections name the step by id too (DP3): follow the rename.
+    if let Some(old) = &old
+        && let Some(arr) = def["connections"].as_array_mut()
+    {
+        for c in arr.iter_mut() {
+            for end in ["from", "to"] {
+                if c[end]["step"].as_str() == Some(old.as_str()) {
+                    c[end]["step"] = json!(new);
+                }
+            }
+        }
+    }
     steps_mut(def)[i]["id"] = json!(new);
     Ok(())
 }
@@ -326,14 +343,27 @@ pub fn remove(def: &mut Value, i: usize) {
         return;
     }
     let gone = steps_mut(def).remove(i);
-    if let Some(id) = gone["id"].as_str() {
+    if let Some(id) = gone["id"].as_str().map(str::to_string) {
         for s in steps_mut(def).iter_mut() {
             for k in ["next", "then", "else"] {
-                if s[k].as_str() == Some(id)
+                if s[k].as_str() == Some(id.as_str())
                     && let Some(o) = s.as_object_mut()
                 {
                     o.remove(k);
                 }
+            }
+        }
+        // Data connections touching the gone step go too (DP3), else the
+        // daemon's check refuses the saved workflow.
+        if let Some(arr) = def["connections"].as_array_mut() {
+            arr.retain(|c| {
+                c["from"]["step"].as_str() != Some(id.as_str())
+                    && c["to"]["step"].as_str() != Some(id.as_str())
+            });
+            if arr.is_empty()
+                && let Some(o) = def.as_object_mut()
+            {
+                o.remove("connections");
             }
         }
     }
@@ -1468,5 +1498,39 @@ mod tests {
         assert!(simple_test(&json!({"all": []})).is_none());
         assert!(make_test("a", "greater_than", "x", false).is_err());
         assert_eq!(summary(&d["steps"][3]), "INFO c");
+    }
+
+    #[test]
+    fn removing_a_step_drops_its_data_connections() {
+        let mut d = json!({
+            "steps": [
+                {"op": "endpoints", "id": "ep"},
+                {"op": "each", "id": "loop"}
+            ],
+            "connections": [
+                {"from": {"step": "ep", "port": "endpoints"}, "to": {"step": "loop", "port": "list"}}
+            ]
+        });
+        remove(&mut d, 0);
+        // The wire named the gone step, so it is dropped (and the now-empty
+        // array removed), else the daemon's check would refuse the save.
+        assert!(d.get("connections").is_none());
+    }
+
+    #[test]
+    fn renaming_a_step_follows_its_data_connections() {
+        let mut d = json!({
+            "steps": [
+                {"op": "endpoints", "id": "ep"},
+                {"op": "each", "id": "loop"}
+            ],
+            "connections": [
+                {"from": {"step": "ep", "port": "endpoints"}, "to": {"step": "loop", "port": "list"}}
+            ]
+        });
+        rename(&mut d, 0, "scan").unwrap();
+        assert_eq!(d["connections"][0]["from"]["step"].as_str(), Some("scan"));
+        // Clearing an id a connection still names is refused.
+        assert!(rename(&mut d, 1, "").is_err());
     }
 }
