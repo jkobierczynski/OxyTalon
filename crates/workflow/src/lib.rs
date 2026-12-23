@@ -42,6 +42,7 @@ use serde::{Deserialize, Serialize};
 pub mod cond;
 pub mod library;
 pub mod policy;
+pub mod ports;
 pub mod run;
 pub mod script;
 pub mod template;
@@ -52,6 +53,7 @@ mod tests;
 pub use cond::Condition;
 pub use library::{Builtin, PLAYBOOKS, builtin, builtins};
 pub use policy::{Approval, Policy};
+pub use ports::{Port, PortType};
 pub use run::{
     Checkpoint, ColorMark, CommandDone, CommandRequest, ConsoleRequest, Control, FindingDone, Host,
     HostError, JobDone, JobRequest, RaisedFinding, ReadRequest, Report, RunInput, RunOptions,
@@ -113,6 +115,9 @@ pub const SHELL_COMMAND_MAX: usize = 4 * 1024;
 /// Most items an `each` step walks through.
 pub const MAX_ITEMS: usize = 1_000;
 
+/// Most data-flow connections in one workflow.
+pub const MAX_CONNECTIONS: usize = 200;
+
 /// Variables every run may have, set from the input.
 pub const INPUTS: [&str; 4] = ["request", "response", "target", "payload"];
 
@@ -142,6 +147,28 @@ pub struct Workflow {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub menu: Option<Menu>,
     pub steps: Vec<Step>,
+    /// Typed data-flow wires between step ports (the graph editor). Each is
+    /// lowered to a template at [`Workflow::compile`] time, so an empty list
+    /// (the default) leaves a workflow exactly as it was. See [`ports`].
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub connections: Vec<DataLink>,
+}
+
+/// One end of a data-flow connection: a step (by its `id`) and one of its
+/// ports (see [`ports::inputs`] / [`ports::outputs`]).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PortRef {
+    pub step: String,
+    pub port: String,
+}
+
+/// A wire from one step's output port to another step's input port.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct DataLink {
+    pub from: PortRef,
+    pub to: PortRef,
 }
 
 /// At most this many characters in a menu label.
@@ -721,6 +748,12 @@ impl Workflow {
             }
         }
 
+        // Lower the data-flow connections onto a working copy of the ops: each
+        // wire becomes a `{{source_var.path}}` template on the sink's field.
+        // An empty list leaves `applied` identical to the original ops.
+        let mut applied: Vec<Op> = self.steps.iter().map(|s| s.op.clone()).collect();
+        self.lower_connections(&ids, &mut applied)?;
+
         let jump = |i: usize, id: &Option<String>| -> Result<Option<usize>, Error> {
             match id {
                 None => Ok(None),
@@ -739,7 +772,7 @@ impl Workflow {
                 None => None,
             };
             let next = jump(i, &s.next)?;
-            let op = s.op.compile(&known, &jump, i).map_err(|e| at(i, e))?;
+            let op = applied[i].compile(&known, &jump, i).map_err(|e| at(i, e))?;
             let mut reads: Vec<String> = Vec::new();
             if let Some(c) = &when {
                 c.refs(&mut reads);
@@ -777,6 +810,113 @@ impl Workflow {
             steps,
             policy,
         })
+    }
+
+    /// Lower every [`DataLink`] onto `applied`: type-check each wire and set
+    /// the sink field to a `{{source_var.path}}` template. `each.list` wires
+    /// are resolved first, so an `each`'s item type is known before another
+    /// wire reads it.
+    fn lower_connections(
+        &self,
+        ids: &BTreeMap<String, usize>,
+        applied: &mut [Op],
+    ) -> Result<(), Error> {
+        if self.connections.is_empty() {
+            return Ok(());
+        }
+        if self.connections.len() > MAX_CONNECTIONS {
+            return Err(Error::invalid(format!(
+                "{} connections; at most {MAX_CONNECTIONS}",
+                self.connections.len()
+            )));
+        }
+
+        // The element type wired into each `each` step, by step index.
+        let mut each_item: BTreeMap<usize, PortType> = BTreeMap::new();
+
+        let is_each_list = |link: &DataLink| -> bool {
+            ids.get(&link.to.step)
+                .and_then(|&ti| applied.get(ti))
+                .is_some_and(|op| matches!(op, Op::Each { .. }) && link.to.port == "list")
+        };
+        // `each.list` sinks first, then every other wire.
+        let order: Vec<usize> = (0..self.connections.len())
+            .filter(|&i| is_each_list(&self.connections[i]))
+            .chain((0..self.connections.len()).filter(|&i| !is_each_list(&self.connections[i])))
+            .collect();
+
+        for ci in order {
+            let link = &self.connections[ci];
+            let fi = *ids.get(&link.from.step).ok_or_else(|| {
+                Error::invalid(format!(
+                    "a connection starts at unknown step {:?}",
+                    link.from.step
+                ))
+            })?;
+            let ti = *ids.get(&link.to.step).ok_or_else(|| {
+                Error::invalid(format!(
+                    "a connection ends at unknown step {:?}",
+                    link.to.step
+                ))
+            })?;
+            if fi == ti {
+                return Err(Error::invalid(format!(
+                    "a connection joins step {:?} to itself",
+                    link.from.step
+                )));
+            }
+
+            let item = each_item.get(&fi).cloned().unwrap_or(PortType::String);
+            let out = ports::output(&applied[fi], &link.from.port, &item).ok_or_else(|| {
+                Error::invalid(format!(
+                    "step {:?} has no output port {:?}",
+                    link.from.step, link.from.port
+                ))
+            })?;
+            let in_ty = ports::inputs(&applied[ti])
+                .into_iter()
+                .find(|p| p.name == link.to.port)
+                .ok_or_else(|| {
+                    Error::invalid(format!(
+                        "step {:?} has no input port {:?}",
+                        link.to.step, link.to.port
+                    ))
+                })?
+                .ty;
+
+            if !out.ty.assignable(&in_ty) {
+                if out.ty.is_list_like() && in_ty.is_scalar() {
+                    return Err(Error::invalid(format!(
+                        "connection from {}.{} ({}) to {}.{} ({}): a list cannot feed a single value — insert an `each` node between them to loop over the items",
+                        link.from.step,
+                        link.from.port,
+                        out.ty.as_str(),
+                        link.to.step,
+                        link.to.port,
+                        in_ty.as_str(),
+                    )));
+                }
+                return Err(Error::invalid(format!(
+                    "connection from {}.{} ({}) to {}.{} ({}): the types are not compatible",
+                    link.from.step,
+                    link.from.port,
+                    out.ty.as_str(),
+                    link.to.step,
+                    link.to.port,
+                    in_ty.as_str(),
+                )));
+            }
+
+            // Record the `each` item type from the list it is wired to.
+            if matches!(&applied[ti], Op::Each { .. }) && link.to.port == "list" {
+                let elem = out.ty.element().unwrap_or(PortType::Json);
+                each_item.insert(ti, elem);
+            }
+
+            let template = format!("{{{{{}{}}}}}", out.var, out.path);
+            ports::set_input(&mut applied[ti], &link.to.port, template)?;
+        }
+        Ok(())
     }
 }
 

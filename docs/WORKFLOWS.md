@@ -95,6 +95,23 @@ A variable holding JSON (a `job` step's result, a `javascript` step's object) of
 
 A template that reads a variable that is not set fails the run at that step. Variables are checked when the workflow is saved: a template that names a variable no step sets is refused.
 
+## Connections (data-flow wires)
+
+A workflow may wire one step's output to another step's input, instead of writing the template by hand. The graph editor draws these as edges; in the JSON they are a `connections` list:
+
+```json
+"connections": [
+  {"from": {"step": "crawl", "port": "endpoints"}, "to": {"step": "loop", "port": "list"}},
+  {"from": {"step": "loop", "port": "item"}, "to": {"step": "scan", "port": "params"}}
+]
+```
+
+Each end names a step by its `id` and one of its ports. At save time every wire is **lowered to a template**: the sink's field becomes `{{source_var.path}}`, so a wired workflow runs exactly like a hand-written one and keeps the same policy, budget and scope checks. An empty list (the default) changes nothing.
+
+Ports are typed. The types are `string`, `number`, `bool`, `json`, `list<T>`, and the domain types `url`, `host`, `endpoints`, `findings`, `credential` and `flow`. A wire is allowed when the source type fits the sink: a domain type feeds its base (`url`→`string`, `flow`→`number`, `endpoints`→`list<json>`), anything feeds `json`, and lists are checked element by element. The check is one-directional — a `string` does not feed a `url`.
+
+A list output (such as a job's `endpoints` or `urls`) cannot feed a single value directly: put an `each` node between them and wire the list to `each.list`, then wire `each.item` onward. The item takes the list's element type (`list<url>` → `item` is a `url`). A field that is both hand-set and wired, or wired twice, is a save error.
+
 ## Conditions
 
 ```json

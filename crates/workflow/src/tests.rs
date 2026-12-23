@@ -1342,3 +1342,178 @@ fn menu_entries_are_checked() {
         assert!(with(bad).is_err(), "{bad}");
     }
 }
+
+// --- Typed data-flow connections (DP1) -------------------------------------
+
+/// A scalar wire lowers to a `{{var}}` template and feeds the sink at run time.
+#[test]
+fn a_scalar_connection_lowers_to_a_template_and_runs() {
+    let c = wf(r#"{
+      "name": "wire", "max_sends": 0,
+      "steps": [
+        {"id": "a", "op": "set", "var": "u", "value": "ok"},
+        {"id": "b", "op": "output", "value": ""}
+      ],
+      "connections": [
+        {"from": {"step": "a", "port": "value"}, "to": {"step": "b", "port": "value"}}
+      ]
+    }"#);
+    let r = run_offline(&c, input());
+    assert_eq!(r.status, RunStatus::Completed, "{r:?}");
+    assert_eq!(r.output.as_deref(), Some(b"ok".as_slice()));
+}
+
+/// A list output into a scalar input is refused and points at `each`.
+#[test]
+fn a_list_into_a_scalar_asks_for_an_each() {
+    let msg = err(r#"{
+      "name": "fan", "max_sends": 0,
+      "steps": [
+        {"id": "src", "op": "endpoints", "into": "eps"},
+        {"id": "enc", "op": "codec", "into": "x", "ops": ["base64"], "input": ""}
+      ],
+      "connections": [
+        {"from": {"step": "src", "port": "urls"}, "to": {"step": "enc", "port": "input"}}
+      ]
+    }"#);
+    assert!(msg.contains("each"), "{msg}");
+    assert!(msg.contains("list<url>"), "{msg}");
+}
+
+/// An `each` between a list source and a scalar sink type-checks: the list's
+/// element type flows to `each.item`, which feeds the scalar input.
+#[test]
+fn an_each_fans_a_list_out_to_a_scalar() {
+    let c = wf(r#"{
+      "name": "fan-ok", "max_sends": 0,
+      "steps": [
+        {"id": "src", "op": "endpoints", "into": "eps"},
+        {"id": "loop", "op": "each", "var": "u", "done": "end", "next": "body"},
+        {"id": "body", "op": "codec", "into": "enc", "ops": ["base64"], "input": ""},
+        {"id": "end", "op": "stop"}
+      ],
+      "connections": [
+        {"from": {"step": "src", "port": "urls"}, "to": {"step": "loop", "port": "list"}},
+        {"from": {"step": "loop", "port": "item"}, "to": {"step": "body", "port": "input"}}
+      ]
+    }"#);
+    // The lowering reached both sinks: each.list and body.input were wired.
+    assert_eq!(c.def.connections.len(), 2);
+}
+
+/// A field that is both hand-set and wired is a compile error.
+#[test]
+fn a_field_wired_and_hand_set_is_refused() {
+    let msg = err(r#"{
+      "name": "clash", "max_sends": 0,
+      "steps": [
+        {"id": "a", "op": "set", "var": "u", "value": "ok"},
+        {"id": "b", "op": "codec", "into": "x", "ops": ["base64"], "input": "hello"}
+      ],
+      "connections": [
+        {"from": {"step": "a", "port": "value"}, "to": {"step": "b", "port": "input"}}
+      ]
+    }"#);
+    assert!(msg.contains("already set"), "{msg}");
+}
+
+/// Two wires into one input are refused (the second finds the field taken).
+#[test]
+fn two_wires_into_one_input_are_refused() {
+    let msg = err(r#"{
+      "name": "double", "max_sends": 0,
+      "steps": [
+        {"id": "a", "op": "set", "var": "u", "value": "a"},
+        {"id": "b", "op": "set", "var": "v", "value": "b"},
+        {"id": "c", "op": "codec", "into": "x", "ops": ["base64"], "input": ""}
+      ],
+      "connections": [
+        {"from": {"step": "a", "port": "value"}, "to": {"step": "c", "port": "input"}},
+        {"from": {"step": "b", "port": "value"}, "to": {"step": "c", "port": "input"}}
+      ]
+    }"#);
+    assert!(msg.contains("already set"), "{msg}");
+}
+
+/// Unknown steps and ports on a connection are named.
+#[test]
+fn unknown_connection_ends_are_named() {
+    let base = r#"{
+      "name": "bad", "max_sends": 0,
+      "steps": [
+        {"id": "a", "op": "set", "var": "u", "value": "ok"},
+        {"id": "b", "op": "output", "value": ""}
+      ],
+      "connections": [CONN]
+    }"#;
+    let with = |conn: &str| err(&base.replace("CONN", conn));
+    assert!(
+        with(r#"{"from":{"step":"nope","port":"value"},"to":{"step":"b","port":"value"}}"#)
+            .contains("unknown step"),
+    );
+    assert!(
+        with(r#"{"from":{"step":"a","port":"value"},"to":{"step":"nope","port":"value"}}"#)
+            .contains("unknown step"),
+    );
+    assert!(
+        with(r#"{"from":{"step":"a","port":"nope"},"to":{"step":"b","port":"value"}}"#)
+            .contains("output port"),
+    );
+    assert!(
+        with(r#"{"from":{"step":"a","port":"value"},"to":{"step":"b","port":"nope"}}"#)
+            .contains("input port"),
+    );
+    assert!(
+        with(r#"{"from":{"step":"a","port":"value"},"to":{"step":"a","port":"value"}}"#)
+            .contains("itself"),
+    );
+}
+
+/// Connections survive a JSON round trip, and an empty list is omitted.
+#[test]
+fn connections_round_trip_and_default_to_empty() {
+    let json = r#"{
+      "name": "rt", "max_sends": 0,
+      "steps": [
+        {"id": "a", "op": "set", "var": "u", "value": "ok"},
+        {"id": "b", "op": "output", "value": ""}
+      ],
+      "connections": [
+        {"from": {"step": "a", "port": "value"}, "to": {"step": "b", "port": "value"}}
+      ]
+    }"#;
+    let w = Workflow::from_json(json.as_bytes()).expect("compiles");
+    assert_eq!(w.connections.len(), 1);
+    let out = serde_json::to_vec(&w).expect("serialize");
+    let again = Workflow::from_json(&out).expect("round trip");
+    assert_eq!(w, again);
+
+    // A workflow with no connections omits the field entirely.
+    let plain = Workflow::from_json(
+        br#"{"name":"plain","max_sends":0,"steps":[{"op":"output","value":"x"}]}"#,
+    )
+    .expect("compiles");
+    assert!(plain.connections.is_empty());
+    let text = serde_json::to_string(&plain).expect("serialize");
+    assert!(!text.contains("connections"), "{text}");
+}
+
+/// The port type lattice: refinements assign to their base, lists are
+/// covariant, json is the top, and scalars never widen to lists.
+#[test]
+fn the_type_lattice_is_one_directional() {
+    use ports::PortType::{Endpoints, Flow, Host, Json, List, Number, String as Str, Url};
+    assert!(Url.assignable(&Str));
+    assert!(Host.assignable(&Str));
+    assert!(Flow.assignable(&Number));
+    assert!(Url.assignable(&Json));
+    assert!(Endpoints.assignable(&PortType::list_json()));
+    assert!(List(Box::new(Url)).assignable(&List(Box::new(Str))));
+    // Not the other way, and not list into scalar.
+    assert!(!Str.assignable(&Url));
+    assert!(!Number.assignable(&Flow));
+    assert!(!Endpoints.assignable(&Str));
+    assert!(PortType::list_json().assignable(&Json));
+    assert_eq!(Url.as_str(), "url");
+    assert_eq!(PortType::list_json().as_str(), "list<json>");
+}
