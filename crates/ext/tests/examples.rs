@@ -371,3 +371,115 @@ Content-Type: application/json\\r\\n\\r\\n{\\\"role\\\":\\\"admin\\\"}";
     let text = ui::to_text(&node);
     assert!(text.contains("x@y.test"), "poc built from the flow: {text}");
 }
+
+#[test]
+fn session_cookie_example_loads_and_works() {
+    let Some(bytes) = dist("session-cookie", "session-cookie.wasm") else {
+        return;
+    };
+    let host = Host::new().unwrap();
+    let component = host.compile(&bytes).unwrap();
+
+    // It imports nothing (no capabilities, no WASI) and exports command + ui.
+    let shape = host.shape(&component).unwrap();
+    assert!(
+        shape.imports.is_empty(),
+        "the session-cookie example should import nothing, got {:?}",
+        shape.imports
+    );
+    assert_eq!(
+        shape.exports,
+        [Export::Command, Export::Ui]
+            .into_iter()
+            .collect::<BTreeSet<_>>()
+    );
+
+    let mut ext = host
+        .load(
+            &component,
+            &Default::default(),
+            Limits::default(),
+            Box::new(NoServices::default()),
+        )
+        .unwrap();
+
+    // A real Flask cookie (itsdangerous 2.2, secret "dev-secret-key").
+    const FLASK: &str = "eyJ1c2VyIjoiYWRtaW4iLCJpZCI6MX0.aywqnw.B_vK51gvqEsAWzP2nb09dYcqkBc";
+
+    // decode: detect the framework and read the session.
+    let out = ext
+        .run_command(
+            "decode",
+            &format!(r#"{{"form":{{"cookie":"{FLASK}"}}}}"#),
+            None,
+        )
+        .unwrap();
+    let decoded = out.result.expect("decode ok");
+    assert!(decoded.contains(r#""framework":"Flask""#), "{decoded}");
+    assert!(decoded.contains("admin"), "{decoded}");
+    assert_eq!(out.sends, 0, "a read command sends nothing");
+
+    // crack: the default wordlist finds the weak secret.
+    let out = ext
+        .run_command(
+            "crack",
+            &format!(r#"{{"form":{{"cookie":"{FLASK}","wordlist":""}}}}"#),
+            None,
+        )
+        .unwrap();
+    let cracked = out.result.expect("crack ok");
+    assert!(
+        cracked.contains(r#""secret":"dev-secret-key""#),
+        "{cracked}"
+    );
+
+    // sign: re-sign a modified session, reproducing the Flask format.
+    let params = r#"{"form":{"framework":"Flask","payload":"{\"user\":\"root\",\"id\":0}","secret":"dev-secret-key","timestamp":"1798056607"}}"#;
+    let out = ext.run_command("sign", params, None).unwrap();
+    let signed = out.result.expect("sign ok");
+    assert!(signed.contains(r#""source":"sign""#), "{signed}");
+    assert!(signed.contains(r#""ok":true"#), "{signed}");
+
+    // The workbench view renders a tree the host's vocabulary accepts, and
+    // after a decode it shows the session.
+    let tree = ext
+        .render("workbench", r#"{"form":{"cookie":""},"result":null}"#)
+        .unwrap()
+        .expect("workbench view ok");
+    ui::check(&tree, &["decode", "crack", "sign"]).expect("valid workbench tree");
+
+    let out = ext
+        .run_command(
+            "decode",
+            &format!(r#"{{"form":{{"cookie":"{FLASK}"}}}}"#),
+            None,
+        )
+        .unwrap();
+    let decoded = out.result.unwrap();
+    let ctx = format!(
+        r#"{{"form":{{"cookie":"{FLASK}"}},"result":{{"command":"decode","ok":true,"output":{decoded}}}}}"#
+    );
+    let tree = ext
+        .render("workbench", &ctx)
+        .unwrap()
+        .expect("workbench view ok");
+    let node = ui::check(&tree, &["decode", "crack", "sign"]).expect("valid tree");
+    assert!(
+        ui::to_text(&node).contains("admin"),
+        "decoded session shown"
+    );
+
+    // The message view decodes a session cookie from a flow's request head.
+    let flow = format!(
+        r#"{{"flow":{{"request":{{"head":"GET /app HTTP/1.1\r\nCookie: session={FLASK}\r\n\r\n"}}}}}}"#
+    );
+    let tree = ext
+        .render("cookie", &flow)
+        .unwrap()
+        .expect("cookie view ok");
+    let node = ui::check(&tree, &[]).expect("valid cookie tree");
+    assert!(
+        ui::to_text(&node).contains("Flask"),
+        "framework shown in the message tab"
+    );
+}

@@ -122,6 +122,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "oxytalon-ext-session-cookie"
+version = "0.1.0"
+dependencies = [
+ "oxytalon-extension-sdk",
+ "session-cookie-core",
+]
+
+[[package]]
 name = "oxytalon-extension-sdk"
 version = "0.1.0"
 dependencies = [
@@ -206,6 +214,13 @@ dependencies = [
  "serde",
  "serde_core",
  "zmij",
+]
+
+[[package]]
+name = "session-cookie-core"
+version = "0.1.0"
+dependencies = [
+ "oxytalon-extension-sdk",
 ]
 
 [[package]]
