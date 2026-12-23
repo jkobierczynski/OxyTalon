@@ -80,6 +80,37 @@ pub struct Manifest {
     /// extension reads the values through the `settings` import.
     #[serde(default, rename = "setting", skip_serializing_if = "Vec::is_empty")]
     pub settings: Vec<SettingDef>,
+    /// Its payload groups (`[[payloads]]` tables): named payload lists that
+    /// show up in the Fuzzer's payload sources and the "Insert payload"
+    /// menu, each backed by the extension's `payload-generator` export run
+    /// with the group's `params`. Needs `payload-generator` in `provides`.
+    #[serde(default, rename = "payloads", skip_serializing_if = "Vec::is_empty")]
+    pub payloads: Vec<PayloadDef>,
+}
+
+/// Most payload groups one extension may declare.
+pub const MAX_PAYLOAD_GROUPS: usize = 32;
+
+/// One payload group (`[[payloads]]`). Its id is `ext:<extension>/<name>`.
+/// Clients fill it by running the extension's `payload-generator` with
+/// `params` (JSON text). A generator that takes no options still lists as
+/// one group named for the extension with `params = "{}"`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PayloadDef {
+    /// Lowercase letters, digits and `-`, 1 to 40 characters.
+    pub name: String,
+    /// A short human title.
+    pub title: String,
+    #[serde(default)]
+    pub description: String,
+    /// The JSON passed to the generator for this group (`{}` by default).
+    #[serde(default)]
+    pub params: String,
+    /// Most payloads to take from the generator for this group (0 means the
+    /// host default).
+    #[serde(default)]
+    pub max: u32,
 }
 
 /// Most views one extension may declare.
@@ -456,7 +487,48 @@ impl Manifest {
         self.validate_transforms()?;
         self.validate_columns()?;
         self.validate_statuses()?;
+        self.validate_payloads()?;
         self.validate_settings()
+    }
+
+    fn validate_payloads(&self) -> Result<(), Error> {
+        if self.payloads.is_empty() {
+            return Ok(());
+        }
+        if !self.provides().contains(&Export::PayloadGenerator) {
+            return Err(Error::invalid(
+                "payload groups ([[payloads]]) run the generator, so the manifest must provide payload-generator",
+            ));
+        }
+        if self.payloads.len() > MAX_PAYLOAD_GROUPS {
+            return Err(Error::invalid(format!(
+                "at most {MAX_PAYLOAD_GROUPS} payload groups"
+            )));
+        }
+        let mut seen = std::collections::BTreeSet::new();
+        for p in &self.payloads {
+            Self::check_ui_name("payloads", &p.name)?;
+            if !seen.insert(p.name.as_str()) {
+                return Err(Error::invalid(format!(
+                    "payload group {:?} is named twice",
+                    p.name
+                )));
+            }
+            Self::check_ui_text("payloads", &p.name, &p.title, &p.description)?;
+            if !p.params.is_empty() && serde_json::from_str::<serde_json::Value>(&p.params).is_err()
+            {
+                return Err(Error::invalid(format!(
+                    "payload group {:?}: params is not valid JSON",
+                    p.name
+                )));
+            }
+        }
+        Ok(())
+    }
+
+    /// The payload group named `name`.
+    pub fn payload_group(&self, name: &str) -> Option<&PayloadDef> {
+        self.payloads.iter().find(|p| p.name == name)
     }
 
     fn validate_settings(&self) -> Result<(), Error> {

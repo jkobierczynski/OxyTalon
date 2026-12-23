@@ -95,6 +95,11 @@ service OxyTalon {
   rpc ExtensionLog(ExtensionLogRequest) returns (ExtensionLogReply);
   // Run its payload generator (sends nothing).
   rpc ExtensionGenerate(ExtensionGenerateRequest) returns (ExtensionGenerateReply);
+  // The payload groups a person can pick: the built-in starter library and
+  // the groups of loaded extensions.
+  rpc ListPayloadGroups(ListPayloadGroupsRequest) returns (OrganizerJsonReply);
+  // One group's payloads (built-in or an extension's).
+  rpc GetPayloadGroup(GetPayloadGroupRequest) returns (OrganizerJsonReply);
   // Run an extension command. Agents: risk read runs, change and send
   // follow the approval policy (send costs max_sends). Audited
   // extension.command.
@@ -1266,7 +1271,19 @@ message PayloadSource {
     BruteForce brute_force = 4;
     NullPayloads null = 5;
     PayloadVariants variants = 6;
+    // A built-in library group or an extension's payload group.
+    LibraryPayloads library = 7;
   }
+}
+// A named payload group, resolved by the daemon (the built-in starter
+// library, or an extension's payload-generator).
+message LibraryPayloads {
+  // A built-in group id ("xss", "sqli", ...) or an extension group
+  // ("ext:<id>" or "ext:<id>/<name>"). See ListPayloadGroups.
+  string group = 1;
+  // JSON passed to an extension generator for this group; ignored for a
+  // built-in group. Empty uses the group's stored params.
+  string params = 2;
 }
 message PayloadSet {
   repeated PayloadSource sources = 1;
@@ -2404,6 +2421,17 @@ message ExtensionInfo {
   // to be filled in and that are not.
   repeated string settings = 30;
   repeated string settings_needed = 31;
+  // Its payload groups ([[payloads]] tables).
+  repeated ExtensionPayloadInfo payloads = 32;
+}
+message ExtensionPayloadInfo {
+  string name = 1;
+  // ext:<extension>/<name>.
+  string group_id = 2;
+  string title = 3;
+  string description = 4;
+  // The JSON passed to the generator for this group.
+  string params = 5;
 }
 // What an extension needs to run ([requires] table).
 message ExtensionRequires {
@@ -2658,6 +2686,15 @@ message ExtensionGenerateRequest {
   string params = 2;
 }
 message ExtensionGenerateReply { repeated bytes payloads = 1; }
+
+message ListPayloadGroupsRequest {}
+message GetPayloadGroupRequest {
+  // A built-in group id (e.g. "xss") or an extension group ("ext:<id>" or
+  // "ext:<id>/<name>").
+  string id = 1;
+  // At most this many payloads (0: the group's own cap).
+  uint32 limit = 2;
+}
 
 message ModuleLoadable {
   // Built-in modules that may not be loaded; every other one may.

@@ -102,6 +102,28 @@ fn decoder_transform_output(r: &pb::ExtensionCommandReply) -> Result<Vec<u8>, St
     Err("the command returned neither \"output\" (base64) nor \"text\"".into())
 }
 
+/// Decode a lowercase-hex string (how a non-UTF-8 payload is carried in
+/// the payload-group JSON); a bad pair is skipped.
+fn decode_hex(s: &str) -> Vec<u8> {
+    let d = |c: u8| match c {
+        b'0'..=b'9' => Some(c - b'0'),
+        b'a'..=b'f' => Some(c - b'a' + 10),
+        b'A'..=b'F' => Some(c - b'A' + 10),
+        _ => None,
+    };
+    let b = s.as_bytes();
+    let mut out = Vec::with_capacity(b.len() / 2);
+    let mut i = 0;
+    while i + 1 < b.len() {
+        match (d(b[i]), d(b[i + 1])) {
+            (Some(h), Some(l)) => out.push((h << 4) | l),
+            _ => break,
+        }
+        i += 2;
+    }
+    out
+}
+
 fn snake(s: &str) -> String {
     let mut out = String::new();
     for (i, c) in s.chars().enumerate() {
@@ -799,6 +821,9 @@ pub enum Reply {
     /// Every finding, for the Dashboard's "new findings today" card (kept
     /// apart from the Findings view's filtered list).
     DashFindings(Box<pb::ListFindingsReply>),
+    /// The payload library for the "Insert payload" menu and the Intruder
+    /// payload sets (built-in groups and loaded extensions' groups).
+    PayloadLibrary(Box<crate::editor::PayloadLibrary>),
     /// One finding with its occurrences.
     Finding(Box<pb::GetFindingReply>),
     /// A status change succeeded.
@@ -4674,6 +4699,52 @@ impl Backend {
 
     /// Every finding (default filter), for the Dashboard summary card. The
     /// reply routes to the Dashboard, not the Findings view.
+    /// Load the payload library: the built-in groups and the groups loaded
+    /// extensions provide, each with its payloads (capped), for the "Insert
+    /// payload" menu and the Intruder's named payload sets.
+    pub fn payload_library(&self) {
+        use crate::editor::{PayloadGroup, PayloadLibrary};
+        self.call("ListPayloadGroups", move |mut c| async move {
+            let list = c
+                .list_payload_groups(pb::ListPayloadGroupsRequest {})
+                .await?
+                .into_inner();
+            let v: serde_json::Value = serde_json::from_str(&list.json).unwrap_or_default();
+            let mut groups = Vec::new();
+            if let Some(arr) = v["groups"].as_array() {
+                for g in arr {
+                    let Some(id) = g["id"].as_str() else { continue };
+                    let title = g["title"].as_str().unwrap_or(id).to_string();
+                    let one = c
+                        .get_payload_group(pb::GetPayloadGroupRequest {
+                            id: id.to_string(),
+                            limit: 500,
+                        })
+                        .await?
+                        .into_inner();
+                    let pv: serde_json::Value = serde_json::from_str(&one.json).unwrap_or_default();
+                    let items = pv["payloads"]
+                        .as_array()
+                        .map(|a| {
+                            a.iter()
+                                .map(|p| match p.as_str() {
+                                    Some(s) => s.as_bytes().to_vec(),
+                                    None => p["hex"].as_str().map(decode_hex).unwrap_or_default(),
+                                })
+                                .collect()
+                        })
+                        .unwrap_or_default();
+                    groups.push(PayloadGroup {
+                        id: id.to_string(),
+                        title,
+                        items,
+                    });
+                }
+            }
+            Ok(Reply::PayloadLibrary(Box::new(PayloadLibrary { groups })))
+        });
+    }
+
     pub fn dashboard_findings(&self) {
         self.call("ListFindings", move |mut c| async move {
             let r = c

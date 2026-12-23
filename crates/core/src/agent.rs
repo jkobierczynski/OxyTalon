@@ -1084,6 +1084,8 @@ impl Engine {
             Action::FuzzStart(spec) => {
                 let (target, request) = self.resolve_job_source(&spec.source)?;
                 spec.source = JobSource::Resolved { target, request };
+                // The payloads the person sees are the ones that run.
+                self.resolve_payload_sources(&mut spec.sets)?;
                 // The payload workflow the person sees is the one that runs.
                 if let Some(pw) = &mut spec.payload_workflow
                     && pw.definition.is_none()
@@ -1114,6 +1116,12 @@ impl Engine {
             Action::RaceStart(spec) => {
                 let (target, request) = self.resolve_job_source(&spec.source)?;
                 spec.source = JobSource::Resolved { target, request };
+                if let Some(set) = &mut spec.payloads {
+                    let mut sets = [std::mem::take(set)];
+                    self.resolve_payload_sources(&mut sets)?;
+                    let [resolved] = sets;
+                    *set = resolved;
+                }
                 let n = self.prepare_race(spec)?.requests.len() as u64;
                 let extra =
                     snapshot_session(self, &mut spec.session)?.map_or(0, |c| race_extra(&c));

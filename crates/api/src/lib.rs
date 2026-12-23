@@ -4186,6 +4186,23 @@ impl OxyTalon for Service {
         Ok(Response::new(pb::ExtensionGenerateReply { payloads }))
     }
 
+    async fn list_payload_groups(
+        &self,
+        _req: Request<pb::ListPayloadGroupsRequest>,
+    ) -> Result<Response<pb::OrganizerJsonReply>, Status> {
+        let v = blocking(&self.engine, |e| e.payload_groups()).await?;
+        Ok(json_reply(&v))
+    }
+
+    async fn get_payload_group(
+        &self,
+        req: Request<pb::GetPayloadGroupRequest>,
+    ) -> Result<Response<pb::OrganizerJsonReply>, Status> {
+        let r = req.into_inner();
+        let v = blocking(&self.engine, move |e| e.payload_group(&r.id, r.limit)).await?;
+        Ok(json_reply(&v))
+    }
+
     async fn run_extension_command(
         &self,
         req: Request<pb::RunExtensionCommandRequest>,

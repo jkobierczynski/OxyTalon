@@ -47,6 +47,7 @@ mod network;
 mod oast;
 mod organizer;
 mod panes;
+mod payloads;
 mod playbook;
 mod pools;
 mod proof;
@@ -287,6 +288,10 @@ enum Command {
     /// from when they name it (`fuzz start --pool`).
     #[command(subcommand)]
     Pools(pools::PoolsCmd),
+    /// Payload library: the built-in starter groups and extension payload
+    /// groups a fuzz can draw from (`fuzz start --payloads lib:GROUP`).
+    #[command(subcommand)]
+    Payloads(payloads::PayloadsCmd),
     /// Active scans: run the attack rules over flows, a site-map subtree or a
     /// raw request; status, results, cancel, rules and policy.
     #[command(subcommand)]
@@ -2360,6 +2365,7 @@ waiting for the browser to exit..."
         Command::Fuzz(cmd) => fuzz::fuzz(cmd, &mut client().await?, out).await?,
         Command::Race(args) => fuzz::race(args, &mut client().await?, out).await?,
         Command::Pools(cmd) => pools::pools(cmd, &mut client().await?, out).await?,
+        Command::Payloads(cmd) => payloads::payloads(cmd, &mut client().await?, out).await?,
         Command::Active(cmd) => active::active(cmd, &mut client().await?, out).await?,
         Command::Smuggle(cmd) => smuggle::smuggle(cmd, &mut client().await?, out).await?,
         Command::Crawl(cmd) => crawl::crawl(cmd, &mut client().await?, out).await?,

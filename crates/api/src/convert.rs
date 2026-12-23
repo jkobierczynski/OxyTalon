@@ -1211,6 +1211,11 @@ pub fn payload_set_from_pb(s: pb::PayloadSet) -> Result<PayloadSet, Error> {
                 count: n.count,
                 value: n.value,
             }),
+            Some(S::Library(l)) => Ok(oxytalon_core::jobs::Source::Library {
+                group: l.group,
+                params: l.params,
+                items: Vec::new(),
+            }),
             Some(S::Variants(v)) => {
                 use oxytalon_core::jobs::{CaseMode, VariantKind};
                 let variant = match v.kind.as_str() {
@@ -3635,6 +3640,22 @@ pub fn extension_to_pb(x: oxytalon_core::extensions::ExtensionView) -> pb::Exten
                 title: s.title,
                 description: s.description,
                 command: s.command,
+            })
+            .collect(),
+        payloads: x
+            .payloads
+            .into_iter()
+            .map(|p| pb::ExtensionPayloadInfo {
+                group_id: format!(
+                    "{}{}/{}",
+                    oxytalon_core::extensions::MODULE_PREFIX,
+                    x.stored.id,
+                    p.name
+                ),
+                name: p.name,
+                title: p.title,
+                description: p.description,
+                params: p.params,
             })
             .collect(),
         signature: x.signature.map(|s| pb::ExtensionSignatureInfo {

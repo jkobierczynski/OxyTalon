@@ -654,6 +654,11 @@ pub struct App {
     network: network::NetworkUi,
     auth: auth::AuthUi,
     js: jsminer::JsUi,
+    /// The payload library for the "Insert payload" menu (built-in groups
+    /// and loaded extensions'), loaded once from the daemon.
+    payload_library: std::rc::Rc<crate::editor::PayloadLibrary>,
+    /// Whether the payload library has been asked for yet this connection.
+    payload_library_asked: bool,
 }
 
 impl App {
@@ -820,6 +825,8 @@ impl App {
             proxy_settings: proxy_settings::ProxySettingsUi::default(),
             auth: auth::AuthUi::default(),
             js: jsminer::JsUi::default(),
+            payload_library: std::rc::Rc::new(crate::editor::PayloadLibrary::default()),
+            payload_library_asked: false,
         };
         let last = if app.config.last_was_remote {
             app.config
@@ -1403,6 +1410,7 @@ impl App {
             | Reply::FindingsDiff(_)
             | Reply::PassiveStatus(_)) => self.findings_reply(r),
             Reply::DashFindings(r) => self.dashboard.on_findings(&r),
+            Reply::PayloadLibrary(lib) => self.payload_library = std::rc::Rc::from(lib),
             r @ (Reply::FuzzBase(_)
             | Reply::JobStarted(_)
             | Reply::Jobs(_)
@@ -1476,6 +1484,9 @@ impl App {
                 {
                     self.view = View::History;
                 }
+                // Extensions may have changed, so their payload groups may
+                // have too: load the library again the next time it is shown.
+                self.payload_library_asked = false;
             }
             r @ (Reply::OrgList(..)
             | Reply::OrgOverview(_)
@@ -4151,7 +4162,18 @@ impl App {
                 return;
             }
         }
+        self.ensure_payload_library();
+        self.held_editor.set_payloads(self.payload_library.clone());
         self.held_editor.show(ui);
+    }
+
+    /// Ask the daemon for the payload library once per connection (the
+    /// "Insert payload" menu's groups). Cheap on a reconnect: just a flag.
+    fn ensure_payload_library(&mut self) {
+        if !self.payload_library_asked {
+            self.payload_library_asked = true;
+            self.backend.payload_library();
+        }
     }
 
     // ---- Match and replace rule panes ------------------------------------
@@ -5060,6 +5082,9 @@ impl App {
         self.replay_panes_update(ui.ctx());
         pane_tab_row(ui, &mut self.replay_req_tabs, &self.replay_panes, false);
         if !self.replay_req_tabs.show(ui, &self.replay_panes, false) {
+            self.ensure_payload_library();
+            self.replay_editor
+                .set_payloads(self.payload_library.clone());
             self.replay_editor.show(ui);
         }
     }

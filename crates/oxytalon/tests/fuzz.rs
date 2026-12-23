@@ -419,6 +419,55 @@ async fn fuzz_and_race_from_the_cli() {
     assert_eq!(v["data"]["total"], 5, "{v}");
     assert!(received.lock().unwrap().is_empty(), "{v}");
 
+    // The payload library: list the groups, show one, and fuzz from it.
+    let (code, v) = blocking({
+        let pp = pp.clone();
+        move || oxy(&pp, &["payloads", "list"])
+    })
+    .await;
+    assert_eq!(code, 0, "{v}");
+    let groups = v["data"]["groups"].as_array().unwrap();
+    let xss = groups
+        .iter()
+        .find(|g| g["id"] == "xss")
+        .expect("built-in xss group is listed");
+    assert_eq!(xss["source"], "builtin");
+
+    let (code, v) = blocking({
+        let pp = pp.clone();
+        move || oxy(&pp, &["payloads", "show", "xss"])
+    })
+    .await;
+    assert_eq!(code, 0, "{v}");
+    let count = v["data"]["payloads"].as_array().unwrap().len();
+    assert!(count >= 4, "the xss group should hold several payloads");
+
+    // A fuzz drawing from lib:xss previews exactly that many requests.
+    let (code, v) = blocking({
+        let (pp, req, u) = (pp.clone(), req.clone(), url.clone());
+        move || {
+            oxy(
+                &pp,
+                &[
+                    "fuzz",
+                    "start",
+                    "--target",
+                    &u,
+                    "--raw",
+                    &req,
+                    "--payloads",
+                    "lib:xss",
+                    "--dry-run",
+                ],
+            )
+        }
+    })
+    .await;
+    assert_eq!(code, 0, "{v}");
+    assert_eq!(v["data"]["state"], "preview", "{v}");
+    assert_eq!(v["data"]["total"], count as u64, "{v}");
+    assert!(received.lock().unwrap().is_empty());
+
     engine.shutting_down(&Origin::System);
     server.abort();
     engine.verify_audit().unwrap();

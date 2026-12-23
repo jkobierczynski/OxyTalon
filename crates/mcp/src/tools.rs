@@ -184,6 +184,24 @@ fn base_tools() -> Vec<Tool> {
             obj(json!({}), &[]),
         ),
         ro(
+            "payloads_list",
+            "List payload groups",
+            "The payload groups a fuzz can draw from: the built-in starter library (xss, sqli, traversal, ...) and the groups loaded extensions provide. Each group's id, title, payload count (or 'generator' for an extension generator) and source. Draw from one in a payload set with library={group: ID} (fuzz_start/race_start), or on the CLI with --payloads lib:ID (ext:ID[/NAME] for an extension).",
+            obj(json!({}), &[]),
+        ),
+        ro(
+            "payloads_show",
+            "Show a payload group",
+            "The payloads of one group (the built-in library or an extension's), as a list. For an extension generator this runs it. 'id' is a built-in group id or 'ext:ID' / 'ext:ID/NAME'; 'limit' caps the count (0: the group's own cap).",
+            obj(
+                json!({
+                    "id": { "type": "string", "description": "A built-in group id (xss, sqli, ...) or an extension group ext:ID[/NAME]." },
+                    "limit": { "type": "integer", "minimum": 0, "description": "At most this many payloads; 0 for the group's own cap." }
+                }),
+                &["id"],
+            ),
+        ),
+        ro(
             "proxy_logging_show",
             "Show what the proxy records",
             "What the proxy records into History: whether recording is paused, whether out-of-scope (refused) requests are stored, whether clients hide them by default, how static assets are handled (record, heads without bodies, or skip) and by which extensions, the capture limit per body, and how many proxied flows were not recorded since the daemon started. Only a person changes these.",
@@ -1308,6 +1326,8 @@ pub async fn call(ctx: &Ctx, name: &str, args: &Map<String, Value>) -> R {
         "ca_info" => ca_info(ctx).await,
         "proxy_listeners_list" => proxy_listeners_list(ctx).await,
         "resource_pools_list" => resource_pools_list(ctx).await,
+        "payloads_list" => payloads_list(ctx).await,
+        "payloads_show" => payloads_show(ctx, &a).await,
         "proxy_logging_show" => proxy_logging_show(ctx).await,
         "response_mods_show" => response_mods_show(ctx).await,
         "proxy_connection_show" => proxy_connection_show(ctx).await,
@@ -1485,6 +1505,26 @@ async fn resource_pools_list(ctx: &Ctx) -> R {
             })
         }).collect::<Vec<_>>(),
     }))
+}
+
+async fn payloads_list(ctx: &Ctx) -> R {
+    let r = ctx
+        .client()
+        .list_payload_groups(ctx.req(pb::ListPayloadGroupsRequest {}))
+        .await?
+        .into_inner();
+    Ok(serde_json::from_str(&r.json).unwrap_or_else(|_| json!({})))
+}
+
+async fn payloads_show(ctx: &Ctx, a: &Args<'_>) -> R {
+    let id = a.req_str("id")?;
+    let limit = a.uint("limit")?.unwrap_or(0).min(u32::MAX as u64) as u32;
+    let r = ctx
+        .client()
+        .get_payload_group(ctx.req(pb::GetPayloadGroupRequest { id, limit }))
+        .await?
+        .into_inner();
+    Ok(serde_json::from_str(&r.json).unwrap_or_else(|_| json!({})))
 }
 
 async fn proxy_logging_show(ctx: &Ctx) -> R {

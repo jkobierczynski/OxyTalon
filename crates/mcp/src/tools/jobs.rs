@@ -93,6 +93,7 @@ fn payload_set_schema() -> Value {
                 "description": "Variants of each base item: every combination of character substitutions, case modes, one flipped bit per variant, or usernames from full names."
             },
             "copy_point": { "type": "integer", "minimum": 0, "description": "Copy other payload: this set has no source of its own; it places the payload put at this 0-based insertion point and runs its own processors over it. Needs pitchfork or cluster_bomb with one set per point; the copied point must draw from a set." },
+            "library": { "type": "object", "properties": { "group": { "type": "string", "description": "A built-in group id (payloads_list), e.g. xss, sqli, traversal; or an extension group ext:ID or ext:ID/NAME." }, "params": { "type": "string", "description": "JSON passed to an extension generator for this group; empty for a built-in." } }, "required": ["group"], "description": "A named payload group: the built-in starter library or an extension's payloads." },
             "processors": { "type": "array", "items": { "type": "string" }, "description": "Applied in order to this set's payloads: url, url_all, url_chars:CHARS, url_decode, base64, base64url, base64_decode, hex, html, html_decode, upper, lower, capitalize, first_upper, title, swap_case, reverse, hash:sha256 (sha224, sha384, sha512), prefix:TEXT, suffix:TEXT, replace:/REGEX/REPLACEMENT/, skip:REGEX (a matching payload is not sent)." }
         },
         "additionalProperties": false,
@@ -896,6 +897,23 @@ fn payload_set(v: &Value) -> Result<pb::PayloadSet, ToolError> {
             .collect::<Result<Vec<_>, _>>()?;
         sources.push(pb::PayloadSource {
             source: Some(Source::List(pb::PayloadList { items })),
+        });
+    }
+    if let Some(l) = o.get("library") {
+        let group = l
+            .get("group")
+            .and_then(Value::as_str)
+            .filter(|s| !s.is_empty())
+            .ok_or_else(|| ToolError::invalid("library.group is required"))?;
+        sources.push(pb::PayloadSource {
+            source: Some(Source::Library(pb::LibraryPayloads {
+                group: group.to_string(),
+                params: l
+                    .get("params")
+                    .and_then(Value::as_str)
+                    .unwrap_or_default()
+                    .to_string(),
+            })),
         });
     }
     if let Some(n) = o.get("numbers") {

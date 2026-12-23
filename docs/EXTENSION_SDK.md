@@ -338,7 +338,11 @@ stored. The custom list lives in the project's per-extension `storage`, so it
 is the first example to request a capability (`storage`); it still sends
 nothing — the generator and `list` only read, `add`/`clear` only write
 storage. Two **settings** give the group and the limit to use when the Fuzzer
-names none. The groups and the storage format are pure logic in
+names none. Its `[[payloads]]` manifest tables name the groups
+(`xss`, `sqli`, `traversal`, `custom`), so they show up in the payload
+library as `ext:payloads/<name>` — in the request editors' **Insert payload**
+menu and as an Intruder **Library** source — each running the generator with
+its own `params`. The groups and the storage format are pure logic in
 [`payloads-core`](../extensions/examples/payloads-core), unit-tested on the
 host.
 

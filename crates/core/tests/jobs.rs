@@ -1585,3 +1585,94 @@ async fn setting_the_pool_table_is_person_only_and_checked() {
         1
     );
 }
+
+#[tokio::test]
+async fn a_library_source_sends_its_payloads() {
+    let template = "GET /?a=§x§ HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n";
+    let (port, seen) = origin().await;
+    let dir = tempfile::tempdir().unwrap();
+    let engine = engine(dir.path(), port);
+    // What the built-in "xss" group holds, learned from the engine itself,
+    // so the test does not break when the library grows.
+    let group = engine.payload_group("xss", 0).unwrap();
+    let payloads: Vec<String> = group["payloads"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|p| p.as_str().unwrap().to_string())
+        .collect();
+    assert!(payloads.len() >= 4, "the xss group should hold several");
+    let set = PayloadSet {
+        sources: vec![Source::Library {
+            group: "xss".into(),
+            params: String::new(),
+            items: Vec::new(),
+        }],
+        processors: Vec::new(),
+    };
+    let job = engine
+        .start_fuzz(&me(), spec(raw(port, template), Attack::Sniper, vec![set]))
+        .unwrap();
+    // The group was resolved before the count was known.
+    assert_eq!(job.total, payloads.len() as u64);
+    let done = wait_done(&engine, job.id).await;
+    assert_eq!(done.state, "done", "{:?}", done.message);
+    assert_eq!(done.sent, payloads.len() as u64);
+    assert_eq!((done.refused, done.errors), (0, 0));
+    // Each payload went out exactly once, in the query.
+    let got = requests(&seen);
+    assert_eq!(got.len(), payloads.len());
+    for p in &payloads {
+        let want = format!("GET /?a={p} HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n");
+        assert!(got.contains(&want), "missing payload {p:?}");
+    }
+}
+
+#[tokio::test]
+async fn an_agent_fuzz_with_a_library_source_is_resolved_before_approval() {
+    let template = "GET /?a=§x§ HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n";
+    let (port, seen) = origin().await;
+    let dir = tempfile::tempdir().unwrap();
+    let engine = engine(dir.path(), port);
+    // Agents are held for approval under "ask", with budget enough for the
+    // whole group.
+    engine
+        .set_agent_policy(&me(), Some(PolicyMode::Ask), Some(1000))
+        .unwrap();
+    let group = engine.payload_group("sqli", 0).unwrap();
+    let count = group["payloads"].as_array().unwrap().len() as u64;
+    assert!(count >= 4);
+    let set = PayloadSet {
+        sources: vec![Source::Library {
+            group: "sqli".into(),
+            params: String::new(),
+            items: Vec::new(),
+        }],
+        processors: Vec::new(),
+    };
+    let s = spec(raw(port, template), Attack::Sniper, vec![set]);
+    let agent = Origin::Agent("bot".into());
+    // The agent's request is held: nothing sent yet, and the library is
+    // already resolved, so the cost is the real payload count.
+    let held = match engine
+        .perform(&agent, Action::FuzzStart(Box::new(s)))
+        .await
+        .unwrap()
+    {
+        Performed::Pending(a) => a,
+        other => panic!("expected a held approval, got {other:?}"),
+    };
+    assert_eq!(held.cost, count, "cost should be the resolved count");
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    assert!(
+        seen.lock().unwrap().is_empty(),
+        "nothing sent before approval"
+    );
+    // A person approves; the job runs the resolved payloads.
+    let decided = engine.approve(&me(), held.id).await.unwrap();
+    assert!(decided.outcome.unwrap().ok);
+    let job = engine.list_jobs(0).unwrap().into_iter().next().unwrap();
+    let done = wait_done(&engine, job.id).await;
+    assert_eq!(done.state, "done", "{:?}", done.message);
+    assert_eq!(done.sent, count);
+}

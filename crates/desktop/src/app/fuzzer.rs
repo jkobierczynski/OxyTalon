@@ -38,6 +38,9 @@ pub enum SetKind {
     List,
     Range,
     File,
+    /// A named payload group: the built-in starter library or an
+    /// extension's payloads.
+    Library,
     /// Copy the payload placed at another insertion point.
     Copy,
 }
@@ -57,6 +60,9 @@ pub struct SetForm {
     pub file: String,
     /// The 0-based point this set copies (SetKind::Copy).
     pub copy_point: String,
+    /// The payload group id (SetKind::Library): a built-in group ("xss",
+    /// ...) or an extension group ("ext:ID" / "ext:ID/NAME").
+    pub group: String,
     /// Comma-separated: url, url_all, base64, hex, upper, lower, prefix:X, suffix:X.
     pub processors: String,
 }
@@ -73,6 +79,7 @@ impl Default for SetForm {
             hex: false,
             file: String::new(),
             copy_point: "0".into(),
+            group: String::new(),
             processors: String::new(),
         }
     }
@@ -262,6 +269,16 @@ impl SetForm {
                 width: num(&self.width, "width")?.unwrap_or(0),
                 hex: self.hex,
             }),
+            SetKind::Library => {
+                let group = self.group.trim();
+                if group.is_empty() {
+                    return Err("choose a payload group".into());
+                }
+                pb::payload_source::Source::Library(pb::LibraryPayloads {
+                    group: group.to_string(),
+                    params: String::new(),
+                })
+            }
             SetKind::Copy => unreachable!("copy handled above"),
         };
         Ok(pb::PayloadSet {
@@ -1725,6 +1742,13 @@ impl App {
 
     /// Payloads sub-tab: the payload sets and their processing.
     fn payloads_config(&mut self, ui: &mut egui::Ui) {
+        self.ensure_payload_library();
+        let groups: Vec<(String, String)> = self
+            .payload_library
+            .groups
+            .iter()
+            .map(|g| (g.id.clone(), g.title.clone()))
+            .collect();
         let f = self.fuzzer.cur_mut();
         let mode = f.mode;
         let form = &mut f.form;
@@ -1745,7 +1769,7 @@ impl App {
         let n = form.sets.len();
         for (i, s) in form.sets.iter_mut().enumerate() {
             ui.push_id(("set", i), |ui| {
-                changed |= set_editor(ui, i, n, s, &mut remove);
+                changed |= set_editor(ui, i, n, s, &mut remove, &groups);
             });
         }
         if let Some(i) = remove {
@@ -2763,6 +2787,7 @@ fn set_editor(
     n: usize,
     s: &mut SetForm,
     remove: &mut Option<usize>,
+    groups: &[(String, String)],
 ) -> bool {
     let mut changed = false;
     ui.horizontal(|ui| {
@@ -2772,6 +2797,10 @@ fn set_editor(
             .radio_value(&mut s.kind, SetKind::Range, "Numbers")
             .changed();
         changed |= ui.radio_value(&mut s.kind, SetKind::File, "File").changed();
+        changed |= ui
+            .radio_value(&mut s.kind, SetKind::Library, "Library")
+            .on_hover_text("A built-in payload group (xss, sqli, ...) or an extension's payloads")
+            .changed();
         changed |= ui
             .radio_value(&mut s.kind, SetKind::Copy, "Copy")
             .on_hover_text("Reuse the payload placed at another insertion point")
@@ -2821,6 +2850,39 @@ fn set_editor(
                         ),
                 )
                 .changed();
+        }
+        SetKind::Library => {
+            ui.horizontal(|ui| {
+                ui.label("Group");
+                let current = groups
+                    .iter()
+                    .find(|(id, _)| id == &s.group)
+                    .map(|(_, t)| t.as_str())
+                    .unwrap_or(if s.group.is_empty() {
+                        "choose…"
+                    } else {
+                        &s.group
+                    });
+                egui::ComboBox::from_id_salt(("payload-group", i))
+                    .selected_text(current)
+                    .show_ui(ui, |ui| {
+                        for (id, title) in groups {
+                            if ui
+                                .selectable_label(&s.group == id, title)
+                                .on_hover_text(id.as_str())
+                                .clicked()
+                            {
+                                s.group = id.clone();
+                                changed = true;
+                            }
+                        }
+                    });
+            });
+            if groups.is_empty() {
+                ui.label(
+                    RichText::new("No payload groups loaded yet (connect to the daemon).").weak(),
+                );
+            }
         }
         SetKind::Copy => {
             ui.horizontal(|ui| {
