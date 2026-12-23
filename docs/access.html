@@ -181,7 +181,7 @@ oxytalon access vertical --flow 77 --profile dvwa-gordon --methods GET,DELETE --
 </figure>
 <figure>
 <img src="screenshots/access-matrix.png" alt="The verdict matrix after a run" style="max-width:100%;border:1px solid #2a3550;border-radius:8px">
-<figcaption>The matrix after a run: <code>flow #11</code> replayed as <code>unauthenticated</code> came back <span class="bad">same resource · 200 · 100%</span>, broken access control, one new finding recorded.</figcaption>
+<figcaption>The matrix after a run: <code>flow #738</code> (<code>GET /api/v1/orders</code>) replayed as <code>unauthenticated</code> came back <span class="bad">same resource · 200 · 100%</span>, broken access control, one new finding recorded.</figcaption>
 </figure>
 <p>Agents run the same checks with MCP <code>access_run</code>, <code>access_horizontal</code> and <code>access_vertical</code>, held for approval under the ask policy and counted against their budget. For a one-off comparison of one request across identities without findings, use <code>compare identities</code> (<a href="comparer.html#identities">chapter 18</a>).</p>
 
