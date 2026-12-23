@@ -7,7 +7,9 @@
 use std::collections::{BTreeSet, HashMap};
 use std::path::PathBuf;
 
-use oxytalon_ext::{Capability, Export, Host, Level, Limits, NoServices, Services, ui};
+use oxytalon_ext::{
+    Capability, Export, Host, HttpResponse, Level, Limits, NoServices, Sender, Services, ui,
+};
 
 fn dist(bundle: &str, wasm: &str) -> Option<Vec<u8>> {
     let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
@@ -482,4 +484,178 @@ fn session_cookie_example_loads_and_works() {
         ui::to_text(&node).contains("Flask"),
         "framework shown in the message tab"
     );
+}
+
+/// A target for the minimizer: answers with the page `f` gives and counts.
+struct Target<F> {
+    sent: std::sync::Arc<std::sync::atomic::AtomicU32>,
+    f: F,
+}
+
+impl<F: FnMut(&str) -> (u16, Vec<u8>) + Send> Sender for Target<F> {
+    fn send(&mut self, url: &str, raw: &[u8]) -> Result<HttpResponse, String> {
+        assert_eq!(url, "https://shop.test/");
+        let n = self.sent.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        let (status, body) = (self.f)(std::str::from_utf8(raw).unwrap());
+        Ok(HttpResponse {
+            status,
+            head: format!("HTTP/1.1 {status} X\r\nContent-Type: text/html\r\n\r\n").into_bytes(),
+            body,
+            flow_id: i64::from(n) + 1,
+        })
+    }
+}
+
+#[test]
+fn minimizer_example_loads_and_works() {
+    let Some(bytes) = dist("minimizer", "minimizer.wasm") else {
+        return;
+    };
+    let host = Host::new().unwrap();
+    let component = host.compile(&bytes).unwrap();
+    let manifest = include_str!("../../../extensions/examples/minimizer/oxytalon-extension.toml");
+    let manifest = oxytalon_ext::Manifest::parse(manifest).unwrap();
+
+    // Sending is all it asks for, and only its one command may.
+    let shape = host.shape(&component).unwrap();
+    let grants: BTreeSet<_> = [Capability::HttpSend].into_iter().collect();
+    assert_eq!(shape.imports, grants);
+    manifest.check_shape(&shape).unwrap();
+    let max = manifest.command("minimize").unwrap().max_sends;
+
+    let mut ext = host
+        .load(
+            &component,
+            &grants,
+            Limits::default(),
+            Box::new(NoServices::default()),
+        )
+        .unwrap();
+    let sent = std::sync::Arc::new(std::sync::atomic::AtomicU32::new(0));
+    fn target<F: FnMut(&str) -> (u16, Vec<u8>) + Send + 'static>(
+        sent: &std::sync::Arc<std::sync::atomic::AtomicU32>,
+        f: F,
+    ) -> Box<dyn Sender> {
+        sent.store(0, std::sync::atomic::Ordering::SeqCst);
+        Box::new(Target {
+            sent: sent.clone(),
+            f,
+        })
+    }
+    let shop = |r: &str| {
+        if r.contains("sid=abc") {
+            (200, b"<p>Alice</p>".to_vec())
+        } else {
+            (302, Vec::new())
+        }
+    };
+
+    // From the Minimize tab of a flow to the shortened request.
+    let flow = r#""flow":{"method":"GET","url":"https://shop.test/","request":{"head":"GET /a?x=1 HTTP/1.1\r\nHost: shop.test\r\nAccept: */*\r\nCookie: sid=abc; t=1\r\n\r\n","body":"","body_cut":false}}"#;
+    let tree = ext.render("flow", &format!("{{{flow}}}")).unwrap().unwrap();
+    let tree = ui::check(&tree, &["minimize"]).unwrap();
+    fn button(n: &ui::Node) -> Option<&serde_json::Map<String, serde_json::Value>> {
+        match n {
+            ui::Node::Button { params, .. } => params.as_ref(),
+            ui::Node::Column { children } => children.iter().find_map(button),
+            _ => None,
+        }
+    }
+    let params = ui::button_params(button(&tree), &ui::form_values(&tree));
+    let params = serde_json::Value::Object(params).to_string();
+    let out = ext
+        .run_command("minimize", &params, Some((target(&sent, shop), max)))
+        .unwrap();
+    let result = out.result.unwrap();
+    let v: serde_json::Value = serde_json::from_str(&result).unwrap();
+    assert_eq!(
+        v["request"],
+        "GET /a HTTP/1.1\r\nHost: shop.test\r\nCookie: sid=abc\r\n\r\n"
+    );
+    assert_eq!(v["confirmed"], true);
+    assert_eq!(out.sends, v["requests_sent"].as_u64().unwrap() as u32);
+    for (view, flow) in [("flow", format!("{flow},")), ("workbench", String::new())] {
+        let ctx = format!(
+            r#"{{{flow}"form":{{}},"result":{{"command":"minimize","ok":true,"output":{result}}}}}"#
+        );
+        let tree = ext.render(view, &ctx).unwrap().unwrap();
+        let shown = ui::to_text(&ui::check(&tree, &["minimize"]).unwrap());
+        assert!(shown.contains("Cookie: sid=abc"), "{shown}");
+        assert!(shown.contains("status 200 became 302"), "{shown}");
+    }
+
+    // A request that may change data is not sent unless that was allowed.
+    let post = r#""raw":"POST / HTTP/1.1\r\nHost: shop.test\r\nCookie: sid=abc\r\n\r\na""#;
+    let out = ext
+        .run_command(
+            "minimize",
+            &format!("{{{post}}}"),
+            Some((target(&sent, shop), max)),
+        )
+        .unwrap();
+    assert!(out.result.unwrap_err().contains("allow_unsafe"));
+    assert_eq!(out.sends, 0);
+    let out = ext
+        .run_command(
+            "minimize",
+            &format!(r#"{{{post},"allow_unsafe":true}}"#),
+            Some((target(&sent, shop), max)),
+        )
+        .unwrap();
+    assert!(out.result.is_ok() && out.sends > 0);
+
+    // Large pages, a request with very many parts that all matter, and the
+    // most sends: it has to stay inside the host's memory and work limits.
+    let query: String = (0..2000).map(|i| format!("&p{i}={i}")).collect();
+    for size in [2_000, 60_000, 1 << 20] {
+        let page = b"<li class=\"x\">some words 0123</li>\n".repeat(size / 34);
+        let whole = query.clone();
+        let raw = format!("GET /?a{query} HTTP/1.1\\r\\nHost: shop.test\\r\\n\\r\\n");
+        let out = ext
+            .run_command(
+                "minimize",
+                &format!(r#"{{"raw":"{raw}"}}"#),
+                Some((
+                    target(&sent, move |r| {
+                        (if r.contains(&whole) { 200 } else { 404 }, page.clone())
+                    }),
+                    max,
+                )),
+            )
+            .unwrap();
+        eprintln!(
+            "{size} byte pages: {} sends, {} fuel left",
+            out.sends,
+            ext.fuel_left()
+        );
+        let v: serde_json::Value = serde_json::from_str(&out.result.unwrap()).unwrap();
+        assert!(v["stopped"].is_string() && v["confirmed"] == true);
+        assert!(out.sends <= max);
+        let page = b"<li class=\"x\">some words 0123</li>\n".repeat(size / 34);
+        let last = "p1999=1999";
+        let out = ext
+            .run_command(
+                "minimize",
+                &format!(r#"{{"raw":"{raw}"}}"#),
+                Some((
+                    target(&sent, move |r| {
+                        let mut p = page.clone();
+                        if !r.contains(last) {
+                            p.extend_from_slice(b"gone");
+                            p.splice(0..0, *b"gone ");
+                        }
+                        (200, p)
+                    }),
+                    max,
+                )),
+            )
+            .unwrap();
+        eprintln!(
+            "  same status: {} sends, {} fuel left",
+            out.sends,
+            ext.fuel_left()
+        );
+        let v: serde_json::Value = serde_json::from_str(&out.result.unwrap()).unwrap();
+        assert!(v["request"].as_str().unwrap().contains(last), "{v}");
+    }
 }
