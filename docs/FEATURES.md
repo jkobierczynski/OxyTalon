@@ -771,7 +771,7 @@ oxytalon access vertical --flow 77 --profile user-b --profile unauthenticated
 oxytalon access vertical --flow 77 --profile user-b --methods GET,DELETE --expect-denied
 ```
 
-Both use the same verdicts and similarity bar as `access run`, record findings under the `access` source, and are one audited, budgeted action each. Agents use the MCP tools `access_run`, `access_horizontal` and `access_vertical` (held for approval under `ask`). In the desktop app, **Access check…** on a History flow opens a dialog for all three checks, and the result is a matrix of identities against requests with each verdict.
+Both use the same verdicts and similarity bar as `access run`, record findings under the `access` source, and are one audited, budgeted action each. Agents use the MCP tools `access_run`, `access_horizontal` and `access_vertical` (held for approval under `ask`). In the desktop app, **Access check…** on a History flow opens the **Access control** view with the flow filled in; it runs all three checks, keeps each run as a matrix of identities against requests with each verdict, and lists the stored access findings.
 
 ### Out-of-band testing (OAST)
 
@@ -1192,7 +1192,7 @@ Any other MCP client (Claude Desktop, Cursor, Codex, ...), in the usual `mcpServ
 
 The server speaks MCP 2026-07-28 (stateless: each request names its protocol version in `_meta`; `server/discover`) and the earlier revisions back to 2024-11-05 (the `initialize` handshake), newline-delimited JSON-RPC 2.0. Requests run concurrently and `notifications/cancelled` stops one. Logs go to stderr.
 
-**Tools.** 171 built in (plus one per command of each loaded extension), grouped by what they work on (all reads unless marked; *send* = puts traffic on the wire and passes the agent policy; *change* = changes project state and passes the policy):
+**Tools.** 183 built in (plus one per command of each loaded extension), grouped by what they work on (all reads unless marked; *send* = puts traffic on the wire and passes the agent policy; *change* = changes project state and passes the policy):
 
 | Area | Tools |
 |---|---|
@@ -1298,11 +1298,11 @@ Small JSON programs of steps (send, extract, decode with the Decoder's codecs, c
 oxytalon workflow check jwt-none.json
 oxytalon workflow save jwt-none.json
 oxytalon workflow run jwt-none --flow 42          # or --url
-oxytalon workflow hooks add jwt-none            # run on every scanned flow (workflows that never send)
+oxytalon workflow passive add jwt-none          # run on every scanned flow (workflows that never send; `hooks` is an alias)
 oxytalon fuzz start ... --payload-workflow wrap   # process every Fuzzer payload
 ```
 
-Every send goes through the scope-checked connector; an agent's sending run needs approval, with the definition fixed. The desktop's **Workflows** view has an editor with step templates, an outline, and runs with their report.
+Every send goes through the scope-checked connector; an agent's sending run needs approval, with the definition fixed. Runs are jobs (cancellable, with progress and a report); an execution policy caps a workflow's requests, rate, hosts and methods, and event triggers can start a workflow in the background on new traffic, findings or jobs. Steps also include `javascript` (an embedded engine), `shell` and `console` (gated by `workflows.shell`, never for agents), `job` (chain a tool such as a crawl, scan or fuzz), `findings`/`endpoints` reads, and `color` to tag a flow. The desktop's **Workflows** view has a JSON editor with step templates and an outline, plus a visual graph editor with a live step debugger (breakpoints, variable and I/O inspection, import/export).
 
 A **starter library** of forty-two read-only workflows ships built in: fourteen passive (stack traces, internal IPs, version banners, secrets in responses, missing security headers, insecure cookies, cacheable sensitive responses, directory listings, weak CSP, GraphQL introspection, 5xx errors, reflected open redirects, cleartext Basic auth, JWT inspection), fourteen active (verb tampering, debug parameters, CORS origin reflection, `X-Forwarded-Host` spoofing, JWT `alg:none`, 401/403 bypass, IDOR id swap, missing-authorization replay, TRACE/XST, sensitive files, backup-file probing, reflected values, `OPTIONS` allow, `security.txt`), ten console recon scripts (`dns-lookup`, `dns-mx`, `dns-txt`, `dns-ns`, `ping-host`, `traceroute`, `http-headers`, `http-fetch`, `tls-handshake`, `http-timing` — each runs a standard recon tool on the daemon's host and streams its output to the Console view, taking the host or URL as a single no-shell argument; gated by `workflows.shell`, never for agents) and the four playbooks rebuilt as workflows. Several passive ones (missing headers, insecure cookies, 5xx, `security.txt`) are written for monitoring a target's posture over time. Run one by name, or copy it into the project to change it. An `each` step loops over a list.
 
@@ -1418,7 +1418,7 @@ Only a person fills them in, and an extension reads only its own. A secret goes 
 
 **Requirements.** An extension can require others, built-in modules or a minimum OxyTalon version. Required extensions are looked up in the same registry only, are reviewed and granted on their own, and share no permissions with the one that needs them. While a requirement is missing or off, the extension does not run (`ext list` says why); it starts again when the requirement is back.
 
-Limits are enforced by the host: fuel per call, memory, output sizes. A faulting extension stops alone, a traffic hook that is late or fails leaves the message unchanged, and every send goes through the connector and the agent policy. Each command is also an MCP tool. A Rust SDK and two examples (a JWT workbench and a payload library) are in `extensions/`; see [EXTENSION_SDK.md](EXTENSION_SDK.md). A TypeScript/JavaScript template is in `extensions/templates/typescript`.and [EXTENSION_UI.md](EXTENSION_UI.md).
+Limits are enforced by the host: fuel per call, memory, output sizes. A faulting extension stops alone, a traffic hook that is late or fails leaves the message unchanged, and every send goes through the connector and the agent policy. Each command is also an MCP tool. A Rust SDK and three examples (a JWT workbench, a payload library and a CSRF PoC generator) are in `extensions/`; see [EXTENSION_SDK.md](EXTENSION_SDK.md). A TypeScript/JavaScript template is in `extensions/templates/typescript`. The UI vocabulary is in [EXTENSION_UI.md](EXTENSION_UI.md).
 
 ## Desktop app
 
