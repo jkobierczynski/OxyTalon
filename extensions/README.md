@@ -12,6 +12,8 @@ extensions/
   examples/
     jwt-core/              pure JWT logic, unit-tested on the host
     jwt/                   the JWT workbench component (uses the SDK + jwt-core)
+    csrf-core/             pure CSRF proof-of-concept logic, unit-tested on the host
+    csrf-poc/              the CSRF PoC generator component (uses the SDK + csrf-core)
   registry-template/       the files of a registry kept on GitHub (see its KEEPING.md)
   scripts/build.sh         builds every example into an installable bundle under dist/
 ```
@@ -53,7 +55,7 @@ short, an extension is a `#![no_std]` crate that:
 
 ## Tests
 
-* `cargo test -p oxytalon-extension-sdk -p jwt-core` — the SDK's JSON/UI
+* `cargo test -p oxytalon-extension-sdk -p jwt-core -p csrf-core` — the SDK's JSON/UI
   helpers and the JWT crypto, on the host.
 * `crates/ext/tests/examples.rs` (in the main workspace) loads the built
   components through the real host and exercises them. It skips when

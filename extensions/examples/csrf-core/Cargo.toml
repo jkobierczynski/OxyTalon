@@ -1,0 +1,12 @@
+[package]
+name = "csrf-core"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.97"
+license = "MIT OR Apache-2.0"
+description = "Pure CSRF proof-of-concept logic for the OxyTalon CSRF PoC example (host-testable)."
+repository = "https://github.com/jkobierczynski/OxyTalon"
+publish = false
+
+[dependencies]
+oxytalon-extension-sdk = { path = "../../sdk-rust" }

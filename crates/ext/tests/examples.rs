@@ -290,3 +290,75 @@ SflKxwRJSMeKKF2QT4fwpMeJf36POk6yJV_adQssw5c";
         "decoded claims shown"
     );
 }
+
+#[test]
+fn csrf_example_loads_and_works() {
+    let Some(bytes) = dist("csrf-poc", "csrf-poc.wasm") else {
+        return;
+    };
+    let host = Host::new().unwrap();
+    let component = host.compile(&bytes).unwrap();
+
+    // It imports nothing (no capabilities, no WASI) and exports command + ui.
+    let shape = host.shape(&component).unwrap();
+    assert!(
+        shape.imports.is_empty(),
+        "the CSRF example should import nothing, got {:?}",
+        shape.imports
+    );
+    assert_eq!(
+        shape.exports,
+        [Export::Command, Export::Ui]
+            .into_iter()
+            .collect::<BTreeSet<_>>()
+    );
+
+    let mut ext = host
+        .load(
+            &component,
+            &Default::default(),
+            Limits::default(),
+            Box::new(NoServices::default()),
+        )
+        .unwrap();
+
+    // generate: a urlencoded POST becomes an auto-posting form.
+    let raw = "POST /account/email HTTP/1.1\\r\\nHost: bank.test\\r\\n\
+Content-Type: application/x-www-form-urlencoded\\r\\nCookie: s=1\\r\\n\\r\\n\
+email=attacker%40evil.test";
+    let params = format!(r#"{{"form":{{"raw":"{raw}","style":"auto","auto_submit":true}}}}"#);
+    let out = ext.run_command("generate", &params, None).unwrap();
+    let result = out.result.expect("generate ok");
+    assert!(result.contains(r#""technique":"form""#), "{result}");
+    assert!(result.contains("document.forms[0].submit()"), "{result}");
+    assert!(result.contains("attacker@evil.test"), "{result}");
+    assert_eq!(out.sends, 0, "a read command sends nothing");
+
+    // A JSON body falls back to a fetch PoC.
+    let json_raw = "POST /api/user HTTP/1.1\\r\\nHost: api.test\\r\\n\
+Content-Type: application/json\\r\\n\\r\\n{\\\"role\\\":\\\"admin\\\"}";
+    let params = format!(r#"{{"form":{{"raw":"{json_raw}"}}}}"#);
+    let out = ext.run_command("generate", &params, None).unwrap();
+    let result = out.result.unwrap();
+    assert!(result.contains(r#""technique":"fetch""#), "{result}");
+
+    // An empty request is the command's own error.
+    let out = ext
+        .run_command("generate", r#"{"form":{"raw":""}}"#, None)
+        .unwrap();
+    assert!(out.result.unwrap().contains(r#""ok":false"#));
+
+    // The builder view renders a tree the host's vocabulary accepts.
+    let tree = ext
+        .render("builder", r#"{"form":{"raw":""},"result":null}"#)
+        .unwrap()
+        .expect("builder view ok");
+    ui::check(&tree, &["generate"]).expect("valid builder tree");
+
+    // The message view builds a PoC straight from a flow's request.
+    let flow = r#"{"flow":{"method":"POST","url":"https://bank.test/account/email","request":{"head":"POST /account/email HTTP/1.1\r\nHost: bank.test\r\nContent-Type: application/x-www-form-urlencoded\r\n\r\n","body":"email=x%40y.test"}}}"#;
+    let tree = ext.render("poc", flow).unwrap().expect("poc view ok");
+    let node = ui::check(&tree, &[]).expect("valid poc tree");
+    let text = ui::to_text(&node);
+    assert!(text.contains("x@y.test"), "poc built from the flow: {text}");
+}

@@ -1,0 +1,32 @@
+id = "csrf-poc"
+name = "CSRF PoC generator"
+version = "0.1.0"
+description = "Builds the HTML proof-of-concept for a captured request: an auto-posting form, or a fetch PoC for JSON and other requests a form cannot send. Warns about SameSite, anti-CSRF tokens and CORS."
+api = "0.1"
+component = "csrf-poc.wasm"
+categories = ["exploitation", "manual-tools"]
+# No capabilities: it only builds markup from a request you already have. It
+# sends nothing and keeps no state, so the host grants it nothing and it
+# imports nothing.
+capabilities = []
+provides = ["command", "ui"]
+
+[[command]]
+name = "generate"
+description = "Build a CSRF proof-of-concept HTML page from a request."
+risk = "read"
+params = { type = "object", properties = { raw = { type = "string" }, url = { type = "string" }, style = { type = "string" }, auto_submit = { type = "boolean" } } }
+
+[[view]]
+name = "builder"
+title = "CSRF PoC"
+kind = "tool"
+description = "Paste a request and build its CSRF proof-of-concept page."
+
+[[view]]
+name = "poc"
+title = "CSRF PoC"
+kind = "message"
+description = "Build a CSRF proof-of-concept for a state-changing request."
+# State-changing requests only, so the tab does not clutter every GET.
+when = "method != \"GET\" AND method != \"HEAD\""

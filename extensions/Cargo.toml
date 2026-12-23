@@ -10,6 +10,8 @@ members = [
     "examples/jwt-core",
     "examples/payloads",
     "examples/payloads-core",
+    "examples/csrf-poc",
+    "examples/csrf-core",
 ]
 
 [workspace.package]

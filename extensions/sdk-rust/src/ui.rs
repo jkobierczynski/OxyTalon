@@ -110,3 +110,41 @@ pub fn column(children: Vec<Json>) -> Json {
 pub fn row(children: Vec<Json>) -> Json {
     node("row", vec![("children", Json::Arr(children))])
 }
+
+/// An editable monospace message: a token, a request, a document.
+pub fn editor(id: &str, label: &str, value: impl Into<String>) -> Json {
+    node(
+        "editor",
+        vec![
+            ("id", Json::str(id)),
+            ("label", Json::str(label)),
+            ("value", Json::Str(value.into())),
+        ],
+    )
+}
+
+/// A checkbox. The form value comes back as a JSON bool.
+pub fn checkbox(id: &str, label: &str, value: bool) -> Json {
+    node(
+        "checkbox",
+        vec![
+            ("id", Json::str(id)),
+            ("label", Json::str(label)),
+            ("value", Json::Bool(value)),
+        ],
+    )
+}
+
+/// One of `options`. The form value comes back as the chosen string.
+pub fn choice(id: &str, label: &str, options: &[&str], value: impl Into<String>) -> Json {
+    let options: Vec<Json> = options.iter().map(|o| Json::str(*o)).collect();
+    node(
+        "choice",
+        vec![
+            ("id", Json::str(id)),
+            ("label", Json::str(label)),
+            ("options", Json::Arr(options)),
+            ("value", Json::Str(value.into())),
+        ],
+    )
+}

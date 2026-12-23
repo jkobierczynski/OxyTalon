@@ -342,6 +342,20 @@ names none. The groups and the storage format are pure logic in
 [`payloads-core`](../extensions/examples/payloads-core), unit-tested on the
 host.
 
+[`examples/csrf-poc`](../extensions/examples/csrf-poc) is a CSRF
+proof-of-concept generator, the third example. It adds a **builder tab** where
+you paste a request and get the HTML a third-party page would use to make a
+logged-in victim's browser replay it, and a **message tab** on state-changing
+flows (`when = "method != \"GET\" AND method != \"HEAD\""`) that builds the PoC
+for that request at once. It picks an auto-posting `<form>` when the request
+allows one (GET, or POST with a form enctype) and a `fetch()` with
+`credentials: "include"` otherwise, and warns about SameSite cookies,
+anti-CSRF tokens and the CORS rules a cross-site fetch must clear. Like the JWT
+workbench it needs no capabilities and sends nothing — its one command is risk
+`read` and only builds markup. The request parsing and HTML building are pure
+logic in [`csrf-core`](../extensions/examples/csrf-core), unit-tested on the
+host.
+
 ## Other languages
 
 An extension is a plain WebAssembly component, so any language that compiles to
