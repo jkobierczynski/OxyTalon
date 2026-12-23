@@ -284,6 +284,11 @@ oxytalon ext registry build registry --key registry.pem --name "My registry"
 * Keep the registry's key away from the web server. Whoever holds it can
   change what every project sees.
 
+To list your extension in the public registry, open a pull request in
+[oxytalon-extensions](https://github.com/jkobierczynski/oxytalon-extensions); its
+[CONTRIBUTING.md](https://github.com/jkobierczynski/oxytalon-extensions/blob/main/CONTRIBUTING.md)
+says how.
+
 `extensions/registry-template` holds the files of a registry on GitHub:
 submissions by pull request, checked without the key, and ratings through
 Discussions. `KEEPING.md` in it says how to set it up.
