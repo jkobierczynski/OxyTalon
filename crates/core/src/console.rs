@@ -56,12 +56,22 @@ pub struct ConsoleInfo {
 }
 
 /// One slice of a console's output, in arrival order.
+///
+/// The bytes are serialized as a UTF-8-lossy `text` field (not a raw byte
+/// array), which is what the CLI and the desktop read; a console streams
+/// text, so this is what every client wants.
 #[derive(Debug, Clone, Serialize)]
 pub struct ConsoleChunk {
     pub seq: u64,
     /// `stdout` or `stderr`.
     pub stream: String,
+    #[serde(rename = "text", serialize_with = "data_as_text")]
     pub data: Vec<u8>,
+}
+
+/// Serialize a chunk's bytes as a string, so clients read `chunk["text"]`.
+fn data_as_text<S: serde::Serializer>(data: &[u8], s: S) -> Result<S::Ok, S::Error> {
+    s.serialize_str(&String::from_utf8_lossy(data))
 }
 
 /// A console's output since a given sequence number (see [`Engine::get_console`]).
@@ -151,16 +161,30 @@ impl Engine {
                 "shell consoles are off: switch them on first (oxytalon console allow on)",
             ));
         }
-        self.spawn_console(actor, command)
+        self.spawn_console(actor, Launch::Shell(command))
     }
 
     /// Spawn a console without the `console.shell` check. Still person-only.
     /// Used by [`Engine::start_console`] (after it checks the switch) and by
     /// the workflow `console` step (the workflow runner checks `workflows.shell`
     /// and the agent refusal before this is reached).
-    fn spawn_console(&self, actor: &Origin, command: &str) -> Result<ConsoleInfo, Error> {
+    fn spawn_console(&self, actor: &Origin, launch: Launch<'_>) -> Result<ConsoleInfo, Error> {
         human_only(actor, "start a console")?;
-        let command = command.trim();
+        // The display command: the shell command line, or the argv joined for
+        // people to read (never re-parsed — the argv form is spawned element
+        // by element, with no shell).
+        let command = match &launch {
+            Launch::Shell(s) => s.trim().to_string(),
+            Launch::Argv(args) => display_argv(args),
+        };
+        if let Launch::Argv(args) = &launch {
+            if args.first().map(|p| p.trim().is_empty()).unwrap_or(true) {
+                return Err(Error::invalid("the program is empty"));
+            }
+            if args.iter().any(|a| a.bytes().any(|b| b == 0)) {
+                return Err(Error::invalid("an argument holds a NUL byte"));
+            }
+        }
         if command.is_empty() {
             return Err(Error::invalid("the command is empty"));
         }
@@ -185,16 +209,36 @@ impl Engine {
         #[cfg(windows)]
         let mut cmd = {
             use std::os::windows::process::CommandExt;
-            let mut c = std::process::Command::new("cmd");
             // CREATE_NO_WINDOW: no console window flashes up.
-            c.arg("/C").raw_arg(command).creation_flags(0x0800_0000);
-            c
+            match &launch {
+                Launch::Shell(s) => {
+                    let mut c = std::process::Command::new("cmd");
+                    c.arg("/C").raw_arg(s.trim()).creation_flags(0x0800_0000);
+                    c
+                }
+                Launch::Argv(args) => {
+                    // Spawned directly: the OS passes each element as one
+                    // argument, so a flow value can never be read as a command.
+                    let mut c = std::process::Command::new(&args[0]);
+                    c.args(&args[1..]).creation_flags(0x0800_0000);
+                    c
+                }
+            }
         };
         #[cfg(not(windows))]
         let mut cmd = {
-            let mut c = std::process::Command::new("/bin/sh");
-            c.arg("-c").arg(command);
-            c
+            match &launch {
+                Launch::Shell(s) => {
+                    let mut c = std::process::Command::new("/bin/sh");
+                    c.arg("-c").arg(s.trim());
+                    c
+                }
+                Launch::Argv(args) => {
+                    let mut c = std::process::Command::new(&args[0]);
+                    c.args(&args[1..]);
+                    c
+                }
+            }
         };
         let mut child = cmd
             .stdin(Stdio::null())
@@ -388,9 +432,39 @@ impl Engine {
         &self,
         actor: &Origin,
         command: &str,
+        args: Option<&[String]>,
     ) -> Result<u64, Error> {
-        self.spawn_console(actor, command).map(|i| i.id)
+        let launch = match args {
+            Some(args) => Launch::Argv(args),
+            None => Launch::Shell(command),
+        };
+        self.spawn_console(actor, launch).map(|i| i.id)
     }
+}
+
+/// What a console runs: a shell command line, or a program and its arguments
+/// spawned directly with no shell.
+enum Launch<'a> {
+    Shell(&'a str),
+    Argv(&'a [String]),
+}
+
+/// Join an argv into one line for people to read. An element with a space,
+/// tab, newline or quote, or an empty one, is wrapped in double quotes with
+/// its quotes and backslashes escaped. This is for display only; the console
+/// spawns the argv element by element, never this string.
+fn display_argv(args: &[String]) -> String {
+    args.iter()
+        .map(|a| {
+            if a.is_empty() || a.bytes().any(|b| matches!(b, b' ' | b'\t' | b'\n' | b'"')) {
+                let escaped = a.replace('\\', "\\\\").replace('"', "\\\"");
+                format!("\"{escaped}\"")
+            } else {
+                a.clone()
+            }
+        })
+        .collect::<Vec<_>>()
+        .join(" ")
 }
 
 /// The JSON request for the `console` command of a client.
@@ -581,6 +655,37 @@ mod tests {
         }
     }
 
+    // The CLI and the desktop read each chunk's output from a `text` string
+    // field; a byte-array `data` field would leave their output panes empty
+    // (as happened before this was fixed). Assert the serialized JSON shape,
+    // not the Rust struct — that is what the clients actually see.
+    #[test]
+    fn output_chunks_serialize_a_text_field() {
+        let dir = tempfile::tempdir().unwrap();
+        let engine = engine(dir.path());
+        let me = Origin::User("t".into());
+        engine.set_console_shell(&me, true).unwrap();
+        let info = engine.start_console(&me, echo_both()).unwrap();
+        let start = ms();
+        loop {
+            let out = engine.get_console(&me, info.id, 0).unwrap();
+            if out.info.state != "running" {
+                let v = serde_json::to_value(&out).unwrap();
+                let chunks = v["chunks"].as_array().expect("chunks array");
+                assert!(!chunks.is_empty(), "no chunks: {v}");
+                let joined: String = chunks.iter().filter_map(|c| c["text"].as_str()).collect();
+                assert!(joined.contains("hello"), "text field missing output: {v}");
+                for c in chunks {
+                    assert!(c["text"].is_string(), "chunk has no text string: {c}");
+                    assert!(c["data"].is_null(), "chunk still serializes raw data: {c}");
+                }
+                break;
+            }
+            assert!(ms() - start < 10_000, "console never ended");
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    }
+
     #[test]
     fn a_console_can_be_stopped() {
         let dir = tempfile::tempdir().unwrap();
@@ -597,6 +702,55 @@ mod tests {
                 break;
             }
             assert!(ms() - start < 10_000, "console never stopped");
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    }
+
+    // The no-shell spawn is the same code path on every platform; the test
+    // uses /bin/echo, only guaranteed on Unix (and where the Linux CI runs).
+    // The cross-platform guarantee that a flow value reaches the console as
+    // one whole argument is covered by the workflow crate's
+    // `console_argv_passes_each_value_as_one_argument`.
+    #[cfg(unix)]
+    #[test]
+    fn the_argv_form_spawns_with_no_shell() {
+        // A value taken from a flow (here one carrying shell metacharacters)
+        // is passed to the program as one whole argument, so no shell
+        // interprets it: /bin/echo prints it back unchanged. A shell would
+        // have split on `;` and `&&` and run a second command.
+        let dir = tempfile::tempdir().unwrap();
+        let engine = engine(dir.path());
+        let me = Origin::User("t".into());
+        engine.set_console_shell(&me, true).unwrap();
+        let tricky = "evil.test; echo split && whoami";
+        let args = vec!["/bin/echo".to_string(), tricky.to_string()];
+        let id = engine
+            .start_console_for_workflow(&me, "", Some(&args))
+            .unwrap();
+        // The display command shows the whole argv (the value quoted because
+        // it has spaces), but it is never re-parsed.
+        let start = ms();
+        loop {
+            let out = engine.get_console(&me, id, 0).unwrap();
+            assert_eq!(
+                out.info.command,
+                format!("/bin/echo \"{tricky}\""),
+                "display quotes the value but does not run it"
+            );
+            if out.info.state != "running" {
+                let text: Vec<u8> = out.chunks.iter().flat_map(|c| c.data.clone()).collect();
+                let text = String::from_utf8_lossy(&text);
+                assert_eq!(out.info.state, "exited");
+                assert!(
+                    text.trim_end() == tricky,
+                    "echo printed the value whole (no shell): {text:?}"
+                );
+                break;
+            }
+            if ms() - start > 10_000 {
+                let _ = engine.stop_console(&me, id);
+                panic!("echo never finished");
+            }
             std::thread::sleep(Duration::from_millis(20));
         }
     }

@@ -589,6 +589,15 @@ pub fn summary(step: &Value) -> String {
         "send" => format!("{} ← send {}", s("into"), short(&step["request"], 18)),
         "command" => format!("{} ← {}/{}", s("into"), s("extension"), s("command")),
         "shell" => format!("{} ← $ {}", s("into"), short(&step["command"], 18)),
+        "console" => format!(
+            "{} ← console {}",
+            s("into"),
+            if step["args"].is_array() {
+                short(&step["args"], 18)
+            } else {
+                short(&step["command"], 18)
+            }
+        ),
         "javascript" => format!("{} ← js {}", s("into"), short(&step["code"], 18)),
         "color" => format!("colour {}", s("color")),
         "job" => format!("{} ← {}", s("into"), s("tool")),
@@ -925,6 +934,35 @@ pub fn fields(op: &str) -> &'static [Field] {
                     Text,
                     false,
                     "Why it failed, instead of failing the run",
+                ),
+            ];
+            F
+        }
+        "console" => {
+            const F: &[Field] = &[
+                f(
+                    "args",
+                    Lines,
+                    false,
+                    "Program then arguments, one per line; spawned with no shell (safe for flow values)",
+                ),
+                f(
+                    "command",
+                    Text,
+                    false,
+                    "Or one shell command line (templates allowed); use this OR args, not both",
+                ),
+                f(
+                    "into",
+                    Text,
+                    true,
+                    "The console id; it runs in the Console view and the step does not wait",
+                ),
+                f(
+                    "error",
+                    Text,
+                    false,
+                    "Why it could not start, instead of failing the run",
                 ),
             ];
             F

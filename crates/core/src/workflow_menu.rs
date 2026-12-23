@@ -145,6 +145,20 @@ impl Engine {
                 crate::workflows::origin_url(rec.scheme.as_str(), &rec.host, rec.port)
             });
         }
+
+        // A url-only target (a site-map node) supplies its URL, and its host
+        // and path when the URL parses, so a workflow declaring `url` or
+        // `host` is filled without a flow.
+        if let Some(u) = spec.url.as_deref() {
+            ctx.entry("url".into()).or_insert_with(|| u.to_string());
+            if !ctx.contains_key("host")
+                && let Some(parsed) = oxytalon_crawl::Url::parse(u)
+            {
+                ctx.insert("host".into(), parsed.host.clone());
+                ctx.entry("path".into())
+                    .or_insert_with(|| parsed.path.clone());
+            }
+        }
         let _ = FLOW_KEYS;
         for (k, v) in ctx {
             spec.context.entry(k).or_insert(v);

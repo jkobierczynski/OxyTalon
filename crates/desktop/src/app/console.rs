@@ -51,6 +51,11 @@ pub(super) struct ConsoleUi {
     action_rx: Option<Receiver<Result<Value, String>>>,
     last_list: Option<Instant>,
     last_get: Option<Instant>,
+    /// The state the selected console was in at the last output fetch. The
+    /// output is fetched once when selected and again whenever the state
+    /// changes, so an exited console (which streams nothing new) still shows
+    /// its output and the final output after a run ends is not missed.
+    last_get_state: Option<String>,
     error: Option<String>,
 }
 
@@ -77,13 +82,12 @@ impl App {
                 self.console.last_list = Some(Instant::now());
                 self.console.list_rx = Some(self.backend.console("list", json!({})));
             }
-            // Poll the selected running console for new output.
-            let running = self
-                .console
-                .selected_row()
-                .map(|c| c.state == "running")
-                .unwrap_or(false);
-            if running
+            // Fetch the selected console's output: once when it is selected
+            // (even if it has already exited — it streams nothing new, so a
+            // running-only poll would leave the pane empty), while it runs, and
+            // once more after its state changes (to capture the final output).
+            let sel_state = self.console.selected_row().map(|c| c.state.clone());
+            if wants_fetch(sel_state.as_deref(), self.console.last_get_state.as_deref())
                 && self.console.get_rx.is_none()
                 && self.console.last_get.is_none_or(|t| t.elapsed() >= POLL)
                 && let Some(id) = self.console.selected
@@ -221,6 +225,9 @@ impl App {
                 self.console.output.clear();
                 self.console.after = 0;
                 self.console.output_for = Some(id);
+                // Fetch the new selection's output at once, even if it exited.
+                self.console.last_get_state = None;
+                self.console.last_get = None;
             }
             self.console.selected = Some(id);
         }
@@ -309,6 +316,14 @@ impl App {
                 // Only append if this answer is for the console on screen.
                 if id == self.console.output_for || self.console.output_for.is_none() {
                     self.console.output_for = id;
+                    // Record the state the daemon reported with this output
+                    // (atomic with the chunks), so an exited console is not
+                    // polled forever but a later state change forces one more
+                    // fetch for the final output.
+                    if id == self.console.selected {
+                        self.console.last_get_state =
+                            v["info"]["state"].as_str().map(str::to_string);
+                    }
                     if let Some(chunks) = v["chunks"].as_array() {
                         for ch in chunks {
                             if let Some(text) = ch["text"].as_str() {
@@ -361,6 +376,16 @@ impl App {
 }
 
 /// A colour for a console's end state (running is handled by the caller).
+/// Whether the selected console's output should be (re)fetched now, given its
+/// current state and the state recorded at the last fetch. The output is
+/// fetched once when a console is selected (`last_get_state` is `None`, so an
+/// already-exited console still shows its output), every poll while it runs,
+/// and once more after its state changes (so the final output of a finished run
+/// is not missed).
+fn wants_fetch(sel_state: Option<&str>, last_get_state: Option<&str>) -> bool {
+    sel_state == Some("running") || sel_state != last_get_state
+}
+
 fn state_color(state: &str) -> egui::Color32 {
     match state {
         "running" => GREEN,
@@ -395,6 +420,21 @@ mod tests {
         assert_eq!(ui.consoles.len(), 2);
         ui.selected = Some(1);
         assert_eq!(ui.selected_row().unwrap().exit, Some(0));
+    }
+
+    #[test]
+    fn an_exited_console_is_still_fetched_when_selected() {
+        // Just selected (nothing fetched yet): fetch, even though it exited.
+        assert!(wants_fetch(Some("exited"), None));
+        // A running console keeps being polled.
+        assert!(wants_fetch(Some("running"), Some("running")));
+        // Running -> exited: one more fetch to capture the final output.
+        assert!(wants_fetch(Some("exited"), Some("running")));
+        // Already fetched at its final state: no more polling.
+        assert!(!wants_fetch(Some("exited"), Some("exited")));
+        assert!(!wants_fetch(Some("failed"), Some("failed")));
+        // Nothing selected: nothing to fetch.
+        assert!(!wants_fetch(None, None));
     }
 
     #[test]

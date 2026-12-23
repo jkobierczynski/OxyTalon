@@ -36,6 +36,9 @@ pub enum Kind {
     /// Chains OxyTalon's tools as job steps (the built-in playbooks): run
     /// on a seed URL or an API model.
     Playbook,
+    /// Runs a recon command on the daemon host (a `console` step), filled from
+    /// a flow. Sends no HTTP. Gated by the console/shell switch, never agents.
+    Console,
 }
 
 impl Kind {
@@ -44,6 +47,7 @@ impl Kind {
             Kind::Passive => "passive",
             Kind::Active => "active",
             Kind::Playbook => "playbook",
+            Kind::Console => "console",
         }
     }
 }
@@ -207,6 +211,56 @@ const BUILTINS: &[Builtin] = &[
         name: "security-txt",
         kind: Kind::Active,
         json: SECURITY_TXT,
+    },
+    Builtin {
+        name: "dns-lookup",
+        kind: Kind::Console,
+        json: CONSOLE_DNS_LOOKUP,
+    },
+    Builtin {
+        name: "dns-mx",
+        kind: Kind::Console,
+        json: CONSOLE_DNS_MX,
+    },
+    Builtin {
+        name: "dns-txt",
+        kind: Kind::Console,
+        json: CONSOLE_DNS_TXT,
+    },
+    Builtin {
+        name: "dns-ns",
+        kind: Kind::Console,
+        json: CONSOLE_DNS_NS,
+    },
+    Builtin {
+        name: "ping-host",
+        kind: Kind::Console,
+        json: CONSOLE_PING,
+    },
+    Builtin {
+        name: "traceroute",
+        kind: Kind::Console,
+        json: CONSOLE_TRACEROUTE,
+    },
+    Builtin {
+        name: "http-headers",
+        kind: Kind::Console,
+        json: CONSOLE_HTTP_HEADERS,
+    },
+    Builtin {
+        name: "http-fetch",
+        kind: Kind::Console,
+        json: CONSOLE_HTTP_FETCH,
+    },
+    Builtin {
+        name: "tls-handshake",
+        kind: Kind::Console,
+        json: CONSOLE_TLS_HANDSHAKE,
+    },
+    Builtin {
+        name: "http-timing",
+        kind: Kind::Console,
+        json: CONSOLE_HTTP_TIMING,
     },
     Builtin {
         name: "new-target-sweep",
@@ -472,6 +526,141 @@ const IDOR_ID_SWAP: &str = r#"{
     {"id": "warn", "op": "log", "message": "no id parameter in the query", "next": "end"},
     {"id": "same", "op": "log", "message": "the id is already {{id}}; pass a different --var id=", "next": "end"},
     {"id": "end", "op": "stop"}
+  ]
+}"#;
+
+// --- Console recon scripts (run a tool on the daemon host) ---------------
+//
+// Each runs a recon command filled from the right-clicked flow and opens a
+// streaming console (watch it in the Console view). The command uses the
+// argv form (`args`), so the program and each argument go to the OS as
+// separate items with NO shell: a value taken from the flow, such as
+// `{{host}}` or `{{url}}`, lands as one whole argument and can never inject a
+// shell command (no `;`, `|`, `&&`, backticks or redirection are
+// interpreted). The program (args[0]) is always fixed text, so it is never a
+// flow-chosen `.bat`/`.cmd` that Windows would run through cmd.exe. The
+// commands are the tools that ship with Windows 10/11 (nslookup, ping,
+// tracert, curl) and also work where those exist on other systems; `ping`
+// and `tracert` use Windows flag spellings. Running these needs the console
+// shell switch on (a person switches it on; agents never run them).
+
+const CONSOLE_DNS_LOOKUP: &str = r#"{
+  "name": "dns-lookup",
+  "description": "Resolve the host's A/AAAA records with nslookup. Fill the host from the right-clicked flow or site-map node. Needs the console shell switch on.",
+  "max_sends": 0,
+  "params": {"host": null},
+  "menu": {"label": "DNS: resolve host", "on": ["request", "endpoint"]},
+  "steps": [
+    {"op": "console", "args": ["nslookup", "{{host}}"], "into": "console"},
+    {"op": "output", "value": "nslookup {{host}} — watch console #{{console}} in the Console view"}
+  ]
+}"#;
+
+const CONSOLE_DNS_MX: &str = r#"{
+  "name": "dns-mx",
+  "description": "Look up the host's MX (mail) records with nslookup. Fill the host from the flow. Needs the console shell switch on.",
+  "max_sends": 0,
+  "params": {"host": null},
+  "menu": {"label": "DNS: MX records", "on": ["request", "endpoint"]},
+  "steps": [
+    {"op": "console", "args": ["nslookup", "-type=MX", "{{host}}"], "into": "console"},
+    {"op": "output", "value": "nslookup -type=MX {{host}} — watch console #{{console}}"}
+  ]
+}"#;
+
+const CONSOLE_DNS_TXT: &str = r#"{
+  "name": "dns-txt",
+  "description": "Look up the host's TXT records with nslookup (SPF, verification tokens, and the like). Fill the host from the flow. Needs the console shell switch on.",
+  "max_sends": 0,
+  "params": {"host": null},
+  "menu": {"label": "DNS: TXT records", "on": ["request", "endpoint"]},
+  "steps": [
+    {"op": "console", "args": ["nslookup", "-type=TXT", "{{host}}"], "into": "console"},
+    {"op": "output", "value": "nslookup -type=TXT {{host}} — watch console #{{console}}"}
+  ]
+}"#;
+
+const CONSOLE_DNS_NS: &str = r#"{
+  "name": "dns-ns",
+  "description": "Look up the host's authoritative name servers (NS records) with nslookup. Fill the host from the flow. Needs the console shell switch on.",
+  "max_sends": 0,
+  "params": {"host": null},
+  "menu": {"label": "DNS: name servers", "on": ["request", "endpoint"]},
+  "steps": [
+    {"op": "console", "args": ["nslookup", "-type=NS", "{{host}}"], "into": "console"},
+    {"op": "output", "value": "nslookup -type=NS {{host}} — watch console #{{console}}"}
+  ]
+}"#;
+
+const CONSOLE_PING: &str = r#"{
+  "name": "ping-host",
+  "description": "Send four ICMP echo requests to the host with ping (Windows flag spelling -n 4). Fill the host from the flow. Needs the console shell switch on.",
+  "max_sends": 0,
+  "params": {"host": null},
+  "menu": {"label": "Ping host (4 packets)", "on": ["request", "endpoint"]},
+  "steps": [
+    {"op": "console", "args": ["ping", "-n", "4", "{{host}}"], "into": "console"},
+    {"op": "output", "value": "ping -n 4 {{host}} — watch console #{{console}}"}
+  ]
+}"#;
+
+const CONSOLE_TRACEROUTE: &str = r#"{
+  "name": "traceroute",
+  "description": "Trace the network path to the host with tracert (-d skips reverse DNS). Fill the host from the flow. Windows tracert; use traceroute elsewhere. Needs the console shell switch on.",
+  "max_sends": 0,
+  "params": {"host": null},
+  "menu": {"label": "Traceroute to host", "on": ["request", "endpoint"]},
+  "steps": [
+    {"op": "console", "args": ["tracert", "-d", "{{host}}"], "into": "console"},
+    {"op": "output", "value": "tracert -d {{host}} — watch console #{{console}}"}
+  ]
+}"#;
+
+const CONSOLE_HTTP_HEADERS: &str = r#"{
+  "name": "http-headers",
+  "description": "Fetch just the response headers (HEAD) with curl. The URL comes from the flow; curl is restricted to http/https. Needs the console shell switch on.",
+  "max_sends": 0,
+  "params": {"url": null},
+  "menu": {"label": "HTTP: response headers", "on": ["request", "endpoint"]},
+  "steps": [
+    {"op": "console", "args": ["curl", "-sS", "--proto", "=http,https", "--max-time", "20", "-I", "--url", "{{url}}"], "into": "console"},
+    {"op": "output", "value": "curl -I {{url}} — watch console #{{console}}"}
+  ]
+}"#;
+
+const CONSOLE_HTTP_FETCH: &str = r#"{
+  "name": "http-fetch",
+  "description": "Fetch the URL with curl, showing headers and following redirects (-i -L). The URL comes from the flow; curl and its redirects are restricted to http/https. Needs the console shell switch on.",
+  "max_sends": 0,
+  "params": {"url": null},
+  "menu": {"label": "HTTP: fetch (follow redirects)", "on": ["request", "endpoint"]},
+  "steps": [
+    {"op": "console", "args": ["curl", "-sS", "--proto", "=http,https", "--proto-redir", "=http,https", "--max-time", "20", "-i", "-L", "--url", "{{url}}"], "into": "console"},
+    {"op": "output", "value": "curl -iL {{url}} — watch console #{{console}}"}
+  ]
+}"#;
+
+const CONSOLE_TLS_HANDSHAKE: &str = r#"{
+  "name": "tls-handshake",
+  "description": "Show the TLS handshake and certificate chain for an https URL with curl -v (verbose, HEAD only). The URL comes from the flow and must be https. Needs the console shell switch on.",
+  "max_sends": 0,
+  "params": {"url": null},
+  "menu": {"label": "TLS: handshake (verbose)", "on": ["request", "endpoint"]},
+  "steps": [
+    {"op": "console", "args": ["curl", "-sS", "--proto", "=https", "--max-time", "20", "-v", "-I", "--url", "{{url}}"], "into": "console"},
+    {"op": "output", "value": "curl -v -I {{url}} — TLS details on stderr, console #{{console}}"}
+  ]
+}"#;
+
+const CONSOLE_HTTP_TIMING: &str = r#"{
+  "name": "http-timing",
+  "description": "Measure DNS, connect, TLS and time-to-first-byte for the URL with curl -w (HEAD only). The URL comes from the flow; curl is restricted to http/https. Needs the console shell switch on.",
+  "max_sends": 0,
+  "params": {"url": null},
+  "menu": {"label": "HTTP: timing breakdown", "on": ["request", "endpoint"]},
+  "steps": [
+    {"op": "console", "args": ["curl", "-sS", "--proto", "=http,https", "--max-time", "20", "-I", "-w", "\ndns %{time_namelookup}s connect %{time_connect}s tls %{time_appconnect}s ttfb %{time_starttransfer}s total %{time_total}s\n", "--url", "{{url}}"], "into": "console"},
+    {"op": "output", "value": "curl timing for {{url}} — watch console #{{console}}"}
   ]
 }"#;
 
@@ -1481,6 +1670,10 @@ mod tests {
             } else if b.kind == Kind::Playbook {
                 assert!(!wf.tools().is_empty(), "{} starts no tool", b.name);
                 assert!(PLAYBOOKS.contains(&b.name), "{} not listed", b.name);
+            } else if b.kind == Kind::Console {
+                // A console script runs a recon command and sends no HTTP.
+                assert!(wf.shells(), "{} is a console script but runs none", b.name);
+                assert!(!wf.sends(), "{} is a console script but sends", b.name);
             } else {
                 assert!(wf.sends(), "{} is active but never sends", b.name);
             }

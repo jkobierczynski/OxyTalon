@@ -112,6 +112,9 @@ pub const COLORS: [&str; 9] = [
 /// Longest shell command of a `shell` step.
 pub const SHELL_COMMAND_MAX: usize = 4 * 1024;
 
+/// Most arguments a `console` step's argv form may carry (argv[0] included).
+pub const MAX_CONSOLE_ARGS: usize = 64;
+
 /// Most items an `each` step walks through.
 pub const MAX_ITEMS: usize = 1_000;
 
@@ -514,7 +517,15 @@ pub enum Op {
     /// Like the shell step the command is fixed text, a person must switch
     /// consoles on, and agents never run one.
     Console {
+        #[serde(default, skip_serializing_if = "String::is_empty")]
         command: String,
+        /// When set, the program and its arguments are spawned directly with
+        /// no shell (argv[0] is the program). Each element is a template, so a
+        /// value taken from a flow lands as one whole argument and can never
+        /// inject a shell command. Mutually exclusive with `command`; pipes
+        /// and redirects do not work (there is no shell to read them).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        args: Option<Vec<String>>,
         into: String,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         error: Option<String>,
@@ -1308,33 +1319,86 @@ impl Op {
             }
             Op::Console {
                 command,
+                args,
                 into,
                 error,
             } => {
-                if command.trim().is_empty() {
-                    return Err(Error::invalid("console step: give a command"));
-                }
-                if command.len() > SHELL_COMMAND_MAX {
-                    return Err(Error::invalid(format!(
-                        "console step: the command is {} bytes; at most {SHELL_COMMAND_MAX}",
-                        command.len()
-                    )));
-                }
-                if command.contains("{{") {
-                    return Err(Error::invalid(
-                        "console step: the command is fixed text (no templates)",
-                    ));
-                }
-                if command.bytes().any(|b| b == 0) {
-                    return Err(Error::invalid("console step: the command holds a NUL byte"));
-                }
                 if error.as_deref() == Some(into.as_str()) {
                     return Err(Error::invalid("console step: into and error must differ"));
                 }
-                run::COp::Console {
-                    command: command.clone(),
-                    into: into.clone(),
-                    error: error.clone(),
+                let has_command = !command.trim().is_empty();
+                match args {
+                    Some(args) if !args.is_empty() => {
+                        // The argv form: spawn the program directly, no shell.
+                        // Each element is a template, so a flow value lands as
+                        // one argument and cannot inject a command.
+                        if has_command {
+                            return Err(Error::invalid(
+                                "console step: give either a command or args, not both",
+                            ));
+                        }
+                        if args.len() > MAX_CONSOLE_ARGS {
+                            return Err(Error::invalid(format!(
+                                "console step: {} args; at most {MAX_CONSOLE_ARGS}",
+                                args.len()
+                            )));
+                        }
+                        let total: usize = args.iter().map(String::len).sum();
+                        if total > SHELL_COMMAND_MAX {
+                            return Err(Error::invalid(format!(
+                                "console step: the args are {total} bytes; at most {SHELL_COMMAND_MAX}"
+                            )));
+                        }
+                        if args[0].trim().is_empty() {
+                            return Err(Error::invalid(
+                                "console step: the first arg is the program; it is empty",
+                            ));
+                        }
+                        if args[0].contains("{{") {
+                            return Err(Error::invalid(
+                                "console step: the program (first arg) is fixed text (no templates)",
+                            ));
+                        }
+                        if args.iter().any(|a| a.bytes().any(|b| b == 0)) {
+                            return Err(Error::invalid("console step: an arg holds a NUL byte"));
+                        }
+                        let templates = args.iter().map(|a| t(a)).collect::<Result<Vec<_>, _>>()?;
+                        run::COp::Console {
+                            command: String::new(),
+                            args: Some(templates),
+                            into: into.clone(),
+                            error: error.clone(),
+                        }
+                    }
+                    _ => {
+                        // The shell form: a fixed command line (no templates),
+                        // run through the host's shell.
+                        if !has_command {
+                            return Err(Error::invalid("console step: give a command or args"));
+                        }
+                        if command.len() > SHELL_COMMAND_MAX {
+                            return Err(Error::invalid(format!(
+                                "console step: the command is {} bytes; at most {SHELL_COMMAND_MAX}",
+                                command.len()
+                            )));
+                        }
+                        if command.contains("{{") {
+                            return Err(Error::invalid(
+                                "console step: the command is fixed text (no templates)",
+                            ));
+                        }
+                        if command.bytes().any(|b| b == 0) {
+                            return Err(Error::invalid(
+                                "console step: the command holds a NUL byte",
+                            ));
+                        }
+                        run::COp::Console {
+                            command: command.clone(),
+                            args: None,
+                            into: into.clone(),
+                            error: error.clone(),
+                        }
+                    }
                 }
             }
             Op::Javascript {
