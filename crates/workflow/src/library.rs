@@ -367,12 +367,13 @@ const VERB_TAMPERING: &str = r#"{
   "description": "Replay a GET request with other HTTP methods (POST, PUT, DELETE, PATCH) to find endpoints that do not restrict the verb. Run it on a flow.",
   "max_sends": 4,
   "policy": {"methods": ["GET", "POST", "PUT", "DELETE", "PATCH"]},
+  "connections": [{"from": {"step": "attack", "port": "value"}, "to": {"step": "send", "port": "request"}}],
   "steps": [
     {"op": "branch", "when": {"var": "request.method", "equals": "GET", "ignore_case": true}, "then": "loop"},
     {"op": "log", "message": "verb-tampering only rewrites GET requests; this one is {{request.method}}", "next": "end"},
     {"id": "loop", "op": "each", "items": ["POST", "PUT", "DELETE", "PATCH"], "var": "verb", "done": "end"},
-    {"op": "replace", "input": "{{request}}", "regex": "^GET ", "with": "{{verb}} ", "into": "attack"},
-    {"op": "send", "request": "{{attack}}", "into": "reply"},
+    {"id": "attack", "op": "replace", "input": "{{request}}", "regex": "^GET ", "with": "{{verb}} ", "into": "attack"},
+    {"id": "send", "op": "send", "request": "", "into": "reply"},
     {"op": "finding",
      "if": {"var": "reply.status", "less_than": 400},
      "check": "verb-accepted", "title": "{{verb}} accepted at {{request.path}} ({{reply.status}})",
@@ -388,6 +389,7 @@ const DEBUG_PARAMS: &str = r#"{
   "description": "Append common debug parameters (debug=1, debug=true, test=1) to the query and flag a response that then leaks debug output. Run it on a flow.",
   "max_sends": 3,
   "policy": {"methods": ["GET", "HEAD", "OPTIONS", "POST"]},
+  "connections": [{"from": {"step": "attack", "port": "value"}, "to": {"step": "send", "port": "request"}}],
   "steps": [
     {"op": "extract", "from": "request", "regex": "^(\\S+) (\\S+) (\\S+)\\r?\\n", "group": 2, "part": "head", "into": "tgt"},
     {"op": "branch", "when": {"var": "tgt", "exists": false}, "then": "end"},
@@ -395,8 +397,8 @@ const DEBUG_PARAMS: &str = r#"{
     {"id": "noq", "op": "set", "var": "join", "value": "?", "next": "loop"},
     {"id": "q", "op": "set", "var": "join", "value": "&"},
     {"id": "loop", "op": "each", "items": ["debug=1", "debug=true", "test=1"], "var": "p", "done": "end"},
-    {"op": "replace", "input": "{{request}}", "regex": "^(\\S+) \\S+", "with": "$1 {{tgt}}{{join}}{{p}}", "into": "attack"},
-    {"op": "send", "request": "{{attack}}", "into": "reply"},
+    {"id": "attack", "op": "replace", "input": "{{request}}", "regex": "^(\\S+) \\S+", "with": "$1 {{tgt}}{{join}}{{p}}", "into": "attack"},
+    {"id": "send", "op": "send", "request": "", "into": "reply"},
     {"op": "finding",
      "if": {"all": [{"var": "reply.status", "equals": "200"}, {"var": "reply.body", "matches": "(?i)(debug|traceback|var_dump|print_r\\(|stack trace|SQL|query:|\\bverbose\\b)"}]},
      "check": "debug-output", "title": "Debug output exposed by {{p}} at {{request.path}}",
@@ -412,10 +414,14 @@ const CORS_ORIGIN_REFLECTION: &str = r#"{
   "description": "Send the request with an attacker Origin header and flag a CORS policy that reflects it (especially with credentials). Run it on a flow.",
   "max_sends": 1,
   "policy": {"methods": ["GET", "HEAD", "OPTIONS", "POST"]},
+  "connections": [
+    {"from": {"step": "clean", "port": "value"}, "to": {"step": "attack", "port": "input"}},
+    {"from": {"step": "attack", "port": "value"}, "to": {"step": "send", "port": "request"}}
+  ],
   "steps": [
-    {"op": "replace", "input": "{{request}}", "regex": "(?i)\\r\\nOrigin: [^\\r\\n]*", "with": "", "into": "clean"},
-    {"op": "replace", "input": "{{clean}}", "regex": "\\r\\n\\r\\n", "with": "\r\nOrigin: https://oxytalon-probe.example\r\n\r\n", "into": "attack"},
-    {"op": "send", "request": "{{attack}}", "into": "reply"},
+    {"id": "clean", "op": "replace", "input": "{{request}}", "regex": "(?i)\\r\\nOrigin: [^\\r\\n]*", "with": "", "into": "clean"},
+    {"id": "attack", "op": "replace", "input": "", "regex": "\\r\\n\\r\\n", "with": "\r\nOrigin: https://oxytalon-probe.example\r\n\r\n", "into": "attack"},
+    {"id": "send", "op": "send", "request": "", "into": "reply"},
     {"op": "extract", "from": "reply", "header": "access-control-allow-origin", "into": "acao"},
     {"op": "branch", "when": {"var": "acao", "exists": false}, "then": "end"},
     {"op": "extract", "from": "reply", "header": "access-control-allow-credentials", "into": "acac"},
@@ -440,10 +446,14 @@ const FORWARDED_HOST_SPOOF: &str = r#"{
   "description": "Send the request with an attacker X-Forwarded-Host header and flag the value echoed into a redirect or the body (host-header injection, cache or password-reset poisoning). Run it on a flow.",
   "max_sends": 1,
   "policy": {"methods": ["GET", "HEAD", "OPTIONS", "POST"]},
+  "connections": [
+    {"from": {"step": "clean", "port": "value"}, "to": {"step": "attack", "port": "input"}},
+    {"from": {"step": "attack", "port": "value"}, "to": {"step": "send", "port": "request"}}
+  ],
   "steps": [
-    {"op": "replace", "input": "{{request}}", "regex": "(?i)\\r\\nX-Forwarded-Host: [^\\r\\n]*", "with": "", "into": "clean"},
-    {"op": "replace", "input": "{{clean}}", "regex": "\\r\\n\\r\\n", "with": "\r\nX-Forwarded-Host: oxytalon-probe.example\r\n\r\n", "into": "attack"},
-    {"op": "send", "request": "{{attack}}", "into": "reply"},
+    {"id": "clean", "op": "replace", "input": "{{request}}", "regex": "(?i)\\r\\nX-Forwarded-Host: [^\\r\\n]*", "with": "", "into": "clean"},
+    {"id": "attack", "op": "replace", "input": "", "regex": "\\r\\n\\r\\n", "with": "\r\nX-Forwarded-Host: oxytalon-probe.example\r\n\r\n", "into": "attack"},
+    {"id": "send", "op": "send", "request": "", "into": "reply"},
     {"op": "finding",
      "if": {"any": [{"var": "reply.header.location", "contains": "oxytalon-probe.example"}, {"var": "reply.body", "contains": "oxytalon-probe.example"}]},
      "check": "forwarded-host", "title": "X-Forwarded-Host reflected at {{request.path}}",
@@ -459,14 +469,15 @@ const JWT_NONE: &str = r#"{
   "description": "Take the bearer JWT from the request, forge an unsigned (alg:none) token with the same claims, replay, and flag if it is accepted. Run it on a flow that sends a JWT.",
   "max_sends": 1,
   "policy": {"methods": ["GET", "HEAD", "OPTIONS", "POST"]},
+  "connections": [{"from": {"step": "attack", "port": "value"}, "to": {"step": "send", "port": "request"}}],
   "steps": [
     {"op": "extract", "from": "request", "header": "authorization", "regex": "(?i)Bearer +[A-Za-z0-9_-]+\\.([A-Za-z0-9_-]+)\\.", "group": 1, "into": "claims"},
     {"op": "branch", "when": {"var": "claims", "exists": false}, "then": "end"},
     {"op": "codec", "input": "{\"alg\":\"none\",\"typ\":\"JWT\"}", "ops": ["base64url encode"], "into": "head64"},
     {"op": "replace", "input": "{{head64}}", "regex": "=+$", "with": "", "into": "head64"},
     {"op": "set", "var": "forged", "value": "{{head64}}.{{claims}}."},
-    {"op": "replace", "input": "{{request}}", "regex": "(?i)(Bearer +)[A-Za-z0-9_.-]+", "with": "${1}{{forged}}", "into": "attack"},
-    {"op": "send", "request": "{{attack}}", "into": "reply"},
+    {"id": "attack", "op": "replace", "input": "{{request}}", "regex": "(?i)(Bearer +)[A-Za-z0-9_.-]+", "with": "${1}{{forged}}", "into": "attack"},
+    {"id": "send", "op": "send", "request": "", "into": "reply"},
     {"op": "finding",
      "if": {"var": "reply.status", "less_than": 400},
      "check": "jwt-none-accepted", "title": "Unsigned JWT (alg:none) accepted at {{request.path}} ({{reply.status}})",
@@ -482,6 +493,7 @@ const FORBIDDEN_BYPASS: &str = r#"{
   "description": "When a request was answered 401 or 403, retry path-normalisation variants (trailing slash, /., %2e, double slash) to find an access-control bypass. Run it on a forbidden flow.",
   "max_sends": 6,
   "policy": {"methods": ["GET", "HEAD", "OPTIONS", "POST"]},
+  "connections": [{"from": {"step": "attack", "port": "value"}, "to": {"step": "send", "port": "request"}}],
   "steps": [
     {"op": "branch", "when": {"var": "response.status", "in": ["401", "403"]}, "then": "path", "else": "warn"},
     {"id": "warn", "op": "log", "message": "forbidden-bypass expects a 401/403 flow; this one is {{response.status}}", "next": "end"},
@@ -491,8 +503,8 @@ const FORBIDDEN_BYPASS: &str = r#"{
     {"op": "branch", "when": {"var": "query", "exists": false}, "then": "noq", "else": "loop"},
     {"id": "noq", "op": "set", "var": "query", "value": ""},
     {"id": "loop", "op": "each", "items": ["{{path}}/", "{{path}}/.", "{{path}}%2e", "{{path}}/..;/", "{{path}}%20", "/%2e{{path}}"], "var": "variant", "done": "end"},
-    {"op": "replace", "input": "{{request}}", "regex": "^(\\S+) \\S+ (\\S+\\r?\\n)", "with": "$1 {{variant}}{{query}} $2", "into": "attack"},
-    {"op": "send", "request": "{{attack}}", "into": "reply"},
+    {"id": "attack", "op": "replace", "input": "{{request}}", "regex": "^(\\S+) \\S+ (\\S+\\r?\\n)", "with": "$1 {{variant}}{{query}} $2", "into": "attack"},
+    {"id": "send", "op": "send", "request": "", "into": "reply"},
     {"op": "finding",
      "if": {"var": "reply.status", "equals": "200"},
      "check": "forbidden-bypassed", "title": "403/401 bypassed with {{variant}} at {{request.path}}",
@@ -510,12 +522,13 @@ const IDOR_ID_SWAP: &str = r#"{
   "max_sends": 1,
   "policy": {"methods": ["GET", "HEAD", "OPTIONS", "POST"]},
   "params": {"id": "1"},
+  "connections": [{"from": {"step": "attack", "port": "value"}, "to": {"step": "send", "port": "request"}}],
   "steps": [
     {"op": "extract", "from": "request", "regex": "[?&]id=([^&\\s]+)", "group": 1, "part": "head", "into": "orig"},
     {"op": "branch", "when": {"var": "orig", "exists": false}, "then": "warn"},
     {"op": "branch", "when": {"var": "orig", "equals": "{{id}}"}, "then": "same"},
-    {"op": "replace", "input": "{{request}}", "regex": "([?&]id=)[^&\\s]+", "with": "${1}{{id}}", "into": "attack"},
-    {"op": "send", "request": "{{attack}}", "into": "reply"},
+    {"id": "attack", "op": "replace", "input": "{{request}}", "regex": "([?&]id=)[^&\\s]+", "with": "${1}{{id}}", "into": "attack"},
+    {"id": "send", "op": "send", "request": "", "into": "reply"},
     {"op": "finding",
      "if": {"var": "reply.status", "equals": "200"},
      "check": "idor", "title": "id={{id}} returned 200 at {{request.path}} (was id={{orig}})",
@@ -549,7 +562,7 @@ const CONSOLE_DNS_LOOKUP: &str = r#"{
   "description": "Resolve the host's A/AAAA records with nslookup. Fill the host from the right-clicked flow or site-map node. Needs the console shell switch on.",
   "max_sends": 0,
   "params": {"host": null},
-  "menu": {"label": "DNS: resolve host", "on": ["request", "endpoint"]},
+  "menu": {"label": "Recon/DNS/Resolve host", "on": ["request", "endpoint"]},
   "steps": [
     {"op": "console", "args": ["nslookup", "{{host}}"], "into": "console"},
     {"op": "output", "value": "nslookup {{host}} — watch console #{{console}} in the Console view"}
@@ -561,7 +574,7 @@ const CONSOLE_DNS_MX: &str = r#"{
   "description": "Look up the host's MX (mail) records with nslookup. Fill the host from the flow. Needs the console shell switch on.",
   "max_sends": 0,
   "params": {"host": null},
-  "menu": {"label": "DNS: MX records", "on": ["request", "endpoint"]},
+  "menu": {"label": "Recon/DNS/MX records", "on": ["request", "endpoint"]},
   "steps": [
     {"op": "console", "args": ["nslookup", "-type=MX", "{{host}}"], "into": "console"},
     {"op": "output", "value": "nslookup -type=MX {{host}} — watch console #{{console}}"}
@@ -573,7 +586,7 @@ const CONSOLE_DNS_TXT: &str = r#"{
   "description": "Look up the host's TXT records with nslookup (SPF, verification tokens, and the like). Fill the host from the flow. Needs the console shell switch on.",
   "max_sends": 0,
   "params": {"host": null},
-  "menu": {"label": "DNS: TXT records", "on": ["request", "endpoint"]},
+  "menu": {"label": "Recon/DNS/TXT records", "on": ["request", "endpoint"]},
   "steps": [
     {"op": "console", "args": ["nslookup", "-type=TXT", "{{host}}"], "into": "console"},
     {"op": "output", "value": "nslookup -type=TXT {{host}} — watch console #{{console}}"}
@@ -585,7 +598,7 @@ const CONSOLE_DNS_NS: &str = r#"{
   "description": "Look up the host's authoritative name servers (NS records) with nslookup. Fill the host from the flow. Needs the console shell switch on.",
   "max_sends": 0,
   "params": {"host": null},
-  "menu": {"label": "DNS: name servers", "on": ["request", "endpoint"]},
+  "menu": {"label": "Recon/DNS/Name servers", "on": ["request", "endpoint"]},
   "steps": [
     {"op": "console", "args": ["nslookup", "-type=NS", "{{host}}"], "into": "console"},
     {"op": "output", "value": "nslookup -type=NS {{host}} — watch console #{{console}}"}
@@ -597,7 +610,7 @@ const CONSOLE_PING: &str = r#"{
   "description": "Send four ICMP echo requests to the host with ping (Windows flag spelling -n 4). Fill the host from the flow. Needs the console shell switch on.",
   "max_sends": 0,
   "params": {"host": null},
-  "menu": {"label": "Ping host (4 packets)", "on": ["request", "endpoint"]},
+  "menu": {"label": "Recon/Ping host (4 packets)", "on": ["request", "endpoint"]},
   "steps": [
     {"op": "console", "args": ["ping", "-n", "4", "{{host}}"], "into": "console"},
     {"op": "output", "value": "ping -n 4 {{host}} — watch console #{{console}}"}
@@ -609,7 +622,7 @@ const CONSOLE_TRACEROUTE: &str = r#"{
   "description": "Trace the network path to the host with tracert (-d skips reverse DNS). Fill the host from the flow. Windows tracert; use traceroute elsewhere. Needs the console shell switch on.",
   "max_sends": 0,
   "params": {"host": null},
-  "menu": {"label": "Traceroute to host", "on": ["request", "endpoint"]},
+  "menu": {"label": "Recon/Traceroute to host", "on": ["request", "endpoint"]},
   "steps": [
     {"op": "console", "args": ["tracert", "-d", "{{host}}"], "into": "console"},
     {"op": "output", "value": "tracert -d {{host}} — watch console #{{console}}"}
@@ -621,7 +634,7 @@ const CONSOLE_HTTP_HEADERS: &str = r#"{
   "description": "Fetch just the response headers (HEAD) with curl. The URL comes from the flow; curl is restricted to http/https. Needs the console shell switch on.",
   "max_sends": 0,
   "params": {"url": null},
-  "menu": {"label": "HTTP: response headers", "on": ["request", "endpoint"]},
+  "menu": {"label": "Recon/HTTP/Response headers", "on": ["request", "endpoint"]},
   "steps": [
     {"op": "console", "args": ["curl", "-sS", "--proto", "=http,https", "--max-time", "20", "-I", "--url", "{{url}}"], "into": "console"},
     {"op": "output", "value": "curl -I {{url}} — watch console #{{console}}"}
@@ -633,7 +646,7 @@ const CONSOLE_HTTP_FETCH: &str = r#"{
   "description": "Fetch the URL with curl, showing headers and following redirects (-i -L). The URL comes from the flow; curl and its redirects are restricted to http/https. Needs the console shell switch on.",
   "max_sends": 0,
   "params": {"url": null},
-  "menu": {"label": "HTTP: fetch (follow redirects)", "on": ["request", "endpoint"]},
+  "menu": {"label": "Recon/HTTP/Fetch (follow redirects)", "on": ["request", "endpoint"]},
   "steps": [
     {"op": "console", "args": ["curl", "-sS", "--proto", "=http,https", "--proto-redir", "=http,https", "--max-time", "20", "-i", "-L", "--url", "{{url}}"], "into": "console"},
     {"op": "output", "value": "curl -iL {{url}} — watch console #{{console}}"}
@@ -645,7 +658,7 @@ const CONSOLE_TLS_HANDSHAKE: &str = r#"{
   "description": "Show the TLS handshake and certificate chain for an https URL with curl -v (verbose, HEAD only). The URL comes from the flow and must be https. Needs the console shell switch on.",
   "max_sends": 0,
   "params": {"url": null},
-  "menu": {"label": "TLS: handshake (verbose)", "on": ["request", "endpoint"]},
+  "menu": {"label": "Recon/TLS handshake (verbose)", "on": ["request", "endpoint"]},
   "steps": [
     {"op": "console", "args": ["curl", "-sS", "--proto", "=https", "--max-time", "20", "-v", "-I", "--url", "{{url}}"], "into": "console"},
     {"op": "output", "value": "curl -v -I {{url}} — TLS details on stderr, console #{{console}}"}
@@ -657,7 +670,7 @@ const CONSOLE_HTTP_TIMING: &str = r#"{
   "description": "Measure DNS, connect, TLS and time-to-first-byte for the URL with curl -w (HEAD only). The URL comes from the flow; curl is restricted to http/https. Needs the console shell switch on.",
   "max_sends": 0,
   "params": {"url": null},
-  "menu": {"label": "HTTP: timing breakdown", "on": ["request", "endpoint"]},
+  "menu": {"label": "Recon/HTTP/Timing breakdown", "on": ["request", "endpoint"]},
   "steps": [
     {"op": "console", "args": ["curl", "-sS", "--proto", "=http,https", "--max-time", "20", "-I", "-w", "\ndns %{time_namelookup}s connect %{time_connect}s tls %{time_appconnect}s ttfb %{time_starttransfer}s total %{time_total}s\n", "--url", "{{url}}"], "into": "console"},
     {"op": "output", "value": "curl timing for {{url}} — watch console #{{console}}"}

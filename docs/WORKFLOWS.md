@@ -389,6 +389,12 @@ A workflow says where it appears with a top-level `menu` block:
 
 `label` (optional, at most 60 characters) is the menu text, the name otherwise; `on` lists the targets — `request`, `finding`, `endpoint`, `result` — and omitting or emptying it offers the workflow everywhere, under **Custom workflows**. A saved workflow with a `menu` block shadows a built-in of the same name. Both new starters carry one: `inspect-jwt` and `test-authorization` appear on all four targets.
 
+**Nested menus.** A label may be a `/`-separated path, so one flat menu need not hold everything: the part before the last `/` names folders and the last segment is the entry. Entries sharing a prefix merge into one folder (a built-in and a saved workflow with the same path land together, never in two folders of the same name), and the custom workflows stay under their own **Custom workflows ▸** folder, drawn last. Every segment must be non-empty (no leading, trailing or doubled `/`), and the whole path still counts against the 60-character limit. The console recon starters show the convention — they group under **Recon ▸** (with **DNS ▸** and **HTTP ▸** subfolders), e.g.
+
+```json
+"menu": { "label": "Recon/DNS/MX records", "on": ["request", "endpoint"] }
+```
+
 The target becomes the run's input. A finding resolves to its evidence flow (and supplies `host`, `path`, `url`, `check_id`, `title`, `severity`, `param`, `payload`); an endpoint or Site map node to the newest flow matching its query; a Fuzzer result to its flow; a request to that flow. Any parameter the workflow declares but leaves blank is filled from the target. It is the same run as `oxytalon workflow run`: scope-checked, audited, and for an agent held for approval — resolution happens before the approval, so the approval names (and the approved run uses) the very flow the person saw.
 
 Over the CLI and MCP the catalogue and target are explicit:

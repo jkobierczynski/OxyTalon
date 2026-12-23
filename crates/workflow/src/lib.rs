@@ -208,11 +208,14 @@ impl MenuTarget {
     }
 }
 
-/// A workflow's place in the right-click menus.
+/// A workflow's place in the right-click menus. The label may be a
+/// `/`-separated path (e.g. `Recon/DNS lookup`); clients group entries into
+/// nested submenus by that path, so a one-level menu need not hold everything.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Menu {
-    /// The menu text; absent means the workflow's name.
+    /// The menu text, or a `/`-separated folder path ending in the leaf text;
+    /// absent means the workflow's name.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub label: Option<String>,
     /// The menus that offer it.
@@ -221,14 +224,23 @@ pub struct Menu {
 
 impl Menu {
     fn check(&self) -> Result<(), Error> {
-        if let Some(l) = &self.label
-            && (l.trim().is_empty()
+        if let Some(l) = &self.label {
+            if l.trim().is_empty()
                 || l.chars().count() > MENU_LABEL_MAX
-                || l.chars().any(char::is_control))
-        {
-            return Err(Error::invalid(format!(
-                "menu label must be 1 to {MENU_LABEL_MAX} characters on one line"
-            )));
+                || l.chars().any(char::is_control)
+            {
+                return Err(Error::invalid(format!(
+                    "menu label must be 1 to {MENU_LABEL_MAX} characters on one line"
+                )));
+            }
+            // When the label is a path, every `/`-separated segment must be a
+            // real folder or leaf name (no empty segment from `//`, a leading
+            // or a trailing `/`).
+            if l.contains('/') && l.split('/').any(|seg| seg.trim().is_empty()) {
+                return Err(Error::invalid(
+                    "menu label path segments (split on '/') must each be non-empty",
+                ));
+            }
         }
         if self.on.is_empty() {
             return Err(Error::invalid(

@@ -8,7 +8,28 @@
 //! Window-free: the drawing takes only an `egui::Ui` and returns a pick,
 //! so it is unit-tested without a daemon.
 
+use std::collections::BTreeMap;
+
 use serde_json::Value;
+
+/// The folder all un-pinned (custom) workflows nest under, so they never
+/// clutter the top level or collide with a pinned folder of the same name.
+const CUSTOM_FOLDER: &str = "Custom workflows";
+
+/// Split a menu label into its `/`-separated path segments (folders then the
+/// leaf text), trimming each and dropping empties. A bare label is one leaf.
+pub fn path_segments(label: &str) -> Vec<String> {
+    let segs: Vec<String> = label
+        .split('/')
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .collect();
+    if segs.is_empty() {
+        vec![label.trim().to_string()]
+    } else {
+        segs
+    }
+}
 
 /// One workflow the menu may run.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -209,6 +230,51 @@ pub enum Pick {
     Open,
 }
 
+/// A clickable entry at a node of the menu tree.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct Leaf {
+    /// The workflow name (what a pick runs).
+    pub name: String,
+    /// The leaf text (the last path segment).
+    pub text: String,
+    /// The full label to report on a pick (so the run panel shows the path).
+    pub label: String,
+    /// Tooltip.
+    pub hover: String,
+}
+
+/// A node of the nested "Run workflow" menu: named subfolders (sorted) and the
+/// leaves directly under it (in insertion order). Entries sharing a path
+/// prefix land in one folder, so a pinned built-in and a saved workflow with
+/// the same `menu` path never make two folders of the same name.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct MenuNode {
+    pub folders: BTreeMap<String, MenuNode>,
+    pub leaves: Vec<Leaf>,
+}
+
+impl MenuNode {
+    fn insert(&mut self, segs: &[String], leaf: &Leaf) {
+        match segs {
+            [] => {}
+            [text] => self.leaves.push(Leaf {
+                text: text.clone(),
+                ..leaf.clone()
+            }),
+            [folder, rest @ ..] => self
+                .folders
+                .entry(folder.clone())
+                .or_default()
+                .insert(rest, leaf),
+        }
+    }
+
+    /// Whether this node (and its subtree) has nothing to draw.
+    pub fn is_empty(&self) -> bool {
+        self.leaves.is_empty() && self.folders.is_empty()
+    }
+}
+
 impl Menu {
     /// Parse the daemon's `MenuEntry` list.
     pub fn from_values(values: &[Value]) -> Menu {
@@ -234,6 +300,37 @@ impl Menu {
             .collect()
     }
 
+    /// Build the nested menu tree for a target: every pinned entry nests by
+    /// its `menu` label path (so entries sharing a prefix merge into one
+    /// folder), and all un-pinned (custom) entries nest under a single
+    /// "Custom workflows" folder, drawn last.
+    pub fn tree_for(&self, target: Kind) -> MenuNode {
+        let mut root = MenuNode::default();
+        for e in self.pinned_for(target) {
+            let leaf = Leaf {
+                name: e.name.clone(),
+                text: String::new(),
+                label: e.label.clone(),
+                hover: e.hover(),
+            };
+            root.insert(&path_segments(&e.label), &leaf);
+        }
+        let custom = self.custom_for(target);
+        if !custom.is_empty() {
+            let bucket = root.folders.entry(CUSTOM_FOLDER.to_string()).or_default();
+            for e in custom {
+                let leaf = Leaf {
+                    name: e.name.clone(),
+                    text: String::new(),
+                    label: e.label.clone(),
+                    hover: e.hover(),
+                };
+                bucket.insert(&path_segments(&e.label), &leaf);
+            }
+        }
+        root
+    }
+
     /// Draw the "Run workflow ▸" submenu for `target`. Returns a pick when
     /// the person clicks an entry. The caller has already checked the
     /// `workflows` module is on.
@@ -245,33 +342,11 @@ impl Menu {
                 ui.add_enabled(false, egui::Button::new("loading…"));
                 return;
             }
-            let pinned = self.pinned_for(kind);
-            let custom = self.custom_for(kind);
-            if pinned.is_empty() && custom.is_empty() {
+            let tree = self.tree_for(kind);
+            if tree.is_empty() {
                 ui.add_enabled(false, egui::Button::new("no workflows"));
-            }
-            for e in &pinned {
-                if ui.button(&e.label).on_hover_text(e.hover()).clicked() {
-                    pick = Some(Pick::Run {
-                        name: e.name.clone(),
-                        label: e.label.clone(),
-                    });
-                    ui.close();
-                }
-            }
-            if !custom.is_empty() {
-                ui.separator();
-                ui.menu_button("Custom workflows", |ui| {
-                    for e in &custom {
-                        if ui.button(&e.label).on_hover_text(e.hover()).clicked() {
-                            pick = Some(Pick::Run {
-                                name: e.name.clone(),
-                                label: e.label.clone(),
-                            });
-                            ui.close();
-                        }
-                    }
-                });
+            } else {
+                draw_node(ui, &tree, &mut pick);
             }
             ui.separator();
             if ui.button("Open Workflows…").clicked() {
@@ -280,6 +355,33 @@ impl Menu {
             }
         });
         pick
+    }
+}
+
+/// Draw a node's leaves (in order), then its subfolders sorted by name with
+/// the "Custom workflows" folder last. Recurses into each folder as a nested
+/// `menu_button`.
+fn draw_node(ui: &mut egui::Ui, node: &MenuNode, pick: &mut Option<Pick>) {
+    for leaf in &node.leaves {
+        if ui.button(&leaf.text).on_hover_text(&leaf.hover).clicked() {
+            *pick = Some(Pick::Run {
+                name: leaf.name.clone(),
+                label: leaf.label.clone(),
+            });
+            ui.close();
+        }
+    }
+    let mut names: Vec<&String> = node.folders.keys().collect();
+    // Keep "Custom workflows" last; the rest stay in BTreeMap (sorted) order.
+    names.sort_by_key(|n| (n.as_str() == CUSTOM_FOLDER, n.as_str()));
+    let mut first_folder = true;
+    for name in names {
+        if first_folder && !node.leaves.is_empty() {
+            ui.separator();
+        }
+        first_folder = false;
+        let child = &node.folders[name];
+        ui.menu_button(name, |ui| draw_node(ui, child, pick));
     }
 }
 
@@ -354,6 +456,81 @@ mod tests {
         let result = Target::Result { job: 5, seq: 2 }.spec("my-flow");
         assert_eq!(result["result"]["job"], 5);
         assert_eq!(result["result"]["seq"], 2);
+    }
+
+    #[test]
+    fn a_label_splits_into_path_segments() {
+        assert_eq!(path_segments("Inspect JWT"), vec!["Inspect JWT"]);
+        assert_eq!(
+            path_segments("Recon / DNS lookup"),
+            vec!["Recon", "DNS lookup"]
+        );
+        // Leading, trailing and doubled slashes are dropped.
+        assert_eq!(path_segments("/A//B/"), vec!["A", "B"]);
+        // A label with no real segment falls back to the trimmed whole (the
+        // engine rejects such a label; this is only defensive).
+        assert_eq!(path_segments("  "), vec![""]);
+    }
+
+    fn pathed_menu() -> Menu {
+        let v: Vec<Value> = serde_json::from_value(serde_json::json!([
+            // Two pinned entries sharing the "Recon" prefix: one folder.
+            {"name": "dns", "label": "Recon/DNS lookup", "on": ["request"],
+             "source": "builtin", "kind": "console", "pinned": true,
+             "description": "", "acts": true, "request_budget": 1, "asks": []},
+            {"name": "mx", "label": "Recon/MX records", "on": ["request"],
+             "source": "builtin", "kind": "console", "pinned": true,
+             "description": "", "acts": true, "request_budget": 1, "asks": []},
+            // A deeper path.
+            {"name": "smug", "label": "Infra/HTTP/Smuggling", "on": ["request"],
+             "source": "builtin", "kind": "active", "pinned": true,
+             "description": "", "acts": true, "request_budget": 9, "asks": []},
+            // A pinned bare leaf stays at the top level.
+            {"name": "inspect-jwt", "label": "Inspect JWT", "on": ["request"],
+             "source": "builtin", "kind": "passive", "pinned": true,
+             "description": "", "acts": false, "request_budget": 0, "asks": []},
+            // A saved (custom) workflow: bare name, buckets under "Custom workflows".
+            {"name": "my-flow", "label": "my-flow", "on": ["request"],
+             "source": "saved", "kind": "saved", "pinned": false,
+             "description": "", "acts": true, "request_budget": 10, "asks": []}
+        ]))
+        .unwrap();
+        Menu::from_values(&v)
+    }
+
+    #[test]
+    fn pinned_entries_sharing_a_prefix_merge_into_one_folder() {
+        let tree = pathed_menu().tree_for(Kind::Request);
+        // Top level: one bare leaf, folders Recon / Infra / Custom workflows.
+        assert_eq!(tree.leaves.len(), 1);
+        assert_eq!(tree.leaves[0].text, "Inspect JWT");
+        assert_eq!(tree.leaves[0].name, "inspect-jwt");
+        let recon = tree.folders.get("Recon").expect("one Recon folder");
+        let mut leaves: Vec<&str> = recon.leaves.iter().map(|l| l.text.as_str()).collect();
+        leaves.sort();
+        assert_eq!(leaves, vec!["DNS lookup", "MX records"]);
+        // Deep path nests.
+        let http = tree
+            .folders
+            .get("Infra")
+            .and_then(|f| f.folders.get("HTTP"))
+            .expect("Infra/HTTP");
+        assert_eq!(http.leaves[0].text, "Smuggling");
+        assert_eq!(http.leaves[0].label, "Infra/HTTP/Smuggling");
+    }
+
+    #[test]
+    fn custom_entries_nest_under_one_folder_and_never_collide() {
+        let tree = pathed_menu().tree_for(Kind::Request);
+        let custom = tree
+            .folders
+            .get(CUSTOM_FOLDER)
+            .expect("a Custom workflows folder");
+        assert_eq!(custom.leaves.len(), 1);
+        assert_eq!(custom.leaves[0].text, "my-flow");
+        // There is exactly one top-level folder per name (no duplicate "Recon").
+        let recon_count = tree.folders.keys().filter(|k| *k == "Recon").count();
+        assert_eq!(recon_count, 1);
     }
 
     #[test]
