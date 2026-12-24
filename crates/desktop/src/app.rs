@@ -63,6 +63,7 @@ mod pools;
 mod proxy_settings;
 mod render_view;
 mod replay_options;
+mod rule_dialog;
 mod scope;
 mod search;
 mod sequencer;
@@ -233,105 +234,6 @@ struct Place {
     view: View,
     pane: Option<ProxyPane>,
     ext: Option<String>,
-}
-
-/// One rule being added or edited in the Proxy view's dialog. `ws` picks
-/// the WebSocket table (no part selector, to_server/to_client only).
-/// HTTP rule parts: wire name and label, in the dialog's order.
-const RULE_PARTS: [(&str, &str); 7] = [
-    ("start_line", "start line"),
-    ("header", "header"),
-    ("header_line", "header line"),
-    ("head", "head"),
-    ("body", "body"),
-    ("param_name", "param name"),
-    ("param_value", "param value"),
-];
-
-struct RuleDialog {
-    ws: bool,
-    editing: Option<i64>,
-    enabled: bool,
-    name: String,
-    /// 0 request / to_server, 1 response / to_client.
-    direction: usize,
-    /// HTTP only: an index into [`RULE_PARTS`].
-    part: usize,
-    header: String,
-    regex: bool,
-    pattern: String,
-    replacement: String,
-    filter: String,
-    update_cl: bool,
-}
-
-impl RuleDialog {
-    fn new(ws: bool) -> Self {
-        Self {
-            ws,
-            editing: None,
-            enabled: true,
-            name: String::new(),
-            direction: 0,
-            part: 0,
-            header: String::new(),
-            regex: false,
-            pattern: String::new(),
-            replacement: String::new(),
-            filter: String::new(),
-            update_cl: false,
-        }
-    }
-
-    /// A new rule filled in from a preset.
-    fn from_preset(s: &pb::MatchReplaceRuleSpec) -> Self {
-        Self {
-            editing: None,
-            ..Self::from_http(0, s)
-        }
-    }
-
-    fn from_http(id: i64, s: &pb::MatchReplaceRuleSpec) -> Self {
-        Self {
-            ws: false,
-            editing: Some(id),
-            enabled: s.enabled,
-            name: s.name.clone(),
-            direction: usize::from(s.direction == "response"),
-            part: match s.part.as_str() {
-                "header" => 1,
-                "header_line" => 2,
-                "head" => 3,
-                "body" => 4,
-                "param_name" => 5,
-                "param_value" => 6,
-                _ => 0,
-            },
-            header: s.header_name.clone().unwrap_or_default(),
-            regex: s.regex,
-            pattern: s.pattern.clone(),
-            replacement: s.replacement.clone(),
-            filter: s.filter.clone().unwrap_or_default(),
-            update_cl: s.update_content_length,
-        }
-    }
-
-    fn from_ws(id: i64, s: &pb::WsMatchReplaceRuleSpec) -> Self {
-        Self {
-            ws: true,
-            editing: Some(id),
-            enabled: s.enabled,
-            name: s.name.clone(),
-            direction: usize::from(s.direction == "to_client"),
-            part: 0,
-            header: String::new(),
-            regex: s.regex,
-            pattern: s.pattern.clone(),
-            replacement: s.replacement.clone(),
-            filter: s.filter.clone().unwrap_or_default(),
-            update_cl: false,
-        }
-    }
 }
 
 /// The sessions a click on `id` marks: a plain click marks only it,
@@ -569,7 +471,7 @@ pub struct App {
     rule_selected: Option<i64>,
     ws_rule_selected: Option<i64>,
     /// The Add/Edit rule dialog (HTTP or WebSocket), when open.
-    rule_dialog: Option<RuleDialog>,
+    rule_dialog: Option<rule_dialog::RuleDialog>,
     // Replay.
     sessions: Vec<pb::ReplaySession>,
     replay_selected: Option<i64>,
@@ -4364,7 +4266,7 @@ impl App {
                 !self.rules.is_empty()
             };
             if ui.button("Add").clicked() {
-                self.rule_dialog = Some(RuleDialog::new(ws));
+                self.rule_dialog = Some(rule_dialog::RuleDialog::new(ws));
             }
             if !ws {
                 self.presets_menu(ui);
@@ -4375,15 +4277,17 @@ impl App {
                 && let Some(id) = sel
             {
                 self.rule_dialog = if ws {
-                    self.ws_rules
-                        .iter()
-                        .find(|r| r.id == id)
-                        .and_then(|r| r.spec.as_ref().map(|s| RuleDialog::from_ws(id, s)))
+                    self.ws_rules.iter().find(|r| r.id == id).and_then(|r| {
+                        r.spec
+                            .as_ref()
+                            .map(|s| rule_dialog::RuleDialog::from_ws(id, s))
+                    })
                 } else {
-                    self.rules
-                        .iter()
-                        .find(|r| r.id == id)
-                        .and_then(|r| r.spec.as_ref().map(|s| RuleDialog::from_http(id, s)))
+                    self.rules.iter().find(|r| r.id == id).and_then(|r| {
+                        r.spec
+                            .as_ref()
+                            .map(|s| rule_dialog::RuleDialog::from_http(id, s))
+                    })
                 };
             }
             if ui
@@ -4435,12 +4339,7 @@ impl App {
                     .iter()
                     .find(|r| r.id == id)
                     .and_then(|r| r.spec.clone())
-                    .map(|s| {
-                        format!(
-                            "{} {} {} -> {:?}",
-                            s.direction, s.part, s.pattern, s.replacement
-                        )
-                    })
+                    .map(|s| rule_dialog::summary(&s))
             };
             if let Some(item) = summary {
                 ui.separator();
@@ -4488,7 +4387,7 @@ impl App {
                 if ui.button(&p.title).on_hover_text(&p.description).clicked()
                     && let Some(spec) = &p.rule
                 {
-                    self.rule_dialog = Some(RuleDialog::from_preset(spec));
+                    self.rule_dialog = Some(rule_dialog::RuleDialog::from_preset(spec));
                     ui.close();
                 }
             }
@@ -4509,7 +4408,7 @@ impl App {
                     item,
                     s.name.clone(),
                     s.pattern.clone(),
-                    s.replacement.clone(),
+                    rule_dialog::replace_text(&s),
                     if s.regex { "Regex" } else { "Literal" }.into(),
                 ]
             })
@@ -4543,182 +4442,6 @@ impl App {
             &["Direction", "Name", "Match", "Replace", "Type"],
             rows,
         );
-    }
-
-    /// The Add/Edit rule dialog, drawn every frame while open.
-    fn rule_dialog(&mut self, ctx: &egui::Context) {
-        let Some(mut d) = self.rule_dialog.take() else {
-            return;
-        };
-        let mut open = true;
-        let title = if d.editing.is_some() {
-            "Edit match-and-replace rule"
-        } else {
-            "Add a match-and-replace rule"
-        };
-        let mut save = false;
-        let mut cancel = false;
-        egui::Window::new(title)
-            .open(&mut open)
-            .collapsible(false)
-            .resizable(false)
-            .show(ctx, |ui| {
-                ui.add_space(crate::panes::z(4.0));
-                ui.checkbox(&mut d.enabled, "Enabled");
-                ui.horizontal(|ui| {
-                    ui.label("Name");
-                    ui.add(
-                        egui::TextEdit::singleline(&mut d.name)
-                            .desired_width(crate::panes::z(240.0))
-                            .hint_text("comment for the table"),
-                    );
-                });
-                ui.horizontal(|ui| {
-                    ui.label("Direction");
-                    let choices: [&str; 2] = if d.ws {
-                        ["to server", "to client"]
-                    } else {
-                        ["request", "response"]
-                    };
-                    for (i, c) in choices.iter().enumerate() {
-                        ui.radio_value(&mut d.direction, i, *c);
-                    }
-                });
-                if !d.ws {
-                    ui.horizontal(|ui| {
-                        ui.label("Where");
-                        for (i, (_, c)) in RULE_PARTS.iter().enumerate() {
-                            // Parameter parts are request-only.
-                            if i >= 5 && d.direction == 1 {
-                                continue;
-                            }
-                            ui.radio_value(&mut d.part, i, *c);
-                        }
-                    });
-                    if d.direction == 1 && d.part >= 5 {
-                        d.part = 0;
-                    }
-                    if d.part >= 5 {
-                        ui.label(
-                            RichText::new(
-                                "Each query and form parameter, matched decoded and \
-                                 encoded again; a name replaced by nothing removes it.",
-                            )
-                            .weak(),
-                        );
-                    }
-                    if d.part == 1 {
-                        ui.horizontal(|ui| {
-                            ui.label("Header name");
-                            ui.add(
-                                egui::TextEdit::singleline(&mut d.header)
-                                    .desired_width(crate::panes::z(160.0))
-                                    .hint_text("User-Agent"),
-                            );
-                        });
-                    }
-                }
-                ui.horizontal(|ui| {
-                    ui.label("Type");
-                    ui.radio_value(&mut d.regex, false, "Literal");
-                    ui.radio_value(&mut d.regex, true, "Regex");
-                });
-                ui.horizontal(|ui| {
-                    ui.label("Match");
-                    let mut edit = egui::TextEdit::singleline(&mut d.pattern)
-                        .desired_width(crate::panes::z(320.0))
-                        .font(crate::fonts::code(13.0));
-                    if !d.ws && d.part == 2 {
-                        edit = edit.hint_text("empty: add Replace as a header when absent");
-                    }
-                    ui.add(edit);
-                });
-                ui.horizontal(|ui| {
-                    ui.label("Replace");
-                    ui.add(
-                        egui::TextEdit::singleline(&mut d.replacement)
-                            .desired_width(crate::panes::z(320.0))
-                            .font(crate::fonts::code(13.0)),
-                    );
-                });
-                ui.horizontal(|ui| {
-                    ui.label("Filter");
-                    ui.add(
-                        egui::TextEdit::singleline(&mut d.filter)
-                            .desired_width(crate::panes::z(320.0))
-                            .hint_text("flow query over the handshake; empty = all"),
-                    );
-                });
-                if !d.ws && d.part == 4 {
-                    ui.checkbox(&mut d.update_cl, "update Content-Length after a change");
-                }
-                ui.separator();
-                ui.horizontal(|ui| {
-                    // An empty match is only for adding a header line.
-                    let ok = !d.name.trim().is_empty()
-                        && (!d.pattern.is_empty()
-                            || (!d.ws && d.part == 2 && d.replacement.contains(':')));
-                    if ui
-                        .add_enabled(ok, egui::Button::new(RichText::new("Save").strong()))
-                        .clicked()
-                    {
-                        save = true;
-                    }
-                    if ui.button("Cancel").clicked() {
-                        cancel = true;
-                    }
-                });
-            });
-        if cancel || save {
-            open = false;
-        }
-        if save {
-            let filter = (!d.filter.trim().is_empty()).then(|| d.filter.trim().to_string());
-            if d.ws {
-                let spec = pb::WsMatchReplaceRuleSpec {
-                    enabled: d.enabled,
-                    name: d.name.trim().to_string(),
-                    direction: if d.direction == 1 {
-                        "to_client"
-                    } else {
-                        "to_server"
-                    }
-                    .into(),
-                    regex: d.regex,
-                    pattern: d.pattern.clone(),
-                    replacement: d.replacement.clone(),
-                    filter,
-                };
-                match d.editing {
-                    Some(id) => self.backend.update_ws_rule(id, spec),
-                    None => self.backend.add_ws_rule(spec),
-                }
-            } else {
-                let spec = pb::MatchReplaceRuleSpec {
-                    enabled: d.enabled,
-                    name: d.name.trim().to_string(),
-                    direction: if d.direction == 1 {
-                        "response"
-                    } else {
-                        "request"
-                    }
-                    .into(),
-                    part: RULE_PARTS[d.part].0.into(),
-                    header_name: (d.part == 1 && !d.header.trim().is_empty())
-                        .then(|| d.header.trim().to_string()),
-                    regex: d.regex,
-                    pattern: d.pattern.clone(),
-                    replacement: d.replacement.clone(),
-                    filter,
-                    update_content_length: d.update_cl,
-                };
-                match d.editing {
-                    Some(id) => self.backend.update_rule(id, spec),
-                    None => self.backend.add_rule(spec),
-                }
-            }
-        }
-        self.rule_dialog = open.then_some(d);
     }
 
     // ---- Replay view ----------------------------------------------------

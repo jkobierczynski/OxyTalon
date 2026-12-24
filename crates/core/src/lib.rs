@@ -81,6 +81,7 @@ pub mod reproduce;
 mod resign;
 pub mod response_mods;
 pub mod retest;
+mod rule_transform;
 pub mod scan;
 mod scan_verify;
 pub mod search;
@@ -104,7 +105,7 @@ pub mod workflow_triggers;
 pub mod workflows;
 pub mod ws;
 
-pub use hooks::{HeldItem, InterceptDecision, InterceptSettings};
+pub use hooks::{HeldItem, InterceptDecision, InterceptSettings, RuleTest};
 pub use oxytalon_http::DecodeInfo;
 pub use oxytalon_scan::report::Format as ReportFormat;
 pub use oxytalon_store::ReindexProgress;

@@ -1077,6 +1077,21 @@ impl OxyTalon for Service {
         }))
     }
 
+    async fn test_match_replace_rule(
+        &self,
+        req: Request<pb::TestMatchReplaceRuleRequest>,
+    ) -> Result<Response<pb::TestMatchReplaceRuleReply>, Status> {
+        let r = req.into_inner();
+        let mut spec = convert::rule_spec_from_pb(r.spec.unwrap_or_default()).map_err(to_status)?;
+        let flow = r.flow_id;
+        let t = blocking(&self.engine, move |e| {
+            spec.validate()?;
+            e.test_match_replace_rule(&spec, flow)
+        })
+        .await?;
+        Ok(Response::new(convert::rule_test_to_pb(t)))
+    }
+
     async fn add_match_replace_rule(
         &self,
         req: Request<pb::MatchReplaceRuleSpec>,

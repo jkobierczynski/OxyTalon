@@ -628,6 +628,7 @@ impl Session {
             body: None,
             request_hooks: Vec::new(),
             request_modified: false,
+            handoff: Default::default(),
         };
         let interest = inner.pipeline.interest(&msg);
         if interest == Interest::Body {
@@ -1132,6 +1133,7 @@ fn msg_meta(f: &NewFlow) -> Message {
         body: None,
         request_hooks: f.hooks.clone(),
         request_modified: f.original_request.is_some(),
+        handoff: Default::default(),
     }
 }
 

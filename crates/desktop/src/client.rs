@@ -2294,6 +2294,23 @@ impl Backend {
         });
     }
 
+    /// What a rule, saved or not, does to a stored flow; polled by the rule
+    /// dialog.
+    pub fn test_rule(
+        &self,
+        spec: pb::MatchReplaceRuleSpec,
+        flow_id: i64,
+    ) -> Receiver<Result<pb::TestMatchReplaceRuleReply, String>> {
+        self.polled(move |mut c| async move {
+            Ok(c.test_match_replace_rule(pb::TestMatchReplaceRuleRequest {
+                spec: Some(spec),
+                flow_id,
+            })
+            .await?
+            .into_inner())
+        })
+    }
+
     pub fn add_rule(&self, spec: pb::MatchReplaceRuleSpec) {
         self.call("AddMatchReplaceRule", move |mut c| async move {
             c.add_match_replace_rule(spec).await?;

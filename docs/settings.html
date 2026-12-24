@@ -145,7 +145,7 @@ oxytalon proxy connection reset</pre>
 <p>A chunked body going out as HTTP/1.0 is de-chunked and sent with <code>Content-Length</code>; one that cannot be stays HTTP/1.1 and is noted. HTTP/2 traffic, WebSocket upgrades and <code>CONNECT</code> are never changed.</p>
 
 <h2 id="presets">25.7 Match-and-replace presets and parameters</h2>
-<p>Six starter rules, added switched off unless you say so: <code>no-conditional-requests</code>, <code>mobile-user-agent</code>, <code>no-accept-encoding</code>, <code>x-forwarded-for-localhost</code>, <code>strip-csp</code>, <code>strip-hsts</code>.</p>
+<p>Eight starter rules, added switched off unless you say so: <code>no-conditional-requests</code>, <code>mobile-user-agent</code>, <code>no-accept-encoding</code>, <code>x-forwarded-for-localhost</code>, <code>strip-csp</code>, <code>strip-hsts</code>, <code>decode-base64-params</code>, <code>decode-base64-json-fields</code> (the last two open base64 JSON, see below).</p>
 <pre>oxytalon rules presets
 oxytalon rules preset strip-csp --enable
 <span class="c"># a header-line rule with an empty match adds the header when the message has none</span>
@@ -153,6 +153,32 @@ oxytalon rules add --name debug --part header-line --match '' --replace 'X-Debug
 <span class="c"># parameters: match the decoded name or value of query and form parameters</span>
 oxytalon rules add --name guest --part param-value --regex --match '^guest$' --replace admin</pre>
 <p><code>param-name</code> and <code>param-value</code> apply to requests only: every query parameter and, for <code>application/x-www-form-urlencoded</code> bodies, every form parameter. The pattern sees the decoded text; a changed value is encoded again and <code>Content-Length</code> follows. A name replaced by nothing removes the parameter.</p>
+
+<h3 id="decode-rules">Rules that decode, and encode again</h3>
+<p>Some applications wrap their parameters or JSON fields in base64, gzip or a scheme of their own, so Intercept and every other rule only see noise. A rule can <strong>transform</strong> its match instead of replacing it with text: a chain of <a href="tools.html#transform">transform tags</a>, applied in order. With <code>--restore</code> it is a round trip: the rules after it, extension hooks and Intercept see the plain text, and the proxy encodes it again before the message is sent.</p>
+<pre><span class="c"># open base64 JSON in every parameter</span>
+oxytalon rules add --name open --part param-value --regex --match '^eyJ[A-Za-z0-9+/]+={0,2}$' \
+    --transform d_base64 --restore
+<span class="c"># one JSON field: transform the capture group only</span>
+oxytalon rules add --name field --part body --regex --match '"data":"([^"]+)"' --group 1 \
+    --transform d_base64 --restore
+<span class="c"># the application's own scheme, as two workflows of yours</span>
+oxytalon rules add --name own --part param-value --regex --match '^v1\.' \
+    --transform 'workflow(app-open)' --restore --back 'workflow(app-close)'
+<span class="c"># what a rule does to a stored flow; nothing is sent or stored</span>
+oxytalon rules test 1 --flow 42</pre>
+<p><img src="screenshots/desktop/rule-transform.png" alt="The rule dialog with a transform, tried on a stored flow" style="max-width:100%;border:1px solid #2a3550;border-radius:8px"></p>
+<p><img src="screenshots/desktop/intercept-decoded.png" alt="A base64 JSON field readable in Intercept" style="max-width:100%;border:1px solid #2a3550;border-radius:8px"></p>
+<ul>
+<li>In Intercept a decoded value stands inside the tags that encode it again: <code>&lt;@base64&gt;{"role":"user"}&lt;/@base64&gt;</code>. Edit the text between them.</li>
+<li>A value nobody changed goes out with the bytes it came with, so the message stays byte-exact. A changed one is encoded, and <code>Content-Length</code> follows.</li>
+<li>Later rules match the decoded text, so an ordinary replace rule after it can edit inside the encoding.</li>
+<li>The steps that encode are the opposite of the ones that decode; <code>--back</code> gives them when there is no opposite (a workflow) or another is needed.</li>
+<li>When something cannot be decoded, the value is left as it was, with a note. When an edited value cannot be encoded again, the message is dropped with the reason instead of being sent wrong.</li>
+<li><code>workflow(NAME)</code> runs a saved workflow on the value (its <code>{{payload}}</code> variable) and takes its output. It must not send or run commands; a JavaScript step is the place for a home-made cipher.</li>
+<li>Rules apply to proxied HTTP traffic only: WebSocket rules take no transform, and in Replay you write the tags yourself. History shows the bytes that were sent.</li>
+</ul>
+<p>In the desktop app, choose <strong>Transform</strong> in the rule dialog; <strong>Test</strong> there tries the rule on a flow before you save it.</p>
 
 <h2 id="network">25.8 Network</h2>
 <p>How targets are reached: hostname overrides, upstream HTTP and SOCKS5 proxies, TLS pass-through (matched on the tunnel's destination or the ClientHello's server name) and client certificates. They are described with examples in <a href="proxy.html#network">§5.3</a>. None of them widens scope; in the desktop app they are in the <strong>Network</strong> section of Proxy &gt; Settings (moved there from the Project view in 0.7.0).</p>

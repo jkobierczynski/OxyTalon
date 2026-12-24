@@ -305,11 +305,13 @@ oxytalon rules rm 3</pre>
 <tr><td><code>body</code></td><td>The body; if it is chunked or compressed, the decoded body</td></tr>
 <tr><td><code>param-name</code>, <code>param-value</code></td><td>Requests only: each query parameter and each form parameter of a urlencoded body, matched decoded and encoded again (<a href="settings.html#presets">§25.7</a>)</td></tr>
 </table>
-<p>An empty <code>--match</code> on a <code>header-line</code> rule adds the replacement as a header when the message has none of that name. <code>oxytalon rules presets</code> lists six starter rules and <code>oxytalon rules preset ID</code> adds one (<a href="settings.html#presets">§25.7</a>).</p>
+<p>An empty <code>--match</code> on a <code>header-line</code> rule adds the replacement as a header when the message has none of that name. <code>oxytalon rules presets</code> lists eight starter rules and <code>oxytalon rules preset ID</code> adds one (<a href="settings.html#presets">§25.7</a>).</p>
 <ul>
 <li>Patterns are literal unless <code>--regex</code> (Rust <code>regex</code> syntax, linear time; <code>$1</code> and <code>${name}</code> in the replacement).</li>
 <li><code>--filter</code> takes a flow query, evaluated on the message in flight. <code>--disabled</code> adds a rule switched off.</li>
 <li><strong>Encoded bodies.</strong> When a <code>body</code> rule changes a gzip/deflate/br/zstd or chunked body, the message is sent decoded, without <code>Content-Encoding</code> and with <code>Content-Length</code> set, and the flow's hook note says so. A message no rule changes is forwarded exactly as received.</li>
+<li>A rule can decode its match instead of replacing it, and encode it again on the way out: <a href="settings.html#decode-rules">§25.7</a>.</li>
+<li><code>oxytalon rules test ID --flow N</code> shows what a rule does to a stored flow.</li>
 <li>Rule changes are audited.</li>
 </ul>
 

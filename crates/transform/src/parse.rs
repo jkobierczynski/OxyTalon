@@ -34,11 +34,11 @@ pub(crate) struct Tag {
 /// Most arguments one tag takes.
 const MAX_ARGS: usize = 8;
 
-struct Open {
-    name: String,
-    args: Vec<String>,
-    self_closing: bool,
-    end: usize,
+pub(crate) struct Open {
+    pub name: String,
+    pub args: Vec<String>,
+    pub self_closing: bool,
+    pub end: usize,
 }
 
 fn name_at(input: &[u8], mut i: usize) -> Option<(String, usize)> {
@@ -121,7 +121,7 @@ fn args_at(input: &[u8], mut i: usize, at: usize) -> Result<(Vec<String>, usize)
 }
 
 /// An opening tag at `at` (which holds `<@`). `Ok(None)`: not a tag.
-fn open_at(input: &[u8], at: usize) -> Result<Option<Open>, TagError> {
+pub(crate) fn open_at(input: &[u8], at: usize) -> Result<Option<Open>, TagError> {
     let Some((name, mut i)) = name_at(input, at + 2) else {
         return Ok(None);
     };

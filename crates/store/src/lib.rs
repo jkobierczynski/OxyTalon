@@ -104,8 +104,8 @@ pub use replay::{
     validate_session_name,
 };
 pub use rules::{
-    MatchKind, MatchReplaceRule, RuleDirection, RulePart, RuleSpec, WsMatchReplaceRule,
-    WsRuleDirection, WsRuleSpec, added_header_name,
+    MatchKind, MatchReplaceRule, RULE_TRANSFORM_STEPS_MAX, RuleDirection, RulePart, RuleSpec,
+    RuleTransform, WsMatchReplaceRule, WsRuleDirection, WsRuleSpec, added_header_name,
 };
 pub use search::{
     AlertSelection, SavedSearch, SearchAlert, SearchDoc, SearchFlow, SearchGroup,
