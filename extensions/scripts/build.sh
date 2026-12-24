@@ -21,6 +21,7 @@ declare -A EXAMPLES=(
   [oxytalon-ext-modern-stack]=modern-stack
   [oxytalon-ext-content-type]=content-type
   [oxytalon-ext-wsdl]=wsdl
+  [oxytalon-ext-bypass403]=bypass403
 )
 
 # Make sure the component target is installed for the toolchain cargo will

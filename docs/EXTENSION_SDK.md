@@ -443,6 +443,32 @@ them by id. The fuel is for one command, so a WSDL and its imports may be
 1 MiB together. WSDL 2.0 and HTTP GET/POST bindings are not read. The logic is
 in [`wsdl-core`](../extensions/examples/wsdl-core), unit-tested on the host.
 
+[`examples/bypass403`](../extensions/examples/bypass403) is a 403 bypasser,
+another example that **sends**. When a server answers a request with 401 or
+403, it re-sends it with a handful of small, published variations — a
+different spelling of the request-line path (a trailing slash, an encoded
+character, a path parameter), a header a reverse proxy might trust
+(`X-Forwarded-For`, `X-Original-URL`), or a different method — and reports
+which variation made the server answer differently. It is a quick check of
+whether a path is really protected or only hidden behind a front-end rule that
+matches the exact request a browser sends (broken access control). Paste a
+request into its **403 bypasser tab**, or open the **Try bypass tab** on a
+captured 4xx flow.
+
+```sh
+oxytalon ext run bypass403 bypass --params '{"url": "https://app.example/admin", "raw": "GET /admin HTTP/1.1\r\nHost: app.example\r\n\r\n"}'
+```
+
+Its one command has risk `send` with `max_sends` 100, so every variation goes
+through the project's scope check and is recorded in History, and an agent
+needs approval for the whole run. Methods that could change data on the target
+(POST, PUT, PATCH, DELETE, TRACE), and a request whose own method is not GET,
+HEAD or OPTIONS, are only tried with `allow_unsafe`. A variation that reaches a
+2xx where the original was 4xx is flagged, but each one is a lead to confirm by
+hand, not a finding. The logic is in
+[`bypass403-core`](../extensions/examples/bypass403-core), unit-tested on the
+host.
+
 ## Other languages
 
 An extension is a plain WebAssembly component, so any language that compiles to

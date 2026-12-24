@@ -1,0 +1,31 @@
+id = "bypass403"
+name = "403 bypasser"
+version = "0.1.0"
+description = "Re-sends a request that was answered with 401 or 403 using small variations of the path, a few request headers and the method, and reports which variation made the server answer differently. A quick check of whether a path is really protected or only hidden behind a front-end rule."
+api = "0.1"
+component = "bypass403.wasm"
+categories = ["manual-tools"]
+# Its only way out is OxyTalon's own sender: every request is checked against
+# the project's scope and recorded in History.
+capabilities = ["http-send"]
+provides = ["command", "ui"]
+
+[[command]]
+name = "bypass"
+description = "Re-send a request with path, header and method variations and report which changed the status. match is against the original request's status; a variation that reaches 2xx where the original was 4xx is flagged. A method that may change data (POST, PUT, PATCH, DELETE, TRACE) is only tried with allow_unsafe, as is a request whose own method is not GET, HEAD or OPTIONS."
+risk = "send"
+max_sends = 100
+params = { type = "object", required = ["raw"], properties = { raw = { type = "string" }, url = { type = "string" }, ip = { type = "string" }, allow_unsafe = { type = "boolean" }, max_requests = { type = "integer", minimum = 2, maximum = 100 } } }
+
+[[view]]
+name = "workbench"
+title = "403 bypasser"
+kind = "tool"
+description = "Paste a forbidden request and see which variations change the response."
+
+[[view]]
+name = "flow"
+title = "Try bypass"
+kind = "message"
+description = "Re-send this forbidden request with path, header and method variations."
+when = "status:401,403,404,405"

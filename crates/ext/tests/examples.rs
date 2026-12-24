@@ -1212,6 +1212,32 @@ fn b64url(data: &[u8]) -> String {
     out
 }
 
+/// A target for the 403 bypasser: answers each request by a rule on its raw
+/// text, so a test can make one variation "open" the path and the rest stay
+/// forbidden. Counts sends and hands out flow ids.
+struct Forbidden<F> {
+    f: F,
+    sent: std::sync::Arc<std::sync::atomic::AtomicU32>,
+}
+
+impl<F: FnMut(&str) -> u16 + Send> Sender for Forbidden<F> {
+    fn send(&mut self, _url: &str, raw: &[u8]) -> Result<HttpResponse, String> {
+        let n = self.sent.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        let status = (self.f)(std::str::from_utf8(raw).unwrap());
+        let body = if (200..300).contains(&status) {
+            b"<h1>Admin</h1>".to_vec()
+        } else {
+            b"Forbidden".to_vec()
+        };
+        Ok(HttpResponse {
+            status,
+            head: format!("HTTP/1.1 {status} X\r\nContent-Type: text/html\r\n\r\n").into_bytes(),
+            body,
+            flow_id: i64::from(n) + 1,
+        })
+    }
+}
+
 #[test]
 fn content_type_example_loads_and_works() {
     let Some(bytes) = dist("content-type", "content-type.wasm") else {
@@ -1327,4 +1353,113 @@ fn content_type_example_loads_and_works() {
         serde_json::json!({ "form": { "raw": "a=1" }, "result": { "ok": false, "error": "why" } });
     let text = show(&mut ext, "workbench", ctx);
     assert!(text.contains("Error: why"), "{text}");
+}
+
+#[test]
+fn bypass403_example_loads_and_works() {
+    let Some(bytes) = dist("bypass403", "bypass403.wasm") else {
+        return;
+    };
+    let host = Host::new().unwrap();
+    let component = host.compile(&bytes).unwrap();
+    let manifest = include_str!("../../../extensions/examples/bypass403/oxytalon-extension.toml");
+    let manifest = oxytalon_ext::Manifest::parse(manifest).unwrap();
+
+    // Sending is all it asks for, and only its one command may.
+    let shape = host.shape(&component).unwrap();
+    let grants: BTreeSet<_> = [Capability::HttpSend].into_iter().collect();
+    assert_eq!(shape.imports, grants);
+    assert_eq!(shape.exports, [Export::Command, Export::Ui].into());
+    manifest.check_shape(&shape).unwrap();
+    let max = manifest.command("bypass").unwrap().max_sends;
+
+    let mut ext = host
+        .load(
+            &component,
+            &grants,
+            Limits::default(),
+            Box::new(NoServices::default()),
+        )
+        .unwrap();
+
+    let sent = std::sync::Arc::new(std::sync::atomic::AtomicU32::new(0));
+    // The front-end forbids exactly `GET /admin`. A trailing slash and a
+    // trusted X-Forwarded-For both slip past it; everything else stays 403.
+    fn target(sent: &std::sync::Arc<std::sync::atomic::AtomicU32>) -> Box<dyn Sender> {
+        sent.store(0, std::sync::atomic::Ordering::SeqCst);
+        Box::new(Forbidden {
+            sent: sent.clone(),
+            f: |r: &str| {
+                let line = r.lines().next().unwrap_or("");
+                if line.starts_with("GET /admin/ ") || r.contains("X-Forwarded-For: 127.0.0.1\r\n")
+                {
+                    200
+                } else {
+                    403
+                }
+            },
+        })
+    }
+
+    // From the Try bypass tab of a captured 403 flow.
+    let flow = r#""flow":{"method":"GET","url":"https://shop.test/admin","request":{"head":"GET /admin HTTP/1.1\r\nHost: shop.test\r\nAccept: */*\r\n\r\n","body":"","body_cut":false},"response":{"status":403}}"#;
+    let tree = ext.render("flow", &format!("{{{flow}}}")).unwrap().unwrap();
+    let tree = ui::check(&tree, &["bypass"]).unwrap();
+    fn button(n: &ui::Node) -> Option<&serde_json::Map<String, serde_json::Value>> {
+        match n {
+            ui::Node::Button { params, .. } => params.as_ref(),
+            ui::Node::Column { children } => children.iter().find_map(button),
+            _ => None,
+        }
+    }
+    let params = ui::button_params(button(&tree), &ui::form_values(&tree));
+    let params = serde_json::Value::Object(params).to_string();
+    let out = ext
+        .run_command("bypass", &params, Some((target(&sent), max)))
+        .unwrap();
+    let result = out.result.unwrap();
+    let v: serde_json::Value = serde_json::from_str(&result).unwrap();
+    assert_eq!(v["baseline_status"], 403);
+    assert_eq!(v["opened"], 2, "trailing slash and X-Forwarded-For open it");
+    assert_eq!(out.sends, v["requests_sent"].as_u64().unwrap() as u32);
+    assert!(out.sends <= max);
+    // The two opened variations are the ones we planted, by id.
+    let opened: BTreeSet<&str> = v["trials"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|t| t["verdict"] == "opened")
+        .map(|t| t["id"].as_str().unwrap())
+        .collect();
+    assert_eq!(
+        opened,
+        ["slash-suffix", "x-forwarded-for"].into_iter().collect()
+    );
+    // No data-changing method was tried (allow_unsafe was off).
+    assert!(
+        v["trials"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|t| t["method"] != "POST" && t["method"] != "DELETE"),
+        "no unsafe method without the opt-in"
+    );
+
+    for (view, flow) in [("flow", format!("{flow},")), ("workbench", String::new())] {
+        let ctx = format!(
+            r#"{{{flow}"form":{{}},"result":{{"command":"bypass","ok":true,"output":{result}}}}}"#
+        );
+        let tree = ext.render(view, &ctx).unwrap().unwrap();
+        let shown = ui::to_text(&ui::check(&tree, &["bypass"]).unwrap());
+        assert!(shown.contains("Opened"), "{shown}");
+        assert!(shown.contains("GET /admin/"), "{shown}");
+    }
+
+    // A request whose own method changes data is refused unless allowed.
+    let post = r#""raw":"POST /admin HTTP/1.1\r\nHost: shop.test\r\n\r\nx=1""#;
+    let out = ext
+        .run_command("bypass", &format!("{{{post}}}"), Some((target(&sent), max)))
+        .unwrap();
+    assert!(out.result.unwrap_err().contains("allow_unsafe"));
+    assert_eq!(out.sends, 0);
 }
