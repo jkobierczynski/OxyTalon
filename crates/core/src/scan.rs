@@ -541,8 +541,7 @@ impl Engine {
             };
             let exchange = oxytalon_ext::Exchange {
                 method: flow.method.clone(),
-                url: crate::workflows::origin_url(flow.scheme.as_str(), &flow.host, flow.port)
-                    + &flow.target,
+                url: crate::jsminer::asset_url(flow.scheme, &flow.host, flow.port, &flow.target),
                 status: flow.status.unwrap_or(0),
                 request_head: flow.request.head.clone(),
                 request_body: cap_body(&req_decoded.body),

@@ -55,6 +55,19 @@ pub fn kv(rows: &[(&str, &str)]) -> Json {
     node("kv", vec![("rows", Json::Arr(rows))])
 }
 
+/// A table. Every row has one cell per column.
+pub fn table(columns: &[&str], rows: Vec<Vec<String>>) -> Json {
+    let columns: Vec<Json> = columns.iter().map(|c| Json::str(*c)).collect();
+    let rows: Vec<Json> = rows
+        .into_iter()
+        .map(|r| Json::Arr(r.into_iter().map(Json::Str).collect()))
+        .collect();
+    node(
+        "table",
+        vec![("columns", Json::Arr(columns)), ("rows", Json::Arr(rows))],
+    )
+}
+
 /// A single-line text field. `id` names the value in the form context.
 pub fn input(id: &str, label: &str, value: impl Into<String>) -> Json {
     node(
@@ -147,4 +160,19 @@ pub fn choice(id: &str, label: &str, options: &[&str], value: impl Into<String>)
             ("value", Json::Str(value.into())),
         ],
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use alloc::string::ToString;
+
+    #[test]
+    fn a_table_has_columns_and_rows() {
+        let t = table(&["Host", "Grade"], vec![vec!["a.test".into(), "A".into()]]);
+        assert_eq!(
+            t.to_string(),
+            r#"{"type":"table","columns":["Host","Grade"],"rows":[["a.test","A"]]}"#
+        );
+    }
 }
