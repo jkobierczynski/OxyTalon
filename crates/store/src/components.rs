@@ -84,6 +84,24 @@ ALTER TABLE component_advisories ADD COLUMN note TEXT NOT NULL DEFAULT '';
 UPDATE components SET data = NULL;
 "#;
 
+/// The result of a check run to confirm a CVE on a target (migration 46).
+/// **A vulnerable version is not a confirmed vulnerability:** only a row here,
+/// written by the confirm job after a check demonstrated the CVE (or ran and
+/// did not), carries that. Keyed by host, port and vuln id so it survives a
+/// component being re-created and a rematch; it is read back into `compare`.
+pub(crate) const TESTS_MIGRATION: &str = r#"
+CREATE TABLE advisory_tests (
+    host     TEXT NOT NULL,
+    port     INTEGER NOT NULL,
+    vuln_id  TEXT NOT NULL,
+    outcome  TEXT NOT NULL,
+    finding  INTEGER,
+    check_id TEXT,
+    at_ms    INTEGER NOT NULL,
+    PRIMARY KEY (host, port, vuln_id)
+) WITHOUT ROWID;
+"#;
+
 /// Facts the table may hold.
 pub const HOST_FACTS_MAX: i64 = 200_000;
 /// Component rows the table may hold. Past it, known ones are still updated.
@@ -94,6 +112,23 @@ pub const COMPONENT_ADVISORIES_MAX: usize = 1000;
 pub const COMPONENT_URLS_MAX: usize = 20;
 /// Components returned by one query.
 pub const COMPONENT_PAGE: usize = 1000;
+
+/// Tests the table may hold.
+pub const ADVISORY_TESTS_MAX: i64 = 200_000;
+
+/// The newest result of a check run to confirm one CVE on a host and port.
+#[derive(Debug, Clone)]
+pub struct AdvisoryTest {
+    pub vuln_id: String,
+    /// `demonstrated` (a check showed it) or `not_reproduced` (a check ran
+    /// and did not).
+    pub outcome: String,
+    /// The finding the check raised, for a demonstration.
+    pub finding: Option<i64>,
+    /// The check that ran (a rule id, or `template:<id>`).
+    pub check_id: Option<String>,
+    pub at_ms: i64,
+}
 
 /// A component as one response showed it.
 #[derive(Debug, Clone)]
@@ -538,6 +573,40 @@ impl Store {
             .map_err(db_err)?;
         Ok(())
     }
+
+    /// Records the result of a check run to confirm `vuln_ids` on a host and
+    /// port, one row per id (so aliases carry it too), and marks that host's
+    /// components to be compared again, so the result shows at once. A
+    /// `demonstrated` row names the finding that showed it. Bounded.
+    pub fn record_advisory_test(
+        &mut self,
+        host: &str,
+        port: u16,
+        vuln_ids: &[String],
+        outcome: &str,
+        finding: Option<i64>,
+        check_id: Option<&str>,
+    ) -> Result<(), Error> {
+        let host = host.to_ascii_lowercase();
+        let now = now_ms();
+        let tx = self.conn.transaction().map_err(db_err)?;
+        for id in vuln_ids {
+            tx.execute(
+                "INSERT INTO advisory_tests (host, port, vuln_id, outcome, finding, check_id, at_ms)
+                 SELECT ?1, ?2, ?3, ?4, ?5, ?6, ?7
+                  WHERE (SELECT count(*) FROM advisory_tests) < ?8
+                     OR EXISTS (SELECT 1 FROM advisory_tests
+                                 WHERE host = ?1 AND port = ?2 AND vuln_id = ?3)
+                 ON CONFLICT (host, port, vuln_id) DO UPDATE SET
+                     outcome = excluded.outcome, finding = excluded.finding,
+                     check_id = excluded.check_id, at_ms = excluded.at_ms",
+                params![host, port, id, outcome, finding, check_id, now, ADVISORY_TESTS_MAX],
+            )
+            .map_err(db_err)?;
+        }
+        due_again(&tx, &host, port, 0)?;
+        tx.commit().map_err(db_err)
+    }
 }
 
 impl FlowReader {
@@ -719,6 +788,30 @@ impl FlowReader {
                     finding_id: r.get(15)?,
                     needs: serde_json::from_str(&r.get::<_, String>(16)?).unwrap_or_default(),
                     note: r.get(17)?,
+                })
+            })
+            .map_err(db_err)?;
+        rows.collect::<Result<_, _>>().map_err(db_err)
+    }
+
+    /// The newest check result per CVE on a host and port.
+    pub fn advisory_tests(&self, host: &str, port: u16) -> Result<Vec<AdvisoryTest>, Error> {
+        let host = host.to_ascii_lowercase();
+        let mut q = self
+            .conn
+            .prepare(
+                "SELECT vuln_id, outcome, finding, check_id, at_ms FROM advisory_tests
+                  WHERE host = ?1 AND port = ?2",
+            )
+            .map_err(db_err)?;
+        let rows = q
+            .query_map(params![host, port], |r| {
+                Ok(AdvisoryTest {
+                    vuln_id: r.get(0)?,
+                    outcome: r.get(1)?,
+                    finding: r.get(2)?,
+                    check_id: r.get(3)?,
+                    at_ms: r.get(4)?,
                 })
             })
             .map_err(db_err)?;

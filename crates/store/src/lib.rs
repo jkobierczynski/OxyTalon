@@ -209,6 +209,7 @@ BEGIN SELECT RAISE(ABORT, 'the audit log is append-only'); END;
     extensions::SETTINGS_MIGRATION,
     components::MIGRATION,
     components::CONDITIONS_MIGRATION,
+    components::TESTS_MIGRATION,
     notes::MIGRATION,
 ];
 

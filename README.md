@@ -126,6 +126,7 @@ Each module links to its section in **[docs/FEATURES.md](docs/FEATURES.md)**, wh
 | [**DOM security**](docs/FEATURES.md#dom-security) | DOM XSS, client-side open redirect, prototype pollution and postMessage handlers, confirmed in a headless browser with harmless markers. |
 | [**Access control**](docs/FEATURES.md#access-control-comparison) | Replay as other identities: horizontal IDOR and vertical escalation, with a verdict matrix. |
 | [**Collaborator (OAST)**](docs/FEATURES.md#out-of-band-testing-oast) | interactsh or self-hosted callbacks tied to the request that caused them. |
+| [**Collaborator Everywhere**](docs/FEATURES.md#collaborator-everywhere) | Inject an OAST payload into trust headers of proxied traffic and tie any callback back to the flow and header, catching blind SSRF in the background. |
 
 ### 🔭 Discovery and attack surface
 
@@ -137,6 +138,7 @@ Each module links to its section in **[docs/FEATURES.md](docs/FEATURES.md)**, wh
 | [**API import**](docs/FEATURES.md#api-import-openapi-swagger-har-postman-graphql) | OpenAPI, Swagger, HAR, Postman, GraphQL and gRPC (`.proto`) as ready-to-scan requests. |
 | [**API security workbench**](docs/FEATURES.md#api-security-workbench) | Stored API models (imported or inferred from traffic), coverage and conformance, undocumented endpoints, an authorization matrix (BOLA, BFLA, missing authentication), GraphQL and gRPC testing. |
 | [**JS Miner**](docs/FEATURES.md#js-miner) | Endpoints, parameters, secrets, DOM XSS sinks and source maps from every script seen. |
+| [**Components and CVEs**](docs/FEATURES.md#components-and-cves) | Names the libraries, frameworks and server software in traffic and lists the published advisories of their versions; a version match is never a confirmed vulnerability. |
 
 ### 📋 Findings and evidence
 
@@ -154,7 +156,7 @@ Each module links to its section in **[docs/FEATURES.md](docs/FEATURES.md)**, wh
 
 | Module | What it does |
 | --- | --- |
-| [**MCP server**](docs/FEATURES.md#ai-agents-mcp) | 185 tools for Claude Code, Codex, Cursor or any MCP client, with bounded results. |
+| [**MCP server**](docs/FEATURES.md#ai-agents-mcp) | 200 tools for Claude Code, Codex, Cursor or any MCP client, with bounded results. |
 | [**Agent policy**](docs/FEATURES.md#approvals-and-agent-policy) | Ask or auto mode, approval queue with exact bytes, hourly budgets, kill switch; every action attributed and audited. |
 
 ### 🧩 Modules and extensibility
@@ -166,7 +168,7 @@ Each module links to its section in **[docs/FEATURES.md](docs/FEATURES.md)**, wh
 | [**Stepper**](docs/WORKFLOWS.md#request-chains-stepper) | Chain requests: read a token from one answer, use it in the next; saved as a workflow. |
 | [**Console**](docs/FEATURES.md#workflows) | Stream a shell command's output live in the app or from a workflow step (person-only, off by default). |
 | [**Playbooks**](docs/FEATURES.md#playbooks) | Chains of jobs (crawl, discovery, mining, scans, API tests, report) under one approval, with four built in. |
-| [**Extensions & marketplace**](docs/FEATURES.md#extensions-webassembly) | Sandboxed WebAssembly components: checks, hooks, active rules, commands and views; signed bundles from a registry with a desktop marketplace; Rust SDK and three examples. |
+| [**Extensions & marketplace**](docs/FEATURES.md#extensions-webassembly) | Sandboxed WebAssembly components: checks, hooks, active rules, commands and views; signed bundles from a registry with a desktop marketplace; Rust SDK and eleven examples. |
 | [**Desktop app**](docs/FEATURES.md#the-desktop-app) | egui app with dark and light themes, syntax colours, per-pane zoom, find bars, a selection menu, an Inspector and keyboard navigation everywhere. |
 | [**Remote daemon**](docs/FEATURES.md#remote-daemon-hostingervps) | Run the daemon on a VPS and drive it over ssh from any client. |
 

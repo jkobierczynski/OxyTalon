@@ -739,7 +739,7 @@ fn matrix_text(v: &Value) -> String {
     out
 }
 
-fn job_value_text(v: &Value) -> String {
+pub(crate) fn job_value_text(v: &Value) -> String {
     let mut text = format!(
         "job {} ({}) {}  by {}\ntarget   {}\nprogress {} of {} requests, {} refused, {} errors",
         v["id"],

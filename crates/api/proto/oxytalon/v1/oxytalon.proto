@@ -965,6 +965,11 @@ service OxyTalon {
   rpc SetVulnFeedUpdates(VulnJsonRequest) returns (OrganizerJsonReply);
   // Back to the data OxyTalon ships.
   rpc RemoveVulnFeed(VulnJsonRequest) returns (OrganizerJsonReply);
+  // Confirm chosen CVEs, components or a whole host by running the checks the
+  // feed and the template folders link to each CVE, through the scanners (so
+  // scope, budget, rate, approval and verification apply). `dry_run` previews.
+  // A CVE with no check stays at version level. Person or agent (Send class).
+  rpc StartVulnConfirm(VulnJsonRequest) returns (OrganizerJsonReply);
 
   // JS Miner (module `jsminer`): reads of what the passive analysis of
   // captured JavaScript stored, and an on-demand analysis. Nothing is sent,

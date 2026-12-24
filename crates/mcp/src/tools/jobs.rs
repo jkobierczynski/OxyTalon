@@ -554,6 +554,35 @@ pub(super) fn tools() -> Vec<Tool> {
             open_world: true,
         },
         Tool {
+            name: "vuln_confirm_start",
+            title: "Confirm CVEs against the target",
+            description: "Confirm (kind confirm, module vuln): for chosen CVEs, a component, or a whole host, run the checks linked to each CVE against the target through the existing scanners (so scope, budget, rate, approval and verification apply). The checks are the active rules the engine maps to the CVE and the templates in the project's template folders whose classification names it; no template is shipped or downloaded. A CVE with no check is reported as 'no check available' and stays at version level. A fired check demonstrates the CVE, so its advisory becomes Confirmed and its component finding is confirmed; a check that did not fire records not_reproduced (the version match stays). Pick a target with component (its id from components_list) or host (+ optional port, default the busiest seen); vulnerabilities lists CVE ids (default every advisory of the target). Intrusive rules run only when the plan opts in. Under policy ask a person approves it once; the cost is the request estimate. Use dry_run first; read results with job_status/job_results and findings_list source=vuln.",
+            input_schema: obj(
+                merge(
+                    json!({
+                        "component": { "type": "integer", "description": "One component id (components_list) to confirm." },
+                        "host": { "type": "string", "description": "Confirm every component of this host (instead of component)." },
+                        "port": { "type": "integer", "minimum": 1, "maximum": 65535, "description": "The host's port (default: the busiest one seen)." },
+                        "vulnerabilities": { "type": "array", "items": { "type": "string" }, "description": "Only these CVE ids; default every advisory of the target." },
+                        "dirs": { "type": "array", "items": { "type": "string" }, "description": "Extra template folders to look in." },
+                        "verification": { "type": "string", "enum": ["off", "standard", "thorough"], "description": "Verification level (default standard)." },
+                        "rate_per_s": { "type": "number", "exclusiveMinimum": 0, "maximum": 1000, "description": "Requests per second (default 10)." },
+                        "max_requests": { "type": "integer", "minimum": 1, "maximum": 100000, "description": "Cap on requests (default 2000)." },
+                        "timeout_ms": { "type": "integer", "minimum": 0, "description": "Per-request timeout in milliseconds." },
+                        "max_duration_s": { "type": "number", "minimum": 0, "description": "Stop after this long (0: no limit)." },
+                        "session_profile": { "type": "string", "description": "Send through this session profile." },
+                        "dry_run": { "type": "boolean", "description": "Plan it (checks, request count, intrusive); send nothing." }
+                    }),
+                    wait.clone(),
+                ),
+                &[],
+            ),
+            read_only: false,
+            destructive: true,
+            idempotent: false,
+            open_world: true,
+        },
+        Tool {
             name: "browser_crawl_start",
             title: "Crawl a JavaScript app in a browser",
             description: "Browser crawl (kind browser_crawl, module crawl.browser, off by default): the daemon runs a headless Chromium-family browser behind a private proxy listener of this job, so every request is scope-checked on its resolved address, recorded as a flow (component crawler, test = the action that caused it) and counted against max_requests. Starting from the seeds it runs JavaScript, follows links and client-side routes (pushState, #/ routes), clicks buttons, menus and other clickable elements, and fills and submits GET forms (POST forms only with submit_posts), one action at a time, waiting for the network to go quiet, so each request belongs to the action that caused it. Screens (states) are told apart by route and page structure; each state keeps the path of actions that reaches it, replayable from the start. Elements and forms whose text, id, name or link holds a word of the project's do-not-click list (browser_crawl_settings: logout, delete, checkout, pay, ...) are never touched. The job summary (job_status) lists states with their paths, endpoints (method and route, parameter names, kinds; dynamic = only scripts asked for it, e.g. XHR/fetch APIs no link points to), skipped and failed actions. With session_profile the crawl is logged in (the profile's macros run once, its cookies and rules apply to every request). Under policy ask a person approves it once; the cost is max_requests. Use dry_run first.",
@@ -829,6 +858,7 @@ pub(super) async fn call(ctx: &Ctx, name: &str, a: &Args<'_>) -> Option<R> {
         "graphql_scan_start" => graphql_scan_start(ctx, a).await,
         "grpc_reflect_start" => grpc_reflect_start(ctx, a).await,
         "api_authz_start" => api_authz_start(ctx, a).await,
+        "vuln_confirm_start" => vuln_confirm_start(ctx, a).await,
         "smuggle_scan_start" => smuggle_scan_start(ctx, a).await,
         "browser_crawl_start" => browser_crawl_start(ctx, a).await,
         "dom_scan_start" => dom_scan_start(ctx, a).await,
@@ -2126,6 +2156,78 @@ async fn api_authz_start(ctx: &Ctx, a: &Args<'_>) -> R {
             if let Some(id) = out["job"].get("id").and_then(Value::as_i64) {
                 out["next"] = json!(format!(
                     "follow it with job_status id={id} (wait_s to wait for the end); read the matrix with api_authz_matrix job={id}; job_results id={id} has every cell; findings_list source=api; job_cancel id={id} stops it"
+                ));
+            }
+            Ok(out)
+        }
+        Err(s) => match oxytalon_api::approval_id(&s) {
+            Some(id) => {
+                let wait = ctx.wait(a.uint("wait_s")?);
+                let mut v = super::await_approval(ctx, id, wait, DEFAULT_PART_BYTES).await?;
+                if let Some(job) = v
+                    .get("result")
+                    .and_then(|r| r.get("id"))
+                    .and_then(Value::as_i64)
+                {
+                    v["job_id"] = json!(job);
+                }
+                Ok(v)
+            }
+            None => Err(s.into()),
+        },
+    }
+}
+
+async fn vuln_confirm_start(ctx: &Ctx, a: &Args<'_>) -> R {
+    let dry_run = a.flag("dry_run")?;
+    let max_duration_ms = match a.num("max_duration_s")? {
+        Some(s) if s > 0.0 => (s * 1000.0).round() as u64,
+        _ => 0,
+    };
+    let mut body = json!({
+        "vulnerabilities": a.strs("vulnerabilities")?,
+        "dirs": a.strs("dirs")?,
+        "rate": a.num("rate_per_s")?.unwrap_or(0.0),
+        "max_requests": a.uint("max_requests")?.unwrap_or(0),
+        "timeout_ms": a.uint("timeout_ms")?.unwrap_or(0),
+        "max_duration_ms": max_duration_ms,
+        "dry_run": dry_run,
+    });
+    if let Some(id) = a.int("component")? {
+        body["component"] = json!(id);
+    }
+    if let Some(h) = a.str("host")? {
+        body["host"] = json!(h);
+    }
+    if let Some(p) = a.uint("port")? {
+        body["port"] = json!(p);
+    }
+    if let Some(v) = a.str("verification")? {
+        body["verification"] = json!(v);
+    }
+    if let Some(p) = a.str("session_profile")? {
+        body["session_profile"] = json!(p);
+    }
+    let r = ctx
+        .client()
+        .start_vuln_confirm(ctx.req(pb::VulnJsonRequest {
+            json: body.to_string(),
+        }))
+        .await;
+    match r {
+        Ok(reply) => {
+            let v = super::json_or_text(&reply.into_inner().json);
+            if dry_run {
+                return Ok(json!({
+                    "dry_run": true,
+                    "job": v,
+                    "next": "nothing was sent; call vuln_confirm_start again without dry_run to start it",
+                }));
+            }
+            let mut out = json!({ "job": v });
+            if let Some(id) = out["job"].get("id").and_then(Value::as_i64) {
+                out["next"] = json!(format!(
+                    "follow it with job_status id={id} (wait_s to wait for the end); job_results id={id} has every check; findings_list source=vuln; job_cancel id={id} stops it"
                 ));
             }
             Ok(out)
