@@ -287,4 +287,82 @@ async fn proxy_listeners_from_the_cli() {
     let (code, out) = run(&["proxy", "pwnfox", "on"]).await;
     assert_eq!(code, 0, "{out}");
     assert_eq!(out["data"]["settings"]["enabled"], true, "{out}");
+    // Collaborator Everywhere: defaults, then edit the lists keeping the other.
+    let (code, out) = run(&["proxy", "collab-everywhere", "show"]).await;
+    assert_eq!(code, 0, "{out}");
+    assert_eq!(out["data"]["is_default"], true, "{out}");
+    let defaults = out["data"]["settings"]["headers"].clone();
+    assert!(
+        out["data"]["settings"]["headers"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|h| h == "X-Forwarded-Host"),
+        "{out}"
+    );
+    // Limit to a host; the header list is kept.
+    let (code, out) = run(&[
+        "proxy",
+        "collab-everywhere",
+        "set",
+        "--host",
+        "*.example.com",
+    ])
+    .await;
+    assert_eq!(code, 0, "{out}");
+    assert_eq!(out["data"]["is_default"], false, "{out}");
+    assert_eq!(
+        out["data"]["settings"]["hosts"][0], "*.example.com",
+        "{out}"
+    );
+    assert_eq!(out["data"]["settings"]["headers"], defaults, "{out}");
+    // Replace the header list; the host filter is kept.
+    let (code, out) = run(&[
+        "proxy",
+        "collab-everywhere",
+        "set",
+        "--header",
+        "Referer",
+        "--header",
+        "X-Forwarded-For",
+    ])
+    .await;
+    assert_eq!(code, 0, "{out}");
+    assert_eq!(
+        out["data"]["settings"]["headers"],
+        serde_json::json!(["Referer", "X-Forwarded-For"]),
+        "{out}"
+    );
+    assert_eq!(
+        out["data"]["settings"]["hosts"][0], "*.example.com",
+        "{out}"
+    );
+    // Reset headers to the defaults and clear the host filter.
+    let (code, out) = run(&[
+        "proxy",
+        "collab-everywhere",
+        "set",
+        "--reset-headers",
+        "--clear-hosts",
+    ])
+    .await;
+    assert_eq!(code, 0, "{out}");
+    assert_eq!(out["data"]["settings"]["headers"], defaults, "{out}");
+    assert!(
+        out["data"]["settings"]["hosts"]
+            .as_array()
+            .unwrap()
+            .is_empty(),
+        "{out}"
+    );
+    // A bad header name is refused.
+    let (code, _) = run(&[
+        "proxy",
+        "collab-everywhere",
+        "set",
+        "--header",
+        "Bad Header",
+    ])
+    .await;
+    assert_ne!(code, 0);
 }

@@ -170,6 +170,13 @@ service OxyTalon {
   rpc GetPwnFox(GetPwnFoxRequest) returns (PwnFox);
   // Replace the PwnFox settings. Person-only, audited proxy.pwnfox.set.
   rpc SetPwnFox(PwnFoxSettings) returns (PwnFox);
+  // Collaborator Everywhere (module collaborator-everywhere, setting
+  // collaborator.everywhere): which trust headers an out-of-band payload is
+  // injected into on in-scope proxy traffic, and which hosts it applies to.
+  // A read.
+  rpc GetCollabEverywhere(GetCollabEverywhereRequest) returns (CollabEverywhere);
+  // Replace the settings. Person-only, audited collaborator.everywhere.set.
+  rpc SetCollabEverywhere(CollabEverywhereSettings) returns (CollabEverywhere);
   // The user's defaults for new projects (a file outside every project, on
   // the daemon's host): which sections it holds and their content. A read.
   rpc GetProjectDefaults(GetProjectDefaultsRequest) returns (ProjectDefaults);
@@ -3306,6 +3313,21 @@ message PwnFox {
   PwnFoxSettings settings = 1;
   // No setting is stored: the default (on) applies.
   bool is_default = 2;
+}
+message GetCollabEverywhereRequest {}
+message CollabEverywhereSettings {
+  // Trust headers an out-of-band payload is injected into (canonical names,
+  // e.g. X-Forwarded-Host). Empty = inject into no header.
+  repeated string headers = 1;
+  // Host globs the injection is limited to (empty = every in-scope host).
+  repeated string hosts = 2;
+}
+message CollabEverywhere {
+  CollabEverywhereSettings settings = 1;
+  // No setting is stored: the defaults apply.
+  bool is_default = 2;
+  // The built-in default header list.
+  repeated string default_headers = 3;
 }
 message GetProjectDefaultsRequest {}
 // Sections: interception, match_replace, ws_match_replace, listeners,

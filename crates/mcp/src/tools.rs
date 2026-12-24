@@ -228,6 +228,12 @@ fn base_tools() -> Vec<Tool> {
             obj(json!({}), &[]),
         ),
         ro(
+            "collab_everywhere_show",
+            "Show Collaborator Everywhere",
+            "The Collaborator Everywhere module (collaborator-everywhere, off by default): which trust headers (X-Forwarded-Host, Referer, X-Forwarded-For, ...) an out-of-band OAST payload is injected into on in-scope proxy traffic, and which host globs the injection is limited to (empty = every in-scope host). A DNS/HTTP/SMTP callback is correlated back to the flow and header as a collaborator-everywhere/out-of-band-header finding, catching blind SSRF. Needs the oast module. Only a person changes this.",
+            obj(json!({}), &[]),
+        ),
+        ro(
             "project_defaults_show",
             "Show the defaults for new projects",
             "The user's defaults for new projects: where the file is on the daemon's host, which proxy settings sections it holds (interception, match_replace, ws_match_replace, listeners, logging, response_mods, connection) and their content. `oxytalon init` copies them into each new project. Only a person saves or clears them.",
@@ -1368,6 +1374,7 @@ pub async fn call(ctx: &Ctx, name: &str, args: &Map<String, Value>) -> R {
         "response_mods_show" => response_mods_show(ctx).await,
         "proxy_connection_show" => proxy_connection_show(ctx).await,
         "proxy_pwnfox_show" => proxy_pwnfox_show(ctx).await,
+        "collab_everywhere_show" => collab_everywhere_show(ctx).await,
         "project_defaults_show" => project_defaults_show(ctx).await,
         "wordlists_show" => wordlists_show(ctx).await,
         "scope_check" => scope_check(ctx, &a).await,
@@ -1615,6 +1622,21 @@ async fn proxy_pwnfox_show(ctx: &Ctx) -> R {
         "enabled": r.settings.and_then(|s| s.enabled).unwrap_or(true),
         "header": "X-PwnFox-Color",
         "is_default": r.is_default,
+    }))
+}
+
+async fn collab_everywhere_show(ctx: &Ctx) -> R {
+    let r = ctx
+        .client()
+        .get_collab_everywhere(ctx.req(pb::GetCollabEverywhereRequest {}))
+        .await?
+        .into_inner();
+    let s = r.settings.unwrap_or_default();
+    Ok(json!({
+        "headers": s.headers,
+        "hosts": s.hosts,
+        "is_default": r.is_default,
+        "default_headers": r.default_headers,
     }))
 }
 
@@ -3300,6 +3322,7 @@ mod tests {
             "response_mods_show",
             "proxy_connection_show",
             "proxy_pwnfox_show",
+            "collab_everywhere_show",
             "project_defaults_show",
             "wordlists_show",
             "miner_inputs_list",

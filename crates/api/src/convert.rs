@@ -3930,6 +3930,28 @@ pub fn pwnfox_to_pb(v: oxytalon_core::pwnfox::PwnFoxView) -> pb::PwnFox {
     }
 }
 
+pub fn collab_everywhere_from_pb(
+    s: pb::CollabEverywhereSettings,
+) -> oxytalon_core::collab_everywhere::CollabEverywhereSettings {
+    oxytalon_core::collab_everywhere::CollabEverywhereSettings {
+        headers: s.headers,
+        hosts: s.hosts,
+    }
+}
+
+pub fn collab_everywhere_to_pb(
+    v: oxytalon_core::collab_everywhere::CollabEverywhereView,
+) -> pb::CollabEverywhere {
+    pb::CollabEverywhere {
+        settings: Some(pb::CollabEverywhereSettings {
+            headers: v.settings.headers,
+            hosts: v.settings.hosts,
+        }),
+        is_default: v.is_default,
+        default_headers: v.default_headers,
+    }
+}
+
 pub fn response_mods_to_pb(v: oxytalon_core::response_mods::ResponseModsView) -> pb::ResponseMods {
     pb::ResponseMods {
         mods: v

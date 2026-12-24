@@ -536,6 +536,24 @@ impl OxyTalon for Service {
         Ok(Response::new(convert::pwnfox_to_pb(v)))
     }
 
+    async fn get_collab_everywhere(
+        &self,
+        _req: Request<pb::GetCollabEverywhereRequest>,
+    ) -> Result<Response<pb::CollabEverywhere>, Status> {
+        let v = blocking(&self.engine, |e| e.collab_everywhere()).await?;
+        Ok(Response::new(convert::collab_everywhere_to_pb(v)))
+    }
+
+    async fn set_collab_everywhere(
+        &self,
+        req: Request<pb::CollabEverywhereSettings>,
+    ) -> Result<Response<pb::CollabEverywhere>, Status> {
+        let actor = self.actor(&req);
+        let s = convert::collab_everywhere_from_pb(req.into_inner());
+        let v = blocking(&self.engine, move |e| e.set_collab_everywhere(&actor, s)).await?;
+        Ok(Response::new(convert::collab_everywhere_to_pb(v)))
+    }
+
     async fn get_project_defaults(
         &self,
         _req: Request<pb::GetProjectDefaultsRequest>,
