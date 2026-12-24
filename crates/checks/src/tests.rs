@@ -697,6 +697,51 @@ async fn matchers_condition_and_internal_matchers() {
     );
 }
 
+/// A match that needs `compare_versions` to hold says so; one that something
+/// else in the response carries does not.
+#[tokio::test]
+async fn matches_that_only_compare_versions_say_so() {
+    let version_only = |matchers: &'static str| async move {
+        let t = template(&format!(
+            "id: x\ninfo: {{name: X, author: a, severity: high}}\nhttp:\n  - path: ['{{{{BaseURL}}}}/readme.txt']\n    {matchers}\n"
+        ));
+        let f = Fake::new(|_| Ok(resp(200, &[], "Stable tag: 1.2.3")));
+        let r = run_on(&t, &f).await;
+        assert_eq!(r.matches.len(), 1, "{matchers}");
+        r.matches[0].version_only
+    };
+    for (matchers, expected) in [
+        (
+            r#"matchers: [{type: dsl, dsl: ['compare_versions("1.2.3", "< 2")', 'contains(body, "Stable")'], condition: and}]"#,
+            true,
+        ),
+        (
+            r#"matchers: [{type: dsl, dsl: ['contains(body, "Stable") && compare_versions("1.2.3", "< 2")']}]"#,
+            true,
+        ),
+        (
+            r#"matchers-condition: and
+    matchers: [{type: dsl, dsl: ['compare_versions("1.2.3", "< 2")']}, {type: word, words: [Stable]}]"#,
+            true,
+        ),
+        (
+            r#"matchers: [{type: dsl, dsl: ['compare_versions("1.2.3", "< 2")', 'contains(body, "nothing")'], condition: or}]"#,
+            true,
+        ),
+        (
+            r#"matchers: [{type: dsl, dsl: ['compare_versions("1.2.3", "< 2")', 'contains(body, "Stable")'], condition: or}]"#,
+            false,
+        ),
+        (
+            r#"matchers: [{type: dsl, dsl: ['compare_versions("1.2.3", "< 2")']}, {type: word, words: [Stable]}]"#,
+            false,
+        ),
+        (r#"matchers: [{type: word, words: [Stable]}]"#, false),
+    ] {
+        assert_eq!(version_only(matchers).await, expected, "{matchers}");
+    }
+}
+
 #[tokio::test]
 async fn matches_carry_names_evidence_and_extracted_values() {
     let t = template(&block(

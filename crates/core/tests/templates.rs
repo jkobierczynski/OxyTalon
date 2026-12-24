@@ -819,3 +819,64 @@ async fn matches_are_verified_with_a_not_found_control() {
     assert_eq!(done.sent, 1, "{done:?}");
     assert_eq!(f.tier, oxytalon_model::Tier::Likely, "{f:?}");
 }
+
+/// Reads a version the origin reports only on this path, and compares it.
+const VERSION_ONLY: &str = r#"
+id: git-old-version
+info:
+  name: Repository Format Old
+  author: a
+  severity: critical
+  description: Old versions have a known vulnerability.
+http:
+  - method: GET
+    path: ["{{BaseURL}}/.git/config"]
+    extractors:
+      - type: regex
+        name: version
+        internal: true
+        group: 1
+        regex: ['repositoryformatversion = ([0-9.]+)']
+    matchers:
+      - type: dsl
+        dsl: ['contains(body, "[core]")', 'compare_versions(version, "< 2")']
+        condition: and
+"#;
+
+/// Comparing the same version twice proves nothing: the finding is low,
+/// says it is the version only, and is never confirmed.
+#[tokio::test]
+async fn a_version_comparison_is_low_and_never_confirmed() {
+    let (port, _seen) = origin(true).await;
+    let dir = tempfile::tempdir().unwrap();
+    let engine = engine(dir.path(), &[port]);
+    project_check(dir.path(), "old", VERSION_ONLY);
+    let mut s = spec(vec![], vec![format!("http://127.0.0.1:{port}/")]);
+    s.verification = VerifyLevel::Thorough;
+    let job = engine.start_template_scan(&me(), s).await.unwrap();
+    let done = wait_done(&engine, job.id).await;
+    assert_eq!(done.state, "done", "{:?}", done.message);
+    assert_eq!(done.sent, 3, "run again and against the control: {done:?}");
+
+    let f = template_findings(&engine);
+    assert_eq!(f.len(), 1, "{f:?}");
+    assert_eq!(f[0].severity, oxytalon_model::Severity::Low, "{f:?}");
+    assert_eq!(f[0].title, "Repository Format Old (version only)");
+    assert!(
+        f[0].description
+            .contains("rates the vulnerability itself critical"),
+        "{}",
+        f[0].description
+    );
+    assert_eq!(f[0].tier, oxytalon_model::Tier::Likely, "{f:?}");
+    let detail = engine.finding(f[0].id).unwrap();
+    let v = &detail.verifications[0];
+    assert_eq!(v.outcome.as_str(), "reproduced", "{v:?}");
+    assert!(
+        v.note
+            .as_deref()
+            .unwrap_or("")
+            .contains("only compares versions"),
+        "{v:?}"
+    );
+}

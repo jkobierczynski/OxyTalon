@@ -192,6 +192,17 @@ with its file, line and message.
 | `top-level `x``, `request `x``, `matcher `x``, `extractor `x`` | any other key OxyTalon does not know |
 | `not a template (no id or info)` | helper YAML in a template tree (profiles, configs) |
 
+## Version comparisons are not proof
+
+A match that holds only because of `compare_versions` shows which version
+runs, not that the vulnerability is there. Its finding is titled
+`(version only)`, is Low at most (Info stays Info), keeps the template's own
+rating in the description, and is never marked confirmed: running it again
+compares the same version again. A match that something else in the response
+carries is not affected. A template that recognises vulnerable versions with
+a regex or a word instead of `compare_versions` cannot be told apart and
+keeps its own severity.
+
 ## Differences from Nuclei
 
 - `sha256`, `sha512` and `mmh3` are supported; MD5 and SHA-1 are not (see

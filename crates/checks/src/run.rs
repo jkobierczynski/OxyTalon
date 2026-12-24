@@ -297,6 +297,10 @@ pub struct Match {
     pub flow_id: Option<i64>,
     /// Payload values of the combination (`name=value`).
     pub payloads: Vec<(String, String)>,
+    /// The match would not hold without a version comparison
+    /// (`compare_versions`): it shows which version runs, not that the
+    /// vulnerability is there.
+    pub version_only: bool,
 }
 
 /// One run's outcome.
@@ -1017,6 +1021,26 @@ fn matches(
     }
 }
 
+/// Whether a matcher that held did so because of a version comparison.
+fn rests_on_version(
+    seen: &[(Request, Response)],
+    m: &Matcher,
+    vars: &HashMap<String, String>,
+) -> bool {
+    let MatchKind::Dsl(exprs) = &m.kind else {
+        return false;
+    };
+    if m.and || m.negative {
+        return exprs.iter().any(dsl::Expr::compares_versions);
+    }
+    // Any one expression is enough: one that holds without comparing
+    // versions carries the matcher.
+    let lookup = |name: &str| dsl_value(seen, vars, name);
+    !exprs
+        .iter()
+        .any(|e| !e.compares_versions() && fill_dsl(e, vars).matches(&lookup))
+}
+
 /// A word, regex or binary matcher over `text` (before `negative`), with evidence.
 fn text_match(m: &Matcher, text: &str, vars: &HashMap<String, String>) -> (bool, Option<String>) {
     match &m.kind {
@@ -1207,6 +1231,19 @@ fn evaluate(
         .filter(|((hit, _), m)| *hit && !m.internal)
         .filter_map(|(_, m)| m.name.clone())
         .collect();
+    // Every matcher had to hold, or any of those that did was enough.
+    let mut held = results
+        .iter()
+        .zip(&block.matchers)
+        .filter(|((hit, _), _)| *hit)
+        .map(|(_, m)| rests_on_version(seen, m, vars))
+        .peekable();
+    let version_only = held.peek().is_some()
+        && if block.matchers_and {
+            held.any(|v| v)
+        } else {
+            held.all(|v| v)
+        };
     let evidence = results
         .into_iter()
         .zip(&block.matchers)
@@ -1228,6 +1265,7 @@ fn evaluate(
         status: resp.status,
         flow_id: resp.flow_id,
         payloads: combo.to_vec(),
+        version_only,
     });
     true
 }

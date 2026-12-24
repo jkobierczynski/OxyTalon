@@ -12,7 +12,8 @@ use crate::zap::{AlertDef, Confidence, Finding, Message, PassiveRule, Risk};
 static ALERT: AlertDef = AlertDef {
     alert_ref: "10034",
     name: "Heartbleed OpenSSL Vulnerability (Indicative)",
-    risk: Risk::High,
+    // Diverges from ZAP (High): only the version is known, nothing was tested.
+    risk: Risk::Low,
     confidence: Confidence::Low,
     cwe: 119,
     wasc: 20,
@@ -81,7 +82,8 @@ impl PassiveRule for HeartBleed {
             if VULNERABLE.iter().any(|v| v.eq_ignore_ascii_case(&c[2])) {
                 out.push(ALERT.raise("", full).other_info(format!(
                     "{full} is in use. Note however that the reported version could contain back-ported security \
-                     fixes, and so the issue could be a false positive. This is common on Red Hat, for instance."
+                     fixes, and so the issue could be a false positive. This is common on Red Hat, for instance. Only the \
+                     version was read; Heartbleed itself was not tested."
                 )));
                 return;
             }
@@ -101,6 +103,8 @@ mod tests {
             .scan(&HeartBleed);
         assert_eq!((f.len(), f[0].evidence.as_str()), (1, "OpenSSL/1.0.1e"));
         assert!(f[0].other_info.starts_with("OpenSSL/1.0.1e is in use."));
+        assert!(f[0].other_info.ends_with("was not tested."));
+        assert_eq!(f[0].risk, Risk::Low);
         let f = msg("https://a.test/")
             .header("Server", "x OpenSSL/1.0.1")
             .scan(&HeartBleed);
