@@ -1092,6 +1092,23 @@ pub enum WorkflowReply {
     Triggers(Box<serde_json::Value>),
 }
 
+/// A Stepper view call ([`Backend::stepper`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum StepperCall {
+    /// The saved workflows (StoredWorkflow list).
+    List,
+    /// Save a definition.
+    Save,
+    /// Delete `{"name"}`.
+    Delete,
+    /// Run a WorkflowRunSpec and wait for its WorkflowRun.
+    Run,
+    /// Build a chain from `{"flows", "name"}`.
+    FromFlows,
+    /// How to read `{"flow", "value"}`.
+    Reading,
+}
+
 /// A workflow debug call.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DebugCall {
@@ -1163,6 +1180,9 @@ impl Drop for Backend {
         self.conn_gen.fetch_add(1, Ordering::SeqCst);
     }
 }
+
+/// An answer's bytes and how long it took, in milliseconds.
+pub type TimedAnswer = (Vec<u8>, Option<i64>);
 
 impl Backend {
     /// `wake` is called after every message (the UI's repaint request).
@@ -1790,6 +1810,76 @@ impl Backend {
             }?
             .into_inner();
             serde_json::from_str(&r.json).map_err(|e| Status::internal(format!("console: {e}")))
+        })
+    }
+
+    /// A Stepper call with its body, polled by the Stepper view. The
+    /// reply's JSON is parsed.
+    pub fn stepper(
+        &self,
+        call: StepperCall,
+        body: serde_json::Value,
+    ) -> Receiver<Result<serde_json::Value, String>> {
+        self.polled(move |mut c| async move {
+            let json = body.to_string();
+            let r = match call {
+                StepperCall::List => c.workflow_list(pb::WorkflowListRequest {}).await,
+                StepperCall::Save => {
+                    c.workflow_save(pb::WorkflowSaveRequest {
+                        definition_json: json,
+                    })
+                    .await
+                }
+                StepperCall::Delete => {
+                    let name = body["name"].as_str().unwrap_or_default().to_string();
+                    c.workflow_delete(pb::WorkflowDeleteRequest { name })
+                        .await?;
+                    return Ok(body);
+                }
+                StepperCall::Run => {
+                    c.workflow_run(pb::WorkflowRunRequest { spec_json: json })
+                        .await
+                }
+                StepperCall::FromFlows => {
+                    c.workflow_from_flows(pb::WorkflowDebugRequest { json })
+                        .await
+                }
+                StepperCall::Reading => c.workflow_reading(pb::WorkflowDebugRequest { json }).await,
+            }?
+            .into_inner();
+            serde_json::from_str(&r.json).map_err(|e| Status::internal(format!("workflow: {e}")))
+        })
+    }
+
+    /// A flow's answer (head and decoded body, up to `max` body bytes) and
+    /// how long it took, polled by the view that asked.
+    pub fn answer_polled(&self, id: i64, max: u32) -> Receiver<Result<TimedAnswer, String>> {
+        self.polled(move |mut c| async move {
+            let f = c
+                .get_flow(pb::GetFlowRequest {
+                    id,
+                    max_bytes: max,
+                    offset: 0,
+                    decoded: true,
+                })
+                .await?
+                .into_inner()
+                .flow
+                .ok_or_else(|| Status::internal("GetFlow returned no flow"))?;
+            let ms = f.duration_ms;
+            Ok((
+                f.response
+                    .map(|m| {
+                        let m = crate::state::decoded_message(m);
+                        [m.head, m.body]
+                            .into_iter()
+                            .flatten()
+                            .flat_map(|p| p.data)
+                            .collect()
+                    })
+                    .unwrap_or_default(),
+                ms,
+            ))
         })
     }
 

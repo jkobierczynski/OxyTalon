@@ -2451,6 +2451,48 @@ async fn an_agent_runs_a_workflow_under_supervision() {
         ]
     });
 
+    // Two captured requests: the second carries the token the first got.
+    let chain_flows = [
+        ("/token", ""),
+        ("/use", "Authorization: Bearer tok-4f1c9a77\r\n"),
+    ]
+    .map(|(path, extra)| {
+        engine
+            .record_flow(oxytalon_model::NewFlow {
+                origin: Origin::Proxy,
+                scheme: oxytalon_model::Scheme::Http,
+                host: "127.0.0.1".into(),
+                port,
+                ip: Some(std::net::Ipv4Addr::LOCALHOST.into()),
+                http_version: oxytalon_model::HttpVersion::Http11,
+                method: "GET".into(),
+                target: path.into(),
+                request: oxytalon_model::CapturedMessage {
+                    head: format!("GET {path} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\n{extra}\r\n")
+                        .into_bytes(),
+                    body: Vec::new(),
+                    body_truncated: false,
+                    trailers: Vec::new(),
+                },
+                response: Some(oxytalon_model::CapturedMessage {
+                    head: b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n\r\n".to_vec(),
+                    body: br#"{"token":"tok-4f1c9a77"}"#.to_vec(),
+                    body_truncated: false,
+                    trailers: Vec::new(),
+                }),
+                status: Some(200),
+                started_ms: 1,
+                ttfb_ms: None,
+                duration_ms: None,
+                tls: None,
+                error: None,
+                original_request: None,
+                original_response: None,
+                hooks: Vec::new(),
+            })
+            .unwrap()
+            .0
+    });
     let (m, call) = blocking({
         let (p, d, def, url) = (p.clone(), d.clone(), def.clone(), url.clone());
         move || {
@@ -2487,6 +2529,16 @@ async fn an_agent_runs_a_workflow_under_supervision() {
                             .any(|pt| pt["name"] == "endpoints")),
                 "{ports}"
             );
+            // A chain built from flows: a read that links the token.
+            let chain = m.ok("workflow_from_flows", json!({ "flow_ids": chain_flows }));
+            assert_eq!(chain["links"][0]["to"], 2, "{chain}");
+            assert_eq!(chain["workflow"]["max_sends"], 2, "{chain}");
+            m.ok("workflow_check", json!({ "definition": chain["workflow"] }));
+            let reading = m.ok(
+                "workflow_reading",
+                json!({ "flow_id": chain_flows[0], "value": "tok-4f1c9a77" }),
+            );
+            assert_eq!(reading["extract"]["json"], "token", "{reading}");
             let bad = m.err(
                 "workflow_check",
                 json!({ "definition": { "name": "x", "steps": [{ "op": "nope" }] } }),

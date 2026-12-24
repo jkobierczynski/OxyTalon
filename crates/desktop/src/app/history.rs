@@ -967,6 +967,17 @@ impl App {
             }
             ui.close();
         }
+        if self.modules.has_action("stepper.send_to")
+            && ui
+                .button(format!("Send {n} to Stepper"))
+                .on_hover_text(
+                    "Chain them in the order they were captured, linking the values one answer gives and a later request uses",
+                )
+                .clicked()
+        {
+            self.stepper_from_flows(&ids);
+            ui.close();
+        }
         if self.modules.has_action("compare.send_to")
             && ui.button(format!("Send {n} to Comparer")).clicked()
         {
