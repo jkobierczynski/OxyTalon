@@ -23,7 +23,7 @@ use crate::client::SearchCall;
 use crate::panes::z;
 
 /// The daemon's kinds of result, in the order they are listed.
-const KINDS: [(&str, &str); 16] = [
+const KINDS: [(&str, &str); 17] = [
     ("url", "URLs and endpoints"),
     ("header", "Headers"),
     ("parameter", "Parameters"),
@@ -36,6 +36,7 @@ const KINDS: [(&str, &str); 16] = [
     ("component", "Components and CVEs"),
     ("finding", "Findings"),
     ("comment", "Comments"),
+    ("note", "Notes"),
     ("workflow", "Workflows"),
     ("job", "Jobs and results"),
     ("organizer", "Organizer"),
@@ -219,6 +220,7 @@ enum Goto {
     Job(i64),
     WebSocket(i64, i64),
     Organizer(i64),
+    Note(i64),
 }
 
 impl Goto {
@@ -233,6 +235,7 @@ impl Goto {
             Goto::Job(_) => "Open the job",
             Goto::WebSocket(..) => "Open in WebSockets",
             Goto::Organizer(_) => "Open in Organizer",
+            Goto::Note(_) => "Open in Notes",
         }
     }
 }
@@ -258,6 +261,7 @@ impl Item {
                 .zip(num("seq"))
                 .map(|(f, s)| Goto::WebSocket(f, s)),
             "organizer" => num("id").map(Goto::Organizer),
+            "note" => num("id").map(Goto::Note),
             _ => None,
         };
         let part = t["part"].as_str().unwrap_or_default();
@@ -710,6 +714,7 @@ impl App {
                 self.ws.open(flow, seq);
             }
             Goto::Organizer(id) => self.open_organizer_item(id),
+            Goto::Note(id) => self.open_note(id),
         }
     }
 

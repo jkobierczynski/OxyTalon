@@ -716,6 +716,7 @@ impl App {
         if self.ext_finding_tabs(ui, id) {
             return;
         }
+        self.notes_line(ui, crate::notebook::Ref::finding(id));
         ui.label(&f.description);
         ui.add_space(crate::panes::z(6.0));
         if let Some(e) = &f.evidence {

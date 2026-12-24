@@ -113,6 +113,11 @@ pub struct ReplaySession {
     /// The session's own request options; `None` follows the project
     /// defaults.
     pub settings: Option<ReplaySettings>,
+    /// The collection it is in; empty for none. A collection exists while
+    /// a session is in it.
+    pub collection: String,
+    /// A person's or an agent's own words about it.
+    pub note: String,
 }
 
 /// One send of a session: the flow it produced, with its outcome.
@@ -133,6 +138,10 @@ pub struct ReplayUpdate {
     pub target: Option<SessionTarget>,
     /// `Some(None)` returns the session to the project defaults.
     pub settings: Option<Option<ReplaySettings>>,
+    /// Empty takes the session out of its collection.
+    pub collection: Option<String>,
+    /// Empty clears it.
+    pub note: Option<String>,
 }
 
 fn scheme_from(s: &str) -> rusqlite::Result<Scheme> {
@@ -162,7 +171,8 @@ fn corrupt(what: &str, v: &str) -> rusqlite::Error {
 
 const COLS: &str = "s.id, s.name, s.scheme, s.host, s.port, s.sni, s.http_version, \
     s.source_flow, s.created_ms, s.updated_ms, length(s.request), \
-    (SELECT count(*) FROM replay_sends r WHERE r.session_id = s.id), s.settings";
+    (SELECT count(*) FROM replay_sends r WHERE r.session_id = s.id), s.settings, \
+    s.collection, s.note";
 
 fn session(r: &Row<'_>) -> rusqlite::Result<ReplaySession> {
     Ok(ReplaySession {
@@ -185,6 +195,8 @@ fn session(r: &Row<'_>) -> rusqlite::Result<ReplaySession> {
             .get::<_, Option<String>>(12)?
             .map(|t| serde_json::from_str(&t).map_err(|_| corrupt("settings", &t)))
             .transpose()?,
+        collection: r.get(13)?,
+        note: r.get(14)?,
     })
 }
 
@@ -310,7 +322,7 @@ impl Store {
                 [arg],
                 |row| {
                     let mut s = session(row)?;
-                    s.request = row.get(13)?;
+                    s.request = row.get(15)?;
                     Ok(s)
                 },
             )
@@ -401,6 +413,29 @@ impl Store {
             )
             .map_err(db_err)?;
             changed.push("settings");
+        }
+        if let Some(c) = &u.collection {
+            tx.execute(
+                "UPDATE replay_sessions SET collection = ?1 WHERE id = ?2",
+                params![crate::notes::replay_collection(c)?, before.id],
+            )
+            .map_err(db_err)?;
+            changed.push("collection");
+        }
+        if let Some(n) = &u.note {
+            let n = n.trim();
+            if n.len() > crate::COMMENT_MAX {
+                return Err(Error::invalid(format!(
+                    "a session's note is at most {} bytes",
+                    crate::COMMENT_MAX
+                )));
+            }
+            tx.execute(
+                "UPDATE replay_sessions SET note = ?1 WHERE id = ?2",
+                params![n, before.id],
+            )
+            .map_err(db_err)?;
+            changed.push("note");
         }
         tx.execute(
             "UPDATE replay_sessions SET updated_ms = ?1 WHERE id = ?2",

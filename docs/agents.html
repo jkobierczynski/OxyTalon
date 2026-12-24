@@ -84,7 +84,7 @@ mcp_servers:
 <p>The server speaks MCP 2026-07-28 (stateless) and the earlier revisions back to 2024-11-05 (the <code>initialize</code> handshake), as newline-delimited JSON-RPC 2.0. Requests run concurrently and <code>notifications/cancelled</code> stops one. Logs go to stderr. It works the same with a remote daemon: <code>oxytalon --remote ssh://… mcp</code>.</p>
 
 <h3 id="tools">37.2 Tool reference</h3>
-<p>186 tools, plus one per command of each loaded extension. <strong>read</strong> tools never need approval. <strong>change</strong> tools alter project state and <strong>send</strong> tools put traffic on the wire; both pass the agent policy (§37.3), except <code>replay_create</code>, <code>replay_edit</code>, <code>replay_settings</code>, <code>api_import</code>, <code>oast_new_payload</code> and the Organizer's saves and annotations and <code>flows_mark</code> (they send nothing to a target) and <code>job_cancel</code> (stopping your own job never waits). Start with <code>status</code>: it tells the agent the engagement, the scope layers, the proxy, its own policy, budget and pending approvals.</p>
+<p>200 tools, plus one per command of each loaded extension. <strong>read</strong> tools never need approval. <strong>change</strong> tools alter project state and <strong>send</strong> tools put traffic on the wire; both pass the agent policy (§37.3), except <code>replay_create</code>, <code>replay_edit</code>, <code>replay_settings</code>, <code>api_import</code>, <code>oast_new_payload</code> and the Organizer's saves and annotations and <code>flows_mark</code> (they send nothing to a target) and <code>job_cancel</code> (stopping your own job never waits). Start with <code>status</code>: it tells the agent the engagement, the scope layers, the proxy, its own policy, budget and pending approvals.</p>
 <table>
 <tr><th>Tool</th><th>Kind</th><th>What it does</th></tr>
 <tr><th colspan="3">Project &amp; scope</th></tr>
@@ -131,7 +131,7 @@ mcp_servers:
 <tr><td><code>replay_create</code></td><td>change</td><td>Create a replay session (a named target plus raw request bytes) from a captured flow (from_flow) or from a URL and raw request</td></tr>
 <tr><td><code>replay_list</code></td><td>read</td><td>Replay sessions: id, name, target, request size, number of sends</td></tr>
 <tr><td><code>replay_get</code></td><td>read</td><td>A replay session&#x27;s target, raw request bytes (cut at max_bytes, read on with offset) and its last sends (flow ids and statuses)</td></tr>
-<tr><td><code>replay_edit</code></td><td>change</td><td>Replace a replay session&#x27;s request bytes, target, SNI, HTTP version or name</td></tr>
+<tr><td><code>replay_edit</code></td><td>change</td><td>Replace a replay session&#x27;s request bytes, target, SNI, HTTP version, name, collection or note</td></tr>
 <tr><td><code>replay_send</code></td><td><strong>send</strong></td><td>Send a replay session&#x27;s request to its target, with the session&#x27;s request options applied, through the scope-checked connector</td></tr>
 <tr><td><code>replay_settings</code></td><td>change</td><td>Read or change a replay session&#x27;s request options (Content-Length, redirects, line endings, connection reuse, HTTP/2 options, streaming timeout), or the project defaults</td></tr>
 <tr><th colspan="3">Jobs: fuzz, race, pools</th></tr>
@@ -267,6 +267,12 @@ mcp_servers:
 <tr><td><code>organizer_overview</code></td><td>read</td><td>Collections, tags and linked values, each with its item count</td></tr>
 <tr><td><code>organizer_compare</code></td><td>read</td><td>The Comparer on saved items: each item's response against the first item's</td></tr>
 <tr><td><code>organizer_export</code></td><td>read</td><td>A collection (or filtered items) as Markdown or JSON, cut at 16&nbsp;KiB for the agent</td></tr>
+<tr><th colspan="3">Notes</th></tr>
+<tr><td><code>notes_list</code></td><td>read</td><td>Notes, last changed first, by folder, text or what they mention (<code>flow:12</code>)</td></tr>
+<tr><td><code>note_get</code></td><td>read</td><td>One note with its revision, what it refers to and which notes refer to it</td></tr>
+<tr><td><code>note_add</code></td><td>change</td><td>Write a new note, or add text to one. Not held</td></tr>
+<tr><td><code>note_edit</code></td><td>change</td><td>Change a note's title or folder, or replace its text (needs the revision read). Held under <code>ask</code></td></tr>
+<tr><td><code>note_delete</code></td><td>change</td><td>Delete a note (what it refers to stays). Held under <code>ask</code></td></tr>
 <tr><th colspan="3">Logger</th></tr>
 <tr><td><code>logger_timeline</code></td><td>read</td><td>One timeline, newest first, of requests (with component, job, identity and test), findings, OAST callbacks, jobs and audited actions; filtered by kind, origin, component, identity, test, job, endpoint, result and time; paged with a cursor, or only what is newer</td></tr>
 <tr><td><code>logger_trace</code></td><td>read</td><td>One flow from request to finding (who sent it, hooks, response, analysis, findings, OAST, Organizer items, actions), or a finding with its flows and the trace of the flow that raised it</td></tr>

@@ -78,6 +78,7 @@ pub enum Kind {
     Component,
     Finding,
     Comment,
+    Note,
     Workflow,
     Job,
     Organizer,
@@ -85,7 +86,7 @@ pub enum Kind {
 }
 
 impl Kind {
-    pub const ALL: [Kind; 16] = [
+    pub const ALL: [Kind; 17] = [
         Kind::Url,
         Kind::Header,
         Kind::Parameter,
@@ -98,6 +99,7 @@ impl Kind {
         Kind::Component,
         Kind::Finding,
         Kind::Comment,
+        Kind::Note,
         Kind::Workflow,
         Kind::Job,
         Kind::Organizer,
@@ -118,6 +120,7 @@ impl Kind {
             Kind::Component => "component",
             Kind::Finding => "finding",
             Kind::Comment => "comment",
+            Kind::Note => "note",
             Kind::Workflow => "workflow",
             Kind::Job => "job",
             Kind::Organizer => "organizer",
@@ -139,6 +142,7 @@ impl Kind {
             Kind::Component => "Components and CVEs",
             Kind::Finding => "Findings",
             Kind::Comment => "Comments",
+            Kind::Note => "Notes",
             Kind::Workflow => "Workflows",
             Kind::Job => "Jobs and results",
             Kind::Organizer => "Organizer",
@@ -159,6 +163,7 @@ impl Kind {
             Kind::Component => &[G::Components],
             Kind::Finding => &[G::Findings],
             Kind::Comment => &[G::Comments],
+            Kind::Note => &[G::Notes],
             Kind::Workflow => &[G::Workflows],
             Kind::Job => &[G::Jobs, G::JobResults],
             Kind::Organizer => &[G::Organizer],
@@ -629,6 +634,7 @@ impl<'a> Scan<'a> {
             SearchGroup::Organizer => Kind::Organizer,
             SearchGroup::Workflows => Kind::Workflow,
             SearchGroup::Comments => Kind::Comment,
+            SearchGroup::Notes => Kind::Note,
             SearchGroup::ApiOperations => Kind::Url,
             SearchGroup::Replay => Kind::Replay,
             SearchGroup::Jobs | SearchGroup::JobResults => Kind::Job,
