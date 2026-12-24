@@ -39,6 +39,7 @@ mod import;
 mod intercept_rules;
 mod js;
 mod listeners;
+mod log_table;
 mod logger;
 mod logging;
 mod mine;

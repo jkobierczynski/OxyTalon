@@ -760,6 +760,21 @@ service OxyTalon {
   // A flow from request to finding (FlowTrace), or a finding with its
   // flows and the trace of the flow that raised it (FindingTrace).
   rpc LoggerTrace(LoggerTraceRequest) returns (OrganizerJsonReply);
+  // The request table: requests in chosen columns (flow fields, headers,
+  // values a regex captures), narrowed by a flow query. JSON in and out
+  // (oxytalon-core's log_table types); a read.
+  // {"view", "query", "columns", "limit", "after", "oldest_first"} gives
+  // {"query", "columns", "rows", "next"}.
+  rpc LoggerTable(LoggerJsonRequest) returns (OrganizerJsonReply);
+  // The table as CSV or JSON lines: the same selection with "format"
+  // (csv or jsonl) and "max" gives {"content", "rows", "complete"}.
+  rpc LoggerExport(LoggerJsonRequest) returns (OrganizerJsonReply);
+  // The saved views (a filter with its columns) and the fields columns
+  // can show.
+  rpc GetLoggerViews(LoggerJsonRequest) returns (OrganizerJsonReply);
+  // One change: {"save": VIEW}, {"delete": NAME} or "reset". Person-only,
+  // audited; returns the views.
+  rpc SetLoggerView(LoggerJsonRequest) returns (OrganizerJsonReply);
 
   // Workflows: small step graphs (extract, decode, transform, branch,
   // send, raise finding) stored as data; the format is oxytalon-workflow's
@@ -4794,6 +4809,8 @@ message JsJsonRequest { string json = 1; }
 
 message DomJsonRequest { string json = 1; }
 message PanesJsonRequest { string json = 1; }
+
+message LoggerJsonRequest { string json = 1; }
 message ConsoleJsonRequest { string json = 1; }
 // A global search request as JSON; its fields are given at each call.
 message SearchJsonRequest { string json = 1; }

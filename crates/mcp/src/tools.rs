@@ -3241,6 +3241,8 @@ mod tests {
             "organizer_export",
             "logger_timeline",
             "logger_trace",
+            "logger_table",
+            "logger_views_list",
             "workflows_list",
             "workflow_hooks_list",
             "workflow_triggers_list",

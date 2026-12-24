@@ -84,7 +84,7 @@ mcp_servers:
 <p>The server speaks MCP 2026-07-28 (stateless) and the earlier revisions back to 2024-11-05 (the <code>initialize</code> handshake), as newline-delimited JSON-RPC 2.0. Requests run concurrently and <code>notifications/cancelled</code> stops one. Logs go to stderr. It works the same with a remote daemon: <code>oxytalon --remote ssh://… mcp</code>.</p>
 
 <h3 id="tools">37.2 Tool reference</h3>
-<p>183 tools, plus one per command of each loaded extension. <strong>read</strong> tools never need approval. <strong>change</strong> tools alter project state and <strong>send</strong> tools put traffic on the wire; both pass the agent policy (§37.3), except <code>replay_create</code>, <code>replay_edit</code>, <code>replay_settings</code>, <code>api_import</code>, <code>oast_new_payload</code> and the Organizer's saves and annotations and <code>flows_mark</code> (they send nothing to a target) and <code>job_cancel</code> (stopping your own job never waits). Start with <code>status</code>: it tells the agent the engagement, the scope layers, the proxy, its own policy, budget and pending approvals.</p>
+<p>185 tools, plus one per command of each loaded extension. <strong>read</strong> tools never need approval. <strong>change</strong> tools alter project state and <strong>send</strong> tools put traffic on the wire; both pass the agent policy (§37.3), except <code>replay_create</code>, <code>replay_edit</code>, <code>replay_settings</code>, <code>api_import</code>, <code>oast_new_payload</code> and the Organizer's saves and annotations and <code>flows_mark</code> (they send nothing to a target) and <code>job_cancel</code> (stopping your own job never waits). Start with <code>status</code>: it tells the agent the engagement, the scope layers, the proxy, its own policy, budget and pending approvals.</p>
 <table>
 <tr><th>Tool</th><th>Kind</th><th>What it does</th></tr>
 <tr><th colspan="3">Project &amp; scope</th></tr>
@@ -264,6 +264,8 @@ mcp_servers:
 <tr><th colspan="3">Logger</th></tr>
 <tr><td><code>logger_timeline</code></td><td>read</td><td>One timeline, newest first, of requests (with component, job, identity and test), findings, OAST callbacks, jobs and audited actions; filtered by kind, origin, component, identity, test, job, endpoint, result and time; paged with a cursor, or only what is newer</td></tr>
 <tr><td><code>logger_trace</code></td><td>read</td><td>One flow from request to finding (who sent it, hooks, response, analysis, findings, OAST, Organizer items, actions), or a finding with its flows and the trace of the flow that raised it</td></tr>
+<tr><td><code>logger_table</code></td><td>read</td><td>Every request in chosen columns (fields, headers, or what a regex captures), narrowed by a flow query or a saved view; paged, at most 200 rows and 18 KiB per answer, long cells cut</td></tr>
+<tr><td><code>logger_views_list</code></td><td>read</td><td>The request table's saved views: name, filter and columns. People change them</td></tr>
 <tr><th colspan="3">Highlighter &amp; Extractor</th></tr>
 <tr><td><code>highlight_rules_list</code></td><td>read</td><td>The Highlighter rules and the built-in defaults.</td></tr>
 <tr><td><code>extracts_list</code></td><td>read</td><td>Distinct values the rules found (emails, keys, tokens, internal IPs, endpoints, versions), with how many flows hold each.</td></tr>
