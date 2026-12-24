@@ -419,6 +419,19 @@ pub enum MarketCall {
     SetSettings,
 }
 
+/// A call of the Logger's request table (polled by the caller).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LoggerCall {
+    /// `LoggerTable`.
+    Table,
+    /// `LoggerExport`.
+    Export,
+    /// `GetLoggerViews`.
+    Views,
+    /// `SetLoggerView`.
+    SetView,
+}
+
 /// A message-panes call (polled by the caller).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PanesCall {
@@ -1987,6 +2000,27 @@ impl Backend {
                 accept_publisher_change,
             });
             Ok(r.await?.into_inner())
+        })
+    }
+
+    /// A call of the Logger's request table, polled by the caller.
+    pub fn logger_json(
+        &self,
+        call: LoggerCall,
+        req: serde_json::Value,
+    ) -> Receiver<Result<serde_json::Value, String>> {
+        self.polled(move |mut c| async move {
+            let r = pb::LoggerJsonRequest {
+                json: req.to_string(),
+            };
+            let reply = match call {
+                LoggerCall::Table => c.logger_table(r).await?,
+                LoggerCall::Export => c.logger_export(r).await?,
+                LoggerCall::Views => c.get_logger_views(r).await?,
+                LoggerCall::SetView => c.set_logger_view(r).await?,
+            }
+            .into_inner();
+            serde_json::from_str(&reply.json).map_err(|e| Status::internal(e.to_string()))
         })
     }
 

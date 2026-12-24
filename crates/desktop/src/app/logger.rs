@@ -79,12 +79,15 @@ enum Ask {
 }
 
 /// Something to do once a panel is drawn (it needs the whole app).
-type Then = Box<dyn FnOnce(&mut App)>;
+pub(super) type Then = Box<dyn FnOnce(&mut App)>;
 
 /// The selected entry: its kind and id.
 type Pick = (String, i64);
 
 pub struct LoggerUi {
+    /// The request table is shown instead of the timeline.
+    table_on: bool,
+    pub(super) table: super::log_table::TableUi,
     loaded: bool,
     seq: u64,
     asked: HashMap<u64, Ask>,
@@ -119,6 +122,8 @@ pub struct LoggerUi {
 impl Default for LoggerUi {
     fn default() -> Self {
         LoggerUi {
+            table_on: false,
+            table: Default::default(),
             loaded: false,
             seq: 0,
             asked: HashMap::new(),
@@ -221,6 +226,7 @@ impl LoggerUi {
 
     fn clear_filters(&mut self) {
         *self = LoggerUi {
+            table: std::mem::take(&mut self.table),
             loaded: self.loaded,
             seq: self.seq,
             live: self.live,
@@ -323,6 +329,7 @@ impl App {
         let old = std::mem::take(&mut self.logger);
         self.logger = LoggerUi {
             live: old.live,
+            table_on: old.table_on,
             ..LoggerUi::default()
         };
     }
@@ -337,16 +344,18 @@ impl App {
     /// Open the Logger on the trace of flow `id` (from History).
     pub(super) fn logger_trace_flow(&mut self, id: i64) {
         self.view = View::Logger;
+        self.logger.table_on = false;
         self.logger_select(("request".into(), id), Some((id, 0)), true);
     }
 
     /// Open the Logger on the trace of finding `id` (from Findings).
     pub(super) fn logger_trace_finding(&mut self, id: i64) {
         self.view = View::Logger;
+        self.logger.table_on = false;
         self.logger_select(("finding".into(), id), Some((0, id)), true);
     }
 
-    fn logger_select(&mut self, pick: Pick, target: Option<(i64, i64)>, scroll: bool) {
+    pub(super) fn logger_select(&mut self, pick: Pick, target: Option<(i64, i64)>, scroll: bool) {
         let l = &mut self.logger;
         l.selected = Some(pick);
         l.scroll_to_selected = scroll;
@@ -409,6 +418,10 @@ impl App {
 
     pub(super) fn logger_tick(&mut self, ctx: &egui::Context) {
         if self.view != View::Logger || !self.backend.is_connected() {
+            return;
+        }
+        if self.logger.table_on {
+            self.log_table_tick(ctx);
             return;
         }
         if !self.logger.loaded {
@@ -487,7 +500,28 @@ impl App {
     }
 
     pub(super) fn logger_view(&mut self, ui: &mut egui::Ui) {
-        crate::panes::Pane::top("logger-filters").show(ui, |ui| self.logger_filters(ui));
+        crate::panes::Pane::top("logger-filters").show(ui, |ui| {
+            ui.add_space(crate::panes::z(2.0));
+            ui.horizontal(|ui| {
+                let l = &mut self.logger;
+                ui.selectable_value(&mut l.table_on, false, "Timeline")
+                    .on_hover_text("Requests, findings, callbacks, jobs and actions, as they came");
+                ui.selectable_value(&mut l.table_on, true, "Table")
+                    .on_hover_text(
+                        "Every request in the columns you choose, with a flow query as filter \
+                         and saved views",
+                    );
+                ui.separator();
+                ui.checkbox(&mut l.live, "Follow").on_hover_text(
+                    "Show new entries as they come (checked every 1.5 s and after events)",
+                );
+            });
+            if self.logger.table_on {
+                self.log_table_filters(ui);
+            } else {
+                self.logger_filters(ui);
+            }
+        });
         crate::panes::Pane::right("logger-trace")
             .resizable(true)
             .default_size(560.0)
@@ -498,7 +532,11 @@ impl App {
                     .auto_shrink(false)
                     .show(ui, |ui| self.logger_trace_panel(ui));
             });
-        self.logger_rows(ui);
+        if self.logger.table_on {
+            self.log_table_rows(ui);
+        } else {
+            self.logger_rows(ui);
+        }
     }
 
     fn logger_filters(&mut self, ui: &mut egui::Ui) {
@@ -538,9 +576,6 @@ impl App {
                         }
                     }
                 });
-            ui.separator();
-            ui.checkbox(&mut l.live, "Follow")
-                .on_hover_text("Show new entries as they come (checked every 1.5 s and after events)");
             if ui
                 .add_enabled(l.filtered(), egui::Button::new("Clear filters"))
                 .clicked()

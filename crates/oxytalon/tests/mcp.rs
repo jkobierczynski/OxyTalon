@@ -2379,6 +2379,23 @@ async fn a_person_and_an_agent_organize_evidence() {
         assert_eq!(v["data"]["request"]["id"], alice, "{v}");
         let v = ok(&["flows", "query", "component:proxy"]);
         assert_eq!(v["data"]["flows"].as_array().unwrap().len(), 2, "{v}");
+
+        // The request table: columns, a captured value, paging, no way to
+        // change the views.
+        let v = m.ok("logger_table", json!({
+            "query": "component:proxy",
+            "columns": ["id", "status", { "title": "Verb", "part": "request.head", "regex": "^(\\w+) " }],
+            "limit": 1,
+        }));
+        assert_eq!(v["columns"], json!(["#", "Status", "Verb"]), "{v}");
+        assert_eq!(v["rows"][0]["cells"][2], "GET", "{v}");
+        let next = v["next"].as_i64().expect("a second page");
+        let v = m.ok("logger_table", json!({ "query": "component:proxy", "after": next }));
+        assert_eq!(v["count"], 1, "{v}");
+        assert!(v["next"].is_null(), "{v}");
+        m.err("logger_table", json!({ "columns": ["nope"] }));
+        let v = m.ok("logger_views_list", json!({}));
+        assert_eq!(v["views"][0]["name"], "traffic", "{v}");
         let findings = m.ok("logger_timeline", json!({ "kinds": ["finding"] }));
         if let Some(f) = findings["entries"][0]["id"].as_i64() {
             let v = ok(&["logger", "trace", "--finding", &f.to_string()]);

@@ -3616,6 +3616,115 @@ fn finding_verification_through_the_client_layer() {
     h.backend.block_on(one.finish());
 }
 
+/// The Logger's request table through the client layer: the views, a page,
+/// following, a view saved and named in a filter, a CSV export, a refusal.
+#[test]
+fn the_request_table_through_the_client_layer() {
+    use oxytalon_desktop::client::LoggerCall;
+    use oxytalon_model::{CapturedMessage, HttpVersion, NewFlow, Origin, Scheme};
+
+    fn answer<T>(rx: std::sync::mpsc::Receiver<Result<T, String>>) -> T {
+        rx.recv_timeout(Duration::from_secs(30))
+            .expect("an answer")
+            .unwrap_or_else(|e| panic!("{e}"))
+    }
+
+    let dir = tempfile::tempdir().unwrap();
+    let project = oxytalon_core::create_project(&dir.path().join("p")).unwrap();
+    let flow = {
+        let mut s = oxytalon_store::Store::open(&project).unwrap();
+        s.insert_flow(&NewFlow {
+            origin: Origin::Proxy,
+            scheme: Scheme::Https,
+            host: "www.acme.test".into(),
+            port: 443,
+            ip: Some("93.184.216.34".parse().unwrap()),
+            http_version: HttpVersion::Http11,
+            method: "GET".into(),
+            target: "/page?q=1".into(),
+            request: CapturedMessage {
+                head:
+                    b"GET /page?q=1 HTTP/1.1\r\nHost: www.acme.test\r\nCookie: sid=secret\r\n\r\n"
+                        .to_vec(),
+                body: Vec::new(),
+                body_truncated: false,
+                trailers: Vec::new(),
+            },
+            response: Some(CapturedMessage {
+                head: b"HTTP/1.1 200 OK\r\nX-Powered-By: Old/1.0\r\nContent-Length: 0\r\n\r\n"
+                    .to_vec(),
+                body: Vec::new(),
+                body_truncated: false,
+                trailers: Vec::new(),
+            }),
+            status: Some(200),
+            started_ms: oxytalon_store::now_ms(),
+            ttfb_ms: Some(1),
+            duration_ms: Some(2),
+            tls: None,
+            error: None,
+            original_request: None,
+            original_response: None,
+            hooks: Vec::new(),
+        })
+        .unwrap()
+        .0
+    };
+    let backend = Backend::new(|| {}).unwrap();
+    let one = backend
+        .block_on(oxytalon_api::in_process(
+            &project,
+            SystemScopeSource::Fixed(SystemScope::Absent),
+        ))
+        .unwrap();
+    backend.attach(one.client.clone());
+    let mut h = Harness {
+        backend,
+        history: History::default(),
+        queue: InterceptQueue::default(),
+    };
+    h.wait("connected", |_, m| {
+        matches!(m, Msg::Conn(ConnState::Connected)).then_some(())
+    });
+
+    let table = |req| answer(h.backend.logger_json(LoggerCall::Table, req));
+    let views = answer(
+        h.backend
+            .logger_json(LoggerCall::Views, serde_json::json!({})),
+    );
+    assert_eq!(views["views"][0]["name"], "traffic", "{views}");
+    let page = table(serde_json::json!({"columns": ["id", "method"], "limit": 200}));
+    assert_eq!(
+        page["rows"][0]["cells"],
+        serde_json::json!([flow, "GET"]),
+        "{page}"
+    );
+    // Following: nothing newer than the newest row.
+    let newer = table(serde_json::json!({"after": flow, "oldest_first": true}));
+    assert_eq!(newer["rows"], serde_json::json!([]), "{newer}");
+
+    let saved = answer(h.backend.logger_json(
+        LoggerCall::SetView,
+        serde_json::json!({"save": {"name": "gets", "query": "method=GET", "columns": ["id"]}}),
+    ));
+    assert_eq!(saved["is_default"], false, "{saved}");
+    let csv = answer(h.backend.logger_json(
+        LoggerCall::Export,
+        serde_json::json!({"query": "#gets", "columns": ["id", "method"], "format": "csv"}),
+    ));
+    assert_eq!(
+        csv["content"],
+        format!("#,Method\r\n{flow},GET\r\n"),
+        "{csv}"
+    );
+    let refused = h
+        .backend
+        .logger_json(LoggerCall::Table, serde_json::json!({"query": "#nope"}))
+        .recv_timeout(Duration::from_secs(30))
+        .unwrap();
+    assert!(refused.unwrap_err().contains("no saved view named"));
+}
+
 /// Message panes through the client layer: the defaults read, a pane saved
 /// (the desktop's Proxy > Settings editor), run on request bytes sent with
 /// the call (as Replay and Intercept do), and reset.
