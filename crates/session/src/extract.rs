@@ -204,7 +204,7 @@ pub fn html_unescape(s: &str) -> String {
 
 /// Tags named `tag` (case-insensitive) with their attributes (names lower
 /// case, values unescaped).
-fn tags(html: &[u8], tag: &str) -> Vec<Vec<(String, String)>> {
+pub fn tags(html: &[u8], tag: &str) -> Vec<Vec<(String, String)>> {
     let text = String::from_utf8_lossy(html);
     let lower = text.to_ascii_lowercase();
     let open = format!("<{tag}");
@@ -275,7 +275,8 @@ fn attributes(s: &str) -> (Vec<(String, String)>, usize) {
     }
 }
 
-fn attr<'a>(attrs: &'a [(String, String)], name: &str) -> Option<&'a str> {
+/// An attribute's value (`name` in lower case).
+pub fn attr<'a>(attrs: &'a [(String, String)], name: &str) -> Option<&'a str> {
     attrs
         .iter()
         .find(|(n, _)| n == name)

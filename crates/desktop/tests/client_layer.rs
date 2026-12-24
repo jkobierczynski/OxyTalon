@@ -3956,3 +3956,132 @@ fn project_search_through_the_client_layer() {
         .unwrap();
     assert!(bad.unwrap_err().contains("invalid"));
 }
+
+#[test]
+fn a_stepper_chain_through_the_client_layer() {
+    use oxytalon_desktop::client::StepperCall;
+    use oxytalon_desktop::stepper::{Chain, Outcome, Read};
+    use serde_json::json;
+
+    fn answer<T>(rx: std::sync::mpsc::Receiver<Result<T, String>>) -> T {
+        rx.recv_timeout(Duration::from_secs(30))
+            .expect("an answer")
+            .unwrap_or_else(|e| panic!("{e}"))
+    }
+
+    let dir = tempfile::tempdir().unwrap();
+    let project = oxytalon_core::create_project(&dir.path().join("p")).unwrap();
+    let backend = Backend::new(|| {}).unwrap();
+    let one = backend
+        .block_on(oxytalon_api::in_process(
+            &project,
+            SystemScopeSource::Fixed(SystemScope::Absent),
+        ))
+        .unwrap();
+    let mut raw_client = one.client.clone();
+    backend.attach(one.client.clone());
+    let mut h = Harness {
+        backend,
+        history: History::default(),
+        queue: InterceptQueue::default(),
+    };
+    h.wait("connected", |_, m| {
+        matches!(m, Msg::Conn(ConnState::Connected)).then_some(())
+    });
+    let (port, seen) = origin();
+    h.backend
+        .block_on(raw_client.new_engagement(pb::NewEngagementRequest {
+            name: "stepper".into(),
+            scope: Some(pb::Scope {
+                allow: vec![pb::Rule {
+                    cidr: Some("127.0.0.1/32".into()),
+                    ports: vec![port.to_string()],
+                    ..Default::default()
+                }],
+                deny: vec![],
+            }),
+        }))
+        .unwrap();
+
+    // Run the first request alone and point at a value in its answer.
+    let target = format!("http://127.0.0.1:{port}");
+    let mut chain = Chain::default();
+    chain.add(
+        &target,
+        &format!("GET /first HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\n\r\n"),
+    );
+    chain.name = "two-steps".into();
+    let run = |h: &Harness, c: &Chain, n: usize| {
+        Outcome::from_run(&answer(
+            h.backend
+                .stepper(StepperCall::Run, json!({ "definition": c.part(n) })),
+        ))
+    };
+    let first = run(&h, &chain, 1);
+    assert_eq!(first.ended, None);
+    let flow = first.sent("step1").unwrap().flow.expect("a flow");
+    let (text, _) = answer(h.backend.answer_polled(flow, 1024));
+    let text = String::from_utf8(text).unwrap();
+    assert!(text.ends_with("ok /first"), "{text}");
+    let v = answer(h.backend.stepper(
+        StepperCall::Reading,
+        json!({ "flow": flow, "value": "/first" }),
+    ));
+    let mut read = Read::from_step(&v["extract"]).unwrap();
+    read.var = chain.free_var(v["name"].as_str().unwrap());
+    let var = read.var.clone();
+    chain.steps[0].reads.push(read);
+
+    // The next request uses it.
+    chain.add(
+        &target,
+        &format!("GET /second?v={{{{{var}|url}}}} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\n\r\n"),
+    );
+    assert!(chain.problems(1).is_empty(), "{:?}", chain.problems(1));
+    let both = run(&h, &chain, 2);
+    assert_eq!(both.ended, None);
+    assert_eq!(both.value(&var), Some("/first"));
+    assert_eq!(both.sent("step2").unwrap().status, Some(200));
+    let last = seen.lock().unwrap().last().cloned().unwrap();
+    assert!(
+        last.starts_with(b"GET /second?v=%2Ffirst "),
+        "{}",
+        String::from_utf8_lossy(&last)
+    );
+
+    // Saved, listed and read back as the same chain; then deleted.
+    let saved = answer(h.backend.stepper(StepperCall::Save, chain.definition()));
+    assert_eq!(saved["name"], "two-steps");
+    let list = answer(h.backend.stepper(StepperCall::List, json!({})));
+    let back = Chain::from_definition(&list[0]["definition"]).unwrap();
+    assert_eq!(back.definition(), list[0]["definition"]);
+    for (b, c) in back.steps.iter().zip(&chain.steps) {
+        assert_eq!(
+            (&b.id, &b.target, &b.request),
+            (&c.id, &c.target, &c.request)
+        );
+        assert_eq!(b.reads, c.reads);
+    }
+    assert_eq!(back.steps.len(), chain.steps.len());
+
+    // The two captured requests make a chain of their own.
+    let flows: Vec<i64> = both.sent.iter().filter_map(|(_, s)| s.flow).collect();
+    let v = answer(
+        h.backend
+            .stepper(StepperCall::FromFlows, json!({ "flows": flows })),
+    );
+    assert_eq!(
+        Chain::from_definition(&v["workflow"]).unwrap().steps.len(),
+        2,
+        "{v}"
+    );
+
+    answer(
+        h.backend
+            .stepper(StepperCall::Delete, json!({ "name": "two-steps" })),
+    );
+    assert_eq!(
+        answer(h.backend.stepper(StepperCall::List, json!({}))),
+        json!([])
+    );
+}

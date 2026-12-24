@@ -524,8 +524,14 @@ const BUILTINS: &[Builtin] = &[
                 216,
                 "Streaming shell consoles on the daemon's host (person-only, off by default)",
             ),
+            (
+                "stepper",
+                "Stepper",
+                217,
+                "Chains of requests that use values from earlier answers",
+            ),
         ],
-        actions: &[],
+        actions: &[("stepper.send_to", "Send to Stepper", Flows, Some("stepper"))],
     },
     Builtin {
         id: "logger",

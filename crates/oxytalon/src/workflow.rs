@@ -24,6 +24,29 @@ pub(crate) enum WorkflowCmd {
     /// Check and save a definition file (`-` reads stdin), replacing a
     /// saved workflow of the same name. Agents need approval under ask.
     Save { file: PathBuf },
+    /// Build a chain (Stepper) from captured flows, in the order given:
+    /// the requests are sent again one after the other, and a token,
+    /// cookie or id that one took from an earlier answer is read from the
+    /// new answer. Prints the definition; --save also saves it.
+    Chain {
+        /// A flow to send, in order. Repeatable.
+        #[arg(long = "flow", value_name = "ID", required = true)]
+        flows: Vec<i64>,
+        /// The workflow's name.
+        #[arg(long, default_value = "chain")]
+        name: String,
+        /// Save it, replacing a saved workflow of the same name.
+        #[arg(long)]
+        save: bool,
+    },
+    /// The extract step that reads a value from a flow's answer: the JSON
+    /// field, form field, header, cookie or text around it.
+    Reading {
+        #[arg(long = "flow", value_name = "ID")]
+        flow: i64,
+        /// The value, as it is in the answer.
+        value: String,
+    },
     /// Delete a saved workflow. Its flows and findings stay.
     Rm { name: String },
     /// The built-in starter workflows (read-only catalogue).
@@ -390,6 +413,38 @@ pub(crate) async fn workflow(cmd: WorkflowCmd, c: &mut Client, out: &Output) -> 
                 t
             });
         }
+        WorkflowCmd::Chain { flows, name, save } => {
+            let mut v = parse(
+                c.workflow_from_flows(pb::WorkflowDebugRequest {
+                    json: json!({ "flows": flows, "name": name }).to_string(),
+                })
+                .await
+                .map_err(st)?
+                .into_inner(),
+            )?;
+            if save {
+                c.workflow_save(pb::WorkflowSaveRequest {
+                    definition_json: v["workflow"].to_string(),
+                })
+                .await
+                .map_err(st)?;
+            }
+            v["saved"] = json!(save);
+            out.ok(&v, || chain_text(&v));
+        }
+        WorkflowCmd::Reading { flow, value } => {
+            let v = parse(
+                c.workflow_reading(pb::WorkflowDebugRequest {
+                    json: json!({ "flow": flow, "value": value }).to_string(),
+                })
+                .await
+                .map_err(st)?
+                .into_inner(),
+            )?;
+            out.ok(&v, || {
+                format!("{}\n{}", v["place"].as_str().unwrap_or(""), v["extract"])
+            });
+        }
         WorkflowCmd::Save { file } => {
             let definition_json = read_text(&file)?;
             let v = parse(
@@ -580,6 +635,36 @@ pub(crate) async fn workflow(cmd: WorkflowCmd, c: &mut Client, out: &Output) -> 
         WorkflowCmd::Debug(cmd) => debug(cmd, c, out).await?,
     }
     Ok(())
+}
+
+fn chain_text(v: &Value) -> String {
+    let s = |x: &Value, k: &str| x[k].as_str().unwrap_or_default().to_string();
+    let mut t = String::new();
+    for l in v["links"].as_array().into_iter().flatten() {
+        t.push_str(&format!(
+            "{}: {} of answer {} -> {} of request {}\n",
+            s(l, "variable"),
+            s(l, "found"),
+            l["from"],
+            s(l, "used"),
+            l["to"]
+        ));
+    }
+    if t.is_empty() {
+        t.push_str("no value was linked (cookies are kept by the run's jar)\n");
+    }
+    for n in v["notes"].as_array().into_iter().flatten() {
+        t.push_str(&format!("note: {}\n", n.as_str().unwrap_or_default()));
+    }
+    let name = s(&v["workflow"], "name");
+    if v["saved"] == true {
+        t.push_str(&format!(
+            "saved as {name}; run it with `oxytalon workflow run {name}`"
+        ));
+    } else {
+        t.push_str(&serde_json::to_string_pretty(&v["workflow"]).unwrap_or_default());
+    }
+    t
 }
 
 async fn debug(cmd: DebugCmd, c: &mut Client, out: &Output) -> Result<(), Error> {

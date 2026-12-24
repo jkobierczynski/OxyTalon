@@ -718,7 +718,7 @@ impl Engine {
     }
 
     /// A flow's response with its body decoded, as head + body.
-    fn decoded_response(&self, id: i64) -> Result<Option<Vec<u8>>, Error> {
+    pub(crate) fn decoded_response(&self, id: i64) -> Result<Option<Vec<u8>>, Error> {
         let reader = self.reader();
         let flow = reader.flow(id)?;
         let Some(resp) = &flow.response else {
@@ -766,7 +766,7 @@ impl Engine {
 
 /// `https://host:port` of a target (always with the port, so a rendered
 /// `{{target}}` compares equal).
-fn url_of(t: &SessionTarget) -> String {
+pub(crate) fn url_of(t: &SessionTarget) -> String {
     origin_url(t.scheme.as_str(), &t.host, t.port)
 }
 

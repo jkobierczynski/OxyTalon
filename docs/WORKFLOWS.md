@@ -41,6 +41,7 @@ oxytalon workflow run jwt-none --flow 1234
 | `format` | `1` (the default). |
 | `max_sends` | Requests one run may send, 0-100000 (default 10), its own and those of the jobs its `job` steps start. 0 means the workflow never sends. For an agent this (capped by the policy's `max_requests`) is the run's cost against its budget. |
 | `policy` | The execution policy (see [Execution policy](#execution-policy)). Absent: the default policy. |
+| `cookies` | `true`: cookies an answer sets go into the run's later `send` steps, as a browser would send them (host, path and `Secure` respected). Default `false`. |
 | `params` | Parameters a caller sets with `--var name=value`, each with a default or `null` (must be given). |
 | `menu` | Where a right-click **Run workflow** menu offers it (see [Run from a right-click menu](#run-from-a-right-click-menu)). Optional. |
 | `steps` | 1-100 steps. |
@@ -406,6 +407,31 @@ oxytalon workflow run NAME --finding ID | --result JOB:SEQ | --filter QUERY
 
 (`--flow` and `--url` still work.) MCP has `workflow_menu` and `workflow_run` with `finding_id`, `job_id` + `result_seq`, or `filter`.
 
+## Request chains (Stepper)
+
+A chain sends requests in order and puts values from earlier answers into later requests: a CSRF token from the login form, the access token from the login answer, an id from a list. It is an ordinary workflow of one shape, a `send` step per request, each followed by `extract` steps that read its answer, with `cookies` on. So everything on this page works on a chain: right-click runs, background runs, policies, approvals, the graph and the debugger.
+
+The desktop's **Stepper** view (`--view stepper`) edits chains as a list of requests, with each request and its answer side by side:
+
+- **From History**: select the requests, right-click, **Send N to Stepper**. The values each request took from an earlier answer are found and linked.
+- **By hand**: **+ Add** a request, **Run to here**, select a value in the answer and press **Use selection as value**. **Insert value** puts it in a later request, as it is or encoded. A request that uses a value no earlier answer gives is marked.
+- **Run all** or **Run to here** runs the chain as it stands, saved or not, and shows each status, answer and value read.
+- **Save** stores it as a workflow; **Open in Workflows** shows the same chain as a graph, to add conditions, loops or findings. A workflow that has those opens in Workflows only.
+
+![Stepper](screenshots/desktop/stepper.png)
+
+```
+oxytalon workflow chain --flow 12 --flow 13 --flow 15 --name login --save
+oxytalon workflow run login --url https://shop.test
+oxytalon workflow reading --flow 13 tok-8a41c0        # the extract step that reads this value from that answer
+```
+
+MCP has `workflow_from_flows` and `workflow_reading`; both only read.
+
+A value is linked when it is in an earlier answer, no request up to that answer had it, and the step written for it gives exactly that value on the captured answer. Anything else stays as captured. At most 30 requests. The requests go out as HTTP/1.1. A chain with a method other than GET, HEAD and OPTIONS gets a policy that names it, and only a person can save that.
+
+To put a fresh login behind single Replay sends, the Fuzzer or a crawl, use a session profile's macro instead.
+
 ## Background runs
 
 A person can set **triggers**: a saved workflow that starts by itself, as a `workflow_run` job, when an event matches. The run acts as `agent:trigger:<id>`, so its flows, jobs, findings and audit entries say which trigger started it, and the agents' kill switch stops it.
@@ -448,9 +474,9 @@ Saving and deleting a workflow are changes: an agent's call waits for approval u
 
 ## Interfaces
 
-- CLI: `oxytalon workflow list|show|check|save|rm|run [--trace]|debug start|step|continue|pause|stop|state|break|hooks|triggers list|add|rm|enable|disable|pin|clear|library|copy`, `oxytalon fuzz start --payload-workflow`. `show`/`run` accept a built-in's name; `copy NAME [--as NEW]` saves an editable copy.
-- MCP: `workflows_list`, `workflows_builtins`, `workflow_get`, `workflow_check`, `workflow_hooks_list`, `workflow_triggers_list`, `workflow_save`, `workflow_copy`, `workflow_delete`, `workflow_run` (with `trace`), `workflow_debug`, and `payload_workflow` on `fuzz_start`.
-- API: `WorkflowList`, `WorkflowBuiltins`, `WorkflowGet`, `WorkflowCheck`, `WorkflowSave`, `WorkflowCopyBuiltin`, `WorkflowDelete`, `WorkflowRun`, `WorkflowDebugStart`, `WorkflowDebugControl`, `WorkflowDebugState`, `WorkflowHooksGet`, `WorkflowHooksSet`, `WorkflowTriggersGet`, `WorkflowTriggersSet` (JSON replies), and `StartFuzzRequest.payload_workflow`.
+- CLI: `oxytalon workflow list|show|check|save|rm|run [--trace]|debug start|step|continue|pause|stop|state|break|hooks|triggers list|add|rm|enable|disable|pin|clear|library|copy|chain|reading`, `oxytalon fuzz start --payload-workflow`. `show`/`run` accept a built-in's name; `copy NAME [--as NEW]` saves an editable copy.
+- MCP: `workflows_list`, `workflows_builtins`, `workflow_get`, `workflow_check`, `workflow_hooks_list`, `workflow_triggers_list`, `workflow_save`, `workflow_copy`, `workflow_delete`, `workflow_run` (with `trace`), `workflow_debug`, `workflow_from_flows`, `workflow_reading`, and `payload_workflow` on `fuzz_start`.
+- API: `WorkflowList`, `WorkflowBuiltins`, `WorkflowGet`, `WorkflowCheck`, `WorkflowSave`, `WorkflowCopyBuiltin`, `WorkflowDelete`, `WorkflowRun`, `WorkflowDebugStart`, `WorkflowDebugControl`, `WorkflowDebugState`, `WorkflowHooksGet`, `WorkflowHooksSet`, `WorkflowTriggersGet`, `WorkflowTriggersSet`, `WorkflowFromFlows`, `WorkflowReading` (JSON replies), and `StartFuzzRequest.payload_workflow`.
 - Desktop: the **Workflows** view (`--view workflows`): saved workflows, a JSON editor with one step per line, an **Insert step** menu of templates (including `each`), a step outline, a **Starter library** section (preview or copy a built-in), **Check**, **Save** and **Delete** through the daemon, **Active workflow** (Run now) on a flow id or URL with payload and parameters (status, sends, findings, output and log), the passive workflows (**Run passively** with a filter, remove), **Background runs** (the triggers with their state and counts, on/off, Pin, Edit, Remove, and a form adding one for the selected workflow) and the **Shell steps** switch (a second click confirms). The Fuzzer has a **Payload workflow** field. ![Workflows view](screenshots/desktop/workflows.png)
 
   The editor opens on a **Graph** (switch to **JSON** for the text; both edit the same definition, the daemon's check stays the authority). Every step is a node coloured by its kind, showing its label, op, what it does and its `if`; the jumps are wires from its output ports (`next`, a branch's `then`/`else`, an each's `body`/`done`) to the steps they reach, dashed where the run just falls through to the next step, with a faint dashed line from a step with an `if` to where it goes when skipped. Drag an op from the **Add** row onto the canvas (or click it) to add a step (an `each` comes as a loop: the each, a body that goes back to it, and a stop); drag nodes to move them (their `pos`); drag from an output port to a step to connect it, right-click the port to clear the jump; the typed **data ports** sit on the node's sides — inputs on the left, outputs on the right, their names shown on hover or when the node is selected — and a data connection is drawn as a teal edge across the canvas: drag a data output onto a data input to wire it (both steps gain an id), right-click an input to clear it, and a wire whose types do not fit is refused with the daemon's reason (a list into a single value asks for an `each`); right-click a node to delete it (its data wires go too); drag the background or scroll to pan, **−**/**+**/**Fit** to zoom, **Auto layout** to place every node again. With no step selected, the **inspector** shows the workflow's settings: `max_sends` and its execution policy (approval, requests, daily cap, minutes, rate, methods, tools, hosts, stop on refusal; **Use defaults** removes the block); job, findings and endpoints steps are in the **Add** row like the others, and adding a job step lists its tool in the policy. The **inspector** on the right edits the selected step: its id (renamed everywhere it is named), a condition builder for its `if` and a branch's `when` (variable, test, value, ignore case; **Combine…** for `all`/`any`/`not` as JSON), a form for every field of its op, and where each port goes. **Run live** runs the editor's text on the Run pane's input and colours the nodes as the steps run (green ran, red failed, faded skipped, ×N passes, the wires taken drawn green); **Debug** starts paused before the first step, then **Step**, **Continue**, **Pause** and **Stop**; double-click a node (or tick **Breakpoint**) to pause there, also while a run is live. The step it waits at is outlined amber, the inspector shows the selected step's last pass (what it read and wrote, how long it took, its send's flow in History) and the run's **Variables** and log. An ordinary **Run** keeps a trace too: its **Path** lists every step taken. **Import** and **Export** read and write a definition as a `.json` file on this computer (a starter's JSON with its `definition` works too); **Copy JSON** puts it on the clipboard. ![Workflow graph after a run](screenshots/desktop/workflow-graph.png) ![Paused at a breakpoint](screenshots/desktop/workflow-debug.png)
