@@ -143,8 +143,7 @@ fn default_width(column: &Value) -> f32 {
         "id" | "ms" | "ttfb" | "port" | "job" | "status" | "ext" | "params" | "tls" | "scheme" => {
             60.0
         }
-        "time" => 165.0,
-        "component" | "method" | "length" | "req_length" | "version" => 75.0,
+        "time" | "component" | "method" | "length" | "req_length" | "version" => 75.0,
         "url" => 420.0,
         "path" | "title" | "location" | "error" | "comment" => 260.0,
         "host" => 180.0,
@@ -939,13 +938,15 @@ fn log_table_body(
                     (Some("error"), _) => RED,
                     _ => color,
                 };
-                let shown = cell_text(value);
+                let full = cell_text(value);
                 if resp
                     .hover_pos()
                     .is_some_and(|p| cell.x_range().contains(p.x))
                 {
-                    under = Some(shown.clone());
+                    under = Some(full.clone());
                 }
+                let is_time = t.columns.get(i).map(text) == Some("time");
+                let shown = if is_time { time_of_day(&full) } else { &full };
                 ui.painter()
                     .with_clip_rect(cell.intersect(ui.clip_rect()))
                     .text(
@@ -984,6 +985,11 @@ fn log_table_body(
     (picked, older, then)
 }
 
+/// The time of day of an RFC 3339 time (the date shows on hover).
+fn time_of_day(time: &str) -> &str {
+    time.get(11..19).unwrap_or(time)
+}
+
 fn status_color(status: i64, plain: Color32) -> Color32 {
     match status {
         200..=299 => GREEN,
@@ -996,6 +1002,12 @@ fn status_color(status: i64, plain: Color32) -> Color32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn times_are_cut_to_the_time_of_day() {
+        assert_eq!(time_of_day("2026-12-24T01:46:39Z"), "01:46:39");
+        assert_eq!(time_of_day("é"), "é");
+    }
 
     fn views() -> Value {
         json!({
