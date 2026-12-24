@@ -1,0 +1,16 @@
+[package]
+name = "oxytalon-ext-modern-stack"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.97"
+license = "MIT OR Apache-2.0"
+description = "Modern stack checks: an example OxyTalon extension built with the Rust SDK."
+repository = "https://github.com/jkobierczynski/OxyTalon"
+publish = false
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+oxytalon-extension-sdk = { path = "../../sdk-rust" }
+modern-stack-core = { path = "../modern-stack-core" }

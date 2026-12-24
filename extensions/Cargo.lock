@@ -98,6 +98,10 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "4566d79b1fa17cb1520b5ec00f8d8865b2121b8e2e27a6ebbac504f45d86eb36"
 
 [[package]]
+name = "modern-stack-core"
+version = "0.1.0"
+
+[[package]]
 name = "oxytalon-ext-csrf"
 version = "0.1.0"
 dependencies = [
@@ -110,6 +114,14 @@ name = "oxytalon-ext-jwt"
 version = "0.1.0"
 dependencies = [
  "jwt-core",
+ "oxytalon-extension-sdk",
+]
+
+[[package]]
+name = "oxytalon-ext-modern-stack"
+version = "0.1.0"
+dependencies = [
+ "modern-stack-core",
  "oxytalon-extension-sdk",
 ]
 
