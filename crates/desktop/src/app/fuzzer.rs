@@ -737,6 +737,14 @@ pub struct FuzzerUi {
 }
 
 impl FuzzerUi {
+    /// The result selected, by job and number, when it has a flow.
+    pub(crate) fn selected_result(&self) -> Option<(i64, u64)> {
+        let (job, seq) = (self.selected_job?, self.selected_row?);
+        let mut rows = self.results.rows.iter().chain(self.cluster_pick.as_ref());
+        rows.find(|r| r.seq == seq)?.flow_id?;
+        Some((job, seq))
+    }
+
     /// The attack tab on screen.
     pub(crate) fn cur(&self) -> &Attack {
         &self.attacks[self.active]

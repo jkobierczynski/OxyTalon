@@ -337,15 +337,17 @@ impl App {
             button.stroke(Stroke::new(2.0, Color32::GRAY))
         };
         let hint = if icpt {
-            "Intercept is on: matching requests and responses are held in Proxy > Intercept. Click to turn it off (Ctrl+I)"
+            "Intercept is on: matching requests and responses are held in Proxy > Intercept. Click to turn it off"
         } else {
-            "Intercept is off: traffic passes through. Click to hold matching messages in Proxy > Intercept (Ctrl+I)"
+            "Intercept is off: traffic passes through. Click to hold matching messages in Proxy > Intercept"
         };
         let r = match w {
             Some(w) => ui.add_sized([w, z(28.0)], button),
             None => ui.add(button),
         };
-        if r.on_hover_text(hint).clicked() {
+        if r.on_hover_text(self.keymap.tip(hint, "intercept"))
+            .clicked()
+        {
             self.set_intercept(!icpt);
         }
     }

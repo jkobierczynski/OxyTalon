@@ -32,37 +32,29 @@ pub const KNOWN_VIEWS: &[(&str, &str, &str)] = &[
         "Project",
         "Engagement, scope, proxy, CA and browser",
     ),
-    (
-        "agent",
-        "Agent",
-        "Agent approvals, policy and kill switch (Ctrl+5)",
-    ),
-    ("findings", "Findings", "Findings and triage (Ctrl+6)"),
+    ("agent", "Agent", "Agent approvals, policy and kill switch"),
+    ("findings", "Findings", "Findings and triage"),
     (
         "search",
         "Search",
-        "Find text, patterns or bytes anywhere in the project (Ctrl+Shift+F)",
+        "Find text, patterns or bytes anywhere in the project",
     ),
     (
         "marketplace",
         "Marketplace",
         "Find, review, install and update extensions",
     ),
-    ("fuzzer", "Intruder", "Fuzz and race attacks (Ctrl+7)"),
+    ("fuzzer", "Intruder", "Fuzz and race attacks"),
     (
         "dashboard",
         "Dashboard",
         "Running jobs across every tool, with summary cards",
     ),
-    (
-        "sitemap",
-        "Site map",
-        "Hosts and paths seen in the traffic (Ctrl+8)",
-    ),
+    ("sitemap", "Site map", "Hosts and paths seen in the traffic"),
     (
         "decoder",
         "Decoder",
-        "Decode, encode and hash bytes, step by step (Ctrl+9)",
+        "Decode, encode and hash bytes, step by step",
     ),
     (
         "transform",
@@ -72,7 +64,7 @@ pub const KNOWN_VIEWS: &[(&str, &str, &str)] = &[
     (
         "sessions",
         "Sessions",
-        "Session profiles: cookie jar, CSRF tokens, macros (Ctrl+0)",
+        "Session profiles: cookie jar, CSRF tokens, macros",
     ),
     (
         "access",

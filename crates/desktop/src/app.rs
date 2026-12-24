@@ -4,7 +4,7 @@
 
 use std::path::PathBuf;
 
-use egui::{Align2, Color32, Key, KeyboardShortcut, Modifiers, Rect, RichText, Sense, Vec2};
+use egui::{Align2, Color32, Key, Rect, RichText, Sense, Vec2};
 use oxytalon_api::pb;
 
 use crate::client::{ApiError, Backend, ConnState, Endpoint, FlowPurpose, Msg, Reply};
@@ -68,6 +68,7 @@ mod sequencer;
 mod session_auth;
 mod session_check;
 mod sessions;
+mod shortcuts;
 mod sitemap;
 mod smuggler;
 mod toolbar;
@@ -79,6 +80,8 @@ pub mod workflow_menu;
 mod workflow_run_panel;
 mod workflow_triggers;
 pub mod workflows;
+
+pub(crate) use palette::flow_actions;
 
 const ROW_H_PT: f32 = 20.0;
 
@@ -465,7 +468,10 @@ pub enum Open {
 
 pub struct App {
     appearance: appearance::AppearanceUi,
-    /// The Command Palette (Ctrl+Shift+P).
+    /// The keys in use, and the window that changes them.
+    keymap: crate::keymap::Keymap,
+    shortcuts: shortcuts::ShortcutsUi,
+    /// The Command Palette.
     palette: palette::PaletteUi,
     /// When to colour the native title bar again (Windows); see
     /// `sync_title_bar`.
@@ -668,6 +674,7 @@ impl App {
         let backend = Backend::new(move || wake_ctx.request_repaint())?;
         let config_path = config::config_path();
         let mut config = config_path.as_deref().map(Config::load).unwrap_or_default();
+        let keymap = crate::keymap::Keymap::new(config.shortcuts.clone());
         let hist = history::HistoryUi::new(
             &config.history_columns,
             &config.history_header_columns,
@@ -690,6 +697,8 @@ impl App {
             conn: ConnState::Idle,
             view,
             appearance: appearance::AppearanceUi::new(look),
+            keymap,
+            shortcuts: Default::default(),
             palette: Default::default(),
             log: Log::default(),
             show_log: false,
@@ -843,6 +852,7 @@ impl App {
             None => app.view = View::Project,
         }
         app.apply_look(ctx);
+        crate::keymap::set_active(ctx, &app.keymap);
         crate::panes::load(ctx, &app.config.pane_zoom);
         Ok(app)
     }
@@ -1852,144 +1862,23 @@ impl App {
         });
     }
 
-    fn shortcuts(&mut self, ctx: &egui::Context) {
-        let cmd = |k| KeyboardShortcut::new(Modifiers::COMMAND, k);
-        let pressed = |s: KeyboardShortcut| ctx.input_mut(|i| i.consume_shortcut(&s));
-        for (k, v) in [
-            (Key::Num1, View::History),
-            (Key::Num2, View::Proxy),
-            (Key::Num3, View::Replay),
-            (Key::Num4, View::Project),
-            (Key::Num5, View::Agent),
-            (Key::Num6, View::Findings),
-            (Key::Num7, View::Fuzzer),
-            (Key::Num8, View::SiteMap),
-            (Key::Num9, View::Decoder),
-            (Key::Num0, View::Sessions),
-        ] {
-            if pressed(cmd(k)) {
-                self.view = v;
-            }
-        }
-        if pressed(cmd(Key::Comma)) {
-            self.toggle_appearance();
-        }
-        // Before Ctrl+F, which would take it.
-        if pressed(KeyboardShortcut::new(
-            Modifiers::COMMAND | Modifiers::SHIFT,
-            Key::F,
-        )) {
-            self.search_open();
-        }
-        // Ctrl+F in a message editor focuses its Find bar (the editor takes it).
-        if !crate::editor::editor_has_focus(ctx) && pressed(cmd(Key::F)) {
-            match self.view {
-                View::Proxy => self.focus_icpt_filter = true,
-                _ => {
-                    self.view = View::History;
-                    self.focus_filter = true;
-                }
-            }
-        }
-        self.agent_global_shortcuts(ctx);
-        if pressed(cmd(Key::I)) {
-            let on = !self.queue.settings.enabled;
-            self.set_intercept(on);
-        }
+    /// The keys of the lists: they move through rows and cannot be changed.
+    fn list_keys(&mut self, ctx: &egui::Context) {
         match self.view {
-            View::Proxy => {
-                if pressed(KeyboardShortcut::new(
-                    Modifiers::COMMAND | Modifiers::SHIFT,
-                    Key::Enter,
-                )) {
-                    self.forward_selected(false);
-                } else if pressed(cmd(Key::Enter)) {
-                    let edited = self.held_editor.is_modified();
-                    self.forward_selected(edited);
-                }
-                if pressed(cmd(Key::D)) {
-                    self.drop_selected();
-                }
-                if pressed(cmd(Key::R))
-                    && !self.held_decoded
-                    && self
-                        .held_item
-                        .as_ref()
-                        .is_some_and(|i| i.direction == "request")
-                {
-                    self.held_to_replay();
-                }
-            }
-            View::Replay => {
-                if pressed(cmd(Key::Enter)) {
-                    self.send_replay();
-                }
-                // Delete, when no text field (the request editor) has focus.
-                if self.replay_confirm_delete.is_none()
-                    && ctx.memory(|m| m.focused().is_none())
-                    && ctx.input(|i| i.key_pressed(Key::Delete))
-                {
-                    self.replay_ask_delete();
-                }
-                if pressed(cmd(Key::S))
-                    && let Some(id) = self.replay_selected
-                {
-                    self.backend
-                        .save_replay(id, self.replay_editor.bytes().to_vec());
-                }
-            }
             View::History => {
-                if pressed(cmd(Key::R))
-                    && let Some(id) = self.selected_flow
-                {
-                    self.backend.create_replay(id);
-                }
                 // Up, Down, Page Up, Page Down, Home and End move the
                 // selection when no text field has focus.
                 if let Some(nav) = crate::nav::read(ctx) {
                     self.history_nav(nav);
                 }
-                if ctx.memory(|m| m.focused().is_none()) {
-                    if pressed(cmd(Key::A)) {
-                        self.hist.selection = self.history.rows.iter().map(|r| r.id).collect();
-                    }
-                    if ctx.input(|i| i.key_pressed(Key::Escape)) {
-                        self.hist.selection.clear();
-                    }
+                if ctx.memory(|m| m.focused().is_none())
+                    && ctx.input(|i| i.key_pressed(Key::Escape))
+                {
+                    self.hist.selection.clear();
                 }
             }
-            View::Project => {}
-            View::Agent => self.agent_shortcuts(ctx),
             View::Findings => self.findings_shortcuts(ctx),
-            View::Search
-            | View::Fuzzer
-            | View::Dashboard
-            | View::SiteMap
-            | View::Decoder
-            | View::Sessions
-            | View::WebSockets
-            | View::Imports
-            | View::Crawler
-            | View::Sequencer
-            | View::Comparer
-            | View::Collaborator
-            | View::Discovery
-            | View::Logger
-            | View::Organizer
-            | View::Workflows
-            | View::Playbooks
-            | View::Console
-            | View::Access
-            | View::AttackSurface
-            | View::Highlighter
-            | View::Auth
-            | View::JsMiner
-            | View::Smuggler
-            | View::Dom
-            | View::Transform
-            | View::Api
-            | View::Marketplace
-            | View::Extension => {}
+            _ => {}
         }
     }
 
@@ -2016,6 +1905,12 @@ impl App {
             View::Marketplace => self.market_tab_label(title),
             _ => RichText::new(title),
         }
+    }
+
+    /// What a tab says about its view, with its key.
+    fn tab_tip(&self, tab: &crate::modules::Tab) -> String {
+        let id = format!("{}{}", crate::keymap::VIEW, tab.id);
+        self.keymap.tip(&tab.hint, &id)
     }
 
     /// The place on screen now.
@@ -2075,27 +1970,12 @@ impl App {
         }
     }
 
-    /// Alt+Left and Alt+Right, and the mouse's back and forward buttons.
-    fn nav_shortcuts(&mut self, ctx: &egui::Context) {
-        let (mouse_back, mouse_fwd) = ctx.input(|i| {
-            (
-                i.pointer.button_pressed(egui::PointerButton::Extra1),
-                i.pointer.button_pressed(egui::PointerButton::Extra2),
-            )
-        });
-        let mut back = mouse_back;
-        let mut fwd = mouse_fwd;
-        // Text fields keep Alt+arrows (word moves on macOS).
-        if !ctx.egui_wants_keyboard_input() {
-            let alt = |k| KeyboardShortcut::new(Modifiers::ALT, k);
-            ctx.input_mut(|i| {
-                back |= i.consume_shortcut(&alt(Key::ArrowLeft));
-                fwd |= i.consume_shortcut(&alt(Key::ArrowRight));
-            });
-        }
-        if back {
+    /// The mouse's back and forward buttons.
+    fn mouse_nav(&mut self, ctx: &egui::Context) {
+        let pressed = |b| ctx.input(|i| i.pointer.button_pressed(b));
+        if pressed(egui::PointerButton::Extra1) {
             self.nav_back(1);
-        } else if fwd {
+        } else if pressed(egui::PointerButton::Extra2) {
             self.nav_forward(1);
         }
     }
@@ -2156,8 +2036,12 @@ impl App {
                 None => ui.add(fwd),
             })
             .inner
-            .on_hover_text(format!(
-                "Forward the {what} to its destination, with your edits if you made any in Proxy > Intercept (Ctrl+Enter there)"
+            .on_hover_text(self.keymap.tip(
+                &format!(
+                    "Forward the {what} to its destination, with your edits if you made any in \
+                     Proxy > Intercept"
+                ),
+                "held.forward",
             ))
             .on_disabled_hover_text("Nothing is held");
         if r.clicked() {
@@ -2177,8 +2061,9 @@ impl App {
                 None => ui.add(drop),
             })
             .inner
-            .on_hover_text(format!(
-                "Drop the {what}: it never reaches its destination (Ctrl+D in Proxy > Intercept)"
+            .on_hover_text(self.keymap.tip(
+                &format!("Drop the {what}: it never reaches its destination"),
+                "held.drop",
             ))
             .on_disabled_hover_text("Nothing is held")
             .clicked()
@@ -2220,9 +2105,10 @@ impl App {
         let r = ui
             .add_enabled(back.is_some(), egui::Button::new("◀").min_size(size))
             .on_hover_text(match &back {
-                Some(t) => {
-                    format!("Back to {t} (Alt+←, mouse back button; right-click for the list)")
-                }
+                Some(t) => format!(
+                    "{}\nMouse back button; right-click for the list",
+                    self.keymap.tip(&format!("Back to {t}"), "nav.back")
+                ),
                 None => "Back (nowhere to go yet)".into(),
             });
         if r.clicked() {
@@ -2233,7 +2119,8 @@ impl App {
             .add_enabled(fwd.is_some(), egui::Button::new("▶").min_size(size))
             .on_hover_text(match &fwd {
                 Some(t) => format!(
-                    "Forward to {t} (Alt+→, mouse forward button; right-click for the list)"
+                    "{}\nMouse forward button; right-click for the list",
+                    self.keymap.tip(&format!("Forward to {t}"), "nav.forward")
                 ),
                 None => "Forward (nowhere to go)".into(),
             });
@@ -2300,8 +2187,8 @@ impl App {
                 let r = ui
                     .selectable_label(on, titled(&tab.id, RichText::new(&tab.title).italics()))
                     .on_hover_text(format!(
-                        "{} (extension view; right-click to move)",
-                        tab.hint
+                        "{}\nExtension view; right-click to move",
+                        self.tab_tip(tab)
                     ));
                 if r.clicked() {
                     self.view = View::Extension;
@@ -2313,8 +2200,9 @@ impl App {
                     continue;
                 };
                 let label = self.tab_label(view, &tab.title);
+                let tip = format!("{}\nRight-click to move", self.tab_tip(tab));
                 ui.selectable_value(&mut self.view, view, titled(&tab.id, label))
-                    .on_hover_text(format!("{} (right-click to move)", tab.hint))
+                    .on_hover_text(tip)
             };
             r.context_menu(|ui| {
                 use crate::modules::Move;
@@ -2418,16 +2306,20 @@ impl App {
 
     fn palette_and_appearance(&mut self, ui: &mut egui::Ui) {
         if dictionary_button(ui, self.palette.is_open())
-            .on_hover_text(
-                "Command Palette: find a view, action, flow or session by typing (Ctrl+Shift+P)",
-            )
+            .on_hover_text(self.keymap.tip(
+                "Command Palette: find a view, action, flow or session by typing",
+                "palette",
+            ))
             .clicked()
         {
             self.open_palette(ui.ctx());
         }
         if ui
             .selectable_label(self.appearance.open, "Aa")
-            .on_hover_text("Appearance: theme, colours, fonts and text sizes (Ctrl+,)")
+            .on_hover_text(self.keymap.tip(
+                "Appearance: theme, colours, fonts and text sizes",
+                "appearance",
+            ))
             .clicked()
         {
             self.toggle_appearance();
@@ -2483,18 +2375,16 @@ impl App {
                     &self.backend,
                     self.extensions.list().unwrap_or_default(),
                 );
-                ui.label(RichText::new("⌨ Shortcuts").weak()).on_hover_text(
-                    "Ctrl+1 to Ctrl+9: views\n\
-                     Ctrl+F: focus the filter; in a message: its search (Enter next, Shift+Enter previous)\n\
-                     Ctrl+I: intercept on/off\n\
-                     Intercept: Ctrl+Enter forward (edited bytes if changed), \
-                     Ctrl+Shift+Enter forward unchanged, Ctrl+D drop, Ctrl+R send to Replay\n\
-                     Replay: Ctrl+Enter send, Ctrl+S save\n\
-                     History: Up/Down select, Ctrl+R send to Replay\n\
-                     Agent: Ctrl+Enter approve, Ctrl+D reject, Ctrl+R reason\n\
-                     Findings: Up/Down select\n\
-                     Ctrl+Shift+K: stop all agents (kill switch)",
-                );
+                if ui
+                    .add(egui::Button::new(RichText::new("⌨ Shortcuts").weak()).frame(false))
+                    .on_hover_text(self.keymap.tip(
+                        "Every keyboard shortcut; click to see and change them",
+                        "shortcuts",
+                    ))
+                    .clicked()
+                {
+                    self.open_shortcuts();
+                }
             });
         });
     }
@@ -3020,7 +2910,7 @@ impl App {
             ui.horizontal_wrapped(|ui| {
                 if ui
                     .button(named("Send", " to Replay"))
-                    .on_hover_text("Ctrl+R")
+                    .on_hover_text(self.keymap.tip("A new Replay session", "flow.replay"))
                     .clicked()
                 {
                     self.backend.create_replay(id);
@@ -3858,7 +3748,7 @@ impl App {
                     )
                     .selected(on),
                 )
-                .on_hover_text("Ctrl+I")
+                .on_hover_text(self.keymap.tip("Turn intercept on or off", "intercept"))
                 .clicked()
             {
                 self.set_intercept(!on);
@@ -4002,7 +3892,8 @@ impl App {
             if ui
                 .add_enabled(ready, egui::Button::new("Forward"))
                 .on_hover_text(
-                    "Forward unchanged (Ctrl+Shift+Enter; Ctrl+Enter forwards edits if any)",
+                    self.keymap
+                        .tip("Forward unchanged", "queue.forward-as-received"),
                 )
                 .clicked()
             {
@@ -4013,7 +3904,10 @@ impl App {
                     ready && modified,
                     egui::Button::new(RichText::new("Forward edited").strong()),
                 )
-                .on_hover_text("Forward the bytes in the editor (Ctrl+Enter)")
+                .on_hover_text(
+                    self.keymap
+                        .tip("Forward the bytes in the editor", "queue.forward"),
+                )
                 .clicked()
             {
                 self.forward_selected(true);
@@ -4040,7 +3934,10 @@ impl App {
             }
             if ui
                 .add_enabled(ready, egui::Button::new(RichText::new("Drop").color(RED)))
-                .on_hover_text("Ctrl+D")
+                .on_hover_text(
+                    self.keymap
+                        .tip("It never reaches its destination", "queue.drop"),
+                )
                 .clicked()
             {
                 self.drop_selected();
@@ -4055,7 +3952,7 @@ impl App {
                     ready && is_request && !self.held_decoded,
                     egui::Button::new("Send to Replay"),
                 )
-                .on_hover_text("Create a Replay session from the bytes in the editor, your edits included (Ctrl+R). The held request stays held: forward or drop it as usual.")
+                .on_hover_text(self.keymap.tip("Create a Replay session from the bytes in the editor, your edits included. The held request stays held: forward or drop it as usual.", "queue.to-replay"))
                 .on_disabled_hover_text("Only for held requests, and with Decoded off (the replay sends exactly these bytes)")
                 .clicked()
             {
@@ -4704,7 +4601,10 @@ impl App {
                                 None => "New from selected flow".into(),
                             }),
                         )
-                        .on_hover_text("Select a flow in History first (Ctrl+R there)")
+                        .on_hover_text(
+                            self.keymap
+                                .tip("Select a flow in History first", "flow.replay"),
+                        )
                         .clicked()
                         && let Some(id) = from
                     {
@@ -4724,10 +4624,11 @@ impl App {
                                 "Delete".into()
                             }),
                         )
-                        .on_hover_text(
-                            "Delete the marked sessions (Del). Ctrl+click marks more, \
-                             Shift+click a range; right-click a session for its menu.",
-                        )
+                        .on_hover_text(self.keymap.tip(
+                            "Delete the marked sessions. Ctrl+click marks more, Shift+click a \
+                             range; right-click a session for its menu.",
+                            "replay.delete",
+                        ))
                         .clicked()
                     {
                         self.replay_ask_delete();
@@ -4911,9 +4812,10 @@ impl App {
                     !self.replay_sending,
                     egui::Button::new(RichText::new(label).strong()),
                 )
-                .on_hover_text(
-                    "Ctrl+Enter. Saves edits first, then sends the bytes as shown, with the session's options (⚙ Options).",
-                )
+                .on_hover_text(self.keymap.tip(
+                    "Saves edits first, then sends the bytes as shown, with the session's options (⚙ Options).",
+                    "replay.send",
+                ))
                 .clicked()
             {
                 self.send_replay();
@@ -4935,7 +4837,7 @@ impl App {
             );
             if ui
                 .add_enabled(self.replay_editor.is_modified(), egui::Button::new("Save"))
-                .on_hover_text("Ctrl+S")
+                .on_hover_text(self.keymap.tip("Save the edits", "replay.save"))
                 .clicked()
             {
                 self.replay_snapshot();
@@ -5517,14 +5419,11 @@ impl eframe::App for App {
         // Navigation keys scroll the pane under the pointer, unless it holds
         // a keyboard list (the shortcuts below move those).
         self.places.visit(self.place());
-        self.palette_shortcut(&ctx);
-        if self.palette.is_open() {
-            // The palette has the keyboard; only the kill switch still acts.
-            self.agent_global_shortcuts(&ctx);
-        } else {
+        self.run_shortcuts(&ctx);
+        if !self.palette.is_open() {
             crate::nav::scroll_hovered(&ctx);
-            self.shortcuts(&ctx);
-            self.nav_shortcuts(&ctx);
+            self.list_keys(&ctx);
+            self.mouse_nav(&ctx);
         }
         // History and the Site map share one flow list, each with its own
         // query: load the new view's query when moving between them.
@@ -5653,6 +5552,7 @@ impl App {
         self.ext_action_modal(&ctx);
         self.ext_settings_dialog(&ctx);
         self.appearance_window(&ctx);
+        self.shortcuts_window(&ctx);
         self.run_panel_window(&ctx);
         if self.show_log {
             self.log_window(&ctx);

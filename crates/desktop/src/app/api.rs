@@ -690,6 +690,14 @@ impl App {
         }
     }
 
+    /// The flow of the operation selected in the Operations tab.
+    pub(super) fn api_selected_flow(&self) -> Option<i64> {
+        let key = (self.apiwb.tab == Tab::Operations).then_some(self.apiwb.op.as_deref())??;
+        let ops = self.apiwb.coverage.as_ref()?["operations"].as_array()?;
+        let o = ops.iter().find(|o| o["key"] == key)?;
+        o["seed_flow_id"].as_i64().or(o["last_flow"].as_i64())
+    }
+
     fn api_operation_detail(&mut self, ui: &mut egui::Ui, id: i64, o: &Value) {
         let key = o["key"].as_str().unwrap_or("").to_string();
         let seed = o["seed_flow_id"].as_i64();

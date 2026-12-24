@@ -1,4 +1,4 @@
-//! The Command Palette (Ctrl+Shift+P, or 🔍 beside **Aa**): type a few
+//! The Command Palette (Ctrl+Shift+P unless changed, or 🔍 beside **Aa**): type a few
 //! letters to find a view, an action on the selected flow or held message,
 //! a Replay session, a job or a project, and Enter to run it. The search
 //! is `crate::palette`; every command does what a button, tab or menu item
@@ -12,7 +12,7 @@
 use std::path::PathBuf;
 
 use egui::text::{LayoutJob, TextFormat};
-use egui::{Align2, Key, KeyboardShortcut, Modifiers, Sense, Vec2};
+use egui::{Align2, Key, Modifiers, Sense, Vec2};
 
 use super::{App, ProxyPane, View, organizer::SaveTarget};
 use crate::editor::MessageAction;
@@ -59,6 +59,10 @@ enum Cmd {
     SuppressRules,
     StopAgents,
     Appearance,
+    Shortcuts,
+    /// Run a workflow, by name, on what is selected.
+    Workflow(String),
+    RunWorkflowNow,
     Theme(crate::theme::Theme),
     /// One of the person's own themes, by id.
     MyTheme(String),
@@ -215,21 +219,19 @@ const FLOW_CMDS: &[(&str, &str, &str, &str, FlowCmd)] = &[
     ),
 ];
 
-/// The views' shortcuts (`App::shortcuts`).
-fn view_keys(id: &str) -> &'static str {
+/// The flow commands as actions a key can be bound to: id and title.
+pub(crate) fn flow_actions() -> impl Iterator<Item = (String, String)> {
+    FLOW_CMDS.iter().map(|(id, title, ..)| {
+        let title = title.replace("flow #", "the selected flow");
+        (format!("flow.{id}"), title)
+    })
+}
+
+/// The shortcut action of a command, by its id.
+fn action_of(id: &str) -> &str {
     match id {
-        "history" => "Ctrl+1",
-        "proxy" => "Ctrl+2",
-        "replay" => "Ctrl+3",
-        "project" => "Ctrl+4",
-        "agent" => "Ctrl+5",
-        "findings" => "Ctrl+6",
-        "fuzzer" => "Ctrl+7",
-        "sitemap" => "Ctrl+8",
-        "decoder" => "Ctrl+9",
-        "sessions" => "Ctrl+0",
-        "search" => "Ctrl+Shift+F",
-        _ => "",
+        "proxy.start" | "proxy.stop" => "proxy.toggle",
+        id => id,
     }
 }
 
@@ -260,14 +262,6 @@ fn view_words(id: &str) -> &'static str {
         "js-miner" => "javascript secrets",
         "api" => "openapi graphql grpc",
         _ => "",
-    }
-}
-
-/// `hint` without the shortcut it ends with (that has its own column).
-fn without_keys(hint: &str) -> &str {
-    match hint.rfind(" (Ctrl+") {
-        Some(at) if hint.ends_with(')') => &hint[..at],
-        _ => hint,
     }
 }
 
@@ -517,13 +511,9 @@ impl PaletteUi {
 }
 
 impl App {
-    /// Ctrl+Shift+P opens the palette, or closes it. Not over another
-    /// dialog, which would be left waiting behind what the command opens.
-    pub(super) fn palette_shortcut(&mut self, ctx: &egui::Context) {
-        let keys = KeyboardShortcut::new(Modifiers::COMMAND | Modifiers::SHIFT, Key::P);
-        if !ctx.input_mut(|i| i.consume_shortcut(&keys)) {
-            return;
-        }
+    /// Open the palette, or close it. Not over another dialog, which would
+    /// be left waiting behind what the command opens.
+    pub(super) fn toggle_palette(&mut self, ctx: &egui::Context) {
         if self.palette.open {
             self.close_palette(ctx);
         } else if ctx.memory(|m| m.top_modal_layer().is_none()) {
@@ -574,6 +564,7 @@ impl App {
         let connected = self.backend.is_connected();
         if connected {
             self.message_commands(&mut l);
+            self.workflow_commands(&mut l);
         }
         self.place_commands(&mut l);
         if connected {
@@ -602,7 +593,60 @@ impl App {
                 .detail = format!("{} · {}", j.state, j.target);
             }
         }
+        let view = super::view_id(self.view).unwrap_or_default();
+        for e in &mut l.entries {
+            let id = action_of(&e.id);
+            if self.keymap.works_in(id, view) {
+                e.keys = self.keymap.label(id);
+            }
+        }
         l
+    }
+
+    /// Run the action `id`, as its shortcut does.
+    pub(super) fn run_listed(&mut self, ctx: &egui::Context, id: &str) -> bool {
+        let mut l = self.commands();
+        let Some(i) = l.entries.iter().position(|e| e.id == id) else {
+            return false;
+        };
+        self.run_command(ctx, l.cmds.swap_remove(i));
+        true
+    }
+
+    /// The workflows that can run on what is selected in the view shown.
+    fn workflow_commands(&self, l: &mut List) {
+        if !self.modules.enabled("workflows") {
+            return;
+        }
+        if self.view == View::Workflows && !self.workflows.running {
+            l.add(
+                Cmd::RunWorkflowNow,
+                "workflows.run-now",
+                "Run now the workflow shown",
+                "start active",
+            );
+        }
+        let Some(target) = self.workflow_target() else {
+            return;
+        };
+        for w in self.workflow_menu.for_target(&target) {
+            let e = l.add(
+                Cmd::Workflow(w.name.clone()),
+                &format!("{}{}", crate::keymap::WORKFLOW, w.name),
+                format!("Run workflow {}", w.label),
+                &w.name,
+            );
+            e.detail = if w.acts {
+                format!(
+                    "on {} · up to {} requests",
+                    target.describe(),
+                    w.request_budget
+                )
+            } else {
+                format!("on {} · sends nothing", target.describe())
+            };
+            e.quiet_detail = true;
+        }
     }
 
     fn message_commands(&self, l: &mut List) {
@@ -627,8 +671,7 @@ impl App {
                 "replay.send",
                 "Send the Replay request",
                 "repeater",
-            )
-            .keys = "Ctrl+Enter".into();
+            );
         }
         let Some(id) = self.selected_flow else { return };
         let about = self
@@ -654,9 +697,6 @@ impl App {
             );
             e.detail = about.clone();
             e.quiet_detail = true;
-            if *cmd_id == "replay" && self.view == View::History {
-                e.keys = "Ctrl+R".into();
-            }
         }
     }
 
@@ -673,8 +713,7 @@ impl App {
                 format!("Go to {}", tab.title),
                 view_words(&tab.id),
             );
-            e.detail = without_keys(&tab.hint).into();
-            e.keys = view_keys(&tab.id).into();
+            e.detail = tab.hint.clone();
         }
         if self.modules.shows("proxy") {
             for (id, pane, words) in [
@@ -695,20 +734,13 @@ impl App {
                 );
             }
         }
-        for (list, id, cmd, title, keys) in [
-            (
-                self.places.back_list().next(),
-                "back",
-                Cmd::Back,
-                "Back",
-                "Alt+←",
-            ),
+        for (list, id, cmd, title) in [
+            (self.places.back_list().next(), "back", Cmd::Back, "Back"),
             (
                 self.places.forward_list().next(),
                 "forward",
                 Cmd::Forward,
                 "Forward",
-                "Alt+→",
             ),
         ] {
             if let Some(p) = list {
@@ -717,8 +749,7 @@ impl App {
                     &format!("nav.{id}"),
                     format!("{title} to {}", self.place_title(p)),
                     "previous next view",
-                )
-                .keys = keys.into();
+                );
             }
         }
     }
@@ -734,8 +765,7 @@ impl App {
                 "Turn intercept on"
             },
             "toggle hold",
-        )
-        .keys = "Ctrl+I".into();
+        );
         match &self.proxy {
             Some(p) if p.running => {
                 l.add(Cmd::StopProxy, "proxy.stop", "Stop proxy", "listener")
@@ -795,7 +825,6 @@ impl App {
                 "kill switch",
             );
             e.detail = "Refuses every agent call and cancels their jobs".into();
-            e.keys = "Ctrl+Shift+K".into();
         }
     }
 
@@ -837,8 +866,13 @@ impl App {
             "appearance",
             "Appearance…",
             "theme font colours colors zoom preferences layout",
-        )
-        .keys = "Ctrl+,".into();
+        );
+        l.add(
+            Cmd::Shortcuts,
+            "shortcuts",
+            "Keyboard shortcuts…",
+            "keys keybindings hotkeys preferences",
+        );
         l.add(
             Cmd::Log,
             "log",
@@ -958,6 +992,9 @@ impl App {
             Cmd::SuppressRules => self.open_rule_editor(),
             Cmd::StopAgents => self.stop_agents(),
             Cmd::Appearance => self.open_appearance(),
+            Cmd::Shortcuts => self.open_shortcuts(),
+            Cmd::Workflow(name) => self.run_workflow(&name),
+            Cmd::RunWorkflowNow => self.workflows_run_now(),
             Cmd::Theme(t) => {
                 self.appearance.applied.use_theme(t);
                 self.keep_look(ctx);
@@ -1143,16 +1180,54 @@ mod tests {
     }
 
     #[test]
-    fn view_shortcuts_and_hints_agree_with_the_tabs() {
+    fn views_keep_their_ids_and_hints_name_no_keys() {
         for (id, _, hint) in crate::modules::KNOWN_VIEWS {
-            if let Some(at) = hint.rfind(" (Ctrl+") {
-                assert_eq!(&hint[at + 2..hint.len() - 1], view_keys(id), "{id}");
-                assert_eq!(without_keys(hint), &hint[..at]);
-            }
+            assert!(!hint.contains("Ctrl+"), "{id}: keys can be changed");
             // The id the recent list keeps is the view's.
             assert_eq!(view_id(View::parse(id).unwrap()), Some(*id));
         }
-        assert_eq!(without_keys("Jobs (all)"), "Jobs (all)");
+    }
+
+    /// Commands and shortcuts meet by id, so a command with an id must be
+    /// an action, or its key would never show and never run it.
+    #[test]
+    fn every_command_with_an_id_is_an_action() {
+        let keys = crate::keymap::Keymap::default();
+        let source = include_str!("palette.rs");
+        let mut seen = 0;
+        for id in [
+            "held.forward",
+            "held.drop",
+            "replay.send",
+            "nav.back",
+            "nav.forward",
+            "intercept",
+            "proxy.start",
+            "proxy.stop",
+            "recording",
+            "browser.open",
+            "intruder.new",
+            "engagement.new",
+            "findings.suppress",
+            "agents.stop",
+            "history.filter",
+            "sitemap.filter",
+            "history.clear-filter",
+            "history.scope",
+            "appearance",
+            "shortcuts",
+            "log",
+            "workflows.run-now",
+        ] {
+            assert!(keys.knows(action_of(id)), "{id}");
+            seen += usize::from(source.matches(&format!("\"{id}\",")).count() > 1);
+        }
+        // nav.* are put together from two parts.
+        assert_eq!(seen, 20);
+        for (id, title) in flow_actions() {
+            assert!(keys.knows(&id));
+            assert!(!title.contains('#'), "{title}");
+        }
     }
 
     #[test]

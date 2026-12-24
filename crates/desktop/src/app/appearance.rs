@@ -1,6 +1,6 @@
 //! The Appearance window: theme, colour overrides, zoom, and a font and size
 //! for every kind of text, with a live preview of the draft. Opened from the
-//! small `Aa` button at the right of the top bar (or Ctrl+,); nothing changes
+//! small `Aa` button at the right of the top bar (or its shortcut); nothing changes
 //! in the rest of the window until **Apply**, and the choice is kept in the
 //! config file.
 
@@ -348,6 +348,7 @@ enum Action {
     Apply,
     Revert,
     Defaults,
+    Shortcuts,
 }
 
 fn choices(f: &FontSettings) -> Vec<FontChoice> {
@@ -486,6 +487,13 @@ impl App {
                     {
                         action = Some(Action::Defaults);
                     }
+                    if ui
+                        .button("Keyboard shortcuts…")
+                        .on_hover_text("See and change every key")
+                        .clicked()
+                    {
+                        action = Some(Action::Shortcuts);
+                    }
                     ui.label(
                         RichText::new(if changed {
                             "The preview shows the draft; Apply to use it."
@@ -521,6 +529,7 @@ impl App {
                 });
                 self.appearance.themes = ThemeEdit::default();
             }
+            Some(Action::Shortcuts) => self.open_shortcuts(),
             None => {}
         }
         if !open {
