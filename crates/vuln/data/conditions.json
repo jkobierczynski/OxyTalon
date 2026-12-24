@@ -1,0 +1,292 @@
+{
+  "format": 1,
+  "facts": [
+    {"id": "apache-windows", "title": "The Server header names Apache on Windows", "any": [{"header:server": "(?i)^Apache.{0,40}\\((?:Win32|Win64)\\)"}]},
+    {"id": "apache-unix", "title": "The Server header names Apache on a Unix system", "any": [{"header:server": "(?i)^Apache.{0,40}\\((?:Unix|Debian|Ubuntu|CentOS[^)]{0,20}|Red ?Hat[^)]{0,40}|Fedora|Rocky[^)]{0,20}|AlmaLinux|Oracle[^)]{0,20}|SUSE[^)]{0,20}|Linux/SUSE|openSUSE[^)]{0,20}|Amazon[^)]{0,20}|FreeBSD|Gentoo[^)]{0,20}|Raspbian)\\)"}]},
+    {"id": "iis", "title": "The Server header names Microsoft IIS", "any": [{"header:server": "(?i)^Microsoft-IIS/"}]},
+    {"id": "php-windows", "title": "A phpinfo() page names Windows as PHP's system", "any": [{"page": "System\\s{0,5}</td>\\s{0,5}<td[^>]{0,40}>\\s{0,5}Windows NT"}]},
+    {"id": "php-unix", "title": "A phpinfo() page names a Unix system as PHP's", "any": [{"page": "System\\s{0,5}</td>\\s{0,5}<td[^>]{0,40}>\\s{0,5}(?:Linux|FreeBSD|Darwin|OpenBSD|NetBSD|SunOS)"}]},
+    {"id": "php-fpm", "title": "A phpinfo() page says PHP runs under FPM", "any": [{"page": "Server API\\s{0,5}</td>\\s{0,5}<td[^>]{0,40}>\\s{0,5}FPM/FastCGI"}]},
+    {"id": "php-cgi", "title": "A phpinfo() page says PHP runs as CGI", "any": [{"page": "Server API\\s{0,5}</td>\\s{0,5}<td[^>]{0,40}>\\s{0,5}CGI/FastCGI"}]},
+    {"id": "php-module", "title": "A phpinfo() page says PHP runs inside Apache", "any": [{"page": "Server API\\s{0,5}</td>\\s{0,5}<td[^>]{0,40}>\\s{0,5}Apache"}]},
+    {"id": "php-argc-argv", "title": "A phpinfo() page shows register_argc_argv switched on", "any": [{"page": "register_argc_argv\\s{0,5}</td>\\s{0,5}<td[^>]{0,40}>\\s{0,5}On\\b"}]},
+    {"id": "php-no-argc-argv", "title": "A phpinfo() page shows register_argc_argv switched off", "any": [{"page": "register_argc_argv\\s{0,5}</td>\\s{0,5}<td[^>]{0,40}>\\s{0,5}Off\\b"}]},
+    {"id": "apache-http2", "title": "Apache itself answered over HTTP/2 or offered it", "any": [{"protocol": "^HTTP/2$", "header:server": "(?i)^Apache(?:/|$|\\s)"}, {"header:upgrade": "(?i)\\bh2c?\\b", "header:server": "(?i)^Apache(?:/|$|\\s)"}]},
+    {"id": "nginx-http2", "title": "nginx itself answered over HTTP/2", "any": [{"protocol": "^HTTP/2$", "header:server": "(?i)^(?:nginx|openresty)(?:/|$|\\s)"}]},
+    {"id": "nginx-http3", "title": "nginx itself offers HTTP/3", "any": [{"header:alt-svc": "\\bh3(?:-\\d{2})?=", "header:server": "(?i)^(?:nginx|openresty)(?:/|$|\\s)"}]},
+    {"id": "apache-dav", "title": "The Server header names mod_dav", "any": [{"header:server": "(?i)^Apache.{0,400}\\bDAV/\\d"}]},
+    {"id": "apache-svn", "title": "The Server header names mod_dav_svn", "any": [{"header:server": "(?i)^Apache.{0,400}\\bSVN/\\d"}]},
+    {"id": "apache-status", "title": "Apache's status page was answered", "any": [{"page": "<h1>Apache Server Status for "}]},
+    {"id": "apache-extended-status", "title": "Apache's status page shows its extended form", "any": [{"page": "<dt>Total accesses: \\d"}]},
+    {"id": "vite-dev-server", "title": "A page loads the client of Vite's development server", "any": [{"page": "/@vite/client[\\\"']"}]}
+  ],
+  "conditions": [
+    {"package": "pkg:bitnami/apache",
+     "ids": ["CVE-2000-0505", "CVE-2001-0729", "CVE-2002-0654", "CVE-2002-0661", "CVE-2003-0017", "CVE-2024-38472"],
+     "needs": [
+       {"what": "Apache runs on Windows", "seen": ["apache-windows"], "ruled_out": ["apache-unix"]}]},
+    {"package": "pkg:bitnami/apache",
+     "ids": ["CVE-2014-3523"],
+     "needs": [
+       {"what": "Apache runs on Windows", "seen": ["apache-windows"], "ruled_out": ["apache-unix"]}],
+     "note": "It needs the default AcceptFilter."},
+    {"package": "pkg:bitnami/apache",
+     "ids": ["CVE-2020-13938"],
+     "needs": [
+       {"what": "Apache runs on Windows", "seen": ["apache-windows"], "ruled_out": ["apache-unix"]}],
+     "note": "Only a local user can use it."},
+    {"package": "pkg:bitnami/apache",
+     "ids": ["CVE-2010-0425", "CVE-2022-28330"],
+     "needs": [
+       {"what": "Apache runs on Windows", "seen": ["apache-windows"], "ruled_out": ["apache-unix"]},
+       {"what": "mod_isapi handles requests"}]},
+    {"package": "pkg:bitnami/apache",
+     "ids": ["CVE-2024-40898"],
+     "needs": [
+       {"what": "Apache runs on Windows", "seen": ["apache-windows"], "ruled_out": ["apache-unix"]},
+       {"what": "mod_rewrite rules in the server or virtual host configuration"}]},
+    {"package": "pkg:bitnami/apache",
+     "ids": ["CVE-2024-43394"],
+     "needs": [
+       {"what": "Apache runs on Windows", "seen": ["apache-windows"], "ruled_out": ["apache-unix"]},
+       {"what": "mod_rewrite rules or expressions that take unchecked parts of a request"}]},
+    {"package": "pkg:bitnami/apache",
+     "ids": ["CVE-2016-1546", "CVE-2016-8740", "CVE-2017-7659", "CVE-2017-9789", "CVE-2018-11763", "CVE-2018-1302", "CVE-2018-1333", "CVE-2018-17189", "CVE-2019-9517", "CVE-2021-31618", "CVE-2021-41524", "CVE-2023-43622", "CVE-2023-45802", "CVE-2024-27316", "CVE-2024-36387", "CVE-2026-23918", "CVE-2026-48913", "CVE-2026-57941", "CVE-2026-58577", "CVE-2026-119618", "CVE-2026-138782", "CVE-2026-138785", "CVE-2026-141404"],
+     "needs": [
+       {"what": "HTTP/2 is enabled in Apache", "seen": ["apache-http2"]}]},
+    {"package": "pkg:bitnami/apache",
+     "ids": ["CVE-2016-4979"],
+     "needs": [
+       {"what": "HTTP/2 is enabled in Apache", "seen": ["apache-http2"]},
+       {"what": "Access to a part of the site is granted by client certificate (SSLVerifyClient)"}]},
+    {"package": "pkg:bitnami/apache",
+     "ids": ["CVE-2019-0197"],
+     "needs": [
+       {"what": "HTTP/2 is enabled in Apache", "seen": ["apache-http2"]},
+       {"what": "HTTP/2 can be reached by an Upgrade from HTTP/1.1"}]},
+    {"package": "pkg:bitnami/apache",
+     "ids": ["CVE-2019-10081", "CVE-2020-9490"],
+     "needs": [
+       {"what": "HTTP/2 is enabled in Apache", "seen": ["apache-http2"]},
+       {"what": "The server pushes resources over HTTP/2"}]},
+    {"package": "pkg:bitnami/apache",
+     "ids": ["CVE-2020-11993"],
+     "needs": [
+       {"what": "HTTP/2 is enabled in Apache", "seen": ["apache-http2"]},
+       {"what": "Trace or debug logging is on for mod_http2"}]},
+    {"package": "pkg:bitnami/apache",
+     "ids": ["CVE-2021-33193"],
+     "needs": [
+       {"what": "HTTP/2 is enabled in Apache", "seen": ["apache-http2"]},
+       {"what": "mod_proxy forwards requests to another server"}]},
+    {"package": "pkg:bitnami/apache",
+     "ids": ["CVE-2026-137827"],
+     "needs": [
+       {"what": "HTTP/2 is enabled in Apache", "seen": ["apache-http2"]},
+       {"what": "A resource that looks up the client's name in DNS"}]},
+    {"package": "pkg:bitnami/apache",
+     "ids": ["CVE-2026-137884"],
+     "needs": [
+       {"what": "HTTP/2 is enabled in Apache", "seen": ["apache-http2"]},
+       {"what": "Content that an output filter such as mod_include produces, with EnableMMAP on"}]},
+    {"package": "pkg:bitnami/apache",
+     "ids": ["CVE-2006-5752"],
+     "needs": [
+       {"what": "Apache's status page can be reached", "seen": ["apache-status"]},
+       {"what": "ExtendedStatus is on", "seen": ["apache-extended-status"]}]},
+    {"package": "pkg:bitnami/apache",
+     "ids": ["CVE-2007-6388", "CVE-2014-0226"],
+     "needs": [
+       {"what": "Apache's status page can be reached", "seen": ["apache-status"]}]},
+    {"package": "pkg:bitnami/apache",
+     "ids": ["CVE-2004-0809", "CVE-2013-6438"],
+     "needs": [
+       {"what": "mod_dav is loaded", "seen": ["apache-dav"]},
+       {"what": "A location where WebDAV writes are allowed"}]},
+    {"package": "pkg:bitnami/apache",
+     "ids": ["CVE-2013-1896"],
+     "needs": [
+       {"what": "mod_dav is loaded", "seen": ["apache-dav"]},
+       {"what": "mod_dav_svn is loaded", "seen": ["apache-svn"]}]},
+    {"package": "pkg:bitnami/apache",
+     "ids": ["CVE-2010-1452"],
+     "needs": [
+       {"what": "mod_cache or mod_dav is loaded", "seen": ["apache-dav"]}]},
+    {"package": "pkg:bitnami/apache",
+     "ids": ["CVE-2019-0211"],
+     "needs": [
+       {"what": "Apache runs on a Unix system", "seen": ["apache-unix"], "ruled_out": ["apache-windows"]},
+       {"what": "The attacker can already run code in Apache's child processes, for example a script"}]},
+    {"package": "pkg:bitnami/apache",
+     "ids": ["CVE-2021-40438"],
+     "needs": [
+       {"what": "mod_proxy forwards requests to another server"}]},
+    {"package": "pkg:bitnami/apache",
+     "ids": ["CVE-2021-41773", "CVE-2021-42013"],
+     "needs": [
+       {"what": "Files outside the web root are not refused (no \"Require all denied\" for them)"}],
+     "note": "Running commands also needs mod_cgi."},
+    {"package": "pkg:bitnami/apache",
+     "ids": ["CVE-2024-38474", "CVE-2024-38475"],
+     "needs": [
+       {"what": "A mod_rewrite rule that puts a captured part or a variable into the path"}]},
+    {"package": "pkg:bitnami/nginx",
+     "ids": ["CVE-2018-16843", "CVE-2018-16844", "CVE-2019-9511", "CVE-2019-9513", "CVE-2019-9516", "CVE-2026-123007"],
+     "needs": [
+       {"what": "HTTP/2 is enabled in nginx", "seen": ["nginx-http2"]}]},
+    {"package": "pkg:bitnami/nginx",
+     "ids": ["CVE-2023-44487"],
+     "needs": [
+       {"what": "HTTP/2 is enabled in nginx", "seen": ["nginx-http2"]}],
+     "note": "With the default keepalive_requests and http2_max_concurrent_streams nginx limits the attack."},
+    {"package": "pkg:bitnami/nginx",
+     "ids": ["CVE-2026-123633"],
+     "needs": [
+       {"what": "HTTP/2 is enabled in nginx", "seen": ["nginx-http2"]},
+       {"what": "nginx forwards requests to another server"}]},
+    {"package": "pkg:bitnami/nginx",
+     "ids": ["CVE-2024-24989", "CVE-2024-24990", "CVE-2024-31079", "CVE-2024-32760", "CVE-2024-35200", "CVE-2026-121810", "CVE-2026-40460", "CVE-2026-42530"],
+     "needs": [
+       {"what": "HTTP/3 is enabled in nginx", "seen": ["nginx-http3"]}]},
+    {"package": "pkg:bitnami/nginx",
+     "ids": ["CVE-2024-34161"],
+     "needs": [
+       {"what": "HTTP/3 is enabled in nginx", "seen": ["nginx-http3"]},
+       {"what": "A network path that carries packets of 4096 bytes"}]},
+    {"package": "pkg:bitnami/nginx",
+     "ids": ["CVE-2026-90439"],
+     "needs": [
+       {"what": "HTTP/3 is enabled in nginx", "seen": ["nginx-http3"]},
+       {"what": "nginx uses OpenSSL 3.5.0 or older"}]},
+    {"package": "pkg:bitnami/nginx",
+     "ids": ["CVE-2026-95101"],
+     "needs": [
+       {"what": "HTTP/3 is enabled in nginx", "seen": ["nginx-http3"]},
+       {"what": "nginx forwards requests with proxy_request_buffering on"}]},
+    {"package": "pkg:bitnami/nginx",
+     "ids": ["CVE-2012-2089", "CVE-2018-16845"],
+     "needs": [
+       {"what": "The mp4 module serves files"}],
+     "note": "An attacker also has to get a file of their own served."},
+    {"package": "pkg:bitnami/nginx",
+     "ids": ["CVE-2009-3898"],
+     "needs": [
+       {"what": "The WebDAV module is enabled"}]},
+    {"package": "pkg:bitnami/tomcat",
+     "ids": ["CVE-2020-11996", "CVE-2020-13943", "CVE-2020-17527", "CVE-2023-44487", "CVE-2024-24549", "CVE-2024-34750", "CVE-2024-52317", "CVE-2025-53506", "CVE-2026-68763", "CVE-2026-77762", "CVE-2026-86350", "CVE-2026-101356", "CVE-2026-116830", "CVE-2026-132614", "CVE-2026-136989"],
+     "needs": [
+       {"what": "Tomcat's own connector speaks HTTP/2, which it does not by default"}]},
+    {"package": "pkg:bitnami/tomcat",
+     "ids": ["CVE-2020-13934", "CVE-2021-25122", "CVE-2026-135103"],
+     "needs": [
+       {"what": "Tomcat accepts HTTP/2 without TLS (h2c), which it does not by default"}]},
+    {"package": "pkg:bitnami/tomcat",
+     "ids": ["CVE-2025-52434"],
+     "needs": [
+       {"what": "Tomcat's own connector speaks HTTP/2, which it does not by default"},
+       {"what": "Tomcat uses the APR/native connector"}]},
+    {"package": "pkg:bitnami/tomcat",
+     "ids": ["CVE-2020-1938"],
+     "needs": [
+       {"what": "The AJP connector (port 8009) can be reached"}]},
+    {"package": "pkg:bitnami/tomcat",
+     "ids": ["CVE-2025-24813"],
+     "needs": [
+       {"what": "The default servlet allows writes, which it does not by default"},
+       {"what": "Partial PUT is supported, which is the default"}],
+     "note": "Running code also needs file-based session persistence in its default place and a library to misuse."},
+    {"package": "pkg:bitnami/php",
+     "ids": ["CVE-2024-4577"],
+     "needs": [
+       {"what": "PHP runs on Windows", "seen": ["php-windows", "apache-windows", "iis"], "ruled_out": ["php-unix", "apache-unix"]},
+       {"what": "PHP runs as CGI", "seen": ["php-cgi"], "ruled_out": ["php-module", "php-fpm"]}],
+     "note": "It also depends on the system's code page; Chinese and Japanese ones are known to be affected."},
+    {"package": "pkg:bitnami/php",
+     "ids": ["CVE-2024-8926"],
+     "needs": [
+       {"what": "PHP runs on Windows", "seen": ["php-windows", "apache-windows", "iis"], "ruled_out": ["php-unix", "apache-unix"]},
+       {"what": "PHP runs as CGI", "seen": ["php-cgi"], "ruled_out": ["php-module", "php-fpm"]},
+       {"what": "An unusual Windows code page"}]},
+    {"package": "pkg:bitnami/php",
+     "ids": ["CVE-2024-1874", "CVE-2024-5585"],
+     "needs": [
+       {"what": "PHP runs on Windows", "seen": ["php-windows", "apache-windows", "iis"], "ruled_out": ["php-unix", "apache-unix"]},
+       {"what": "The application runs a .bat or .cmd file with proc_open() and arguments of the attacker"}]},
+    {"package": "pkg:bitnami/php",
+     "ids": ["CVE-2020-7061"],
+     "needs": [
+       {"what": "PHP runs on Windows", "seen": ["php-windows", "apache-windows", "iis"], "ruled_out": ["php-unix", "apache-unix"]},
+       {"what": "The application extracts PHAR files of the attacker"}]},
+    {"package": "pkg:bitnami/php",
+     "ids": ["CVE-2021-21706"],
+     "needs": [
+       {"what": "PHP runs on Windows", "seen": ["php-windows", "apache-windows", "iis"], "ruled_out": ["php-unix", "apache-unix"]},
+       {"what": "The application extracts ZIP files of the attacker"}]},
+    {"package": "pkg:bitnami/php",
+     "ids": ["CVE-2026-17545"],
+     "needs": [
+       {"what": "PHP runs on Windows", "seen": ["php-windows", "apache-windows", "iis"], "ruled_out": ["php-unix", "apache-unix"]},
+       {"what": "The application opens files by a name the attacker chooses"}]},
+    {"package": "pkg:bitnami/php",
+     "ids": ["CVE-2019-11043"],
+     "needs": [
+       {"what": "PHP runs under FPM behind nginx", "seen": ["php-fpm", "pkg:bitnami/nginx", "pkg:bitnami/openresty"], "ruled_out": ["php-module", "php-cgi"]}],
+     "note": "It also needs a location block that splits the path with fastcgi_split_path_info and does not check that the file exists."},
+    {"package": "pkg:bitnami/jenkins",
+     "ids": ["CVE-2021-21682", "CVE-2021-21683"],
+     "needs": [
+       {"what": "Jenkins runs on Windows"}]},
+    {"package": "pkg:bitnami/solr",
+     "ids": ["CVE-2021-44548"],
+     "needs": [
+       {"what": "Solr runs on Windows"}]},
+    {"package": "pkg:maven/io.undertow/undertow-core",
+     "ids": ["CVE-2014-7816"],
+     "needs": [
+       {"what": "Undertow runs on Windows"}]},
+    {"package": "pkg:maven/org.eclipse.jetty/jetty-server",
+     "ids": ["CVE-2016-4800"],
+     "needs": [
+       {"what": "Jetty runs on Windows"}]},
+    {"package": "pkg:pypi/werkzeug",
+     "ids": ["CVE-2019-14322", "CVE-2024-49766", "CVE-2025-66221", "CVE-2026-21860"],
+     "needs": [
+       {"what": "The application runs on Windows"}]},
+    {"package": "pkg:pypi/django",
+     "ids": ["CVE-2011-0698", "CVE-2025-27556"],
+     "needs": [
+       {"what": "The application runs on Windows"}]},
+    {"package": "pkg:pypi/jupyter-server",
+     "ids": ["CVE-2024-35178"],
+     "needs": [
+       {"what": "Jupyter runs on Windows"}]},
+    {"package": "pkg:composer/drupal/core",
+     "ids": ["CVE-2019-6340"],
+     "needs": [
+       {"what": "The RESTful Web Services module or another web services module is enabled"}]},
+    {"package": "pkg:composer/drupal/drupal",
+     "ids": ["CVE-2019-6340"],
+     "needs": [
+       {"what": "The RESTful Web Services module or another web services module is enabled"}]},
+    {"package": "pkg:composer/phpunit/phpunit",
+     "ids": ["CVE-2017-9841"],
+     "needs": [
+       {"what": "The vendor directory can be reached from the web"}]},
+    {"package": "pkg:composer/facade/ignition",
+     "ids": ["CVE-2021-3129"],
+     "needs": [
+       {"what": "The application runs in debug mode"}]},
+    {"package": "pkg:composer/craftcms/cms",
+     "ids": ["CVE-2024-56145"],
+     "needs": [
+       {"what": "PHP's register_argc_argv is on", "seen": ["php-argc-argv"], "ruled_out": ["php-no-argc-argv"]}]},
+    {"package": "pkg:npm/vite",
+     "ids": ["CVE-2025-31125", "CVE-2026-140097"],
+     "needs": [
+       {"what": "Vite's development server can be reached", "seen": ["vite-dev-server"]}]},
+    {"package": "pkg:npm/next",
+     "ids": ["CVE-2025-29927"],
+     "needs": [
+       {"what": "The application checks authorization in Next.js middleware"}]}
+  ]
+}

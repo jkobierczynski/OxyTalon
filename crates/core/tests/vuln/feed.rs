@@ -347,6 +347,68 @@ async fn a_feed_older_than_what_ships_is_not_used() {
     assert!(problem.contains("newer"), "{problem}");
 }
 
+/// Neither the worst score nor being exploited raises a finding; what a feed
+/// says an advisory needs does, once it was seen, and only to Medium.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_feed_brings_conditions_and_no_severity() {
+    let dir = tempfile::tempdir().unwrap();
+    let e = with_feed_dir(dir.path());
+    let k = Keeper::new();
+    k.advisories("2099-01-01", &[]);
+    let worst = json!({ "format": 1, "date": "2099-01-01", "sources": ["Test"], "advisories": [{
+        "id": "CVE-2099-10000",
+        "title": "The worst",
+        "scores": [{ "vector": "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:C/C:H/I:H/A:H", "source": "nvd" }],
+        "exploited": "2099-01-01",
+        "affected": [{
+            "package": "pkg:npm/jquery",
+            "ranges": [{ "events": [{ "introduced": "0" }, { "fixed": "9.0.0" }] }],
+        }],
+    }] });
+    k.put(NPM, &worst.to_string());
+    k.sign();
+    let root = Some(k.root.public());
+    e.add_vuln_feed(&me(), k.add(root)).await.unwrap();
+    e.record_flow(script("www.acme.test", "/jquery.js", JQUERY))
+        .unwrap();
+    scanned(&e).await;
+    let f = findings(&e, Some(SOURCE_VULN)).remove(0);
+    assert!(f.description.contains("CVSS 10.0"), "{f:?}");
+    assert!(f.description.contains("exploited"), "{f:?}");
+    assert_eq!((f.severity, f.tier), (Severity::Low, Tier::Likely));
+
+    let rules = |pattern: &str| {
+        json!({
+            "format": 1,
+            "facts": [{ "id": "old-shop", "title": "The shop's old theme",
+                "any": [{ "header:x-theme": pattern }] }],
+            "conditions": [{ "package": "pkg:npm/jquery", "ids": ["CVE-2099-10000"],
+                "needs": [{ "what": "The old theme", "seen": ["old-shop"] }] }],
+        })
+        .to_string()
+    };
+    // Rules that cannot be read are not signed.
+    k.put("data/conditions.json.gz", &rules("("));
+    let e2 = k.try_sign(SignOptions::default()).unwrap_err();
+    assert!(e2.message.contains("conditions.json.gz"), "{e2:?}");
+    k.put("data/conditions.json.gz", &rules("^old$"));
+    k.sign();
+    e.refresh_vuln_feed(&me()).await.unwrap();
+    assert_eq!(e.finding(f.id).unwrap().finding.severity, Severity::Low);
+
+    e.record_flow(flow("www.acme.test", "/", "X-Theme: old\r\n", "hello"))
+        .unwrap();
+    scanned(&e).await;
+    let f = e.finding(f.id).unwrap().finding;
+    assert_eq!((f.severity, f.tier), (Severity::Medium, Tier::Likely));
+
+    // A feed without rules leaves those that ship.
+    std::fs::remove_file(k.dir.path().join("data/conditions.json.gz")).unwrap();
+    k.sign();
+    e.refresh_vuln_feed(&me()).await.unwrap();
+    assert_eq!(e.finding(f.id).unwrap().finding.severity, Severity::Low);
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn agents_read_the_status_and_change_nothing() {
     let dir = tempfile::tempdir().unwrap();

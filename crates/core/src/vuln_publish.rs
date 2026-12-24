@@ -3,13 +3,13 @@
 //!
 //! The directory holds what the builder wrote (`scripts/vuln_baseline.py
 //! --feed`): [`ABOUT`], and `data/*.json.gz` with advisories, one of them
-//! named [`RULES`] with fingerprint rules.
+//! named [`RULES`] with fingerprint rules and one named [`CONDITION_RULES`].
 
 use std::path::Path;
 
 use oxytalon_market::feed::{
-    self, ADVISORIES, Certificate, FINGERPRINTS, Feed, FeedFile, FeedIndex, FileChange, INDEX_FILE,
-    MAX_FILE, MAX_INDEX, MAX_UNPACKED,
+    self, ADVISORIES, CONDITIONS, Certificate, FINGERPRINTS, Feed, FeedFile, FeedIndex, FileChange,
+    INDEX_FILE, MAX_FILE, MAX_INDEX, MAX_UNPACKED,
 };
 use oxytalon_market::{PublicKey, SecretKey, sha256_hex};
 use oxytalon_model::Error;
@@ -17,12 +17,14 @@ use oxytalon_vuln::data::{self, Data};
 use serde::{Deserialize, Serialize};
 
 use crate::ext_registry::read_file;
-use crate::vuln_feed::{parse, parse_rules};
+use crate::vuln_feed::{parse, parse_conditions, parse_rules};
 
 /// What the feed is called and the day of its data.
 pub const ABOUT: &str = "feed.json";
 /// The file of fingerprint rules, in `data/`.
 pub const RULES: &str = "fingerprints.json.gz";
+/// The file of what advisories need besides the version.
+pub const CONDITION_RULES: &str = "conditions.json.gz";
 
 /// So few records less are no failure, whatever share of a file they are.
 const SMALL_LOSS: u64 = 10;
@@ -94,6 +96,11 @@ fn files(dir: &Path) -> Result<Vec<FeedFile>, Error> {
             let (kind, records) = if name == RULES {
                 let rules = parse_rules(&json).map_err(bad)?;
                 (FINGERPRINTS, rules.rules().products().len())
+            } else if name == CONDITION_RULES {
+                (
+                    CONDITIONS,
+                    parse_conditions(&json).map_err(bad)?.ids().count(),
+                )
             } else {
                 let data = Data::read(&json).map_err(bad)?;
                 (ADVISORIES, data.database.len())

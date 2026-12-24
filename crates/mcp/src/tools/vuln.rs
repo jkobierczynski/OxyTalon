@@ -17,7 +17,7 @@ pub(super) fn tools() -> Vec<Tool> {
         ro(
             "components_list",
             "List components and known vulnerabilities",
-            "The libraries, frameworks and server software seen in proxied and crawled traffic, by host: name, version, package URL and CPE, the text that showed it, and how many published advisories list that version. A match is by version only and NOT a confirmed vulnerability: do not report it as one unless a check demonstrated it on the target. Page with after = next_after.",
+            "The libraries, frameworks and server software seen in proxied and crawled traffic, by host: name, version, package URL and CPE, the text that showed it, and how many published advisories list that version. A match is by version and NOT a confirmed vulnerability: do not report it as one unless a check demonstrated it on the target. Page with after = next_after.",
             obj(
                 json!({
                     "host": { "type": "string" },
@@ -33,7 +33,7 @@ pub(super) fn tools() -> Vec<Tool> {
         ro(
             "component_get",
             "Get one component",
-            "One component by id with the advisories that list its version: CVE, title, CVSS score, CWE, the version that fixes it, and its state. State version_affected means only that the version is listed; possibly_affected that the version seen is partial or may carry a distribution's fixes; only confirmed was demonstrated on the target.",
+            "One component by id with the advisories that list its version: CVE, title, CVSS score, CWE, the version that fixes it, and its state. State version_affected means only that the version is listed; conditions_seen that what the advisory needs besides the version was also seen on this host and port (needs says what, with the flows that showed it), which makes it worth testing first but is still NOT a confirmation; only confirmed was demonstrated on the target. conditions not_seen means a need was ruled out by what was seen. exploited is the day CISA listed it as exploited in the wild, anywhere, not here.",
             obj(json!({ "id": { "type": "integer" } }), &["id"]),
         ),
         ro(

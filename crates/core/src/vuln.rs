@@ -9,6 +9,11 @@
 //! with known advisories gets one finding per host, Low at most and never
 //! confirmed (`oxytalon_vuln::state`), that lists them. A component without
 //! any is only listed.
+//!
+//! What an advisory needs besides the version (`oxytalon_vuln::conditions`)
+//! is answered from what the responses of its host and port showed. When all
+//! of it was seen, the finding is Medium at most and still not confirmed.
+//! Whatever is new on a host has its other components compared again.
 
 use std::fmt::Write as _;
 use std::sync::Weak;
@@ -19,16 +24,19 @@ use oxytalon_model::{
 };
 use oxytalon_scan::report::ComponentSummary;
 use oxytalon_store::{
-    COMPONENT_PAGE, Component, ComponentAdvisory, ComponentQuery, Finding, FindingFlow, FlowReader,
-    NewComponent, NewVerification, VerifyOutcome, VerifyTrigger,
+    COMPONENT_PAGE, Component, ComponentAdvisory, ComponentNeed, ComponentQuery, Finding,
+    FindingFlow, FlowReader, FlowRecord, HostFact, NewComponent, NewVerification, VerifyOutcome,
+    VerifyTrigger,
 };
+use oxytalon_vuln::conditions::{Host, Sighting};
 use oxytalon_vuln::fingerprint::{Found, Page, Rules, Source};
 use oxytalon_vuln::state::{Conditions, CveState, Evidence, Judged, Strength, grade, judge};
-use oxytalon_vuln::{Database, Observed, Package, Precision, ScoreSource, Verdict};
+use oxytalon_vuln::{Observed, Package, Precision, ScoreSource, Verdict};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use crate::jsminer::Mined;
+use crate::vuln_feed::Knowledge;
 use crate::{Engine, EventKind};
 
 /// The module that gates everything here.
@@ -94,6 +102,7 @@ fn source_label(s: ScoreSource) -> &'static str {
         ScoreSource::Vendor => "vendor",
         ScoreSource::GitHub => "GitHub",
         ScoreSource::Cisa => "CISA",
+        ScoreSource::Cna => "CVE record",
         ScoreSource::Nvd => "NVD",
         ScoreSource::Database => "database",
     }
@@ -107,15 +116,17 @@ struct Matched {
     undecided: usize,
 }
 
-fn compare(db: &Database, data: &str, package: &Package, seen: &Observed) -> Matched {
+fn compare(k: &Knowledge, package: &Package, seen: &Observed, host: &Host) -> Matched {
     let mut out = Matched {
         advisories: Vec::new(),
         verdicts: Vec::new(),
         undecided: 0,
     };
-    for m in db.lookup(package, seen) {
-        // What a vulnerability needs besides the version is not known yet.
-        let conditions = Conditions::Unknown;
+    for m in k.data().database.lookup(package, seen) {
+        let answer = k.conditions().answer(package, m.ids.iter().copied(), host);
+        let conditions = answer
+            .as_ref()
+            .map_or(Conditions::Unknown, |a| a.conditions);
         let Some(state) = judge(&m.verdict, conditions, None) else {
             out.undecided += 1;
             continue;
@@ -125,7 +136,11 @@ fn compare(db: &Database, data: &str, package: &Package, seen: &Observed) -> Mat
             id: m.id.to_owned(),
             ids: m.ids.iter().map(|i| (*i).to_owned()).collect(),
             title: m.advisories.first().map_or("", |a| &a.title).to_owned(),
-            state: "version_affected".into(),
+            state: match state {
+                CveState::ConditionsSeen => "conditions_seen",
+                _ => "version_affected",
+            }
+            .into(),
             conditions: word(&conditions),
             partial: matches!(m.verdict, Verdict::Possible { .. }),
             disputed: m.disputed,
@@ -141,11 +156,26 @@ fn compare(db: &Database, data: &str, package: &Package, seen: &Observed) -> Mat
                 }
                 _ => None,
             },
-            data: data.to_owned(),
+            data: k.name.clone(),
             finding_id: None,
+            note: answer.as_ref().map(|a| a.note.clone()).unwrap_or_default(),
+            needs: answer.map_or_else(Vec::new, |a| {
+                a.needs
+                    .into_iter()
+                    .map(|n| ComponentNeed {
+                        what: n.what,
+                        answer: word(&n.answer),
+                        because: n.because,
+                        flows: n.flows,
+                    })
+                    .collect()
+            }),
         });
         out.verdicts.push((state, m.verdict, m.disputed));
     }
+    // Those whose conditions were seen come first, so that a finding that
+    // lists only some shows them.
+    out.advisories.sort_by_key(|a| a.state != "conditions_seen");
     out
 }
 
@@ -177,7 +207,29 @@ fn advisory_line(a: &ComponentAdvisory) -> String {
     } else {
         format!(" ({})", facts.join("; "))
     };
-    format!("{}{facts}: {}", a.id, clip(&a.title, 200))
+    let mut line = format!("{}{facts}: {}", a.id, clip(&a.title, 200));
+    if !a.needs.is_empty() {
+        let needs: Vec<String> = a.needs.iter().map(need_text).collect();
+        let _ = write!(line, "\n  Needs: {}.", needs.join("; "));
+    }
+    if !a.note.is_empty() {
+        let _ = write!(line, " {}", a.note);
+    }
+    line
+}
+
+/// One need and its answer, such as `HTTP/2 is on: seen (...)`.
+fn need_text(n: &ComponentNeed) -> String {
+    let answer = match n.answer.as_str() {
+        "seen" => "seen",
+        "not_seen" => "not the case here",
+        _ => "not known",
+    };
+    if n.because.is_empty() {
+        format!("{}: {answer}", n.what)
+    } else {
+        format!("{}: {answer} ({})", n.what, n.because.join(", "))
+    }
 }
 
 fn reference(id: &str) -> String {
@@ -234,6 +286,15 @@ fn shown_as(c: &Component) -> String {
     }
 }
 
+/// At most five ids, and how many more there are.
+fn some(ids: &[&str]) -> String {
+    let mut out = ids[..ids.len().min(5)].join(", ");
+    if ids.len() > 5 {
+        let _ = write!(out, " and {} more", ids.len() - 5);
+    }
+    out
+}
+
 /// The finding of a component and its tier, `None` when it has no known
 /// advisories.
 fn issue_of(c: &Component, m: &Matched) -> Option<(Issue, Tier)> {
@@ -251,15 +312,47 @@ fn issue_of(c: &Component, m: &Matched) -> Option<(Issue, Tier)> {
     let n = m.advisories.len();
     let shown = shown_as(c);
     let mut text = format!(
-        "Going by its version alone, {shown} is affected by {n} published {}. None of them was \
-         tried on this target: a vulnerable version is not a confirmed vulnerability. It may not \
-         be reachable, or may need a feature or setting that is not in use here.",
+        "Going by its version, {shown} is affected by {n} published {}. None of them was tried on \
+         this target: a vulnerable version is not a confirmed vulnerability.",
         if n == 1 {
             "vulnerability"
         } else {
             "vulnerabilities"
         }
     );
+    let met: Vec<&str> = m
+        .advisories
+        .iter()
+        .filter(|a| a.state == "conditions_seen")
+        .map(|a| a.id.as_str())
+        .collect();
+    if met.is_empty() {
+        text.push_str(
+            " It may not be reachable, or may need a feature or setting that is not in use here.",
+        );
+    } else {
+        let _ = write!(
+            text,
+            " What {} {} besides the version was seen on this host; test it first. That still \
+             does not show that it can be used.",
+            some(&met),
+            if met.len() == 1 { "needs" } else { "need" }
+        );
+    }
+    let exploited: Vec<&str> = m
+        .advisories
+        .iter()
+        .filter(|a| a.exploited.is_some())
+        .map(|a| a.id.as_str())
+        .collect();
+    if !exploited.is_empty() {
+        let _ = write!(
+            text,
+            " Known to be exploited elsewhere, by CISA's list: {}. That does not change this \
+             finding's severity.",
+            some(&exploited)
+        );
+    }
     if evidence.precision == Precision::Partial {
         text.push_str(" The exact version is not shown, so some may not apply.");
     }
@@ -357,7 +450,8 @@ pub(crate) fn rematch_components(
             return Ok(done);
         }
         for c in &page {
-            if let Err(e) = engine.rematch_component(reader, c) {
+            let again = reader.flow(c.last_flow);
+            if let Err(e) = again.and_then(|f| engine.rematch_component(&f, c)) {
                 tracing::warn!(component = c.id, error = %e, "component not compared again");
             } else {
                 done += 1;
@@ -383,33 +477,101 @@ impl Engine {
             .iter()
             .map(|(n, v)| (n.as_str(), v.as_str()))
             .collect();
-        let found = self.knowledge().fingerprints().identify(&Page {
+        let k = self.knowledge();
+        let page = Page {
             url,
             status,
             headers: &headers,
             body: &body[..body.len().min(MAX_BODY)],
-        });
-        for f in &found {
-            if let Err(e) = self.record_found(flow, url, f, out) {
-                tracing::warn!(flow = flow.id, error = %e, "component not stored");
+        };
+        // A stream translated for an HTTP/1.1 target is stored as HTTP/1.1.
+        let http2 = head.starts_with(b":");
+        let facts: Vec<HostFact> = k
+            .conditions()
+            .observe(&page, http2)
+            .into_iter()
+            .map(|s| HostFact {
+                fact: s.fact,
+                evidence: oxytalon_scan::redact::redact_secrets(&s.evidence).into_owned(),
+                flow: flow.id,
+            })
+            .collect();
+        let mut due = false;
+        if !facts.is_empty() {
+            match self.store().record_host_facts(flow.host, flow.port, &facts) {
+                Ok(new) => due |= new,
+                Err(e) => tracing::warn!(flow = flow.id, error = %e, "host facts not stored"),
             }
+        }
+        for f in &k.fingerprints().identify(&page) {
+            match self.record_found(flow, url, f, out) {
+                Ok(tells) => due |= tells,
+                Err(e) => tracing::warn!(flow = flow.id, error = %e, "component not stored"),
+            }
+        }
+        if due && let Err(e) = self.rematch_host(flow.host, flow.port) {
+            tracing::warn!(flow = flow.id, error = %e, "components not compared again");
         }
     }
 
+    /// Compare the components of a host and port that something new there
+    /// made due. Those this misses are compared at the next start.
+    fn rematch_host(&self, host: &str, port: u16) -> Result<(), Error> {
+        let due = {
+            let name = self.knowledge().name.clone();
+            let reader = self.reader();
+            reader
+                .components_to_match_on(host, port, &name)?
+                .into_iter()
+                .map(|c| Ok((reader.flow(c.last_flow)?, c)))
+                .collect::<Result<Vec<_>, Error>>()?
+        };
+        for (flow, c) in &due {
+            self.rematch_component(flow, c)?;
+        }
+        Ok(())
+    }
+
+    /// What the responses of a host and port showed.
+    fn seen_on(&self, host: &str, port: u16) -> Result<Host, Error> {
+        let reader = self.reader();
+        let mut out = Host::default();
+        for f in reader.host_facts(host, port)? {
+            let at = Sighting {
+                flow: f.flow,
+                evidence: f.evidence,
+            };
+            out.facts.insert(f.fact, at);
+        }
+        for (purl, flow) in reader.host_packages(host, port)? {
+            let at = Sighting {
+                flow,
+                evidence: String::new(),
+            };
+            out.packages.insert(Package::from_purl(&purl)?.0, at);
+        }
+        Ok(out)
+    }
+
+    /// Whether it is new and may answer what another component needs.
     fn record_found(
         &self,
         flow: &FindingFlow<'_>,
         url: &str,
         f: &Found,
         out: &mut Mined,
-    ) -> Result<(), Error> {
+    ) -> Result<bool, Error> {
         let package = f.package.as_ref().map(|p| p.purl(None));
         let key = package
             .clone()
             .unwrap_or_else(|| format!("name:{}", f.name.to_lowercase()));
         if key.len() > MAX_NAME * 2 {
-            return Ok(());
+            return Ok(false);
         }
+        let tells = f
+            .package
+            .as_ref()
+            .is_some_and(|p| self.knowledge().conditions().asks_for(p));
         let cpe = f.cpe.as_ref().map(ToString::to_string);
         let version = f.version.as_deref().filter(|v| v.len() <= MAX_NAME);
         let precision = version
@@ -440,9 +602,10 @@ impl Engine {
                 &bare_url(f.loaded_from.as_deref().unwrap_or(url), None),
                 2048,
             ),
+            tells,
         })?;
         let Some(recorded) = recorded else {
-            return Ok(());
+            return Ok(false);
         };
         let c = recorded.component;
         // Seen before and nothing changed: only count the flow.
@@ -450,9 +613,10 @@ impl Engine {
             && !recorded.stronger
             && c.data.as_deref() == Some(self.knowledge().name.as_str());
         if known && c.advisories == 0 {
-            return Ok(());
+            return Ok(false);
         }
-        self.match_component(&c, flow, recorded.stronger, out)
+        self.match_component(&c, flow, recorded.stronger, out)?;
+        Ok(recorded.new && tells)
     }
 
     /// Compare a component's version with the data, raise or refresh its
@@ -468,7 +632,7 @@ impl Engine {
         out: &mut Mined,
     ) -> Result<(), Error> {
         let k = self.knowledge();
-        let (db, name) = (&k.data().database, k.name.as_str());
+        let name = k.name.as_str();
         let package = match &c.package {
             Some(p) => Package::from_purl(p)?.0,
             None => {
@@ -476,7 +640,12 @@ impl Engine {
             }
         };
         let m = match &c.version {
-            Some(v) => compare(db, name, &package, &Observed::new(package.ecosystem(), v)),
+            Some(v) => compare(
+                &k,
+                &package,
+                &Observed::new(package.ecosystem(), v),
+                &self.seen_on(&c.host, c.port)?,
+            ),
             None => Matched {
                 advisories: Vec::new(),
                 verdicts: Vec::new(),
@@ -612,8 +781,7 @@ impl Engine {
         Ok(true)
     }
 
-    fn rematch_component(&self, reader: &FlowReader, c: &Component) -> Result<(), Error> {
-        let flow = reader.flow(c.last_flow)?;
+    fn rematch_component(&self, flow: &FlowRecord, c: &Component) -> Result<(), Error> {
         self.match_component(
             c,
             &FindingFlow {
@@ -726,7 +894,7 @@ impl Engine {
             .iter()
             .map(|p| {
                 let seen = Observed::new(p.ecosystem(), &version);
-                let m = compare(&k.data().database, &k.name, p, &seen);
+                let m = compare(&k, p, &seen, &Host::default());
                 json!({
                     "package": p.purl(None),
                     "name": p.name(),
@@ -743,8 +911,8 @@ impl Engine {
 }
 
 /// Goes with every read, so that no client shows a match as more than it is.
-const NOTE: &str = "Matches are by version only: a vulnerable version is not a confirmed \
-                    vulnerability.";
+const NOTE: &str = "Matches are by version: a vulnerable version is not a confirmed \
+                    vulnerability, also when what it needs besides the version was seen.";
 
 /// The packages a person means: a package URL, or a product OxyTalon knows
 /// by name (one name can be a package in several registries).

@@ -434,7 +434,7 @@ enum Command {
     Js(js::JsCmd),
     /// Known vulnerabilities: the libraries and server software captured
     /// traffic shows, and the published advisories for their versions. A
-    /// match is by version only, not a confirmed vulnerability. Reads only.
+    /// match is by version, not a confirmed vulnerability. Reads only.
     #[command(subcommand)]
     Vuln(vuln::VulnCmd),
     /// API workbench: the API models OpenAPI and Swagger imports stored

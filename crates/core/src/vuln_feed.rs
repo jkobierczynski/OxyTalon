@@ -28,6 +28,7 @@ use oxytalon_market::feed::{self, Feed, FeedFile, INDEX_FILE, MAX_INDEX};
 use oxytalon_market::{PublicKey, sha256_hex};
 use oxytalon_model::{Error, ErrorCode, Origin};
 use oxytalon_store::{FlowReader, now_ms};
+use oxytalon_vuln::conditions::{self, ConditionRules};
 use oxytalon_vuln::data::{self, Data};
 use oxytalon_vuln::fingerprint::Fingerprints;
 use serde::{Deserialize, Serialize};
@@ -74,6 +75,7 @@ pub(crate) struct Knowledge {
     pub name: String,
     data: Held<Data>,
     fingerprints: Held<Fingerprints>,
+    conditions: Held<ConditionRules>,
     /// Which index this was read from; empty without a feed.
     stamp: String,
     /// Why the feed is not in use although there is one.
@@ -87,6 +89,7 @@ impl Knowledge {
             name: format!("baseline {}", data.date),
             data: Held::Shipped(data),
             fingerprints: Held::Shipped(oxytalon_scan::fingerprints()),
+            conditions: Held::Shipped(conditions::shipped()),
             stamp,
             problem,
         }
@@ -98,6 +101,10 @@ impl Knowledge {
 
     pub fn fingerprints(&self) -> &Fingerprints {
         &self.fingerprints
+    }
+
+    pub fn conditions(&self) -> &ConditionRules {
+        &self.conditions
     }
 
     /// For clients: which data an answer stands on.
@@ -262,32 +269,57 @@ fn check_file(f: &FeedFile, bytes: &[u8]) -> Result<(), Error> {
     Ok(())
 }
 
+/// What the files of a feed hold. Rules it does not bring are those that
+/// ship.
+pub(crate) struct Contents {
+    data: Data,
+    fingerprints: Option<Fingerprints>,
+    conditions: Option<ConditionRules>,
+}
+
 /// Reads the files of a feed; `bytes` gets each as downloaded. One that is
 /// not as the index says, or holds anything unreadable, refuses the feed.
 pub(crate) fn parse(
     index: &feed::FeedIndex,
     mut bytes: impl FnMut(&FeedFile) -> Result<Vec<u8>, Error>,
-) -> Result<(Data, Option<Fingerprints>), Error> {
+) -> Result<Contents, Error> {
     let mut parts = Vec::new();
-    let mut rules = None;
+    let (mut fingerprints, mut conditions) = (None, None);
     for f in index.files.iter().filter(|f| f.known()) {
         let gz = bytes(f)?;
         check_file(f, &gz)?;
         let name = |e: Error| Error::new(e.code, format!("{}: {}", f.path, e.message));
         let max = usize::try_from(f.unpacked).unwrap_or(usize::MAX);
         let json = data::unpack(&gz, max).map_err(name)?;
-        if f.kind == feed::ADVISORIES {
-            parts.push(Data::read(&json).map_err(name)?);
-        } else if rules.is_some() {
-            return Err(Error::invalid("a feed has one file of fingerprint rules"));
-        } else {
-            rules = Some(parse_rules(&json).map_err(name)?);
+        let again = match f.kind.as_str() {
+            feed::ADVISORIES => {
+                parts.push(Data::read(&json).map_err(name)?);
+                false
+            }
+            feed::FINGERPRINTS => fingerprints
+                .replace(parse_rules(&json).map_err(name)?)
+                .is_some(),
+            _ => conditions
+                .replace(parse_conditions(&json).map_err(name)?)
+                .is_some(),
+        };
+        if again {
+            return Err(Error::invalid(format!("a feed has one file of {}", f.kind)));
         }
     }
     if parts.is_empty() {
         return Err(Error::invalid("the feed holds no advisories"));
     }
-    Ok((Data::join(index.date.clone(), parts)?, rules))
+    Ok(Contents {
+        data: Data::join(index.date.clone(), parts)?,
+        fingerprints,
+        conditions,
+    })
+}
+
+pub(crate) fn parse_conditions(json: &[u8]) -> Result<ConditionRules, Error> {
+    let text = std::str::from_utf8(json).map_err(|_| Error::invalid("not text"))?;
+    ConditionRules::parse(text).map_err(Error::invalid)
 }
 
 pub(crate) fn parse_rules(json: &[u8]) -> Result<Fingerprints, Error> {
@@ -347,13 +379,9 @@ fn from_disk(dir: &Path, stamp: &mut String) -> Result<Option<Knowledge>, Error>
 }
 
 /// `parsed` is `None` for a feed older than what ships.
-fn knowledge_of(
-    feed: &Feed,
-    parsed: Option<(Data, Option<Fingerprints>)>,
-    stamp: String,
-) -> Knowledge {
+fn knowledge_of(feed: &Feed, parsed: Option<Contents>, stamp: String) -> Knowledge {
     let i = &feed.index;
-    let Some((data, rules)) = parsed else {
+    let Some(c) = parsed else {
         return Knowledge::shipped(
             stamp,
             Some(format!(
@@ -364,10 +392,14 @@ fn knowledge_of(
     };
     Knowledge {
         name: format!("feed {} ({})", i.serial, i.date),
-        data: Held::Fed(Box::new(data)),
-        fingerprints: match rules {
+        data: Held::Fed(Box::new(c.data)),
+        fingerprints: match c.fingerprints {
             Some(r) => Held::Fed(Box::new(r)),
             None => Held::Shipped(oxytalon_scan::fingerprints()),
+        },
+        conditions: match c.conditions {
+            Some(r) => Held::Fed(Box::new(r)),
+            None => Held::Shipped(conditions::shipped()),
         },
         stamp,
         problem: None,

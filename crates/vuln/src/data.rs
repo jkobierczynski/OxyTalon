@@ -19,7 +19,7 @@ pub const FORMAT: u32 = 1;
 /// Longest data file read, unpacked.
 pub const MAX_FILE: usize = 128 << 20;
 
-static BASELINE: &[u8] = include_bytes!("../data/baseline.json.gz");
+pub(crate) static BASELINE: &[u8] = include_bytes!("../data/baseline.json.gz");
 
 /// The data, and where it is from.
 #[derive(Debug)]

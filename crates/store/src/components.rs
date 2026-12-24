@@ -9,7 +9,7 @@
 //! stays readable when the data moves on.
 
 use oxytalon_model::Error;
-use rusqlite::{OptionalExtension, Row, params, params_from_iter};
+use rusqlite::{OptionalExtension, Row, Transaction, params, params_from_iter};
 use serde::{Deserialize, Serialize};
 
 use crate::{FlowReader, Store, db_err, now_ms};
@@ -66,6 +66,26 @@ CREATE TABLE component_advisories (
 CREATE INDEX component_advisories_vuln ON component_advisories (vuln_id);
 "#;
 
+/// What an advisory needs besides the version (migration 45): what the
+/// responses of a host showed about it (`host_facts`), and the answers per
+/// advisory. Every component is compared again, because the answers are new.
+pub(crate) const CONDITIONS_MIGRATION: &str = r#"
+CREATE TABLE host_facts (
+    host     TEXT NOT NULL,
+    port     INTEGER NOT NULL,
+    fact     TEXT NOT NULL,
+    evidence TEXT NOT NULL,
+    flow     INTEGER NOT NULL,
+    first_ms INTEGER NOT NULL,
+    PRIMARY KEY (host, port, fact)
+) WITHOUT ROWID;
+ALTER TABLE component_advisories ADD COLUMN needs_json TEXT NOT NULL DEFAULT '[]';
+ALTER TABLE component_advisories ADD COLUMN note TEXT NOT NULL DEFAULT '';
+UPDATE components SET data = NULL;
+"#;
+
+/// Facts the table may hold.
+pub const HOST_FACTS_MAX: i64 = 200_000;
 /// Component rows the table may hold. Past it, known ones are still updated.
 pub const COMPONENTS_MAX: i64 = 100_000;
 /// Advisories kept per component.
@@ -100,6 +120,9 @@ pub struct NewComponent<'a> {
     pub backportable: bool,
     /// Where it was seen.
     pub url: &'a str,
+    /// Its being there may answer what an advisory of another component of
+    /// the host needs.
+    pub tells: bool,
 }
 
 /// A stored component.
@@ -161,6 +184,34 @@ pub struct ComponentAdvisory {
     /// The vulnerability data this is from.
     pub data: String,
     pub finding_id: Option<i64>,
+    /// What it needs besides the version, when somebody wrote that down.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub needs: Vec<ComponentNeed>,
+    /// What else matters and traffic cannot show.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub note: String,
+}
+
+/// One need of an advisory, and what this host and port showed of it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ComponentNeed {
+    pub what: String,
+    /// `seen`, `not_seen` or `unknown`.
+    pub answer: String,
+    /// What was seen, for people.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub because: Vec<String>,
+    /// The flows it was seen in.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub flows: Vec<i64>,
+}
+
+/// Something a response showed about the server of a host and port.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HostFact {
+    pub fact: String,
+    pub evidence: String,
+    pub flow: i64,
 }
 
 /// What [`Store::record_component`] did.
@@ -217,6 +268,16 @@ fn component_row(r: &Row<'_>) -> rusqlite::Result<Component> {
         undecided: r.get::<_, i64>(19)? as usize,
         finding_id: r.get(20)?,
     })
+}
+
+/// The components of a host and port but one are to be compared again.
+fn due_again(tx: &Transaction<'_>, host: &str, port: u16, but: i64) -> Result<(), Error> {
+    tx.execute(
+        "UPDATE components SET data = NULL WHERE host = ?1 AND port = ?2 AND id <> ?3",
+        params![host, port, but],
+    )
+    .map_err(db_err)?;
+    Ok(())
 }
 
 fn json(v: &impl Serialize) -> Result<String, Error> {
@@ -329,7 +390,11 @@ impl Store {
                     ],
                 )
                 .map_err(db_err)?;
-                (tx.last_insert_rowid(), true, false)
+                let id = tx.last_insert_rowid();
+                if c.tells {
+                    due_again(&tx, &host, c.port, id)?;
+                }
+                (id, true, false)
             }
         };
         let component = tx
@@ -345,6 +410,54 @@ impl Store {
             new,
             stronger,
         }))
+    }
+
+    /// Keeps what a response showed about the server of a host and port, and
+    /// says whether any of it is new. The components there are then due to be
+    /// compared again, in the same transaction, so that a stop in between
+    /// loses nothing.
+    pub fn record_host_facts(
+        &mut self,
+        host: &str,
+        port: u16,
+        facts: &[HostFact],
+    ) -> Result<bool, Error> {
+        let host = host.to_ascii_lowercase();
+        let tx = self.conn.transaction().map_err(db_err)?;
+        let mut new = 0;
+        for f in facts {
+            let known: bool = tx
+                .prepare_cached(
+                    "SELECT EXISTS (SELECT 1 FROM host_facts
+                      WHERE host = ?1 AND port = ?2 AND fact = ?3)",
+                )
+                .and_then(|mut q| q.query_row(params![host, port, f.fact], |r| r.get(0)))
+                .map_err(db_err)?;
+            if known {
+                continue;
+            }
+            new += tx
+                .execute(
+                    "INSERT INTO host_facts (host, port, fact, evidence, flow, first_ms)
+                     SELECT ?1, ?2, ?3, ?4, ?5, ?6
+                      WHERE (SELECT count(*) FROM host_facts) < ?7",
+                    params![
+                        host,
+                        port,
+                        f.fact,
+                        f.evidence,
+                        f.flow,
+                        now_ms(),
+                        HOST_FACTS_MAX
+                    ],
+                )
+                .map_err(db_err)?;
+        }
+        if new > 0 {
+            due_again(&tx, &host, port, 0)?;
+        }
+        tx.commit().map_err(db_err)?;
+        Ok(new > 0)
     }
 
     /// Replaces what is known about a component's version with a match
@@ -380,9 +493,10 @@ impl Store {
                 .prepare(
                     "INSERT OR IGNORE INTO component_advisories (component, seq, vuln_id, ids_json,
                         title, state, conditions, partial, disputed, cvss_vector, cvss_version,
-                        cvss_score, cvss_source, cwe_json, exploited, fixed, data, finding_id)
+                        cvss_score, cvss_source, cwe_json, exploited, fixed, data, finding_id,
+                        needs_json, note)
                      VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15,
-                        ?16, ?17, ?18)",
+                        ?16, ?17, ?18, ?19, ?20)",
                 )
                 .map_err(db_err)?;
             for (seq, a) in kept.iter().enumerate() {
@@ -405,6 +519,8 @@ impl Store {
                     a.fixed,
                     a.data,
                     a.finding_id,
+                    json(&a.needs)?,
+                    a.note,
                 ])
                 .map_err(db_err)?;
             }
@@ -507,15 +623,78 @@ impl FlowReader {
         rows.collect::<Result<_, _>>().map_err(db_err)
     }
 
-    /// What is known about a component's version: exploited ones first, then
-    /// by score.
+    /// Those of one host and port, compared with other data or, since another
+    /// fact or component was found there, never.
+    pub fn components_to_match_on(
+        &self,
+        host: &str,
+        port: u16,
+        data: &str,
+    ) -> Result<Vec<Component>, Error> {
+        let mut st = self
+            .conn
+            .prepare_cached(&format!(
+                "SELECT {COLS} FROM components
+                  WHERE host = ?1 AND port = ?2 AND data IS NOT ?3 ORDER BY id"
+            ))
+            .map_err(db_err)?;
+        let rows = st
+            .query_map(
+                params![host.to_ascii_lowercase(), port, data],
+                component_row,
+            )
+            .map_err(db_err)?;
+        rows.collect::<Result<_, _>>().map_err(db_err)
+    }
+
+    /// What the responses of a host and port showed about its server.
+    pub fn host_facts(&self, host: &str, port: u16) -> Result<Vec<HostFact>, Error> {
+        let mut st = self
+            .conn
+            .prepare_cached(
+                "SELECT fact, evidence, flow FROM host_facts
+                  WHERE host = ?1 AND port = ?2 ORDER BY fact",
+            )
+            .map_err(db_err)?;
+        let rows = st
+            .query_map(params![host.to_ascii_lowercase(), port], |r| {
+                Ok(HostFact {
+                    fact: r.get(0)?,
+                    evidence: r.get(1)?,
+                    flow: r.get(2)?,
+                })
+            })
+            .map_err(db_err)?;
+        rows.collect::<Result<_, _>>().map_err(db_err)
+    }
+
+    /// The packages found on a host and port, each with the flow that showed
+    /// it first.
+    pub fn host_packages(&self, host: &str, port: u16) -> Result<Vec<(String, i64)>, Error> {
+        let mut st = self
+            .conn
+            .prepare_cached(
+                "SELECT package, min(first_flow) FROM components
+                  WHERE host = ?1 AND port = ?2 AND package IS NOT NULL GROUP BY package",
+            )
+            .map_err(db_err)?;
+        let rows = st
+            .query_map(params![host.to_ascii_lowercase(), port], |r| {
+                Ok((r.get(0)?, r.get(1)?))
+            })
+            .map_err(db_err)?;
+        rows.collect::<Result<_, _>>().map_err(db_err)
+    }
+
+    /// What is known about a component's version: in the order it was
+    /// stored.
     pub fn component_advisories(&self, component: i64) -> Result<Vec<ComponentAdvisory>, Error> {
         let mut st = self
             .conn
             .prepare(
                 "SELECT vuln_id, ids_json, title, state, conditions, partial, disputed,
                     cvss_vector, cvss_version, cvss_score, cvss_source, cwe_json, exploited,
-                    fixed, data, finding_id
+                    fixed, data, finding_id, needs_json, note
                    FROM component_advisories WHERE component = ?1 ORDER BY seq",
             )
             .map_err(db_err)?;
@@ -538,6 +717,8 @@ impl FlowReader {
                     fixed: r.get(13)?,
                     data: r.get(14)?,
                     finding_id: r.get(15)?,
+                    needs: serde_json::from_str(&r.get::<_, String>(16)?).unwrap_or_default(),
+                    note: r.get(17)?,
                 })
             })
             .map_err(db_err)?;
@@ -577,6 +758,7 @@ mod tests {
             evidence: "jquery.js",
             backportable: false,
             url,
+            tells: false,
         }
     }
 
@@ -598,6 +780,13 @@ mod tests {
             fixed: Some("3.5.0".into()),
             data: "baseline 2026-12-24".into(),
             finding_id: None,
+            needs: vec![ComponentNeed {
+                what: "HTTP/2 is on".into(),
+                answer: "seen".into(),
+                because: vec!["the server answered over HTTP/2".into()],
+                flows: vec![7],
+            }],
+            note: "and a slow client".into(),
         }
     }
 
@@ -676,5 +865,74 @@ mod tests {
         assert!(r.component_advisories(id).unwrap().is_empty());
         assert!(r.components(&q(None)).unwrap().is_empty());
         assert!(s.set_component_advisories(99, "v2", 0, &[]).is_err());
+    }
+
+    /// A stop between a new fact and the comparison must not lose it.
+    #[test]
+    fn what_is_new_on_a_host_makes_its_components_due_again() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut s = Store::create(dir.path()).unwrap();
+        let id = s
+            .record_component(&jquery("3.4.1", 7, "u"))
+            .unwrap()
+            .unwrap()
+            .component
+            .id;
+        let other = NewComponent {
+            port: 8443,
+            ..jquery("3.4.1", 7, "u")
+        };
+        s.record_component(&other).unwrap().unwrap();
+        let r = FlowReader::open(dir.path()).unwrap();
+        let compare = |s: &mut Store| {
+            for c in r.components_to_match("d1", 0, 10).unwrap() {
+                s.set_component_advisories(c.id, "d1", 0, &[]).unwrap();
+            }
+        };
+        let due = |r: &FlowReader| -> Vec<i64> {
+            let due = r.components_to_match("d1", 0, 10).unwrap();
+            due.iter().map(|c| c.id).collect()
+        };
+        compare(&mut s);
+        let fact = HostFact {
+            fact: "apache-http2".into(),
+            evidence: "HTTP/2, server: Apache".into(),
+            flow: 7,
+        };
+        let facts = std::slice::from_ref(&fact);
+        assert!(s.record_host_facts("App.Test", 443, facts).unwrap());
+        assert_eq!(due(&r), [id]);
+        assert_eq!(
+            r.components_to_match_on("app.test", 443, "d1")
+                .unwrap()
+                .len(),
+            1
+        );
+        compare(&mut s);
+        // Known already: nothing to do.
+        assert!(!s.record_host_facts("app.test", 443, facts).unwrap());
+        assert!(due(&r).is_empty());
+        assert_eq!(r.host_facts("APP.test", 443).unwrap(), [fact]);
+        assert!(r.host_facts("app.test", 8443).unwrap().is_empty());
+
+        // So does a component that can answer for another, only when new.
+        let nginx = NewComponent {
+            key: "pkg:bitnami/nginx",
+            package: Some("pkg:bitnami/nginx"),
+            tells: true,
+            ..jquery("1.24.0", 9, "u")
+        };
+        s.record_component(&nginx).unwrap().unwrap();
+        assert!(due(&r).contains(&id));
+        compare(&mut s);
+        s.record_component(&nginx).unwrap().unwrap();
+        assert!(due(&r).is_empty());
+        assert_eq!(
+            r.host_packages("app.test", 443).unwrap(),
+            [
+                ("pkg:bitnami/nginx".to_owned(), 9),
+                ("pkg:npm/jquery".to_owned(), 7)
+            ]
+        );
     }
 }

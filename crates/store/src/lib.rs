@@ -49,7 +49,8 @@ pub use apis::{
 pub use attachments::{Attachment, NewAttachment};
 pub use blob::BlobStore;
 pub use components::{
-    COMPONENT_PAGE, Component, ComponentAdvisory, ComponentQuery, NewComponent, RecordedComponent,
+    COMPONENT_PAGE, Component, ComponentAdvisory, ComponentNeed, ComponentQuery, HostFact,
+    NewComponent, RecordedComponent,
 };
 pub use findings::{
     Finding, FindingCounts, FindingDetail, FindingDiff, FindingFilter, FindingFlow, LastRetest,
@@ -206,6 +207,7 @@ BEGIN SELECT RAISE(ABORT, 'the audit log is append-only'); END;
     extensions::VERSIONS_MIGRATION,
     extensions::SETTINGS_MIGRATION,
     components::MIGRATION,
+    components::CONDITIONS_MIGRATION,
 ];
 
 const GENESIS: &str = "0000000000000000000000000000000000000000000000000000000000000000";

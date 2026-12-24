@@ -51,6 +51,9 @@ pub const MAX_TOTAL_UNPACKED: u64 = 512 << 20;
 pub const ADVISORIES: &str = "advisories";
 /// A gzip file of fingerprint rules (`oxytalon_vuln::fingerprint`).
 pub const FINGERPRINTS: &str = "fingerprints";
+/// A gzip file of what advisories need besides the version
+/// (`oxytalon_vuln::conditions`).
+pub const CONDITIONS: &str = "conditions";
 
 const DAY_MS: i64 = 86_400_000;
 /// A clock this far behind the keeper's is not taken for a wrong date.
@@ -163,7 +166,7 @@ impl FromStr for Certificate {
 pub struct FeedFile {
     /// Below the feed's root, such as `data/npm.json.gz`.
     pub path: String,
-    /// [`ADVISORIES`], [`FINGERPRINTS`], or one a later OxyTalon reads.
+    /// [`ADVISORIES`], [`FINGERPRINTS`], [`CONDITIONS`], or one a later OxyTalon reads.
     pub kind: String,
     /// SHA-256 of the file as downloaded.
     pub sha256: String,
@@ -177,7 +180,7 @@ pub struct FeedFile {
 impl FeedFile {
     /// Whether this OxyTalon reads files of its kind.
     pub fn known(&self) -> bool {
-        self.kind == ADVISORIES || self.kind == FINGERPRINTS
+        [ADVISORIES, FINGERPRINTS, CONDITIONS].contains(&self.kind.as_str())
     }
 }
 
