@@ -92,6 +92,7 @@ pub mod suppress;
 pub mod templates;
 pub mod transform;
 pub mod vuln;
+pub mod vuln_confirm;
 pub mod vuln_feed;
 pub mod vuln_publish;
 pub mod wordlists;

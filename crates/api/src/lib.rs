@@ -3311,6 +3311,26 @@ impl OxyTalon for Service {
         ))
     }
 
+    async fn start_vuln_confirm(
+        &self,
+        req: Request<pb::VulnJsonRequest>,
+    ) -> Result<Response<pb::OrganizerJsonReply>, Status> {
+        let actor = self.actor(&req);
+        let r: oxytalon_core::vuln_confirm::ConfirmReq =
+            from_json(&req.into_inner().json, "confirm request")?;
+        if r.dry_run {
+            let job = blocking(&self.engine, move |e| e.preview_confirm(&actor, &r)).await?;
+            return Ok(json_reply(&job));
+        }
+        match self
+            .perform(&actor, Action::VulnConfirmStart(Box::new(r)))
+            .await?
+        {
+            Outcome::Job(job) => Ok(json_reply(&*job)),
+            o => Err(unexpected(o)),
+        }
+    }
+
     async fn list_js_assets(
         &self,
         req: Request<pb::JsJsonRequest>,
