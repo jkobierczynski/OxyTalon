@@ -562,6 +562,19 @@ impl ByteEditor {
         self.find.jump = true;
     }
 
+    /// Load bytes that are not the saved ones (another version of the
+    /// request): the "unmodified" reference stays, so they count as edits.
+    pub fn load(&mut self, b: Vec<u8>) {
+        let saved = std::mem::take(&mut self.original);
+        self.set(b);
+        self.original = saved;
+    }
+
+    /// `saved` is what is stored now; the bytes shown stay as they are.
+    pub fn set_saved(&mut self, saved: &[u8]) {
+        self.original = saved.to_vec();
+    }
+
     /// Open the Find bar on `search` (History's match bar hands its search
     /// to the flow viewer this way); the first hit is selected. An empty
     /// search leaves the bar as it is.

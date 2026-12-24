@@ -298,12 +298,15 @@ impl Store {
         self.replay_session(&SessionRef::Id(id))
     }
 
-    /// All sessions, oldest first, without their request bytes.
+    /// All sessions without their request bytes, the one last sent or changed
+    /// first.
     pub fn replay_sessions(&self) -> Result<Vec<ReplaySession>, Error> {
         let mut stmt = self
             .conn
             .prepare(&format!(
-                "SELECT {COLS} FROM replay_sessions s ORDER BY s.id"
+                "SELECT {COLS} FROM replay_sessions s \
+                 ORDER BY max(s.updated_ms, coalesce((SELECT max(r.sent_ms) \
+                     FROM replay_sends r WHERE r.session_id = s.id), 0)) DESC, s.id DESC"
             ))
             .map_err(db_err)?;
         let rows = stmt.query_map([], session).map_err(db_err)?;

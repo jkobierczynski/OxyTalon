@@ -447,6 +447,10 @@ impl App {
                 self.replay_selected.map(Source::Replay),
             ),
             (
+                self.replay_sends.view.take_to_decoder(),
+                self.replay_sends.flow().map(Source::Flow),
+            ),
+            (
                 self.response_view.take_to_decoder(),
                 self.response_shown.map(Source::ReplayResponse),
             ),
@@ -457,6 +461,9 @@ impl App {
             }
         }
         if let Some((src, range, bytes)) = self.decoder.take_write_back() {
+            if matches!(src, Source::Replay(_)) {
+                self.replay_to_draft();
+            }
             let (editor, current, view) = match src {
                 Source::Held(id) => (
                     &mut self.held_editor,

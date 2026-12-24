@@ -335,6 +335,15 @@ impl App {
                 (s.view.take_pipe(), flow(fuzzed, true, s.original), 0)
             },
             (
+                self.replay_sends.view.take_pipe(),
+                flow(
+                    self.replay_sends.flow(),
+                    false,
+                    self.replay_sends.as_written(),
+                ),
+                0,
+            ),
+            (
                 self.response_view.take_pipe(),
                 flow(self.response_shown, true, false),
                 0,
