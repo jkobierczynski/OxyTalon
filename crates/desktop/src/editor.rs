@@ -589,11 +589,6 @@ impl ByteEditor {
         }
     }
 
-    /// The current bytes become the "unmodified" reference (after a save).
-    pub fn mark_saved(&mut self) {
-        self.original = self.buf.bytes().to_vec();
-    }
-
     pub fn revert(&mut self) {
         let o = self.original.clone();
         self.set(o);
@@ -2018,7 +2013,14 @@ mod tests {
         e.revert();
         assert_eq!(e.bytes(), b"GET / HTTP/1.1\r\n\r\n");
         e.buf.set_nibble(0, true, 0);
-        e.mark_saved();
+        let now = e.bytes().to_vec();
+        e.set_saved(&now);
+        assert!(!e.is_modified());
+        // Another version of the message is an edit of what was saved, so
+        // that a send does not take the saved one for it.
+        e.load(b"HEAD / HTTP/1.1\r\n\r\n".to_vec());
+        assert!(e.is_modified());
+        e.load(now);
         assert!(!e.is_modified());
         assert_eq!(hex_string(b"\r\n\x00"), "0d 0a 00");
     }

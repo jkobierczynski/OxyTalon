@@ -85,6 +85,9 @@ oxytalon replay list</pre>
 
 <p><strong>Lab use.</strong> <code>replay new --from-flow</code> the DVWA SQL-injection request, edit <code>id=1</code> to <code>id=1' OR '1'='1</code>, send, and read the extra rows in the response. Keep editing and sending: the send history lets you step back through every attempt.</p>
 
+<h3 id="past-sends">Past sends and the draft</h3>
+<p>In the desktop Replay view the <strong>Sends</strong> list starts with the <strong>Draft</strong>, the request you are editing; the sends are below it, newest first. Click a send, or use the arrow keys, to see the request that went out together with its response. An amber bar says that it is read-only, and Send and Save are off while you look. <strong>◀ Back to draft</strong> brings back your unsent edits, and <strong>Edit a copy</strong> opens the sent request as a new version tab named after its flow. When transform tags or a session profile changed the request on its way out, <strong>As sent</strong> and <strong>As written</strong> show both. The session you sent or changed last is on top of the session list.</p>
+<img src="screenshots/desktop/replay-past-send.png" alt="A past send in Replay: the read-only request under an amber bar, with its response" style="max-width:100%;border:1px solid #2a3550;border-radius:8px">
 <h3 id="collections">Collections and session notes</h3>
 <p>Collections group the sessions of one piece of work. A collection is a name that sessions carry, so it exists while a session is in it. In the desktop app they fold in the session list: drag a session onto one, or right-click it (or the marked ones) and choose <strong>Move to</strong>; right-click a collection to rename it, ungroup it or delete its sessions. Each session has a note of its own under its name.</p>
 <pre>oxytalon replay new --from-flow 1234 --name login --collection auth
