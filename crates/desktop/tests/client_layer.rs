@@ -1833,6 +1833,31 @@ fn network_settings_through_the_client_layer() {
         Reply::PwnFox(p) if p.settings.and_then(|s| s.enabled) == Some(false) => Some(()),
         _ => None,
     });
+    // Collaborator Everywhere: read the defaults, then narrow the headers and
+    // host globs and read them back.
+    h.backend.collab_everywhere();
+    let ce = h.reply("collab everywhere read", |r| match r {
+        Reply::CollabEverywhere(c) => Some(c.clone()),
+        _ => None,
+    });
+    assert!(ce.is_default && !ce.default_headers.is_empty());
+    assert!(
+        ce.settings
+            .as_ref()
+            .is_some_and(|s| s.headers == ce.default_headers)
+    );
+    h.backend.set_collab_everywhere(
+        vec!["X-Forwarded-Host".into(), "Referer".into()],
+        vec!["*.example.com".into()],
+    );
+    h.reply("collab everywhere saved", |r| match r {
+        Reply::CollabEverywhere(c) if !c.is_default => {
+            let s = c.settings.as_ref()?;
+            (s.headers == ["X-Forwarded-Host", "Referer"] && s.hosts == ["*.example.com"])
+                .then_some(())
+        }
+        _ => None,
+    });
     // Defaults for new projects: a read (the file is the user's own, so
     // nothing is saved here), and an unknown section refused.
     h.backend.project_defaults();

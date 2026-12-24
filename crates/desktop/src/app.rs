@@ -1309,6 +1309,7 @@ impl App {
             | Reply::ResponseMods(_)
             | Reply::ProxyConnection(_)
             | Reply::PwnFox(_)
+            | Reply::CollabEverywhere(_)
             | Reply::ProjectDefaults(_)) => self.proxy_settings_reply(r),
             r @ (Reply::HighlightRules(_)
             | Reply::HighlightTest(_)
