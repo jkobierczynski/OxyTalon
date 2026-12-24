@@ -42,6 +42,7 @@ oxytalon-miner = { path = "crates/miner" }
 oxytalon-sequencer = { path = "crates/sequencer" }
 oxytalon-compare = { path = "crates/compare" }
 oxytalon-verify = { path = "crates/verify" }
+oxytalon-vuln = { path = "crates/vuln" }
 oxytalon-workflow = { path = "crates/workflow" }
 oxytalon-ext = { path = "crates/ext" }
 oxytalon-market = { path = "crates/market" }
