@@ -968,20 +968,6 @@ async fn interception_rules_choose_what_is_held() {
     );
 }
 
-/// Let go of the engine and wait until its workers did too, so that the
-/// project can be opened again.
-async fn closed(e: Arc<Engine>) {
-    let weak = Arc::downgrade(&e);
-    drop(e);
-    for _ in 0..1000 {
-        if weak.strong_count() == 0 {
-            return;
-        }
-        tokio::time::sleep(Duration::from_millis(10)).await;
-    }
-    panic!("the engine is still in use");
-}
-
 #[tokio::test(flavor = "multi_thread")]
 async fn interception_rules_persist_and_restore_intercept_at_start() {
     use oxytalon_core::intercept_rules::{InterceptRules, OnStart};
