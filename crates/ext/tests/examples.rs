@@ -1590,3 +1590,216 @@ fn csp_auditor_example_loads_and_works() {
         "{shown}"
     );
 }
+
+/// A fake IIS responder for the short-name extension's loader test. It
+/// recognises the planted 8.3 names and answers with the two signatures the
+/// component parses out of an IIS error page (`404.11` when a wildcard
+/// matches, `404.0` when it does not).
+struct IisShortnameServer {
+    vulnerable: bool,
+    sent: u32,
+}
+
+impl IisShortnameServer {
+    fn observe(&mut self, raw: &[u8]) -> (u16, Vec<u8>, Vec<u8>) {
+        self.sent += 1;
+        let raw = String::from_utf8_lossy(raw);
+        let first = raw.lines().next().unwrap_or("");
+        let mut parts = first.split_whitespace();
+        let method = parts.next().unwrap_or("GET");
+        let path = parts.next().unwrap_or("/");
+        let prefix = "/app/";
+        let pattern = path
+            .strip_prefix(prefix)
+            .and_then(|p| p.strip_suffix("/a.aspx"))
+            .unwrap_or("");
+        let aliases = ["BACKUP~1.ASP", "SECRET~1"];
+        let hit = self.vulnerable
+            && (method == "GET" || method == "OPTIONS")
+            && aliases
+                .iter()
+                .any(|alias| iis_wildcard_match(pattern, alias));
+        if hit {
+            (
+                404,
+                b"HTTP/1.1 404 Not Found\r\nServer: Microsoft-IIS/10.0\r\nContent-Length: 311\r\n\r\n".to_vec(),
+                b"HTTP Error 404.11 - The request is forbidden.\r\n".to_vec(),
+            )
+        } else {
+            (
+                404,
+                b"HTTP/1.1 404 Not Found\r\nServer: Microsoft-IIS/10.0\r\nContent-Length: 27\r\n\r\n".to_vec(),
+                b"HTTP Error 404.0 - Not Found\r\n".to_vec(),
+            )
+        }
+    }
+}
+
+impl Sender for IisShortnameServer {
+    fn send(&mut self, _url: &str, raw: &[u8]) -> Result<HttpResponse, String> {
+        let (status, head, body) = self.observe(raw);
+        Ok(HttpResponse {
+            status,
+            head,
+            body,
+            flow_id: i64::from(self.sent),
+        })
+    }
+}
+
+fn iis_wildcard_match(pattern: &str, text: &str) -> bool {
+    let p = pattern.as_bytes();
+    let t = text.as_bytes();
+    let (mut pi, mut ti) = (0usize, 0usize);
+    let mut star: Option<usize> = None;
+    let mut mark = 0usize;
+    while ti < t.len() {
+        if pi < p.len() && p[pi] == t[ti] {
+            pi += 1;
+            ti += 1;
+        } else if pi < p.len() && p[pi] == b'*' {
+            star = Some(pi);
+            mark = ti;
+            pi += 1;
+        } else if let Some(s) = star {
+            pi = s + 1;
+            mark += 1;
+            ti = mark;
+        } else {
+            return false;
+        }
+    }
+    while pi < p.len() && p[pi] == b'*' {
+        pi += 1;
+    }
+    pi == p.len()
+}
+
+#[test]
+fn iis_shortname_example_loads_and_works() {
+    let Some(bytes) = dist("iis-shortname", "iis-shortname.wasm") else {
+        return;
+    };
+    let host = Host::new().unwrap();
+    let component = host.compile(&bytes).unwrap();
+
+    // It imports only the granted http-send capability and exports command + ui.
+    let shape = host.shape(&component).unwrap();
+    assert_eq!(
+        shape.imports,
+        [Capability::HttpSend].into_iter().collect::<BTreeSet<_>>(),
+        "iis-shortname imports http-send, got {:?}",
+        shape.imports
+    );
+    assert_eq!(
+        shape.exports,
+        [Export::Command, Export::Ui]
+            .into_iter()
+            .collect::<BTreeSet<_>>()
+    );
+    let manifest =
+        include_str!("../../../extensions/examples/iis-shortname/oxytalon-extension.toml");
+    let manifest = oxytalon_ext::Manifest::parse(manifest).unwrap();
+    manifest.check_shape(&shape).unwrap();
+    assert_eq!(manifest.command("check").unwrap().max_sends, 8);
+    assert_eq!(manifest.command("enumerate").unwrap().max_sends, 1000);
+
+    let grants = [Capability::HttpSend].into_iter().collect();
+    let mut ext = host
+        .load(
+            &component,
+            &grants,
+            Limits::default(),
+            Box::new(NoServices::default()),
+        )
+        .unwrap();
+
+    // check calibrates against the fake vulnerable IIS.
+    let out = ext
+        .run_command(
+            "check",
+            r#"{"url":"https://iis.test/app/"}"#,
+            Some((
+                Box::new(IisShortnameServer {
+                    vulnerable: true,
+                    sent: 0,
+                }),
+                8,
+            )),
+        )
+        .unwrap();
+    let v: serde_json::Value = serde_json::from_str(&out.result.unwrap()).unwrap();
+    assert_eq!(v["ok"], true, "{v}");
+    assert_eq!(v["enumerable"], true, "{v}");
+    assert_eq!(v["method"], "GET", "{v}");
+    assert_eq!(v["exists"]["status"], 404, "{v}");
+    assert_eq!(v["exists"]["sub_status"], 11, "{v}");
+    assert_eq!(v["missing"]["sub_status"], 0, "{v}");
+    assert_eq!(out.sends, v["requests"].as_u64().unwrap() as u32);
+
+    // A uniform twin is not enumerable (GET then OPTIONS).
+    let out = ext
+        .run_command(
+            "check",
+            r#"{"url":"https://iis.test/app/"}"#,
+            Some((
+                Box::new(IisShortnameServer {
+                    vulnerable: false,
+                    sent: 0,
+                }),
+                8,
+            )),
+        )
+        .unwrap();
+    let v: serde_json::Value = serde_json::from_str(&out.result.unwrap()).unwrap();
+    assert_eq!(v["ok"], true, "{v}");
+    assert_eq!(v["enumerable"], false, "{v}");
+    assert_eq!(v["method"], "GET", "{v}");
+    assert_eq!(out.sends, 8);
+
+    // enumerate recovers both aliases through the real host connector.
+    let out = ext
+        .run_command(
+            "enumerate",
+            r#"{"url":"https://iis.test","dir":"/app","max_requests":1000}"#,
+            Some((
+                Box::new(IisShortnameServer {
+                    vulnerable: true,
+                    sent: 0,
+                }),
+                1000,
+            )),
+        )
+        .unwrap();
+    assert!(out.sends <= 1000, "{} sends", out.sends);
+    let v: serde_json::Value = serde_json::from_str(&out.result.unwrap()).unwrap();
+    assert_eq!(v["ok"], true, "{v}");
+    assert_eq!(v["enumerable"], true, "{v}");
+    assert_eq!(v["capped"], false, "{v}");
+    assert_eq!(out.sends, v["requests"].as_u64().unwrap() as u32);
+    let names = v["names"].as_array().unwrap();
+    let aliases: Vec<&str> = names.iter().map(|n| n["alias"].as_str().unwrap()).collect();
+    assert!(aliases.contains(&"BACKUP~1.ASP"), "{aliases:?}");
+    assert!(aliases.contains(&"SECRET~1"), "{aliases:?}");
+    let dir = names.iter().find(|n| n["alias"] == "SECRET~1").unwrap();
+    assert_eq!(dir["is_dir"], true, "{dir}");
+    assert!(dir["evidence_path"].as_str().unwrap().contains("SECRET~1"));
+    assert!(dir["evidence_flow"].as_i64().unwrap() > 0);
+
+    // The workbench view renders a tree the host's vocabulary accepts and
+    // shows the recovered names after an enumerate.
+    let result_json = serde_json::json!({
+        "command": "enumerate",
+        "ok": true,
+        "output": v,
+    });
+    let ctx = serde_json::json!({
+        "form": {"url": "https://iis.test", "dir": "/app"},
+        "result": result_json,
+    });
+    let tree = ext.render("workbench", &ctx.to_string()).unwrap().unwrap();
+    let node = ui::check(&tree, &["check", "enumerate"]).expect("valid workbench tree");
+    let text = ui::to_text(&node);
+    assert!(text.contains("BACKUP~1.ASP"), "{text}");
+    assert!(text.contains("SECRET~1"), "{text}");
+}

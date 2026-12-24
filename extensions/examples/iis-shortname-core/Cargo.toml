@@ -1,0 +1,11 @@
+[package]
+name = "iis-shortname-core"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.97"
+license = "MIT OR Apache-2.0"
+description = "Pure IIS 8.3 short-name calibration and enumeration logic for the OxyTalon IIS short-name extension (host-testable)."
+repository = "https://github.com/jkobierczynski/OxyTalon"
+publish = false
+
+[dependencies]
