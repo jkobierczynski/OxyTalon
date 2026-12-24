@@ -15,6 +15,10 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "3ded4057c258ba199e2d26386d3af3780957ecaee6c4ef4041c6b4b8b97c0b06"
 
 [[package]]
+name = "content-type-core"
+version = "0.1.0"
+
+[[package]]
 name = "csrf-core"
 version = "0.1.0"
 dependencies = [
@@ -104,6 +108,14 @@ version = "0.1.0"
 [[package]]
 name = "modern-stack-core"
 version = "0.1.0"
+
+[[package]]
+name = "oxytalon-ext-content-type"
+version = "0.1.0"
+dependencies = [
+ "content-type-core",
+ "oxytalon-extension-sdk",
+]
 
 [[package]]
 name = "oxytalon-ext-csrf"

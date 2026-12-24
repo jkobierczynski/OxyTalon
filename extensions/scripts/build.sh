@@ -19,6 +19,7 @@ declare -A EXAMPLES=(
   [oxytalon-ext-session-cookie]=session-cookie
   [oxytalon-ext-minimizer]=minimizer
   [oxytalon-ext-modern-stack]=modern-stack
+  [oxytalon-ext-content-type]=content-type
   [oxytalon-ext-wsdl]=wsdl
 )
 

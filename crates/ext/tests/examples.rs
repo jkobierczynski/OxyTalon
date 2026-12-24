@@ -1211,3 +1211,120 @@ fn b64url(data: &[u8]) -> String {
     }
     out
 }
+
+#[test]
+fn content_type_example_loads_and_works() {
+    let Some(bytes) = dist("content-type", "content-type.wasm") else {
+        return;
+    };
+    let host = Host::new().unwrap();
+    let component = host.compile(&bytes).unwrap();
+    let manifest =
+        include_str!("../../../extensions/examples/content-type/oxytalon-extension.toml");
+    let manifest = oxytalon_ext::Manifest::parse(manifest).unwrap();
+    let shape = host.shape(&component).unwrap();
+    assert!(shape.imports.is_empty(), "{:?}", shape.imports);
+    manifest.check_shape(&shape).unwrap();
+    let mut ext = host
+        .load(
+            &component,
+            &Default::default(),
+            Limits::default(),
+            Box::new(NoServices::default()),
+        )
+        .unwrap();
+    let mut run = |command: &str, params: serde_json::Value| {
+        let out = ext
+            .run_command(command, &params.to_string(), None)
+            .unwrap()
+            .result?;
+        eprintln!("{command}: {} fuel left", ext.fuel_left());
+        Ok::<serde_json::Value, String>(serde_json::from_str(&out).unwrap())
+    };
+
+    // A whole request, with the headers following the body.
+    let raw = "POST /a HTTP/1.1\r\nHost: x\r\nContent-Type: application/json\r\nContent-Length: 14\r\n\r\n{\"a\":{\"b\":1}}";
+    let v = run("convert", serde_json::json!({ "raw": raw, "to": "xml" })).unwrap();
+    let xml = "POST /a HTTP/1.1\r\nHost: x\r\nContent-Type: application/xml\r\nContent-Length: 53\r\n\r\n<?xml version=\"1.0\" encoding=\"UTF-8\"?><a><b>1</b></a>";
+    assert_eq!(v["text"], xml);
+    assert_eq!(v["from"], "json");
+    let e = run("convert", serde_json::json!({ "raw": raw, "to": "yaml" })).unwrap_err();
+    assert!(e.contains("json, xml, form, multipart, text"), "{e}");
+
+    // Every Decoder step runs its command: `{"a":"1"}` and `a=1` in base64.
+    assert_eq!(manifest.transforms.len(), 3);
+    for t in &manifest.transforms {
+        let input = if t.name == "to-json" {
+            "YT0x"
+        } else {
+            "eyJhIjoiMSJ9"
+        };
+        let v = run(&t.command, serde_json::json!({ "input": input })).unwrap();
+        let text = v["text"].as_str().unwrap();
+        match t.name.as_str() {
+            "to-json" => assert_eq!(text, r#"{"a":"1"}"#),
+            "to-xml" => assert!(text.ends_with("<root><a>1</a></root>"), "{text}"),
+            _ => assert_eq!(text, "a=1"),
+        }
+    }
+
+    // The largest bodies the host hands over, and the shapes that cost most,
+    // stay inside its fuel, memory and stack.
+    let fields: String = (0..2000)
+        .map(|i| format!("a_long_common_name_{i}=v{i}&"))
+        .collect();
+    let json = format!("[{}1]", "{\"a\":1},".repeat(7000));
+    let elements: String = (0..1900).map(|i| format!("<e{i}>x</e{i}>")).collect();
+    let deep = format!("{}1{}", "[".repeat(60), "]".repeat(60));
+    let hostile = format!("{}1{}", "[".repeat(25_000), "]".repeat(25_000));
+    for (raw, to) in [
+        (fields.as_str(), "json"),
+        (&fields.replace("a_long_common_name", "f"), "multipart"),
+        (&json, "xml"),
+        (&json, "form"),
+        (&format!("<a>{elements}</a>"), "json"),
+        (&format!("<a>{}</a>", "&".repeat(50_000)), "json"),
+        (&deep, "xml"),
+    ] {
+        let v = run("convert", serde_json::json!({ "raw": raw, "to": to }));
+        assert!(v.is_ok(), "to {to}: {v:?}");
+    }
+    let v = run(
+        "convert",
+        serde_json::json!({ "raw": hostile, "to": "xml" }),
+    );
+    assert!(v.unwrap_err().contains("deeper"));
+
+    // The tab on a flow shows the likeliest conversion at once; its button
+    // carries the request, and the result is shown after it ran.
+    let flow = serde_json::json!({ "request": {
+        "head": "POST /a HTTP/1.1\r\nHost: x\r\nContent-Type: application/json\r\nContent-Encoding: gzip\r\n\r\n",
+        "body": "{\"a\":{\"b\":1}}", "body_cut": false } });
+    let show = |ext: &mut oxytalon_ext::Loaded, view: &str, ctx: serde_json::Value| {
+        let tree = ext.render(view, &ctx.to_string()).unwrap().unwrap();
+        ui::to_text(&ui::check(&tree, &["convert"]).unwrap())
+    };
+    let text = show(&mut ext, "flow", serde_json::json!({ "flow": flow }));
+    assert!(text.contains("<a><b>1</b></a>"), "{text}");
+    // Shown decoded, so the converted request does not claim it is compressed.
+    let converted = text.split("now sent as").nth(1).unwrap();
+    assert!(!converted.contains("gzip"), "{text}");
+    let done = |output: serde_json::Value| serde_json::json!({ "command": "convert", "ok": true, "output": output });
+    let ctx = serde_json::json!({ "flow": flow, "form": { "to": "form" },
+        "result": done(serde_json::json!({ "from": "json", "content_type": "t", "text": "a%5Bb%5D=1", "notes": ["said"] })) });
+    let text = show(&mut ext, "flow", ctx);
+    assert!(
+        text.contains("a%5Bb%5D=1") && text.contains("said"),
+        "{text}"
+    );
+    let text = show(
+        &mut ext,
+        "flow",
+        serde_json::json!({ "flow": { "request": { "head": "POST / HTTP/1.1\r\n\r\n", "body": "" } } }),
+    );
+    assert!(text.contains("no body"), "{text}");
+    let ctx =
+        serde_json::json!({ "form": { "raw": "a=1" }, "result": { "ok": false, "error": "why" } });
+    let text = show(&mut ext, "workbench", ctx);
+    assert!(text.contains("Error: why"), "{text}");
+}
