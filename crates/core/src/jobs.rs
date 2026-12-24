@@ -956,7 +956,8 @@ impl Engine {
         };
         let requests = if spec.transform {
             self.require_module(crate::transform::MODULE)?;
-            let options = self.transform_options();
+            let options = self
+                .transform_options(requests.iter().any(|r| crate::transform::runs_workflows(r)));
             requests
                 .into_iter()
                 .map(|r| {

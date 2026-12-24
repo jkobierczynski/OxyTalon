@@ -20,6 +20,10 @@ use regex::bytes::{NoExpand, Regex, RegexBuilder};
 use serde::Serialize;
 use tokio::sync::oneshot;
 
+use crate::rule_transform::{
+    CompiledTransform, Decoded, Piece, RestoreStage, Transforms, form_encode, outside_tags,
+    percent_decode,
+};
 use crate::{Engine, EventKind};
 
 /// Compiled patterns are capped so one rule cannot use unbounded memory.
@@ -86,6 +90,8 @@ pub(crate) struct CompiledRule {
     /// A header-line rule with an empty pattern: the name of the header it
     /// adds (its replacement line) when the message has none of that name.
     adds_header: Option<Vec<u8>>,
+    /// Transform the match instead of replacing it with text.
+    transform: Option<CompiledTransform>,
 }
 
 pub(crate) fn compile_rule(r: &MatchReplaceRule) -> Result<CompiledRule, Error> {
@@ -99,7 +105,14 @@ pub(crate) fn compile_rule(r: &MatchReplaceRule) -> Result<CompiledRule, Error> 
         .build()
         .map_err(|e| Error::invalid(format!("rule {:?}: invalid pattern: {e}", s.name)))?;
     let filter = s.filter.as_deref().map(Query::parse).transpose()?;
+    let transform = s
+        .transform
+        .as_ref()
+        .map(|t| CompiledTransform::new(t, regex.captures_len()))
+        .transpose()
+        .map_err(|e| Error::invalid(format!("rule {:?}: {e}", s.name)))?;
     Ok(CompiledRule {
+        transform,
         name: s.name.clone(),
         direction: direction_of(s.direction),
         part: s.part,
@@ -117,7 +130,23 @@ pub(crate) fn compile_rule(r: &MatchReplaceRule) -> Result<CompiledRule, Error> 
 }
 
 impl CompiledRule {
-    fn replace(&self, input: &[u8]) -> Option<Vec<u8>> {
+    /// A value of the head or the body with every match replaced; `None`
+    /// when nothing changes.
+    fn replace(&self, input: &[u8], in_head: bool, run: &mut Transforms) -> Option<Vec<u8>> {
+        if self.transform.is_some() {
+            let mut out = Vec::with_capacity(input.len());
+            for p in self.transformed(input, in_head, run)? {
+                match p {
+                    Piece::Kept(b) => out.extend_from_slice(b),
+                    Piece::New(b) => out.extend_from_slice(&b),
+                    Piece::Marked { markup, was } => {
+                        out.extend_from_slice(&markup);
+                        run.mark(in_head, markup, was.to_vec());
+                    }
+                }
+            }
+            return (out != input).then_some(out);
+        }
         if !self.regex.is_match(input) {
             return None;
         }
@@ -133,14 +162,85 @@ impl CompiledRule {
         (out != input).then_some(out)
     }
 
+    /// The input with the transform run on every match (or the match's
+    /// group); `None` when it ran on none.
+    fn transformed<'a>(
+        &self,
+        input: &'a [u8],
+        in_head: bool,
+        run: &mut Transforms,
+    ) -> Option<Vec<Piece<'a>>> {
+        let t = self.transform.as_ref()?;
+        let mut pieces = Vec::new();
+        let mut at = 0;
+        for c in self.regex.captures_iter(input) {
+            let Some(m) = c.get(t.group).filter(|m| !m.is_empty()) else {
+                continue;
+            };
+            match run.one(t, m.as_bytes(), in_head) {
+                Ok(p) => {
+                    pieces.push(Piece::Kept(&input[at..m.start()]));
+                    pieces.push(p);
+                    at = m.end();
+                }
+                Err(why) => run.note(format!("{}: {why}", self.name)),
+            }
+        }
+        (!pieces.is_empty()).then(|| {
+            pieces.push(Piece::Kept(&input[at..]));
+            pieces
+        })
+    }
+
+    /// A form-encoded value (as in the message) with the rule applied to
+    /// what it decodes to, form-encoded again.
+    fn replace_param(&self, raw: &[u8], in_head: bool, run: &mut Transforms) -> Option<Vec<u8>> {
+        // Decoded by an earlier rule: the tags encode it, so the text is
+        // matched and replaced as it stands.
+        if oxytalon_transform::has_tags(raw) && run.decoded_any() {
+            return self.replace(raw, in_head, run);
+        }
+        let Some(t) = &self.transform else {
+            let text = percent_decode(raw, false);
+            return self.replace(&text, in_head, run).map(|n| form_encode(&n));
+        };
+        let text = percent_decode(raw, t.keeps_plus);
+        let pieces = self.transformed(&text, in_head, run)?;
+        let mut out = Vec::with_capacity(raw.len());
+        for p in pieces {
+            match p {
+                Piece::Kept(b) => out.extend_from_slice(&form_encode(b)),
+                Piece::New(b) => out.extend_from_slice(&form_encode(&b)),
+                Piece::Marked { markup, was } => {
+                    let markup = oxytalon_transform::wrap("urlencode_plus", &[], &markup);
+                    out.extend_from_slice(&markup);
+                    // The whole value goes back exactly as it was written.
+                    let was = if was.len() == text.len() {
+                        raw.to_vec()
+                    } else {
+                        form_encode(was)
+                    };
+                    run.mark(in_head, markup, was);
+                }
+            }
+        }
+        (out != raw).then_some(out)
+    }
+
     /// Apply to a head (and body). Returns whether anything changed.
-    fn apply(&self, h2: bool, head: &mut Vec<u8>, body: &mut Option<Vec<u8>>) -> bool {
+    fn apply(
+        &self,
+        h2: bool,
+        head: &mut Vec<u8>,
+        body: &mut Option<Vec<u8>>,
+        run: &mut Transforms,
+    ) -> bool {
         match self.part {
             RulePart::Body => {
                 let Some(b) = body.as_mut() else {
                     return false;
                 };
-                match self.replace(b) {
+                match self.replace(b, false, run) {
                     Some(new) => {
                         *b = new;
                         true
@@ -151,7 +251,7 @@ impl CompiledRule {
             RulePart::Head => {
                 let (_, rest) = split_raw(head);
                 let (text, end) = strip_end(&head[..head.len() - rest.len()]);
-                match self.replace(text) {
+                match self.replace(text, true, run) {
                     Some(mut new) => {
                         new.extend_from_slice(end);
                         new.extend_from_slice(&rest);
@@ -161,7 +261,7 @@ impl CompiledRule {
                     None => false,
                 }
             }
-            RulePart::ParamName | RulePart::ParamValue => self.apply_params(h2, head, body),
+            RulePart::ParamName | RulePart::ParamValue => self.apply_params(h2, head, body, run),
             RulePart::HeaderLine if self.adds_header.is_some() => self.add_header(h2, head),
             RulePart::StartLine | RulePart::Header | RulePart::HeaderLine => {
                 let mut lines = HeadLines::parse(head);
@@ -174,9 +274,9 @@ impl CompiledRule {
                         i == 0
                     };
                     let new = match self.part {
-                        RulePart::StartLine if start => self.replace(line),
-                        RulePart::HeaderLine if !start => self.replace(line),
-                        RulePart::Header if !start => self.replace_value(line),
+                        RulePart::StartLine if start => self.replace(line, true, run),
+                        RulePart::HeaderLine if !start => self.replace(line, true, run),
+                        RulePart::Header if !start => self.replace_value(line, run),
                         _ => None,
                     };
                     match new {
@@ -233,7 +333,13 @@ impl CompiledRule {
 
     /// Parameter parts: the query of the request target and, when the body
     /// is `application/x-www-form-urlencoded`, the form parameters.
-    fn apply_params(&self, h2: bool, head: &mut Vec<u8>, body: &mut Option<Vec<u8>>) -> bool {
+    fn apply_params(
+        &self,
+        h2: bool,
+        head: &mut Vec<u8>,
+        body: &mut Option<Vec<u8>>,
+        run: &mut Transforms,
+    ) -> bool {
         let mut lines = HeadLines::parse(head);
         let mut changed = false;
         let mut form = false;
@@ -244,7 +350,7 @@ impl CompiledRule {
                 i == 0
             };
             if target {
-                if let Some(new) = self.rewrite_target_line(h2, line) {
+                if let Some(new) = self.rewrite_target_line(h2, line, run) {
                     *line = new;
                     changed = true;
                 }
@@ -266,7 +372,7 @@ impl CompiledRule {
         }
         if form
             && let Some(b) = body.as_mut()
-            && let Some(new) = self.rewrite_params(b)
+            && let Some(new) = self.rewrite_params(b, false, run)
         {
             *b = new;
             changed = true;
@@ -276,7 +382,7 @@ impl CompiledRule {
 
     /// The start line (`METHOD target VERSION`) or `:path: target` with the
     /// target's query rewritten.
-    fn rewrite_target_line(&self, h2: bool, line: &[u8]) -> Option<Vec<u8>> {
+    fn rewrite_target_line(&self, h2: bool, line: &[u8], run: &mut Transforms) -> Option<Vec<u8>> {
         let (from, to) = if h2 {
             let mut at = b":path:".len();
             while matches!(line.get(at), Some(b' ' | b'\t')) {
@@ -285,19 +391,17 @@ impl CompiledRule {
             (at, line.len())
         } else {
             let a = line.iter().position(|b| *b == b' ')? + 1;
-            let len = line[a..]
-                .iter()
-                .position(|b| *b == b' ')
-                .unwrap_or(line.len() - a);
+            let len = outside_tags(&line[a..])
+                .find(|(_, b)| *b == b' ')
+                .map_or(line.len() - a, |(i, _)| i);
             (a, a + len)
         };
         let target = &line[from..to];
         let q = target.iter().position(|b| *b == b'?')? + 1;
-        let end = target[q..]
-            .iter()
-            .position(|b| *b == b'#')
-            .map_or(target.len(), |i| q + i);
-        let query = self.rewrite_params(&target[q..end])?;
+        let end = outside_tags(&target[q..])
+            .find(|(_, b)| *b == b'#')
+            .map_or(target.len(), |(i, _)| q + i);
+        let query = self.rewrite_params(&target[q..end], true, run)?;
         let mut out = line[..from + q].to_vec();
         out.extend_from_slice(&query);
         out.extend_from_slice(&line[from + end..]);
@@ -306,23 +410,28 @@ impl CompiledRule {
 
     /// `name=value&...` with the matching names or values replaced (decoded
     /// for the match, form-encoded again); untouched pairs keep their bytes.
-    fn rewrite_params(&self, raw: &[u8]) -> Option<Vec<u8>> {
-        use oxytalon_active::encode::{form_encode, url_decode};
+    fn rewrite_params(&self, raw: &[u8], in_head: bool, run: &mut Transforms) -> Option<Vec<u8>> {
         let mut changed = false;
         let mut out: Vec<Vec<u8>> = Vec::new();
-        for pair in raw.split(|b| *b == b'&') {
+        let mut from = 0;
+        let ends: Vec<usize> = outside_tags(raw)
+            .filter(|(_, b)| *b == b'&')
+            .map(|(i, _)| i)
+            .chain([raw.len()])
+            .collect();
+        for end in ends {
+            let pair = &raw[from..end];
+            from = end + 1;
             let (name, value) = match pair.iter().position(|b| *b == b'=') {
                 Some(i) => (&pair[..i], Some(&pair[i + 1..])),
                 None => (pair, None),
             };
-            let decode = |b: &[u8]| url_decode(&String::from_utf8_lossy(b));
             let new = match self.part {
                 RulePart::ParamName if !pair.is_empty() => {
-                    self.replace(decode(name).as_bytes()).map(|n| {
-                        if n.is_empty() {
-                            return Vec::new();
+                    self.replace_param(name, in_head, run).map(|mut p| {
+                        if p.is_empty() {
+                            return p;
                         }
-                        let mut p = form_encode(&String::from_utf8_lossy(&n)).into_bytes();
                         if let Some(v) = value {
                             p.push(b'=');
                             p.extend_from_slice(v);
@@ -331,12 +440,8 @@ impl CompiledRule {
                     })
                 }
                 RulePart::ParamValue => value.and_then(|v| {
-                    self.replace(decode(v).as_bytes()).map(|n| {
-                        let mut p = name.to_vec();
-                        p.push(b'=');
-                        p.extend_from_slice(form_encode(&String::from_utf8_lossy(&n)).as_bytes());
-                        p
-                    })
+                    self.replace_param(v, in_head, run)
+                        .map(|n| [name, b"=", &n].concat())
                 }),
                 _ => None,
             };
@@ -354,7 +459,7 @@ impl CompiledRule {
     }
 
     /// For [`RulePart::Header`]: replace in the value of a matching line.
-    fn replace_value(&self, line: &[u8]) -> Option<Vec<u8>> {
+    fn replace_value(&self, line: &[u8], run: &mut Transforms) -> Option<Vec<u8>> {
         let name = HeadLines::name(line);
         let wanted = self.header_name.as_deref().unwrap_or_default();
         if name.len() == line.len() || !name.eq_ignore_ascii_case(wanted.as_bytes()) {
@@ -364,7 +469,7 @@ impl CompiledRule {
         while matches!(line.get(at), Some(b' ' | b'\t')) {
             at += 1;
         }
-        let value = self.replace(&line[at..])?;
+        let value = self.replace(&line[at..], true, run)?;
         let mut out = line[..at].to_vec();
         out.extend_from_slice(&value);
         Some(out)
@@ -418,100 +523,201 @@ impl Stage for MatchReplaceStage {
 
     fn process<'a>(&'a self, msg: &'a Message) -> BoxFuture<'a, Verdict> {
         let rules = self.rules();
-        let view = flow_view(msg);
-        let mut head = msg.head.clone();
-        // Body rules see the decoded body when the message has chunked
-        // framing or a content coding that can be undone completely.
-        // Only decode when a body rule applies to this message.
-        let has_body_rule = rules.iter().any(|r| {
+        let limits = self.limits();
+        let mut workflows = None;
+        for r in rules.iter().filter(|r| r.direction == msg.direction) {
+            if let Some(t) = &r.transform {
+                workflows = Some(workflows.unwrap_or(false) || t.workflows().next().is_some());
+            }
+        }
+        let Some(workflows) = workflows else {
+            let mut run = Transforms::new(Default::default(), None);
+            return Box::pin(std::future::ready(
+                apply_rules(&rules, msg, &limits, &mut run).verdict(msg, run),
+            ));
+        };
+        let mut run = match self.0.upgrade() {
+            Some(e) => e.transforms(workflows),
+            None => return Box::pin(std::future::ready(Verdict::pass())),
+        };
+        // A workflow's script may take a while: not on the proxy's threads.
+        let msg = msg.clone();
+        Box::pin(async move {
+            tokio::task::spawn_blocking(move || {
+                apply_rules(&rules, &msg, &limits, &mut run).verdict(&msg, run)
+            })
+            .await
+            .unwrap_or_else(|e| {
+                tracing::warn!(error = %e, "match-and-replace rules failed");
+                Verdict::pass()
+            })
+        })
+    }
+}
+
+/// What the rules made of a message.
+struct Applied {
+    /// The names of the rules that changed it.
+    rules: Vec<String>,
+    head: Vec<u8>,
+    /// The body, when a rule changed it.
+    body: Option<Vec<u8>>,
+    detail: String,
+    /// Round trips were all the rules did.
+    only_decoded: bool,
+}
+
+/// Run the rules for `msg`'s direction, in order.
+fn apply_rules(
+    rules: &[CompiledRule],
+    msg: &Message,
+    limits: &oxytalon_http::DecodeLimits,
+    run: &mut Transforms,
+) -> Applied {
+    let view = flow_view(msg);
+    let rules: Vec<&CompiledRule> = rules
+        .iter()
+        .filter(|r| {
             r.direction == msg.direction
-                && (r.part == RulePart::Body || r.part.is_param())
                 && r.filter
                     .as_ref()
                     .is_none_or(|q| q.matches_flow(None, &view))
-        });
-        let decoded = match (&msg.body, has_body_rule) {
-            (Some(b), true) => {
-                let d = oxytalon_http::decode_message(&msg.head, b, false, &self.limits());
-                if d.changed() && d.complete && d.remaining.is_empty() {
-                    Ok(d)
-                } else {
-                    Err(d)
-                }
-            }
-            _ => Err(oxytalon_http::Decoded::default()),
-        };
-        let start = match &decoded {
-            Ok(d) => Some(d.body.clone()),
-            Err(_) => msg.body.clone(),
-        };
-        let mut body = start.clone();
-        let mut applied = Vec::new();
-        for r in rules.iter().filter(|r| r.direction == msg.direction) {
-            if r.filter
-                .as_ref()
-                .is_some_and(|q| !q.matches_flow(None, &view))
-            {
-                continue;
-            }
-            let before = body.as_ref().map(Vec::len);
-            if r.apply(msg.is_h2(), &mut head, &mut body) {
-                // A parameter rule re-encodes form bodies: their length follows.
-                let grown = r.part.is_param() && body.as_ref().map(Vec::len) != before;
-                if (r.update_content_length || grown)
-                    && decoded.is_err()
-                    && let Some(b) = &body
-                {
-                    head = set_content_length(&head, b.len());
-                }
-                applied.push(r.name.clone());
+        })
+        .collect();
+    let mut head = msg.head.clone();
+    // Body rules see the decoded body when the message has chunked
+    // framing or a content coding that can be undone completely.
+    // Only decode when a body rule applies to this message.
+    let has_body_rule = rules
+        .iter()
+        .any(|r| r.part == RulePart::Body || r.part.is_param());
+    let decoded = match (&msg.body, has_body_rule) {
+        (Some(b), true) => {
+            let d = oxytalon_http::decode_message(&msg.head, b, false, limits);
+            if d.changed() && d.complete && d.remaining.is_empty() {
+                Ok(d)
+            } else {
+                Err(d)
             }
         }
-        // What the flow's hook event says beyond the rule names.
-        let mut detail = format!("rules: {}", applied.join(", "));
-        let body_changed = body != start;
-        let body = match (&decoded, body_changed) {
-            (_, false) => None,
-            (Err(d), true) => {
-                if !d.remaining.is_empty() || !d.notes.is_empty() {
-                    detail.push_str(&format!(
-                        "; body rules applied to the body as received: {}",
-                        d.summary()
-                    ));
-                }
-                body
+        _ => Err(oxytalon_http::Decoded::default()),
+    };
+    let start = match &decoded {
+        Ok(d) => Some(d.body.clone()),
+        Err(_) => msg.body.clone(),
+    };
+    let restores = |r: &CompiledRule| r.transform.as_ref().is_some_and(|t| t.restores());
+    run.begin(&head, start.as_deref(), rules.iter().any(|r| restores(r)));
+    let mut body = start.clone();
+    let mut applied = Vec::new();
+    let mut only_decoded = true;
+    for r in rules {
+        let before = body.as_ref().map(Vec::len);
+        if r.apply(msg.is_h2(), &mut head, &mut body, run) {
+            // A parameter rule re-encodes form bodies: their length follows,
+            // as it does for text that is encoded again later.
+            let grown = (r.part.is_param() || restores(r)) && body.as_ref().map(Vec::len) != before;
+            if (r.update_content_length || grown)
+                && decoded.is_err()
+                && let Some(b) = &body
+            {
+                head = set_content_length(&head, b.len());
             }
-            (Ok(d), true) => {
-                let b = body.unwrap_or_default();
-                head = without_codings(&head, msg.is_h2(), b.len());
+            only_decoded &= restores(r);
+            applied.push(r.name.clone());
+        }
+    }
+    // What the flow's hook event says beyond the rule names.
+    let mut detail = format!("rules: {}", applied.join(", "));
+    let body_changed = body != start;
+    let body = match (&decoded, body_changed) {
+        (_, false) => None,
+        (Err(d), true) => {
+            if !d.remaining.is_empty() || !d.notes.is_empty() {
                 detail.push_str(&format!(
-                    "; body decoded ({}) to apply rules, sent without {}, Content-Length: {}",
-                    d.undone.join(", "),
-                    if msg.is_h2() {
-                        "Content-Encoding"
-                    } else {
-                        "Content-Encoding and Transfer-Encoding"
-                    },
-                    b.len()
+                    "; body rules applied to the body as received: {}",
+                    d.summary()
                 ));
-                Some(b)
             }
+            body
+        }
+        (Ok(d), true) => {
+            let b = body.unwrap_or_default();
+            head = without_codings(&head, msg.is_h2(), b.len());
+            detail.push_str(&format!(
+                "; body decoded ({}) to apply rules, sent without {}, Content-Length: {}",
+                d.undone.join(", "),
+                if msg.is_h2() {
+                    "Content-Encoding"
+                } else {
+                    "Content-Encoding and Transfer-Encoding"
+                },
+                b.len()
+            ));
+            Some(b)
+        }
+    };
+    Applied {
+        rules: applied,
+        head,
+        body,
+        detail,
+        only_decoded,
+    }
+}
+
+impl Applied {
+    /// The verdict for `msg`; what the rules decoded is left for
+    /// [`RestoreStage`].
+    fn verdict(self, msg: &Message, run: Transforms) -> Verdict {
+        let notes = run.notes();
+        let event = |action: &str, detail: String| {
+            Some(HookEvent {
+                stage: "match_replace".into(),
+                action: action.into(),
+                direction: msg.direction.as_str().into(),
+                actor: None,
+                detail: Some(detail),
+            })
         };
-        let verdict = if applied.is_empty() {
-            Verdict::pass()
-        } else {
-            Verdict {
-                outcome: Outcome::Replace { head, body },
-                event: Some(HookEvent {
-                    stage: "match_replace".into(),
-                    action: "modified".into(),
-                    direction: msg.direction.as_str().into(),
-                    actor: None,
-                    detail: Some(detail),
-                }),
-            }
-        };
-        Box::pin(std::future::ready(verdict))
+        if self.rules.is_empty() {
+            return Verdict {
+                outcome: Outcome::Pass,
+                event: notes.and_then(|n| event("not_transformed", n)),
+            };
+        }
+        let mut detail = self.detail.clone();
+        if let Some(d) = self.decoded(msg, run) {
+            detail.push_str(&format!(
+                "; {} value{} decoded, encoded again before sending",
+                d.len(),
+                if d.len() == 1 { "" } else { "s" }
+            ));
+            msg.handoff.set(d);
+        }
+        if let Some(n) = notes {
+            detail.push_str("; not transformed: ");
+            detail.push_str(&n);
+        }
+        Verdict {
+            outcome: Outcome::Replace {
+                head: self.head,
+                body: self.body,
+            },
+            event: event("modified", detail),
+        }
+    }
+
+    fn decoded(&self, msg: &Message, run: Transforms) -> Option<Decoded> {
+        run.finish(self.only_decoded.then(|| {
+            (
+                (
+                    self.head.clone(),
+                    self.body.clone().or_else(|| msg.body.clone()),
+                ),
+                (msg.head.clone(), msg.body.clone()),
+            )
+        }))
     }
 }
 
@@ -1255,6 +1461,8 @@ impl Engine {
             Arc::new(crate::response_mods::ResponseModStage(Arc::downgrade(self))),
             Arc::new(crate::ext_hooks::ExtHookStage(Arc::downgrade(self))),
             Arc::new(InterceptStage(Arc::downgrade(self))),
+            // After everything that works on the text the rules decoded.
+            Arc::new(RestoreStage(Arc::downgrade(self))),
             // Last, so the queue shows the message as the client sent it.
             Arc::new(crate::connection::ConnectionStage(Arc::downgrade(self))),
             // After every edit, so a re-signed request's signature holds.
@@ -1279,7 +1487,7 @@ impl Engine {
         actor: &Origin,
         spec: oxytalon_store::RuleSpec,
     ) -> Result<MatchReplaceRule, Error> {
-        check_rule(&spec)?;
+        self.check_rule_here(&spec)?;
         let rule = self.store().add_match_replace_rule(actor, spec)?;
         self.rules_changed(actor)?;
         Ok(rule)
@@ -1292,7 +1500,7 @@ impl Engine {
         id: i64,
         spec: oxytalon_store::RuleSpec,
     ) -> Result<MatchReplaceRule, Error> {
-        check_rule(&spec)?;
+        self.check_rule_here(&spec)?;
         let rule = self.store().update_match_replace_rule(actor, id, spec)?;
         self.rules_changed(actor)?;
         Ok(rule)
@@ -1313,6 +1521,142 @@ impl Engine {
     pub fn delete_match_replace_rule(&self, actor: &Origin, id: i64) -> Result<(), Error> {
         self.store().delete_match_replace_rule(actor, id)?;
         self.rules_changed(actor)
+    }
+
+    /// [`check_rule`], and what only this project can tell: transforms are
+    /// on, and the workflows a transform names exist and run offline.
+    fn check_rule_here(&self, spec: &oxytalon_store::RuleSpec) -> Result<(), Error> {
+        let rule = compile_spec(spec)?;
+        if let Some(t) = &rule.transform {
+            self.require_module(crate::transform::MODULE)?;
+            for name in t.workflows() {
+                self.check_workflow_transform(name)?;
+            }
+        }
+        Ok(())
+    }
+
+    /// What the transforms of one message run with.
+    fn transforms(&self, workflows: bool) -> Transforms {
+        let off = self
+            .require_module(crate::transform::MODULE)
+            .err()
+            .map(|e| e.message);
+        Transforms::new(self.transform_options(workflows), off)
+    }
+
+    /// Run a rule that need not be saved (or switched on) on a stored flow's
+    /// request or response as received: what the later stages would see and
+    /// what would go out. A read: nothing is sent, stored or audited.
+    pub fn test_match_replace_rule(
+        &self,
+        spec: &oxytalon_store::RuleSpec,
+        flow_id: i64,
+    ) -> Result<RuleTest, Error> {
+        self.check_rule_here(spec)?;
+        let rule = compile_spec(spec)?;
+        let (msg, cut) = self.stored_message(rule.direction, flow_id)?;
+        let selected = rule
+            .filter
+            .as_ref()
+            .is_none_or(|q| q.matches_flow(None, &flow_view(&msg)));
+        let mut run = self.transforms(true);
+        let applied = apply_rules(
+            std::slice::from_ref(&rule),
+            &msg,
+            &self.decode_limits(),
+            &mut run,
+        );
+        let mut notes: Vec<String> = run.notes().into_iter().collect();
+        if !selected {
+            notes.push("the rule's filter does not select this flow".into());
+        }
+        if cut {
+            notes.push("the body was cut when it was captured".into());
+        }
+        let mut test = RuleTest {
+            flow_id,
+            direction: msg.direction.as_str(),
+            changed: !applied.rules.is_empty(),
+            decoded: 0,
+            encodes_the_same: None,
+            head: applied.head.clone(),
+            body: applied
+                .body
+                .clone()
+                .or_else(|| msg.body.clone())
+                .unwrap_or_default(),
+            notes,
+        };
+        if let Some(d) = applied.decoded(&msg, run) {
+            test.decoded = d.len();
+            let options = self.transform_options(true);
+            match d.encodes_the_same(&test.head, Some(&test.body), &options) {
+                Ok(same) => {
+                    test.encodes_the_same = Some(same);
+                    if !same {
+                        test.notes.push(
+                            "encoding the text again gives other bytes than were received; \
+                             values nobody changes still go out as received"
+                                .into(),
+                        );
+                    }
+                }
+                Err(e) => test
+                    .notes
+                    .push(format!("the text cannot be encoded again: {e}")),
+            }
+        }
+        Ok(test)
+    }
+
+    /// A stored flow's request or response as received, as the pipeline saw
+    /// it, and whether its body was cut at capture.
+    fn stored_message(&self, direction: Direction, flow_id: i64) -> Result<(Message, bool), Error> {
+        let reader = self.reader();
+        let flow = reader.flow(flow_id)?;
+        let captured = |m: &oxytalon_store::StoredMessage| -> Result<CapturedMessage, Error> {
+            Ok(CapturedMessage {
+                head: m.head.clone(),
+                body: reader.body(m.body_hash.as_deref())?,
+                body_truncated: m.body_truncated,
+                trailers: Vec::new(),
+            })
+        };
+        let (stored, request) = match direction {
+            Direction::Request => (
+                flow.original_request.as_ref().unwrap_or(&flow.request),
+                None,
+            ),
+            Direction::Response => (
+                flow.original_response
+                    .as_ref()
+                    .or(flow.response.as_ref())
+                    .ok_or_else(|| Error::invalid(format!("flow {flow_id} has no response")))?,
+                Some(captured(&flow.request)?),
+            ),
+        };
+        let m = captured(stored)?;
+        let cut = m.body_truncated;
+        Ok((
+            Message {
+                direction,
+                version: flow.http_version,
+                scheme: flow.scheme,
+                host: flow.host.clone(),
+                port: flow.port,
+                ip: flow.ip,
+                method: flow.method.clone(),
+                target: flow.target.clone(),
+                request,
+                head: m.head,
+                body: Some(m.body),
+                request_hooks: Vec::new(),
+                request_modified: false,
+                handoff: Default::default(),
+            },
+            cut,
+        ))
     }
 
     fn rules_changed(&self, actor: &Origin) -> Result<(), Error> {
@@ -1617,12 +1961,37 @@ impl Engine {
 
 /// Checks the store cannot do: the pattern compiles.
 pub(crate) fn check_rule(spec: &oxytalon_store::RuleSpec) -> Result<(), Error> {
+    compile_spec(spec).map(|_| ())
+}
+
+fn compile_spec(spec: &oxytalon_store::RuleSpec) -> Result<CompiledRule, Error> {
     compile_rule(&MatchReplaceRule {
         id: 0,
         position: 0,
         spec: spec.clone(),
     })
-    .map(|_| ())
+}
+
+/// What a rule does to a stored flow ([`Engine::test_match_replace_rule`]).
+#[derive(Debug, Clone, Serialize)]
+pub struct RuleTest {
+    pub flow_id: i64,
+    /// `request` or `response`.
+    pub direction: &'static str,
+    /// Whether the rule changed the message.
+    pub changed: bool,
+    /// Values decoded for a round trip.
+    pub decoded: usize,
+    /// For a round trip: whether encoding the decoded text again gives the
+    /// bytes received (`None` when nothing was decoded or it fails).
+    pub encodes_the_same: Option<bool>,
+    /// The message after the rule: what Intercept would hold.
+    #[serde(skip)]
+    pub head: Vec<u8>,
+    #[serde(skip)]
+    pub body: Vec<u8>,
+    /// Why something was left alone, and anything else worth knowing.
+    pub notes: Vec<String>,
 }
 
 /// Checks the store cannot do: the pattern compiles.
@@ -1760,6 +2129,7 @@ mod tests {
                 replacement: replacement.into(),
                 filter: None,
                 update_content_length: false,
+                transform: None,
             },
         })
         .unwrap()
@@ -1768,7 +2138,12 @@ mod tests {
     fn run(r: &CompiledRule, head: &str, body: Option<&str>) -> (String, Option<String>, bool) {
         let mut h = head.as_bytes().to_vec();
         let mut b = body.map(|b| b.as_bytes().to_vec());
-        let changed = r.apply(head.starts_with(':'), &mut h, &mut b);
+        let changed = r.apply(
+            head.starts_with(':'),
+            &mut h,
+            &mut b,
+            &mut Transforms::new(Default::default(), None),
+        );
         (
             String::from_utf8(h).unwrap(),
             b.map(|b| String::from_utf8(b).unwrap()),
@@ -1936,6 +2311,7 @@ mod tests {
                 replacement: String::new(),
                 filter: None,
                 update_content_length: false,
+                transform: None,
             },
         };
         assert_eq!(
@@ -1965,6 +2341,7 @@ mod tests {
             body: Some(b"stack trace".to_vec()),
             request_hooks: Vec::new(),
             request_modified: false,
+            handoff: Default::default(),
         };
         let v = flow_view(&msg);
         let q = |s: &str| Query::parse(s).unwrap().matches_flow(None, &v);

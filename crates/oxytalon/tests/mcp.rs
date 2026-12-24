@@ -801,6 +801,27 @@ async fn an_agent_works_under_supervision() {
         let added_id = added["rule"]["id"].as_i64().unwrap();
         assert_eq!(added["rule"]["replace"], "X-Forwarded-For: 127.0.0.1");
         m.ok("rule_remove", json!({ "id": added_id }));
+        // A transform instead of text: tried on a flow, then added.
+        let flow = m.ok("flows_query", json!({ "limit": 1 }))["flows"][0]["id"]
+            .as_i64()
+            .unwrap();
+        let mut open = json!({
+            "direction": "request", "part": "head", "match": "(HTTP/1.1)", "regex": true,
+            "transform": { "steps": ["base64"], "group": 1 },
+        });
+        open["flow_id"] = json!(flow);
+        let t = m.ok("rule_test", open.clone());
+        assert_eq!(t["changed"], true, "{t}");
+        assert!(t["head"]["text"].as_str().unwrap().contains("SFRUUC8xLjE="), "{t}");
+        open.as_object_mut().unwrap().remove("flow_id");
+        open["name"] = json!("open");
+        let e = m.err("rule_add", json!({ "name": "x", "direction": "request", "part": "body", "match": "a" }));
+        assert!(e["message"].as_str().unwrap().contains("replace"), "{e}");
+        let added = m.ok("rule_add", open);
+        assert_eq!(added["rule"]["transform"]["steps"], json!(["base64"]));
+        let t = m.ok("rule_test", json!({ "id": added["rule"]["id"], "flow_id": flow }));
+        assert_eq!(t["changed"], true, "{t}");
+        m.ok("rule_remove", json!({ "id": added["rule"]["id"] }));
 
         // --- Kill switch: pending actions are rejected, every call refused.
         oxy(&pp, &dd, &["agent", "policy", "set", "--mode", "ask"]);

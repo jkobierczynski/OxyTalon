@@ -26,6 +26,18 @@ fn proto() -> Messages {
     Messages(std::sync::Arc::new(Proto(schemas)))
 }
 
+/// One workflow, `app-encode`, that turns its payload around.
+struct AppEncode;
+
+impl WorkflowRunner for AppEncode {
+    fn run(&self, name: &str, input: &[u8]) -> Result<Vec<u8>, String> {
+        match name {
+            "app-encode" => Ok(input.iter().rev().copied().collect()),
+            _ => Err(format!("no workflow {name:?}")),
+        }
+    }
+}
+
 fn opts() -> Options {
     Options {
         vars: BTreeMap::from([("id".to_string(), b"42".to_vec())]),
@@ -33,6 +45,7 @@ fn opts() -> Options {
         seed: Some(7),
         limits: Limits::default(),
         messages: Some(proto()),
+        workflows: Some(Workflows(std::sync::Arc::new(AppEncode))),
     }
 }
 
@@ -354,6 +367,79 @@ fn wrap_builds_tags_that_parse() {
         x(std::str::from_utf8(&wrap("replace", &["a b", "it's"], b"a b")).expect("utf-8")),
         "it's"
     );
+}
+
+fn chain(steps: &[&str]) -> Chain {
+    let steps: Vec<String> = steps.iter().map(|s| s.to_string()).collect();
+    Chain::parse(&steps).unwrap_or_else(|e| panic!("{steps:?}: {e}"))
+}
+
+#[test]
+fn chains_run_in_order_and_wrap_expands_to_the_same() {
+    let decode = chain(&["d_url", "d_base64", "workflow(app-encode)"]);
+    assert_eq!(decode.to_string(), "d_url, d_base64, workflow(app-encode)");
+    let e = decode.run(b"%%%", &opts()).expect_err("not base64");
+    assert_eq!(e.tag.as_deref(), Some("d_base64"));
+    assert_eq!(decode.run(b"%59%32Jh", &opts()).unwrap().bytes, b"abc");
+    assert_eq!(decode.workflows().collect::<Vec<_>>(), ["app-encode"]);
+
+    let back = chain(&["workflow(app-encode)", "base64", "hex(' ')"]);
+    let tagged = back.wrap(b"abc").unwrap();
+    assert_eq!(
+        String::from_utf8_lossy(&tagged),
+        "<@hex(' ')><@base64><@workflow(app-encode)>abc</@workflow></@base64></@hex>"
+    );
+    assert_eq!(
+        expand(&tagged, &opts()).unwrap().bytes,
+        back.run(b"abc", &opts()).unwrap().bytes
+    );
+    // Text that is itself tags must not run when it is expanded.
+    assert!(back.wrap(b"a<@sha256>b</@sha256>").is_err());
+    assert!(back.wrap(b"</@base64>").is_err());
+}
+
+#[test]
+fn every_opposite_undoes_its_step() {
+    for (step, encoded) in [
+        ("d_base64", "aSA8Mz4mIQ=="),
+        ("d_base64url", "aSA8Mz4mIQ"),
+        ("d_url", "i%20%3C3%3E%26%21"),
+        ("d_url_plus", "i+%3C3%3E%26%21"),
+        ("d_hex", "69203c333e2621"),
+        ("d_octal_escape", "\\151\\040"),
+        ("d_html", "i &lt;3&gt;&amp;!"),
+        ("d_binary", "01101001 00100000"),
+        ("from_charcodes", "105,32"),
+        ("hex2dec", "ff"),
+        ("reverse", "abc"),
+    ] {
+        let c = chain(&[step]);
+        let plain = c.run(encoded.as_bytes(), &opts()).unwrap().bytes;
+        let again = c.inverse().unwrap().run(&plain, &opts()).unwrap().bytes;
+        assert_eq!(String::from_utf8_lossy(&again), encoded, "{step}");
+    }
+    let gz = chain(&["gzip", "base64"]);
+    let packed = gz.run(b"abc", &opts()).unwrap().bytes;
+    let un = gz.inverse().unwrap();
+    assert_eq!(un.to_string(), "d_base64, d_gzip");
+    assert_eq!(un.run(&packed, &opts()).unwrap().bytes, b"abc");
+    for step in ["auto_decode", "sha256", "workflow(app-encode)"] {
+        assert!(chain(&[step]).inverse().is_err(), "{step}");
+    }
+}
+
+#[test]
+fn chain_steps_are_checked() {
+    let bad = |s: &str| Chain::parse(&[s.to_string()]).expect_err(s).to_string();
+    assert!(bad("d_base46").contains("is not a tag"));
+    assert!(bad("d_base64><@x").contains("not a transform"));
+    assert!(bad("").contains("not a transform"));
+    assert!(bad("uuid").contains("does not transform"));
+    assert!(bad("set(a)").contains("does not transform"));
+    assert!(bad("raw").contains("does not transform"));
+    assert!(bad("workflow").contains("takes (name)"));
+    assert!(Chain::parse(&[]).is_err());
+    assert!(Chain::parse(&vec!["reverse".into(); MAX_STEPS + 1]).is_err());
 }
 
 #[test]

@@ -281,6 +281,7 @@ fn body_rule(pattern: &str, replacement: &str) -> RuleSpec {
         replacement: replacement.into(),
         filter: None,
         update_content_length: false,
+        transform: None,
     }
 }
 

@@ -281,6 +281,17 @@ oxytalon rules disable 2 / enable 2 / move 3 1 / rm 3
 
 Parts: `start-line` (HTTP/2: each pseudo-header line), `header` (the value of `--header`), `header-line` (each `Name: value` line; replaced by nothing it is removed), `head` (the head without its final empty line; `--regex --match '$' --replace '\r\nX-Added: 1'` adds a header) and `body`. Patterns are literal unless `--regex` (`regex` crate syntax, linear time; `$1` and `${name}` in the replacement). `--filter` takes a flow query, evaluated on the message in flight. `--update-content-length` sets `Content-Length` to the new body length after a change.
 
+**Decode, edit, encode again.** Instead of text, a rule can put its match through a chain of [transform tags](TRANSFORM.md) (`--transform`, repeated; `--group N` for one capture group). With `--restore` it is a round trip for applications that encode their API requests: the rules after it, extension hooks and Intercept see the plain text, and it is encoded again before the message is sent.
+
+```
+oxytalon rules add --name open --part param-value --regex --match '^eyJ[A-Za-z0-9+/]+={0,2}$' --transform d_base64 --restore
+oxytalon rules add --name own --part body --regex --match '"d":"([^"]+)"' --group 1 \
+    --transform 'workflow(app-open)' --restore --back 'workflow(app-close)'     # the application's own scheme
+oxytalon rules test 1 --flow 42                       # what a rule does to a stored flow; nothing is sent
+```
+
+Intercept shows a decoded value inside the tags that encode it (`<@base64>{"role":"user"}</@base64>`). A value nobody changed goes out with the bytes it came with; a changed one is encoded, and `Content-Length` follows. What cannot be decoded is left alone with a note; an edited value that cannot be encoded again drops the message with the reason. `--back` names the encoding steps where the opposite is not known, as for `workflow(NAME)`, which runs a saved workflow that neither sends nor runs commands. WebSocket rules take no transform, and rules do not run on Replay sends (write the tags there). In the desktop app: **Transform** and **Test** in the rule dialog.
+
 ### Intercept
 
 Off when the daemon starts. When on, matching requests (and with `--responses`, responses) wait in a queue until someone forwards or drops them, from the CLI, the desktop app or an agent; every client sees the queue live through `InterceptHeld` and `InterceptReleased` events. Holding one message never blocks other connections or other HTTP/2 streams.
@@ -313,7 +324,7 @@ The desktop's **Proxy > Settings** tab (and the same calls from the CLI and the 
 | History logging | `oxytalon proxy logging show\|set\|pause\|resume\|reset` | Pause recording, drop out-of-scope flows, store only heads (or nothing) for static assets, and set the capture limit. `Proxy-Connection` and `Proxy-Authorization` never leave the proxy. |
 | Response modification | `oxytalon proxy response-mods list\|enable\|disable\|filter\|reset` | Unhide hidden fields, enable disabled ones, remove `maxlength`, client-side validation, CSS or objects; the risky ones (remove JavaScript, strip `Secure` from cookies) need confirming. The original response stays on the flow. |
 | HTTP version and connections | `oxytalon proxy connection show\|set\|reset` | Force HTTP/1.0 or `Connection: close` towards the server or the client. |
-| Match-and-replace presets | `oxytalon rules presets`, `rules preset ID` | Starter rules: no conditional requests, mobile user agent, no `Accept-Encoding`, `X-Forwarded-For: 127.0.0.1`, strip CSP, strip HSTS. Rules can also match parameter names and values (query and form, decoded). |
+| Match-and-replace presets | `oxytalon rules presets`, `rules preset ID` | Starter rules: no conditional requests, mobile user agent, no `Accept-Encoding`, `X-Forwarded-For: 127.0.0.1`, strip CSP, strip HSTS, decode base64 JSON in parameters, decode base64 JSON in JSON bodies. Rules can also match parameter names and values (query and form, decoded). |
 | Network | `oxytalon network hosts\|upstream\|passthrough\|certs` | Hostname overrides, upstream HTTP or SOCKS5 proxies, TLS pass-through by host (also matched on the ClientHello's server name) and client TLS certificates. None of them can widen scope. (Moved here from the Project view in 0.7.0.) |
 | PwnFox containers | `oxytalon proxy pwnfox show\|on\|off` | Requests from the PwnFox Firefox extension's container tabs carry `X-PwnFox-Color`; the proxy strips it (the target never sees it) and colours the flow in History, so several accounts can be told apart side by side. On by default. |
 | Defaults for new projects | `oxytalon proxy defaults show\|save\|clear`, `init --no-defaults` | Save this project's proxy settings (and suppression rules) as the starting point of every new project. |

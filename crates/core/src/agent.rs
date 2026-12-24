@@ -1539,12 +1539,15 @@ impl Engine {
             }
             Action::RuleAdd(spec) => (
                 format!(
-                    "add match-and-replace rule {:?} ({} {}: {:?} -> {:?})",
+                    "add match-and-replace rule {:?} ({} {}: {:?} -> {})",
                     spec.name,
                     serde_name(&spec.direction),
                     serde_name(&spec.part),
                     spec.pattern,
-                    spec.replacement
+                    match &spec.transform {
+                        Some(t) => t.describe(),
+                        None => format!("{:?}", spec.replacement),
+                    }
                 ),
                 serde_json::json!({ "spec": spec }),
             ),

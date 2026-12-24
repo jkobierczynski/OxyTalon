@@ -108,7 +108,7 @@ Each module links to its section in **[docs/FEATURES.md](docs/FEATURES.md)**, wh
 | --- | --- |
 | [**Replay**](docs/FEATURES.md#replay) | Byte-exact resend with versions, redirects, connection reuse and diffs. |
 | [**Decoder**](docs/FEATURES.md#decoder) | URL, base64, hex, HTML, JS, compression, JWT and SHA-2 chains, with smart decode. |
-| [**Transform tags**](docs/FEATURES.md#transform-tags) | 67 Hackvertor-style tags (`<@base64>…</@base64>`) expanded in Replay, Fuzzer and race sends. |
+| [**Transform tags**](docs/FEATURES.md#transform-tags) | 68 Hackvertor-style tags (`<@base64>…</@base64>`) expanded in Replay, Fuzzer and race sends. |
 | [**Comparer**](docs/FEATURES.md#comparer-response-differential-analysis) | Word and structure diffs with dynamic values masked, across flows and identities. |
 | [**Sequencer**](docs/FEATURES.md#sequencer-token-randomness) | Token capture and randomness analysis (bit-level tests, FIPS 140-2). |
 | [**Session handling**](docs/FEATURES.md#session-handling-csrf-tokens-cookie-jar-macros) | Cookie jar, macros, CSRF tokens, bearer/API-key/OAuth 2 credentials, HMAC and AWS SigV4 signing, and a session check that logs in again. |

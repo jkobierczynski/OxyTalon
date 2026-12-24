@@ -17,9 +17,11 @@ use std::collections::BTreeMap;
 use std::fmt;
 use std::sync::Arc;
 
+mod chain;
 mod parse;
 mod tags;
 
+pub use chain::{Chain, MAX_STEPS};
 pub use tags::{ArgSpec, Category, Form, TAGS, TagInfo, info};
 
 use parse::{Node, Tag};
@@ -65,6 +67,25 @@ impl fmt::Debug for Messages {
     }
 }
 
+/// Runs a saved workflow on a value, for `<@workflow(name)>`: encodings of
+/// an application's own. The engine supplies it; without one the tag fails
+/// with a reason.
+pub trait WorkflowRunner: Send + Sync {
+    /// The output of workflow `name` with `input` as its payload, or why
+    /// there is none.
+    fn run(&self, name: &str, input: &[u8]) -> Result<Vec<u8>, String>;
+}
+
+/// A shared [`WorkflowRunner`].
+#[derive(Clone)]
+pub struct Workflows(pub Arc<dyn WorkflowRunner>);
+
+impl fmt::Debug for Workflows {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("Workflows(..)")
+    }
+}
+
 /// What an expansion starts from.
 #[derive(Debug, Clone, Default)]
 pub struct Options {
@@ -77,6 +98,8 @@ pub struct Options {
     pub limits: Limits,
     /// Schemas for the protobuf tags; they fail without them.
     pub messages: Option<Messages>,
+    /// Runs `<@workflow(name)>`; it fails without it.
+    pub workflows: Option<Workflows>,
 }
 
 /// The result of an expansion.
@@ -287,6 +310,7 @@ pub(crate) struct Cx {
     pub tags: usize,
     pub notes: Vec<String>,
     pub messages: Option<Messages>,
+    pub workflows: Option<Workflows>,
 }
 
 impl Cx {
@@ -304,6 +328,7 @@ impl Cx {
             tags: 0,
             notes: Vec::new(),
             messages: options.messages.clone(),
+            workflows: options.workflows.clone(),
         }
     }
 

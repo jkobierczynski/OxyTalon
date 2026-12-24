@@ -745,6 +745,23 @@ pub fn rule_spec_to_pb(s: RuleSpec) -> pb::MatchReplaceRuleSpec {
         replacement: s.replacement,
         filter: s.filter,
         update_content_length: s.update_content_length,
+        transform: s.transform.map(|t| pb::RuleTransform {
+            steps: t.steps,
+            group: t.group,
+            restore: t.restore,
+            back: t.back,
+        }),
+    }
+}
+
+pub fn rule_test_to_pb(t: oxytalon_core::RuleTest) -> pb::TestMatchReplaceRuleReply {
+    pb::TestMatchReplaceRuleReply {
+        changed: t.changed,
+        decoded: t.decoded as u32,
+        encodes_the_same: t.encodes_the_same,
+        head: t.head,
+        body: t.body,
+        notes: t.notes,
     }
 }
 
@@ -768,6 +785,12 @@ pub fn rule_spec_from_pb(s: pb::MatchReplaceRuleSpec) -> Result<RuleSpec, Error>
         replacement: s.replacement,
         filter: s.filter,
         update_content_length: s.update_content_length,
+        transform: s.transform.map(|t| oxytalon_store::RuleTransform {
+            steps: t.steps,
+            group: t.group,
+            restore: t.restore,
+            back: t.back,
+        }),
     })
 }
 
