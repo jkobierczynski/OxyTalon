@@ -151,6 +151,7 @@ pub fn inputs(op: &Op) -> Vec<Port> {
         Op::Each { .. } => vec![p("list", PortType::list_json())],
         Op::Color { .. } => vec![p("flow", Flow)],
         Op::Shell { .. } => vec![p("input", Str)],
+        Op::Pipe { .. } => vec![p("input", Str)],
         Op::Javascript { .. } => vec![p("input", Str)],
         Op::Log { .. } => vec![p("message", Str)],
         Op::Output { .. } => vec![p("value", Json)],
@@ -169,6 +170,7 @@ pub fn outputs(op: &Op, each_item: &PortType) -> Vec<Port> {
         | Op::Codec { .. }
         | Op::Replace { .. }
         | Op::Shell { .. }
+        | Op::Pipe { .. }
         | Op::Console { .. } => vec![p("value", Str)],
         Op::Send { .. } => vec![p("response", Json)],
         Op::Command { .. } | Op::Javascript { .. } => vec![p("result", Json)],
@@ -285,6 +287,7 @@ pub fn set_input(op: &mut Op, port: &str, template: String) -> Result<(), Error>
         }
         (Op::Color { flow, .. }, "flow") => opt(flow, template, port),
         (Op::Shell { input, .. }, "input") => opt(input, template, port),
+        (Op::Pipe { input, .. }, "input") => req(input, template, port),
         (Op::Javascript { input, .. }, "input") => opt(input, template, port),
         (Op::Log { message, .. }, "message") => req(message, template, port),
         (Op::Output { value, .. }, "value") => req(value, template, port),
@@ -432,6 +435,12 @@ fn samples() -> Vec<Op> {
         Op::Shell {
             command: String::new(),
             input: None,
+            into: String::new(),
+            error: None,
+        },
+        Op::Pipe {
+            tool: String::new(),
+            input: String::new(),
             into: String::new(),
             error: None,
         },

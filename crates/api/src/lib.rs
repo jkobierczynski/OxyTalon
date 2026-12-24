@@ -150,6 +150,16 @@ struct SetPanesReq {
     shell: Option<bool>,
 }
 
+/// `SetPipes`: the external tools, and whether they may run.
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SetPipesReq {
+    #[serde(default)]
+    tools: Option<Vec<oxytalon_core::pipes::PipeTool>>,
+    #[serde(default)]
+    allow: Option<bool>,
+}
+
 fn json_reply<T: serde::Serialize>(v: &T) -> Response<pb::OrganizerJsonReply> {
     Response::new(pb::OrganizerJsonReply {
         json: serde_json::to_string(v).unwrap_or_default(),
@@ -3265,6 +3275,47 @@ impl OxyTalon for Service {
         let r = from_json(&req.into_inner().json, "message panes run")?;
         Ok(json_reply(
             &blocking(&self.engine, move |e| e.run_message_panes(&actor, r)).await?,
+        ))
+    }
+
+    async fn get_pipes(
+        &self,
+        _req: Request<pb::PipesJsonRequest>,
+    ) -> Result<Response<pb::OrganizerJsonReply>, Status> {
+        Ok(json_reply(&blocking(&self.engine, |e| e.pipes()).await?))
+    }
+
+    async fn set_pipes(
+        &self,
+        req: Request<pb::PipesJsonRequest>,
+    ) -> Result<Response<pb::OrganizerJsonReply>, Status> {
+        let actor = self.actor(&req);
+        let r: SetPipesReq = from_json(&req.into_inner().json, "external tools")?;
+        if r.tools.is_none() && r.allow.is_none() {
+            return Err(Status::invalid_argument("give tools or allow"));
+        }
+        Ok(json_reply(
+            &blocking(&self.engine, move |e| {
+                if let Some(t) = r.tools {
+                    e.set_pipes(&actor, t)?;
+                }
+                match r.allow {
+                    Some(on) => e.set_pipes_allowed(&actor, on),
+                    None => e.pipes(),
+                }
+            })
+            .await?,
+        ))
+    }
+
+    async fn run_pipe(
+        &self,
+        req: Request<pb::PipesJsonRequest>,
+    ) -> Result<Response<pb::OrganizerJsonReply>, Status> {
+        let actor = self.actor(&req);
+        let r = from_json(&req.into_inner().json, "pipe run")?;
+        Ok(json_reply(
+            &blocking(&self.engine, move |e| e.run_pipe(&actor, r)).await?,
         ))
     }
 

@@ -56,9 +56,9 @@ pub use policy::{Approval, Policy};
 pub use ports::{Port, PortType};
 pub use run::{
     Checkpoint, ColorMark, CommandDone, CommandRequest, ConsoleRequest, Control, FindingDone, Host,
-    HostError, JobDone, JobRequest, RaisedFinding, ReadRequest, Report, RunInput, RunOptions,
-    RunStatus, SendRecord, SendRequest, Sent, ShellRequest, TraceStep, VarView, run, run_offline,
-    run_sync, run_with,
+    HostError, JobDone, JobRequest, PipeRequest, RaisedFinding, ReadRequest, Report, RunInput,
+    RunOptions, RunStatus, SendRecord, SendRequest, Sent, ShellRequest, TraceStep, VarView, run,
+    run_offline, run_sync, run_with,
 };
 pub use template::Template;
 
@@ -111,6 +111,17 @@ pub const COLORS: [&str; 9] = [
 
 /// Longest shell command of a `shell` step.
 pub const SHELL_COMMAND_MAX: usize = 4 * 1024;
+
+/// Longest id of a saved external tool (a `pipe` step's `tool`).
+pub const PIPE_ID_MAX: usize = 32;
+
+/// Whether `id` can name a saved external tool.
+pub fn is_pipe_id(id: &str) -> bool {
+    (1..=PIPE_ID_MAX).contains(&id.len())
+        && id
+            .bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+}
 
 /// Most arguments a `console` step's argv form may carry (argv[0] included).
 pub const MAX_CONSOLE_ARGS: usize = 64;
@@ -523,6 +534,19 @@ pub enum Op {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         error: Option<String>,
     },
+    /// Pipe `input` (a template) through one of the project's saved
+    /// external tools (`pipes.tools`, by id) and keep what the tool wrote in
+    /// `into`. The step only names the tool: the program and its arguments
+    /// are a person's, kept in the project. Off unless a person allows
+    /// pipes; never run for agents. A tool that fails or times out fails
+    /// the run, unless `error` names a variable for the reason.
+    Pipe {
+        tool: String,
+        input: String,
+        into: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        error: Option<String>,
+    },
     /// Open a streaming shell console on the daemon's host and go on at once
     /// (the command keeps running in the console). `into` gets the console's
     /// id, so a client — the workflow run panel — can take the person to it.
@@ -667,6 +691,22 @@ impl Workflow {
         self.steps
             .iter()
             .any(|s| matches!(s.op, Op::Shell { .. } | Op::Console { .. }))
+    }
+
+    /// The external tools its pipe steps run, sorted (a person must allow
+    /// those, and agents never run them).
+    pub fn pipes(&self) -> Vec<String> {
+        let mut out: Vec<String> = self
+            .steps
+            .iter()
+            .filter_map(|s| match &s.op {
+                Op::Pipe { tool, .. } => Some(tool.clone()),
+                _ => None,
+            })
+            .collect();
+        out.sort();
+        out.dedup();
+        out
     }
 
     /// Whether a run can act outside itself: it sends, or runs extension
@@ -957,6 +997,7 @@ impl Op {
             | Op::Findings { into, .. }
             | Op::Endpoints { into, .. }
             | Op::Shell { into, .. }
+            | Op::Pipe { into, .. }
             | Op::Console { into, .. }
             | Op::Javascript { into, .. } => Some(into),
             Op::Each { var, .. } => Some(var),
@@ -971,6 +1012,7 @@ impl Op {
             Op::Command { error, .. }
             | Op::Job { error, .. }
             | Op::Shell { error, .. }
+            | Op::Pipe { error, .. }
             | Op::Console { error, .. }
             | Op::Javascript { error, .. } => error.as_deref(),
             Op::Each { index, .. } => index.as_deref(),
@@ -994,6 +1036,7 @@ impl Op {
             Op::Each { .. } => "each",
             Op::Color { .. } => "color",
             Op::Shell { .. } => "shell",
+            Op::Pipe { .. } => "pipe",
             Op::Console { .. } => "console",
             Op::Javascript { .. } => "javascript",
             Op::Log { .. } => "log",
@@ -1294,6 +1337,32 @@ impl Op {
                 run::COp::Color {
                     color,
                     flow: flow.clone(),
+                }
+            }
+            Op::Pipe {
+                tool,
+                input,
+                into,
+                error,
+            } => {
+                if !is_pipe_id(tool) {
+                    return Err(Error::invalid(format!(
+                        "pipe step: tool is a saved tool's id (1 to {PIPE_ID_MAX} of a-z, 0-9 and -), not {tool:?}"
+                    )));
+                }
+                if input.is_empty() {
+                    return Err(Error::invalid(
+                        "pipe step: give an input, such as {{response.body}}",
+                    ));
+                }
+                if error.as_deref() == Some(into.as_str()) {
+                    return Err(Error::invalid("pipe step: into and error must differ"));
+                }
+                run::COp::Pipe {
+                    tool: tool.clone(),
+                    input: t(input)?,
+                    into: into.clone(),
+                    error: error.clone(),
                 }
             }
             Op::Shell {

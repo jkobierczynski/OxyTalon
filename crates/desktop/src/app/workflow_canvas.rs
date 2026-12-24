@@ -191,7 +191,9 @@ pub fn import_text(text: &str) -> Result<String, String> {
 fn op_color(op: &str) -> Color32 {
     match op {
         "branch" | "each" => Color32::from_rgb(0x8a, 0x5c, 0xd6),
-        "send" | "command" | "shell" | "console" | "job" => Color32::from_rgb(0xd0, 0x6a, 0x2a),
+        "send" | "command" | "shell" | "pipe" | "console" | "job" => {
+            Color32::from_rgb(0xd0, 0x6a, 0x2a)
+        }
         "findings" | "endpoints" => Color32::from_rgb(0x2a, 0x9a, 0xa8),
         "finding" => Color32::from_rgb(0xc0, 0x3a, 0x4a),
         "stop" => Color32::from_rgb(0x70, 0x70, 0x78),

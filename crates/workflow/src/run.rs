@@ -110,6 +110,20 @@ pub struct ShellRequest {
     pub input: Vec<u8>,
 }
 
+/// A saved external tool a `pipe` step wants to run (see [`Host::pipe`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PipeRequest {
+    pub step: String,
+    /// The tool's id in the project.
+    pub tool: String,
+    /// What the tool is given.
+    pub input: Vec<u8>,
+    /// The run's input request and its target, for tools whose arguments
+    /// name the URL.
+    pub request: Option<Vec<u8>>,
+    pub target: Option<String>,
+}
+
 /// A `console` step's request (see [`Host::console`]).
 pub struct ConsoleRequest {
     pub step: String,
@@ -185,6 +199,19 @@ pub trait Host {
         std::future::ready(Err(HostError::Failed(
             "shell steps are not allowed here: a person allows them in the project \
              (oxytalon workflow shell on), and agents never run them"
+                .into(),
+        )))
+    }
+
+    /// Run a saved external tool; `Ok(Err(reason))` when it ran and failed.
+    /// The default refuses: only hosts a person allowed pipes for run them.
+    fn pipe(
+        &mut self,
+        _req: PipeRequest,
+    ) -> impl Future<Output = Result<Result<Vec<u8>, String>, HostError>> + Send {
+        std::future::ready(Err(HostError::Failed(
+            "pipe steps are not allowed here: a person allows them in the project \
+             (oxytalon pipe allow on), and agents never run them"
                 .into(),
         )))
     }
@@ -559,6 +586,12 @@ pub(crate) enum COp {
         into: String,
         error: Option<String>,
     },
+    Pipe {
+        tool: String,
+        input: Template,
+        into: String,
+        error: Option<String>,
+    },
     Console {
         command: String,
         args: Option<Vec<Template>>,
@@ -592,6 +625,7 @@ impl COp {
             COp::Each { .. } => "each",
             COp::Color { .. } => "color",
             COp::Shell { .. } => "shell",
+            COp::Pipe { .. } => "pipe",
             COp::Console { .. } => "console",
             COp::Javascript { .. } => "javascript",
             COp::Log(_) => "log",
@@ -668,6 +702,7 @@ impl COp {
                     t(x);
                 }
             }
+            COp::Pipe { input, .. } => t(input),
             COp::Console { .. } => {}
             COp::Log(x) | COp::Output(x) => t(x),
             COp::Stop => {}
@@ -1545,6 +1580,48 @@ pub async fn run_with<H: Host>(
                     Ok(out) => {
                         if let Err(e) = keep_result(&mut vars, into, error.as_deref(), out) {
                             r.status = fail(format!("shell: {e}"));
+                            break;
+                        }
+                    }
+                    Err(HostError::Stopped(reason)) => {
+                        r.status = RunStatus::Stopped {
+                            step: step.label.clone(),
+                            reason,
+                        };
+                        break;
+                    }
+                    Err(
+                        HostError::OutOfScope(e) | HostError::Failed(e) | HostError::Refused(e),
+                    ) => {
+                        r.status = fail(e);
+                        break;
+                    }
+                }
+            }
+            COp::Pipe {
+                tool,
+                input: given,
+                into,
+                error,
+            } => {
+                let given = match given.render(&get) {
+                    Ok(v) => v,
+                    Err(e) => {
+                        r.status = fail(e);
+                        break;
+                    }
+                };
+                let req = PipeRequest {
+                    step: step.label.clone(),
+                    tool: tool.clone(),
+                    input: given,
+                    request: input.request.clone(),
+                    target: input.target.clone(),
+                };
+                match host.pipe(req).await {
+                    Ok(out) => {
+                        if let Err(e) = keep_result(&mut vars, into, error.as_deref(), out) {
+                            r.status = fail(format!("pipe {tool}: {e}"));
                             break;
                         }
                     }

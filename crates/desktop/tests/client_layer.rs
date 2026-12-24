@@ -3725,6 +3725,64 @@ fn the_request_table_through_the_client_layer() {
     assert!(refused.unwrap_err().contains("no saved view named"));
 }
 
+/// External tools through the client layer: saved and allowed (Proxy >
+/// Settings), then run on a message as Replay's right-click menu does.
+#[test]
+fn external_tools_through_the_client_layer() {
+    use oxytalon_desktop::client::PipesCall;
+
+    fn answer<T>(rx: std::sync::mpsc::Receiver<Result<T, String>>) -> T {
+        rx.recv_timeout(Duration::from_secs(30))
+            .expect("an answer")
+            .unwrap_or_else(|e| panic!("{e}"))
+    }
+
+    let dir = tempfile::tempdir().unwrap();
+    let project = oxytalon_core::create_project(&dir.path().join("p")).unwrap();
+    let backend = Backend::new(|| {}).unwrap();
+    let one = backend
+        .block_on(oxytalon_api::in_process(
+            &project,
+            SystemScopeSource::Fixed(SystemScope::Absent),
+        ))
+        .unwrap();
+    backend.attach(one.client.clone());
+    let mut h = Harness {
+        backend,
+        history: History::default(),
+        queue: InterceptQueue::default(),
+    };
+    h.wait("connected", |_, m| {
+        matches!(m, Msg::Conn(ConnState::Connected)).then_some(())
+    });
+
+    let call = |h: &Harness, c, v| answer(h.backend.pipes_json(c, v));
+    let got = call(&h, PipesCall::Get, serde_json::json!({}));
+    assert_eq!(got["allowed"], false, "{got}");
+    let saved = call(
+        &h,
+        PipesCall::Set,
+        serde_json::json!({"tools": [{"id": "echo", "title": "Echo", "command": "echo piped"}]}),
+    );
+    assert_eq!(saved["tools"][0]["timeout_s"], 10, "{saved}");
+    let on = call(&h, PipesCall::Set, serde_json::json!({"allow": true}));
+    assert_eq!(on["allowed"], true, "{on}");
+    assert_eq!(on["tools"][0]["id"], "echo", "the tools stay: {on}");
+    let raw = b"POST / HTTP/1.1\r\nContent-Length: 2\r\n\r\nhi";
+    let run = call(
+        &h,
+        PipesCall::Run,
+        serde_json::json!({
+            "tool": "echo",
+            "message": String::from_utf8(oxytalon_codec::text::base64_encode(raw, false)).unwrap(),
+        }),
+    );
+    assert_eq!(
+        run["text"], "POST / HTTP/1.1\r\nContent-Length: 5\r\n\r\npiped",
+        "{run}"
+    );
+}
+
 /// Message panes through the client layer: the defaults read, a pane saved
 /// (the desktop's Proxy > Settings editor), run on request bytes sent with
 /// the call (as Replay and Intercept do), and reset.

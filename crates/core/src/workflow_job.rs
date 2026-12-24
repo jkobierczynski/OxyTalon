@@ -20,8 +20,8 @@ use oxytalon_model::{Error, Origin};
 use oxytalon_store::{JobProgress, JobRecord, JobResult, now_ms};
 use oxytalon_workflow::{
     Checkpoint, CommandDone, CommandRequest, Compiled, ConsoleRequest, Control as RunControl, Host,
-    HostError, JobDone, JobRequest, ReadRequest, RunInput, RunStatus, SendRecord, SendRequest,
-    Sent, ShellRequest, Workflow,
+    HostError, JobDone, JobRequest, PipeRequest, ReadRequest, RunInput, RunStatus, SendRecord,
+    SendRequest, Sent, ShellRequest, Workflow,
 };
 use tokio::sync::watch;
 
@@ -393,6 +393,10 @@ impl Host for JobHost {
 
     async fn shell(&mut self, req: ShellRequest) -> Result<Result<Vec<u8>, String>, HostError> {
         self.inner.shell(req).await
+    }
+
+    async fn pipe(&mut self, req: PipeRequest) -> Result<Result<Vec<u8>, String>, HostError> {
+        self.inner.pipe(req).await
     }
 
     async fn console(&mut self, req: ConsoleRequest) -> Result<u64, HostError> {

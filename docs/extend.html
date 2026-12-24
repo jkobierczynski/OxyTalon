@@ -123,6 +123,7 @@ oxytalon fuzz start --from-flow 42 --payloads file:ids.txt --payload-workflow si
 <li><strong>As passive hooks</strong>: workflows that never send run on every flow the passive scanner scans, with an optional filter (people only).</li>
 <li><strong>As payload processors</strong> in the Fuzzer: each payload goes through the workflow before it is placed.</li>
 <li>A <code>command</code> step runs an extension's command (§36).</li>
+<li>A <code>pipe</code> step runs its input through one of your saved external tools (<a href="settings.html#external-tools">§25.11</a>). Agents never run a workflow that has one.</li>
 <li><strong>From a right-click menu</strong>: a <code>menu</code> block puts the workflow on the desktop's <strong>Run workflow ▸</strong> menu for a request, finding, endpoint or Fuzzer result; the target resolves to its flow and fills the workflow's parameters.</li>
 </ul>
 <p>The steps, conditions and templates are documented in <a href="https://github.com/jkobierczynski/OxyTalon/blob/main/docs/WORKFLOWS.md"><code>docs/WORKFLOWS.md</code></a>. The desktop <strong>Workflows</strong> view has the list, a JSON editor with step templates and an outline, Check, Save, Run and the hooks.</p>

@@ -357,7 +357,8 @@ pub(crate) fn regex_error(pattern: &str, e: &regex::Error) -> String {
     format!("invalid regex: {e}{hint}")
 }
 
-fn url_of(f: &FlowRecord) -> String {
+/// `scheme://host[:port]/path` of a stored flow.
+pub(crate) fn url_of(f: &FlowRecord) -> String {
     let scheme = f.scheme.as_str();
     let default = matches!((scheme, f.port), ("http", 80) | ("https", 443));
     let target = if f.target.starts_with('/') || f.target == "*" {

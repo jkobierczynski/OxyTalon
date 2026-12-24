@@ -89,7 +89,9 @@ pub(super) struct DetailPane {
 
 impl DetailPane {
     fn new(salt: &'static str, pane: crate::theme::MessagePane) -> Self {
-        let mut view = ByteEditor::new(salt, true).with_decoder_button();
+        let mut view = ByteEditor::new(salt, true)
+            .with_decoder_button()
+            .with_pipes();
         view.panes = Panes::Text;
         view.pane = Some(pane);
         // Built once per view (at start and when a project opens).

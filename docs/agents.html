@@ -84,7 +84,7 @@ mcp_servers:
 <p>The server speaks MCP 2026-07-28 (stateless) and the earlier revisions back to 2024-11-05 (the <code>initialize</code> handshake), as newline-delimited JSON-RPC 2.0. Requests run concurrently and <code>notifications/cancelled</code> stops one. Logs go to stderr. It works the same with a remote daemon: <code>oxytalon --remote ssh://… mcp</code>.</p>
 
 <h3 id="tools">37.2 Tool reference</h3>
-<p>185 tools, plus one per command of each loaded extension. <strong>read</strong> tools never need approval. <strong>change</strong> tools alter project state and <strong>send</strong> tools put traffic on the wire; both pass the agent policy (§37.3), except <code>replay_create</code>, <code>replay_edit</code>, <code>replay_settings</code>, <code>api_import</code>, <code>oast_new_payload</code> and the Organizer's saves and annotations and <code>flows_mark</code> (they send nothing to a target) and <code>job_cancel</code> (stopping your own job never waits). Start with <code>status</code>: it tells the agent the engagement, the scope layers, the proxy, its own policy, budget and pending approvals.</p>
+<p>186 tools, plus one per command of each loaded extension. <strong>read</strong> tools never need approval. <strong>change</strong> tools alter project state and <strong>send</strong> tools put traffic on the wire; both pass the agent policy (§37.3), except <code>replay_create</code>, <code>replay_edit</code>, <code>replay_settings</code>, <code>api_import</code>, <code>oast_new_payload</code> and the Organizer's saves and annotations and <code>flows_mark</code> (they send nothing to a target) and <code>job_cancel</code> (stopping your own job never waits). Start with <code>status</code>: it tells the agent the engagement, the scope layers, the proxy, its own policy, budget and pending approvals.</p>
 <table>
 <tr><th>Tool</th><th>Kind</th><th>What it does</th></tr>
 <tr><th colspan="3">Project &amp; scope</th></tr>
@@ -275,6 +275,7 @@ mcp_servers:
 <tr><td><code>workflows_list</code></td><td>read</td><td>Saved workflows with their definitions.</td></tr>
 <tr><td><code>workflow_get</code></td><td>read</td><td>One saved workflow.</td></tr>
 <tr><td><code>workflow_check</code></td><td>read</td><td>Check a definition without saving or running it; every problem names its step.</td></tr>
+<tr><td><code>pipes_list</code></td><td>read</td><td>The project's saved external tools and whether they may run (agents never run them).</td></tr>
 <tr><td><code>workflow_hooks_list</code></td><td>read</td><td>Workflows run as passive hooks on every scanned flow (only a person changes them).</td></tr>
 <tr><td><code>workflow_save</code></td><td>change</td><td>Save a workflow.</td></tr>
 <tr><td><code>workflow_delete</code></td><td>change</td><td>Delete a workflow; its flows and findings stay.</td></tr>

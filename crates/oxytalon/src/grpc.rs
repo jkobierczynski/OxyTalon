@@ -455,7 +455,7 @@ fn imports_of(source: &str) -> Vec<String> {
     out
 }
 
-fn b64(bytes: &[u8]) -> String {
+pub(crate) fn b64(bytes: &[u8]) -> String {
     String::from_utf8(oxytalon_codec::text::base64_encode(bytes, false)).unwrap_or_default()
 }
 

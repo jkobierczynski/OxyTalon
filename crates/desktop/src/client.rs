@@ -443,6 +443,17 @@ pub enum PanesCall {
     Run,
 }
 
+/// An external-tools call (polled by the caller).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PipesCall {
+    /// `GetPipes`.
+    Get,
+    /// `SetPipes`.
+    Set,
+    /// `RunPipe`.
+    Run,
+}
+
 /// Which JS Miner read a [`Reply::Js`] answers.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum JsKind {
@@ -2038,6 +2049,26 @@ impl Backend {
                 PanesCall::Get => c.get_message_panes(r).await?,
                 PanesCall::Set => c.set_message_panes(r).await?,
                 PanesCall::Run => c.run_message_panes(r).await?,
+            }
+            .into_inner();
+            serde_json::from_str(&reply.json).map_err(|e| Status::internal(e.to_string()))
+        })
+    }
+
+    /// An external-tools call, polled by the caller.
+    pub fn pipes_json(
+        &self,
+        call: PipesCall,
+        req: serde_json::Value,
+    ) -> Receiver<Result<serde_json::Value, String>> {
+        self.polled(move |mut c| async move {
+            let r = pb::PipesJsonRequest {
+                json: req.to_string(),
+            };
+            let reply = match call {
+                PipesCall::Get => c.get_pipes(r).await?,
+                PipesCall::Set => c.set_pipes(r).await?,
+                PipesCall::Run => c.run_pipe(r).await?,
             }
             .into_inner();
             serde_json::from_str(&reply.json).map_err(|e| Status::internal(e.to_string()))

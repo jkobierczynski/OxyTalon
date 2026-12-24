@@ -27,6 +27,7 @@ mod market;
 mod oast;
 mod organizer;
 mod panes;
+mod pipes;
 mod search;
 mod sessions;
 mod suppress;
@@ -137,6 +138,7 @@ pub fn tools() -> Vec<Tool> {
     all.extend(dom::tools());
     all.extend(market::tools());
     all.extend(panes::tools());
+    all.extend(pipes::tools());
     all.extend(search::tools());
     all.extend(transform::tools());
     all.extend(grep::tools());
@@ -1435,12 +1437,14 @@ pub async fn call(ctx: &Ctx, name: &str, args: &Map<String, Value>) -> R {
  Some(r) => r,
  None => match panes::call(ctx, other, &a).await {
 Some(r) => r,
+None => match pipes::call(ctx, other).await {
+Some(r) => r,
 None => search::call(ctx, other, &a).await.unwrap_or_else(|| Err(ToolError::invalid(
                                                                                 format!(
                                                                                     "unknown tool {other}"
                                                                                 ),
                                                                             )))
-} }
+} } }
                                                                         }
                                                                         }
                                                                     }

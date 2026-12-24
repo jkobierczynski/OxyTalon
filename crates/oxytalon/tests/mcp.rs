@@ -3674,6 +3674,59 @@ async fn an_agent_infers_an_api_from_captured_traffic() {
     .await;
 }
 
+/// An agent sees which external tools there are; no tool runs one, and a
+/// workflow of its own with a pipe step is refused.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_agent_sees_external_tools_and_never_runs_them() {
+    let dir = if cfg!(unix) {
+        tempfile::Builder::new().prefix("oxy").tempdir_in("/tmp")
+    } else {
+        tempfile::Builder::new().prefix("oxy").tempdir()
+    }
+    .unwrap();
+    let p = oxytalon_core::create_project(&dir.path().join("p")).unwrap();
+    let engine = Engine::open(
+        &p,
+        SystemScopeSource::Fixed(SystemScope::Absent),
+        oxytalon_net::Resolver::System,
+        "test",
+    )
+    .unwrap();
+    let person = Origin::User("tester".into());
+    let tools = json!([{"id": "echo", "title": "Echo", "command": "echo piped"}]);
+    engine
+        .set_pipes(&person, serde_json::from_value(tools).unwrap())
+        .unwrap();
+    engine.set_pipes_allowed(&person, true).unwrap();
+    serve(engine.clone(), &p).await;
+    let d = dir.path().to_path_buf();
+
+    blocking(move || {
+        let mut m = Mcp::start(&p, &d.join("mcp.log"));
+        m.call(
+            "initialize",
+            json!({ "protocolVersion": "2025-11-25", "capabilities": {}, "clientInfo": { "name": "t", "version": "1" } }),
+        );
+        m.send(&json!({ "jsonrpc": "2.0", "method": "notifications/initialized" }));
+        let list = m.ok("pipes_list", json!({}));
+        assert_eq!(list["allowed"], true, "{list}");
+        assert_eq!(list["tools"][0]["id"], "echo", "{list}");
+        let wf = json!({ "name": "w", "max_sends": 0, "steps": [
+            { "op": "pipe", "tool": "echo", "input": "x", "into": "out" }
+        ] });
+        let (_, r) = m.tool("workflow_run", json!({ "definition": wf, "url": "http://a.test/" }));
+        assert!(r.to_string().contains("external tools"), "{r}");
+    })
+    .await;
+    assert!(
+        !engine
+            .audit(100)
+            .unwrap()
+            .iter()
+            .any(|a| a.action == "pipe.run")
+    );
+}
+
 /// An agent lists the message panes and runs them on a stored flow (a read:
 /// a response's token decoded by the default pane); a flow is required.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
