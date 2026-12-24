@@ -1,0 +1,67 @@
+id = "content-type"
+name = "Content-type converter"
+version = "0.1.0"
+description = "Writes a request's body in another format (JSON, XML, form, multipart, plain text) with the headers to match, to test whether an endpoint also reads a format it was not meant to."
+api = "0.1"
+component = "content-type.wasm"
+categories = ["manual-tools"]
+# No capabilities: it only rewrites a request you already have. It sends
+# nothing and keeps no state.
+capabilities = []
+provides = ["command", "ui"]
+
+[[command]]
+name = "convert"
+description = "Convert the body of a request (or a body alone) in raw. to: json, xml, form, multipart or text (the body as it is, as text/plain). header_only changes only the Content-Type; typed writes numbers and booleans without quotes in JSON; root names the XML root element; drop_root leaves it out when reading XML; captured says raw comes from History, with its body already decoded. Sends nothing."
+risk = "read"
+params = { type = "object", required = ["raw", "to"], properties = { raw = { type = "string" }, to = { type = "string", enum = ["json", "xml", "form", "multipart", "text"] }, header_only = { type = "boolean" }, typed = { type = "boolean" }, root = { type = "string" }, drop_root = { type = "boolean" }, captured = { type = "boolean" } } }
+
+# The Decoder steps below; input is base64.
+[[command]]
+name = "to-json"
+description = "Convert a request's body, or a body alone, to JSON (the Decoder's step)."
+risk = "read"
+params = { type = "object", required = ["input"], properties = { input = { type = "string" } } }
+
+[[command]]
+name = "to-xml"
+description = "Convert a request's body, or a body alone, to XML (the Decoder's step)."
+risk = "read"
+params = { type = "object", required = ["input"], properties = { input = { type = "string" } } }
+
+[[command]]
+name = "to-form"
+description = "Convert a request's body, or a body alone, to a URL-encoded form (the Decoder's step)."
+risk = "read"
+params = { type = "object", required = ["input"], properties = { input = { type = "string" } } }
+
+[[transform]]
+name = "to-json"
+title = "Body to JSON"
+command = "to-json"
+description = "A request (with its headers) or a body alone, from XML, a form or multipart to JSON"
+
+[[transform]]
+name = "to-xml"
+title = "Body to XML"
+command = "to-xml"
+description = "A request (with its headers) or a body alone, from JSON, a form or multipart to XML"
+
+[[transform]]
+name = "to-form"
+title = "Body to form"
+command = "to-form"
+description = "A request (with its headers) or a body alone, from JSON, XML or multipart to a URL-encoded form"
+
+[[view]]
+name = "workbench"
+title = "Content types"
+kind = "tool"
+description = "Paste a request and convert its body to another format."
+
+[[view]]
+name = "flow"
+title = "Convert body"
+kind = "message"
+description = "This request with its body in another format."
+when = "method!=GET AND method!=HEAD AND req.head~\"content-type:\""

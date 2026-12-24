@@ -20,6 +20,8 @@ extensions/
     minimizer/             the request minimizer component (sends; uses the SDK + minimizer-core)
     modern-stack-core/     pure Supabase/Firebase/Next.js detection + probe logic, unit-tested on the host
     modern-stack/          the modern-stack workbench component (uses the SDK + modern-stack-core)
+    content-type-core/     pure JSON/XML/form/multipart body conversion, unit-tested on the host
+    content-type/          the content-type converter component (uses the SDK + content-type-core)
   registry-template/       the files of a registry kept on GitHub (see its KEEPING.md)
   scripts/build.sh         builds every example into an installable bundle under dist/
 ```
@@ -61,7 +63,7 @@ short, an extension is a `#![no_std]` crate that:
 
 ## Tests
 
-* `cargo test -p oxytalon-extension-sdk -p jwt-core -p csrf-core -p session-cookie-core -p minimizer-core -p modern-stack-core` —
+* `cargo test -p oxytalon-extension-sdk -p jwt-core -p csrf-core -p session-cookie-core -p minimizer-core -p modern-stack-core -p content-type-core` —
   the SDK's JSON/UI helpers and the examples' logic, on the host.
 * `crates/ext/tests/examples.rs` (in the main workspace) loads the built
   components through the real host and exercises them. It skips when

@@ -1,0 +1,10 @@
+[package]
+name = "content-type-core"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.97"
+license = "MIT OR Apache-2.0"
+description = "Pure request-body conversion (JSON, XML, form, multipart) for the OxyTalon content-type converter example (host-testable)."
+repository = "https://github.com/jkobierczynski/OxyTalon"
+publish = false
+
