@@ -5,8 +5,10 @@
 (the SDK workspace) and `docs/EXTENSION_SDK.md` (the walk-through). The four
 worked examples under `extensions/examples/` are the template to copy.
 **Status:** new extension. OxyTalon has no short-name capability today; this
-adds one as a loadable example extension, the first to use the `http-send`
-capability.
+adds one as a loadable example extension using the scope-checked `http-send`
+capability. If the `modern-stack` example (its `probe-supabase` /
+`probe-firebase` risk-`send` commands) has merged by the time you build this,
+copy its http-send command loop — it is the same pattern.
 
 This is a recon/discovery tool for authorized web-application assessments: it
 helps find files and directories that exist on an IIS server but are linked
@@ -192,6 +194,7 @@ A thin wrapper, like `csrf-poc/src/lib.rs`:
     `CalibrationReport` as JSON.
   - `"enumerate"` → `check` first (or take a calibration passed in), then drive
     an `Enumerator` the same way; return the recovered names as JSON.
+  If `modern-stack`'s `probe-*` commands exist, their send loop is the model.
 - The loop that turns a `Probe` into bytes: assemble a minimal HTTP/1.1 request
   (`"{method} {path} HTTP/1.1\r\nHost: {host}\r\n\r\n"`), call
   `http_send::send`, and map the `http-response` (status, head, body) into an
