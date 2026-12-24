@@ -1664,7 +1664,8 @@ mod tests {
         assert!(v["findings"][1].get("reproduce").is_none());
         let sarif: serde_json::Value = serde_json::from_str(&render(&i, Format::Sarif)).unwrap();
         let run = &sarif["runs"][0];
-        assert_eq!(run["results"].as_array().unwrap().len(), 3);
+        // Three findings and a component.
+        assert_eq!(run["results"].as_array().unwrap().len(), 4);
         assert_eq!(run["properties"]["belowMinTier"], 1);
         // Tentative and refuted findings, when a report includes them,
         // are capped at note and none.
@@ -1704,7 +1705,7 @@ mod tests {
         let driver = &run["tool"]["driver"];
         assert!(driver["name"].is_string(), "toolComponent.name is required");
         let rules = driver["rules"].as_array().unwrap();
-        assert_eq!(rules.len(), 2, "one rule per check");
+        assert_eq!(rules.len(), 3, "one rule per check, components included");
         for r in rules {
             assert!(r["id"].is_string(), "reportingDescriptor.id is required");
             assert!(
@@ -1714,7 +1715,7 @@ mod tests {
             assert!(r["shortDescription"]["text"].is_string());
         }
         let results = run["results"].as_array().unwrap();
-        assert_eq!(results.len(), 3);
+        assert_eq!(results.len(), 4, "three findings and a component");
         for res in results {
             assert!(
                 res["message"]["text"].is_string(),
