@@ -84,6 +84,43 @@ pub(crate) enum VulnCmd {
         #[arg(long)]
         no_wait: bool,
     },
+    /// Probe a host for files that reveal a product version (such as
+    /// `/CHANGELOG.txt` or a lock file in the web root) and fingerprint
+    /// them. A version match is Low at most, never confirmed.
+    Probe {
+        /// The host to probe (a bare host, or a URL whose scheme and port
+        /// are taken).
+        host: String,
+        /// The port (default: the busiest one seen on the host, else 443).
+        #[arg(long)]
+        port: Option<u16>,
+        /// `https` or `http` (default: last seen on the host, else https).
+        #[arg(long)]
+        scheme: Option<String>,
+        /// Extra paths to probe besides the built-in list (repeatable).
+        #[arg(long = "path")]
+        path: Vec<String>,
+        /// Probe only the given paths, skipping the built-in list.
+        #[arg(long)]
+        only_given: bool,
+        #[arg(long)]
+        rate: Option<f64>,
+        #[arg(long)]
+        max_requests: Option<u64>,
+        #[arg(long)]
+        timeout_ms: Option<u64>,
+        #[arg(long)]
+        max_duration_ms: Option<u64>,
+        /// Send through this session profile (logged in).
+        #[arg(long)]
+        session_profile: Option<String>,
+        /// Show the plan without sending anything.
+        #[arg(long)]
+        dry_run: bool,
+        /// Start the job and return without waiting for it.
+        #[arg(long)]
+        no_wait: bool,
+    },
     /// The signed feed that brings newer vulnerability data.
     #[command(subcommand)]
     Feed(FeedCmd),
@@ -155,6 +192,44 @@ pub(crate) async fn vuln(cmd: VulnCmd, c: &mut Client, out: &Output) -> Result<(
                 "dry_run": dry_run,
             });
             let v = read(c.start_vuln_confirm(body(req)).await)?;
+            if dry_run || no_wait {
+                out.ok(&v, || super::api::job_value_text(&v));
+                return Ok(());
+            }
+            let id = v["id"]
+                .as_i64()
+                .ok_or_else(|| Error::internal("start reply has no job id"))?;
+            let job = super::api::wait_job(c, id).await?;
+            out.ok(&job, || super::api::job_text(&job));
+        }
+        VulnCmd::Probe {
+            host,
+            port,
+            scheme,
+            path,
+            only_given,
+            rate,
+            max_requests,
+            timeout_ms,
+            max_duration_ms,
+            session_profile,
+            dry_run,
+            no_wait,
+        } => {
+            let req = json!({
+                "host": host,
+                "port": port,
+                "scheme": scheme,
+                "paths": path,
+                "only_given": only_given,
+                "rate": rate,
+                "max_requests": max_requests,
+                "timeout_ms": timeout_ms,
+                "max_duration_ms": max_duration_ms,
+                "session_profile": session_profile,
+                "dry_run": dry_run,
+            });
+            let v = read(c.start_version_probe(body(req)).await)?;
             if dry_run || no_wait {
                 out.ok(&v, || super::api::job_value_text(&v));
                 return Ok(());

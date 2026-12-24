@@ -3408,6 +3408,26 @@ impl OxyTalon for Service {
         }
     }
 
+    async fn start_version_probe(
+        &self,
+        req: Request<pb::VulnJsonRequest>,
+    ) -> Result<Response<pb::OrganizerJsonReply>, Status> {
+        let actor = self.actor(&req);
+        let r: oxytalon_core::vuln_probe::VersionProbeReq =
+            from_json(&req.into_inner().json, "version probe request")?;
+        if r.dry_run {
+            let job = blocking(&self.engine, move |e| e.preview_version_probe(&actor, &r)).await?;
+            return Ok(json_reply(&job));
+        }
+        match self
+            .perform(&actor, Action::VersionProbeStart(Box::new(r)))
+            .await?
+        {
+            Outcome::Job(job) => Ok(json_reply(&*job)),
+            o => Err(unexpected(o)),
+        }
+    }
+
     async fn list_js_assets(
         &self,
         req: Request<pb::JsJsonRequest>,

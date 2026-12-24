@@ -286,6 +286,8 @@ pub enum Action {
     ApiAuthzStart(Box<crate::api_authz::ApiAuthzSpec>),
     /// Confirm chosen CVEs against the target with the checks linked to them.
     VulnConfirmStart(Box<crate::vuln_confirm::ConfirmReq>),
+    /// Fetch a short list of version-revealing files and fingerprint them.
+    VersionProbeStart(Box<crate::vuln_probe::VersionProbeReq>),
     /// Set or clear the authorization policy of a stored API.
     ApiAuthzPolicySet {
         api: i64,
@@ -448,6 +450,7 @@ impl Action {
             | Action::GrpcReflectStart(_)
             | Action::ApiAuthzStart(_)
             | Action::VulnConfirmStart(_)
+            | Action::VersionProbeStart(_)
             | Action::SmuggleScanStart(_)
             | Action::JsMapFetch(_)
             | Action::RetestStart(_)
@@ -490,6 +493,7 @@ impl Action {
             Action::GrpcReflectStart(_) => crate::apis::MODULE,
             Action::ApiAuthzStart(_) => crate::apis::MODULE,
             Action::VulnConfirmStart(_) => crate::vuln::MODULE,
+            Action::VersionProbeStart(_) => crate::vuln::MODULE,
             Action::ApiAuthzPolicySet { .. } => crate::apis::MODULE,
             Action::SmuggleScanStart(_) => crate::smuggle::MODULE,
             Action::JsMapFetch(_) => crate::jsminer::MODULE,
@@ -537,6 +541,7 @@ impl Action {
             Action::GrpcReflectStart(_) => "grpc_reflect.start",
             Action::ApiAuthzStart(_) => "api_authz.start",
             Action::VulnConfirmStart(_) => "confirm.start",
+            Action::VersionProbeStart(_) => "vuln_probe.start",
             Action::ApiAuthzPolicySet { .. } => "api.authz.policy.set",
             Action::SmuggleScanStart(_) => "smuggle.start",
             Action::JsMapFetch(_) => "jsmap.fetch.start",
@@ -1201,6 +1206,7 @@ impl Engine {
             }
             Action::ApiAuthzStart(spec) => self.api_authz_planned(spec)?,
             Action::VulnConfirmStart(req) => self.confirm_planned(req)?,
+            Action::VersionProbeStart(req) => self.version_probe_planned(req)?,
             Action::SmuggleScanStart(spec) => self.smuggle_planned(spec)?,
             Action::CrawlStart(spec) => {
                 let planned = spec.max_pages.min(crate::crawl::MAX_PAGES) as u64;
@@ -1817,6 +1823,16 @@ impl Engine {
                     preview
                         .message
                         .unwrap_or_else(|| "confirm CVEs with their checks".into()),
+                    preview.config,
+                )
+            }
+            Action::VersionProbeStart(req) => {
+                let preview = self.preview_version_probe(actor, req)?;
+                target = Some(preview.target.clone());
+                (
+                    preview
+                        .message
+                        .unwrap_or_else(|| "probe version files".into()),
                     preview.config,
                 )
             }
@@ -2948,6 +2964,9 @@ impl Engine {
                 .map(|j| Outcome::Job(Box::new(j))),
             Action::VulnConfirmStart(req) => self
                 .start_confirm(&a, *req)
+                .map(|j| Outcome::Job(Box::new(j))),
+            Action::VersionProbeStart(req) => self
+                .start_version_probe(&a, *req)
                 .map(|j| Outcome::Job(Box::new(j))),
             Action::ApiAuthzPolicySet { api, policy } => {
                 blocking(Box::new(move |e| {

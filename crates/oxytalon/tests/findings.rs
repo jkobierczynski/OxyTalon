@@ -746,6 +746,13 @@ fn components_from_the_cli(p: &std::path::Path) {
         (3, Some("not_found")),
         "{v}"
     );
+
+    // The version probe plans without sending (dry run).
+    let (code, v) = oxy(p, &["vuln", "probe", "scanme.lab", "--dry-run"]);
+    assert_eq!(code, 0, "{v}");
+    assert_eq!(v["data"]["kind"], "version_probe", "{v}");
+    assert_eq!(v["data"]["state"], "preview", "{v}");
+    assert_eq!(v["data"]["id"], 0, "{v}");
 }
 
 /// A keeper makes a feed without a project, and a project takes it in.

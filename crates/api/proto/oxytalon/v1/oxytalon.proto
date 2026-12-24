@@ -971,6 +971,13 @@ service OxyTalon {
   // A CVE with no check stays at version level. Person or agent (Send class).
   rpc StartVulnConfirm(VulnJsonRequest) returns (OrganizerJsonReply);
 
+  // Fetch a short list of files that reveal a product version (such as
+  // `/CHANGELOG.txt` or a lock file in the web root) through the scope-checked
+  // connector and feed each response to the fingerprint engine, so components
+  // and version-level findings are recorded. A version match is Low at most
+  // and never confirmed. `dry_run` previews. Person or agent (Send class).
+  rpc StartVersionProbe(VulnJsonRequest) returns (OrganizerJsonReply);
+
   // JS Miner (module `jsminer`): reads of what the passive analysis of
   // captured JavaScript stored, and an on-demand analysis. Nothing is sent,
   // stored or audited. The request is a JSON string shaped for each op (see
