@@ -479,7 +479,7 @@ fn base_tools() -> Vec<Tool> {
         ro(
             "rule_presets_list",
             "List match-and-replace presets",
-            "Starter match-and-replace rules (drop conditional headers, mobile User-Agent, remove Accept-Encoding, add X-Forwarded-For: 127.0.0.1, strip CSP and HSTS). Each comes with the fields rule_add takes; add one with rule_add (it may need a person's approval).",
+            "Starter match-and-replace rules (drop conditional headers, mobile User-Agent, remove Accept-Encoding, add X-Forwarded-For: 127.0.0.1, strip CSP and HSTS, decode base64 JSON in parameters or JSON bodies). Each comes with the fields rule_add takes; add one with rule_add (it may need a person's approval).",
             obj(json!({}), &[]),
         ),
         ro(
@@ -491,14 +491,14 @@ fn base_tools() -> Vec<Tool> {
         Tool {
             name: "ws_rule_add",
             title: "Add a WebSocket match-and-replace rule",
-            description: "Add a WebSocket match-and-replace rule at the end of the list. It rewrites the payload of every relayed WebSocket data message of its direction (optionally only on connections whose handshake matches filter). Literal unless regex (Rust regex syntax, $1 in the replacement). May need a person's approval (see wait_s).",
+            description: "Add a WebSocket match-and-replace rule at the end of the list. It rewrites the payload of every relayed WebSocket data message of its direction (optionally only on connections whose handshake matches filter). Literal unless regex (Rust regex syntax, $1 in the replacement). With transform, the match is run through transform tags instead, such as decoding base64, and with restore encoded again before it is sent. Try a rule first with rule_test. May need a person's approval (see wait_s).",
             input_schema: obj(
                 merge(
                     json!({
                         "name": { "type": "string" },
                         "direction": { "type": "string", "enum": ["to_server", "to_client"] },
                         "match": { "type": "string", "description": "The pattern." },
-                        "replace": { "type": "string", "description": "The replacement (may be empty)." },
+                        "replace": { "type": "string", "description": "The replacement (may be empty; leave it out with transform)." },
                         "regex": { "type": "boolean" },
                         "filter": { "type": "string", "description": "A flow query over the handshake; the rule applies only on matching connections." },
                         "enabled": { "type": "boolean", "description": "Default true." }
@@ -541,27 +541,28 @@ fn base_tools() -> Vec<Tool> {
             idempotent: true,
             open_world: false,
         },
+        ro(
+            "rule_test",
+            "Test a match-and-replace rule on a flow",
+            "What a rule does to one stored flow's request or response as it was received: the message the later stages and Intercept would see, whether decoded values (transform with restore) encode to the same bytes again, and notes on what was left alone. Give id for a saved rule, or the fields rule_add takes (name may be left out). Nothing is sent or stored.",
+            obj(
+                merge(
+                    json!({
+                        "flow_id": { "type": "integer" },
+                        "id": { "type": "integer", "description": "A saved rule." }
+                    }),
+                    rule_fields(),
+                ),
+                &["flow_id"],
+            ),
+        ),
         Tool {
             name: "rule_add",
             title: "Add a match-and-replace rule",
             description: "Add a match-and-replace rule at the end of the list. It applies to every proxied message of its direction (optionally only to flows matching filter). Parts: start_line, header (the value of header_name), header_line (each 'Name: value' line; replaced by nothing it is removed; an empty match adds replace as a header when the message has none of that name), head, body, and for requests param_name / param_value (each query and urlencoded form parameter, matched decoded and form-encoded again; a name replaced by nothing removes the parameter). Literal unless regex (Rust regex syntax, $1 in the replacement). May need a person's approval (see wait_s).",
             input_schema: obj(
-                merge(
-                    json!({
-                        "name": { "type": "string" },
-                        "direction": { "type": "string", "enum": ["request", "response"] },
-                        "part": { "type": "string", "enum": ["start_line", "header", "header_line", "head", "body", "param_name", "param_value"] },
-                        "header_name": { "type": "string", "description": "For part header." },
-                        "match": { "type": "string", "description": "The pattern." },
-                        "replace": { "type": "string", "description": "The replacement (may be empty)." },
-                        "regex": { "type": "boolean" },
-                        "filter": { "type": "string", "description": "A flow query; the rule applies only to matching flows." },
-                        "update_content_length": { "type": "boolean" },
-                        "enabled": { "type": "boolean", "description": "Default true." }
-                    }),
-                    wait.clone(),
-                ),
-                &["name", "direction", "part", "match", "replace"],
+                merge(rule_fields(), wait.clone()),
+                &["name", "direction", "part", "match"],
             ),
             read_only: false,
             destructive: false,
@@ -1246,9 +1247,36 @@ async fn replay_settings(ctx: &Ctx, a: &Args<'_>) -> R {
     }))
 }
 
+/// The input fields of a match-and-replace rule.
+fn rule_fields() -> Value {
+    json!({
+        "name": { "type": "string" },
+        "direction": { "type": "string", "enum": ["request", "response"] },
+        "part": { "type": "string", "enum": ["start_line", "header", "header_line", "head", "body", "param_name", "param_value"] },
+        "header_name": { "type": "string", "description": "For part header." },
+        "match": { "type": "string", "description": "The pattern." },
+        "replace": { "type": "string", "description": "The replacement (may be empty)." },
+        "regex": { "type": "boolean" },
+        "transform": {
+            "type": "object",
+            "description": "Transform the match instead of replacing it (replace must be empty).",
+            "properties": {
+                "steps": { "type": "array", "items": { "type": "string" }, "description": "Transform tags without brackets, applied in order: d_url, d_base64, d_gzip, workflow(NAME) (see transform_tags_list)." },
+                "group": { "type": "integer", "minimum": 0, "description": "Transform this capture group only; 0 (default) is the whole match." },
+                "restore": { "type": "boolean", "description": "Round trip: later rules and Intercept work on the plain text, and it is encoded again before it is sent; unchanged values keep their original bytes." },
+                "back": { "type": "array", "items": { "type": "string" }, "description": "With restore: the steps that encode again; default the opposite of steps (needed for workflows)." }
+            },
+            "required": ["steps"]
+        },
+        "filter": { "type": "string", "description": "A flow query; the rule applies only to matching flows." },
+        "update_content_length": { "type": "boolean" },
+        "enabled": { "type": "boolean", "description": "Default true." }
+    })
+}
+
 fn rule_json(r: &pb::MatchReplaceRule) -> Value {
     let s = r.spec.clone().unwrap_or_default();
-    json!({
+    let mut v = json!({
         "id": r.id,
         "position": r.position,
         "enabled": s.enabled,
@@ -1261,7 +1289,13 @@ fn rule_json(r: &pb::MatchReplaceRule) -> Value {
         "replace": clip(&s.replacement, MAX_FIELD),
         "filter": s.filter,
         "update_content_length": s.update_content_length,
-    })
+    });
+    if let Some(t) = &s.transform {
+        v["transform"] = json!({
+            "steps": t.steps, "group": t.group, "restore": t.restore, "back": t.back,
+        });
+    }
+    v
 }
 
 fn ws_rule_json(r: &pb::WsMatchReplaceRule) -> Value {
@@ -1359,6 +1393,7 @@ pub async fn call(ctx: &Ctx, name: &str, args: &Map<String, Value>) -> R {
         }
         "rules_list" => rules_list(ctx).await,
         "rule_presets_list" => rule_presets_list(ctx).await,
+        "rule_test" => rule_test(ctx, &a).await,
         "rule_add" => rule_add(ctx, &a).await,
         "rule_set_enabled" => rule_set_enabled(ctx, &a).await,
         "rule_remove" => rule_remove(ctx, &a).await,
@@ -2460,19 +2495,83 @@ async fn rule_presets_list(ctx: &Ctx) -> R {
     }).collect::<Vec<_>>() }))
 }
 
-async fn rule_add(ctx: &Ctx, a: &Args<'_>) -> R {
-    let spec = pb::MatchReplaceRuleSpec {
+/// The rule its fields describe.
+fn rule_spec(a: &Args<'_>, name: String) -> Result<pb::MatchReplaceRuleSpec, ToolError> {
+    let transform = match a.0.get("transform") {
+        None | Some(Value::Null) => None,
+        Some(Value::Object(t)) => {
+            const KEYS: [&str; 4] = ["steps", "group", "restore", "back"];
+            if let Some(k) = t.keys().find(|k| !KEYS.contains(&k.as_str())) {
+                return Err(ToolError::invalid(format!("transform has no field {k:?}")));
+            }
+            let t = Args(t);
+            Some(pb::RuleTransform {
+                steps: t.strs("steps")?,
+                group: u32::try_from(t.int("group")?.unwrap_or(0))
+                    .map_err(|_| ToolError::invalid("group must be 0 or more"))?,
+                restore: t.flag("restore")?,
+                back: t.strs("back")?,
+            })
+        }
+        Some(_) => return Err(ToolError::invalid("transform must be an object")),
+    };
+    Ok(pb::MatchReplaceRuleSpec {
         enabled: a.bool("enabled")?.unwrap_or(true),
-        name: a.req_str("name")?,
+        name,
         direction: a.req_str("direction")?,
         part: a.req_str("part")?,
         header_name: a.str("header_name")?,
         regex: a.flag("regex")?,
         pattern: a.req_str("match")?,
-        replacement: a.req_str("replace")?,
+        replacement: match &transform {
+            Some(_) => a.str("replace")?.unwrap_or_default(),
+            None => a.req_str("replace")?,
+        },
         filter: a.str("filter")?,
         update_content_length: a.flag("update_content_length")?,
+        transform,
+    })
+}
+
+async fn rule_test(ctx: &Ctx, a: &Args<'_>) -> R {
+    let spec = match a.int("id")? {
+        Some(id) => all_rules(ctx)
+            .await?
+            .into_iter()
+            .find(|r| r.id == id)
+            .and_then(|r| r.spec)
+            .ok_or_else(|| ToolError {
+                code: "not_found".into(),
+                message: format!("no match-and-replace rule {id}"),
+                data: None,
+            })?,
+        None => rule_spec(a, a.str("name")?.unwrap_or_else(|| "test".into()))?,
     };
+    let r = ctx
+        .client()
+        .test_match_replace_rule(ctx.req(pb::TestMatchReplaceRuleRequest {
+            spec: Some(spec),
+            flow_id: a.req_int("flow_id")?,
+        }))
+        .await?
+        .into_inner();
+    let part = |b: &[u8]| {
+        let shown = &b[..b.len().min(DEFAULT_PART_BYTES as usize)];
+        let (text, encoding, _) = crate::render::bytes_text(shown);
+        json!({ "text": text, "encoding": encoding, "len": b.len(), "truncated": shown.len() < b.len() })
+    };
+    Ok(json!({
+        "changed": r.changed,
+        "decoded": r.decoded,
+        "encodes_the_same": r.encodes_the_same,
+        "head": part(&r.head),
+        "body": part(&r.body),
+        "notes": r.notes,
+    }))
+}
+
+async fn rule_add(ctx: &Ctx, a: &Args<'_>) -> R {
+    let spec = rule_spec(a, a.req_str("name")?)?;
     match ctx.client().add_match_replace_rule(ctx.req(spec)).await {
         Ok(r) => Ok(json!({ "rule": rule_json(&r.into_inner()) })),
         Err(s) => pending_or(ctx, a, s, DEFAULT_PART_BYTES).await,
@@ -3222,6 +3321,7 @@ mod tests {
             "intercept_list",
             "intercept_get",
             "rules_list",
+            "rule_test",
             "audit_tail",
             "approval_status",
             "findings_list",

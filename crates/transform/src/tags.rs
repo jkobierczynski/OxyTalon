@@ -485,6 +485,15 @@ pub static TAGS: &[TagInfo] = &[
         "<@sql_char(mssql)>ab</@sql_char>",
         "CHAR(97)+CHAR(98)",
     ),
+    t(
+        "workflow",
+        C::Convert,
+        Wrap,
+        &[req("name")],
+        "run a saved workflow on the content (its payload) and take its output: for an application's own encoding; it must not send or run commands",
+        "<@workflow(app-encode)>abc</@workflow>",
+        "cba",
+    ),
     // ---- string
     t(
         "repeat",
@@ -990,6 +999,13 @@ pub(crate) fn apply(
                 .collect::<Vec<_>>()
                 .join(sep)
                 .into_bytes()
+        }
+        "workflow" => {
+            let name = a(0).unwrap_or("");
+            let Some(w) = &cx.workflows else {
+                return Err("no saved workflows to run here".into());
+            };
+            w.0.run(name, input)?
         }
         "protobuf" => protobuf(cx, a(0).unwrap_or(""), input)?,
         "grpc" => {

@@ -1067,6 +1067,21 @@ impl OxyTalon for Service {
         }))
     }
 
+    async fn test_match_replace_rule(
+        &self,
+        req: Request<pb::TestMatchReplaceRuleRequest>,
+    ) -> Result<Response<pb::TestMatchReplaceRuleReply>, Status> {
+        let r = req.into_inner();
+        let mut spec = convert::rule_spec_from_pb(r.spec.unwrap_or_default()).map_err(to_status)?;
+        let flow = r.flow_id;
+        let t = blocking(&self.engine, move |e| {
+            spec.validate()?;
+            e.test_match_replace_rule(&spec, flow)
+        })
+        .await?;
+        Ok(Response::new(convert::rule_test_to_pb(t)))
+    }
+
     async fn add_match_replace_rule(
         &self,
         req: Request<pb::MatchReplaceRuleSpec>,
@@ -2902,6 +2917,36 @@ impl OxyTalon for Service {
             "widens": compiled.policy.widens(),
             "connections": def.connections,
         })))
+    }
+
+    async fn workflow_from_flows(
+        &self,
+        req: Request<pb::WorkflowDebugRequest>,
+    ) -> Result<Response<pb::OrganizerJsonReply>, Status> {
+        let r: oxytalon_core::workflow_chain::ChainReq =
+            serde_json::from_str(&req.into_inner().json).map_err(|e| {
+                to_status(oxytalon_model::Error::invalid(format!(
+                    "chain request: {e}"
+                )))
+            })?;
+        Ok(json_reply(
+            &blocking(&self.engine, move |e| e.chain_from_flows(&r)).await?,
+        ))
+    }
+
+    async fn workflow_reading(
+        &self,
+        req: Request<pb::WorkflowDebugRequest>,
+    ) -> Result<Response<pb::OrganizerJsonReply>, Status> {
+        let r: oxytalon_core::workflow_chain::ReadingReq =
+            serde_json::from_str(&req.into_inner().json).map_err(|e| {
+                to_status(oxytalon_model::Error::invalid(format!(
+                    "reading request: {e}"
+                )))
+            })?;
+        Ok(json_reply(
+            &blocking(&self.engine, move |e| e.chain_reading(&r)).await?,
+        ))
     }
 
     async fn workflow_ports(

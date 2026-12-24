@@ -230,6 +230,8 @@ async fn rules_and_intercept_from_the_cli() {
             "mobile-user-agent",
             "x-forwarded-for-localhost",
             "strip-csp",
+            "decode-base64-params",
+            "decode-base64-json-fields",
         ] {
             assert!(ids.iter().any(|i| i == id), "{ids:?}");
         }
@@ -251,6 +253,60 @@ async fn rules_and_intercept_from_the_cli() {
         let hsts = v["data"]["id"].as_i64().unwrap().to_string();
         let (code, _) = oxy(p, &["--oneshot", "rules", "preset", "nope"]);
         assert_ne!(code, 0);
+        // A transform in place of the text, changed and taken away by options.
+        let (code, v) = oxy(
+            p,
+            &[
+                "--oneshot",
+                "rules",
+                "add",
+                "--name",
+                "open",
+                "--part",
+                "param-value",
+                "--regex",
+                "--match",
+                "^eyJ",
+                "--transform",
+                "d_url",
+                "--transform",
+                "d_base64",
+                "--restore",
+            ],
+        );
+        assert_eq!(code, 0, "{v}");
+        let t = &v["data"]["spec"]["transform"];
+        assert_eq!(t["steps"], serde_json::json!(["d_url", "d_base64"]));
+        assert_eq!(t["restore"], true);
+        let open = v["data"]["id"].as_i64().unwrap().to_string();
+        let edit = |args: &[&str]| {
+            let mut all = vec!["--oneshot", "rules", "edit", &open];
+            all.extend(args);
+            oxy(p, &all)
+        };
+        let (code, v) = edit(&["--back", "base64url"]);
+        assert_eq!(code, 0, "{v}");
+        let t = &v["data"]["spec"]["transform"];
+        assert_eq!(t["back"], serde_json::json!(["base64url"]));
+        assert_eq!(t["steps"], serde_json::json!(["d_url", "d_base64"]));
+        // A hash cannot be undone, and an unknown step is named.
+        let (code, v) = edit(&["--transform", "sha256", "--back", ""]);
+        assert_eq!(code, 2, "{v}");
+        let (code, v) = edit(&["--transform", "d_nope"]);
+        assert_eq!(code, 2);
+        assert!(v["error"]["message"].as_str().unwrap().contains("d_nope"));
+        let (code, v) = edit(&["--transform", "", "--replace", "x"]);
+        assert_eq!(code, 2, "one or the other: {v}");
+        let (code, v) = edit(&["--transform", ""]);
+        assert_eq!(code, 0, "{v}");
+        assert!(v["data"]["spec"]["transform"].is_null(), "{v}");
+        let (code, _) = oxy(p, &["--oneshot", "rules", "test", "--flow", "1"]);
+        assert_eq!(code, 2, "a test needs a rule");
+        let (code, v) = oxy(p, &["--oneshot", "rules", "test", &open, "--flow", "999"]);
+        assert_ne!(code, 0);
+        assert_eq!(v["error"]["code"], "not_found", "{v}");
+        let (code, _) = oxy(p, &["--oneshot", "rules", "rm", &open]);
+        assert_eq!(code, 0);
         // The empty-match form by hand; anything but `Name: value` is refused.
         let (code, v) = oxy(
             p,

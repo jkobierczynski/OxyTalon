@@ -16,10 +16,11 @@
 
 use oxytalon_model::{CapturedMessage, Error, HookEvent, NewFlow};
 pub use oxytalon_transform::Expanded;
-use std::sync::Arc;
+use std::collections::BTreeMap;
+use std::sync::{Arc, Mutex};
 
 use oxytalon_model::ErrorCode;
-use oxytalon_transform::{MessageEncoder, Messages, Options};
+use oxytalon_transform::{MessageEncoder, Messages, Options, WorkflowRunner, Workflows};
 
 use crate::Engine;
 
@@ -88,8 +89,12 @@ impl Engine {
         }
         let Expanded {
             bytes, tags, notes, ..
-        } = oxytalon_transform::expand_request(raw, &self.transform_options(), true)
-            .map_err(tag_error)?;
+        } = oxytalon_transform::expand_request(
+            raw,
+            &self.transform_options(runs_workflows(raw)),
+            true,
+        )
+        .map_err(tag_error)?;
         Ok(Some(Transformed {
             tagged: raw.to_vec(),
             sent: bytes,
@@ -102,8 +107,9 @@ impl Engine {
 impl Engine {
     /// The options every expansion starts from: the stored gRPC models'
     /// schemas for `<@grpc(type)>` and `<@protobuf(type)>`, while the `api`
-    /// module is on and any model has them.
-    pub(crate) fn transform_options(&self) -> Options {
+    /// module is on and any model has them, and with `workflows` the saved
+    /// workflows for `<@workflow(name)>`.
+    pub(crate) fn transform_options(&self, workflows: bool) -> Options {
         let messages = if self.require_module(crate::apis::MODULE).is_ok() {
             let schemas: Vec<_> = self
                 .api_models()
@@ -117,7 +123,92 @@ impl Engine {
         };
         Options {
             messages,
+            workflows: workflows.then(|| Workflows(Arc::new(self.workflow_transforms()))),
             ..Options::default()
+        }
+    }
+
+    fn workflow_transforms(&self) -> WorkflowTransforms {
+        WorkflowTransforms {
+            saved: self
+                .store()
+                .workflows()
+                .map(|l| l.into_iter().map(|w| (w.name, w.definition)).collect())
+                .map_err(|e| e.message),
+            ready: Mutex::default(),
+        }
+    }
+
+    /// Check that `name` is a workflow a transform can run: it exists and
+    /// works offline, on the value alone.
+    pub(crate) fn check_workflow_transform(&self, name: &str) -> Result<(), Error> {
+        self.workflow_transforms()
+            .get(name)
+            .map(|_| ())
+            .map_err(Error::invalid)
+    }
+}
+
+/// Whether raw text may hold a `<@workflow(name)>` tag.
+pub(crate) fn runs_workflows(raw: &[u8]) -> bool {
+    let tag = b"<@workflow";
+    raw.windows(tag.len()).any(|w| w == tag)
+}
+
+/// The saved and built-in workflows as transforms: the value goes in as the
+/// payload, the output comes out. They run offline: one that sends, starts
+/// tools or runs commands is refused.
+struct WorkflowTransforms {
+    saved: Result<BTreeMap<String, serde_json::Value>, String>,
+    ready: Mutex<BTreeMap<String, Result<Arc<oxytalon_workflow::Compiled>, String>>>,
+}
+
+impl WorkflowTransforms {
+    fn get(&self, name: &str) -> Result<Arc<oxytalon_workflow::Compiled>, String> {
+        self.ready
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .entry(name.to_string())
+            .or_insert_with(|| {
+                let def = match self.saved.as_ref().map_err(Clone::clone)?.get(name) {
+                    Some(d) => oxytalon_workflow::Workflow::from_json(d.to_string().as_bytes())
+                        .map_err(|e| e.message)?,
+                    None => oxytalon_workflow::builtin(name)
+                        .ok_or_else(|| format!("no workflow named {name:?}"))?
+                        .workflow(),
+                };
+                crate::workflows::offline(def, "transform")
+                    .map(Arc::new)
+                    .map_err(|e| e.message)
+            })
+            .clone()
+    }
+}
+
+impl WorkflowRunner for WorkflowTransforms {
+    fn run(&self, name: &str, input: &[u8]) -> Result<Vec<u8>, String> {
+        use oxytalon_workflow::RunStatus;
+        let wf = self.get(name)?;
+        let report = oxytalon_workflow::run_offline(
+            &wf,
+            oxytalon_workflow::RunInput {
+                payload: Some(input.to_vec()),
+                ..Default::default()
+            },
+        );
+        match report.status {
+            RunStatus::Completed => report
+                .output
+                .ok_or_else(|| format!("workflow {name:?} set no output")),
+            RunStatus::Failed { step, error }
+            | RunStatus::Stopped {
+                step,
+                reason: error,
+            }
+            | RunStatus::OutOfScope {
+                step,
+                reason: error,
+            } => Err(format!("workflow {name:?} failed at {step}: {error}")),
         }
     }
 }
@@ -206,7 +297,7 @@ impl Engine {
             vars: spec.vars,
             now_ms: spec.now_ms,
             seed: spec.seed,
-            ..self.transform_options()
+            ..self.transform_options(runs_workflows(&spec.input))
         };
         if spec.check_only {
             return Ok(

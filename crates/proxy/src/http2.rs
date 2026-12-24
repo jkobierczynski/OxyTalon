@@ -346,6 +346,7 @@ impl Connection {
             body: None,
             request_hooks: Vec::new(),
             request_modified: false,
+            handoff: Default::default(),
         };
         let interest = self.inner.pipeline.interest(&msg);
         if interest != Interest::None {
@@ -680,6 +681,7 @@ impl Connection {
                 body: None,
                 request_hooks: meta.4,
                 request_modified: meta.5,
+                handoff: Default::default(),
             };
             let interest = self.inner.pipeline.interest(&rmsg);
             let mut complete = true;
@@ -924,6 +926,7 @@ impl Connection {
             body: None,
             request_hooks: f.hooks.clone(),
             request_modified: f.original_request.is_some(),
+            handoff: Default::default(),
         };
         let interest = self.inner.pipeline.interest(&rmsg);
         let mut complete = true;

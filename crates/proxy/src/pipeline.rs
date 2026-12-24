@@ -23,10 +23,11 @@
 //! proxy awaits; other connections and streams are not affected) or drops it,
 //! in which case the proxy answers the client itself and records the reason.
 
+use std::any::Any;
 use std::future::Future;
 use std::net::IpAddr;
 use std::pin::Pin;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 use bytes::{Buf, BytesMut};
 use oxytalon_http::{BodyDecoder, Framing, HttpError};
@@ -91,6 +92,35 @@ pub struct Message {
     pub request_hooks: Vec<HookEvent>,
     /// For responses: whether the stages changed the request.
     pub request_modified: bool,
+    /// What one stage leaves for a later one on this message.
+    pub handoff: Handoff,
+}
+
+/// A value one stage leaves for a later one while a message goes through
+/// the pipeline. Clones of a [`Message`] share it.
+#[derive(Clone, Default)]
+pub struct Handoff(Arc<Mutex<Option<Arc<dyn Any + Send + Sync>>>>);
+
+impl Handoff {
+    pub fn set<T: Any + Send + Sync>(&self, value: T) {
+        *self.0.lock().unwrap_or_else(|p| p.into_inner()) = Some(Arc::new(value));
+    }
+
+    /// The value, when one of this type was left.
+    pub fn get<T: Any + Send + Sync>(&self) -> Option<Arc<T>> {
+        self.0
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .clone()?
+            .downcast()
+            .ok()
+    }
+}
+
+impl std::fmt::Debug for Handoff {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Handoff(..)")
+    }
 }
 
 impl Message {
@@ -171,7 +201,8 @@ pub struct Pipeline {
 
 /// The result of running the pipeline over a message.
 pub(crate) enum Ran {
-    /// Forward the message (`changed` says whether a stage changed it).
+    /// Forward the message (`changed` says whether it differs from what the
+    /// first stage saw).
     Forward { changed: bool },
     /// A stage dropped it.
     Dropped(String),
@@ -197,7 +228,9 @@ impl Pipeline {
 
     /// Run the stages in order over `msg`, changing it in place. Notes go to `events`.
     pub(crate) async fn run(&self, msg: &mut Message, events: &mut Vec<HookEvent>) -> Ran {
-        let mut changed = false;
+        // The head and body as received, moved here when first replaced.
+        let mut head_was: Option<Vec<u8>> = None;
+        let mut body_was: Option<Vec<u8>> = None;
         for stage in &self.stages {
             let interest = stage.interest(msg);
             if interest == Interest::None || (interest == Interest::Body && msg.body.is_none()) {
@@ -213,9 +246,13 @@ impl Pipeline {
                     Outcome::Pass => break,
                     Outcome::Drop { reason } => return Ran::Dropped(reason),
                     Outcome::Replace { head, body } => {
-                        msg.head = head;
+                        let old = std::mem::replace(&mut msg.head, head);
+                        head_was.get_or_insert(old);
                         match (body, msg.body.is_some()) {
-                            (Some(b), true) => msg.body = Some(b),
+                            (Some(b), true) => {
+                                let old = msg.body.replace(b).unwrap_or_default();
+                                body_was.get_or_insert(old);
+                            }
                             (Some(_), false) => events.push(note(
                                 stage.name(),
                                 "body_change_ignored",
@@ -224,13 +261,15 @@ impl Pipeline {
                             )),
                             (None, _) => {}
                         }
-                        changed = true;
                         break;
                     }
                 }
             }
         }
-        Ran::Forward { changed }
+        Ran::Forward {
+            changed: head_was.is_some_and(|h| h != msg.head)
+                || body_was.is_some_and(|b| Some(&b) != msg.body.as_ref()),
+        }
     }
 }
 
@@ -514,6 +553,7 @@ mod tests {
             body: None,
             request_hooks: Vec::new(),
             request_modified: false,
+            handoff: Handoff::default(),
         };
         assert_eq!(m.status(), Some(404));
         m.head = b":status: 201\r\nx: y\r\n\r\n".to_vec();

@@ -71,6 +71,7 @@ enum Cmd {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum FlowCmd {
     Message(MessageAction),
+    Stepper,
     Access,
     Smuggle,
     Dom,
@@ -100,6 +101,13 @@ const FLOW_CMDS: &[(&str, &str, &str, &str, FlowCmd)] = &[
         "fuzzer fuzz attack",
         "",
         FlowCmd::Message(MessageAction::Fuzzer),
+    ),
+    (
+        "stepper",
+        "Send flow # to Stepper",
+        "chain sequence token macro",
+        "stepper.send_to",
+        FlowCmd::Stepper,
     ),
     (
         "active",
@@ -253,6 +261,7 @@ fn view_words(id: &str) -> &'static str {
         "imports" => "openapi swagger har postman",
         "crawler" => "spider",
         "comparer" => "diff",
+        "stepper" => "chain sequence token macro",
         "collaborator" => "oast callbacks",
         "discovery" => "content dirbuster",
         "attack-surface" => "param miner",
@@ -996,6 +1005,7 @@ impl App {
             FlowCmd::Message(MessageAction::CopyCurl) => self
                 .backend
                 .flow_copy(vec![id], crate::client::CopyAs::Curl),
+            FlowCmd::Stepper => self.stepper_from_flows(&[id]),
             FlowCmd::Access => self.open_access_flow(id),
             FlowCmd::Smuggle => self.open_smuggle_flow(id),
             FlowCmd::Dom => self.open_dom_flow(id),

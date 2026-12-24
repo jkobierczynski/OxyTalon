@@ -108,7 +108,7 @@ Each module links to its section in **[docs/FEATURES.md](docs/FEATURES.md)**, wh
 | --- | --- |
 | [**Replay**](docs/FEATURES.md#replay) | Byte-exact resend with versions, redirects, connection reuse and diffs. |
 | [**Decoder**](docs/FEATURES.md#decoder) | URL, base64, hex, HTML, JS, compression, JWT and SHA-2 chains, with smart decode. |
-| [**Transform tags**](docs/FEATURES.md#transform-tags) | 67 Hackvertor-style tags (`<@base64>…</@base64>`) expanded in Replay, Fuzzer and race sends. |
+| [**Transform tags**](docs/FEATURES.md#transform-tags) | 68 Hackvertor-style tags (`<@base64>…</@base64>`) expanded in Replay, Fuzzer and race sends. |
 | [**Comparer**](docs/FEATURES.md#comparer-response-differential-analysis) | Word and structure diffs with dynamic values masked, across flows and identities. |
 | [**Sequencer**](docs/FEATURES.md#sequencer-token-randomness) | Token capture and randomness analysis (bit-level tests, FIPS 140-2). |
 | [**Session handling**](docs/FEATURES.md#session-handling-csrf-tokens-cookie-jar-macros) | Cookie jar, macros, CSRF tokens, bearer/API-key/OAuth 2 credentials, HMAC and AWS SigV4 signing, and a session check that logs in again. |
@@ -162,6 +162,7 @@ Each module links to its section in **[docs/FEATURES.md](docs/FEATURES.md)**, wh
 | --- | --- |
 | [**Modules**](docs/FEATURES.md#modules) | Every feature switched per project; intrusive ones start off. |
 | [**Workflows**](docs/FEATURES.md#workflows) | JSON step programs: send, extract, decode, branch, loop, raise findings, run tools and shell commands; a visual graph editor, a step debugger, a starter library of 42, and event-triggered background runs. |
+| [**Stepper**](docs/WORKFLOWS.md#request-chains-stepper) | Chain requests: read a token from one answer, use it in the next; saved as a workflow. |
 | [**Console**](docs/FEATURES.md#workflows) | Stream a shell command's output live in the app or from a workflow step (person-only, off by default). |
 | [**Playbooks**](docs/FEATURES.md#playbooks) | Chains of jobs (crawl, discovery, mining, scans, API tests, report) under one approval, with four built in. |
 | [**Extensions & marketplace**](docs/FEATURES.md#extensions-webassembly) | Sandboxed WebAssembly components: checks, hooks, active rules, commands and views; signed bundles from a registry with a desktop marketplace; Rust SDK and three examples. |

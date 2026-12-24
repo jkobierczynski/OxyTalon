@@ -951,6 +951,19 @@ enum RulesCmd {
     Move { id: i64, position: u32 },
     /// Delete a rule.
     Rm { id: i64 },
+    /// Try a rule on a stored flow: what the later stages and Intercept
+    /// would see, and whether decoded values encode to the same bytes again.
+    /// Give a saved rule's id, or the options of a rule not saved yet.
+    /// Nothing is sent or stored.
+    Test {
+        /// A saved rule; options given too change it for this test only.
+        id: Option<i64>,
+        /// The flow to try it on.
+        #[arg(long, value_name = "ID")]
+        flow: i64,
+        #[command(flatten)]
+        rule: RuleArgs,
+    },
     /// List the starter rules (presets) that `rules preset` adds.
     Presets,
     /// Add a preset at the end, switched off unless --enable.
@@ -990,6 +1003,24 @@ struct RuleArgs {
     /// `${name}` refer to capture groups.
     #[arg(long = "replace", value_name = "TEXT")]
     replacement: Option<String>,
+    /// Transform the match instead of replacing it: transform tags without
+    /// their brackets, applied in order, such as `--transform d_url
+    /// --transform d_base64` or `--transform 'workflow(app-decrypt)'` (see
+    /// `oxytalon transform tags`). An empty string goes back to --replace.
+    #[arg(long, value_name = "STEP", conflicts_with = "replacement")]
+    transform: Vec<String>,
+    /// With --transform: transform this capture group only (0: the match).
+    #[arg(long, value_name = "N")]
+    group: Option<u32>,
+    /// With --transform, a round trip: later rules and Intercept work on the
+    /// plain text, and it is encoded again before it is sent.
+    #[arg(long, num_args = 0..=1, default_missing_value = "true", value_name = "BOOL")]
+    restore: Option<bool>,
+    /// With --restore: the steps that encode again, when the opposite of
+    /// --transform is not known (a workflow) or not right. An empty string
+    /// goes back to the opposite.
+    #[arg(long, value_name = "STEP")]
+    back: Vec<String>,
     /// PATTERN is a regular expression (`regex` crate syntax).
     #[arg(long, conflicts_with = "literal")]
     regex: bool,
@@ -1072,6 +1103,33 @@ impl RuleArgs {
         }
         if let Some(u) = self.update_content_length {
             spec.update_content_length = u;
+        }
+        let steps = |l: Vec<String>| -> Vec<String> {
+            l.into_iter().filter(|s| !s.trim().is_empty()).collect()
+        };
+        if !self.transform.is_empty() {
+            let given = steps(self.transform);
+            if given.is_empty() {
+                spec.transform = None;
+            } else {
+                spec.replacement = String::new();
+                spec.transform.get_or_insert_default().steps = given;
+            }
+        }
+        if self.group.is_some() || self.restore.is_some() || !self.back.is_empty() {
+            let t = spec.transform.get_or_insert_default();
+            if let Some(g) = self.group {
+                t.group = g;
+            }
+            if let Some(r) = self.restore {
+                t.restore = r;
+                if !r {
+                    t.back.clear();
+                }
+            }
+            if !self.back.is_empty() {
+                t.back = steps(self.back);
+            }
         }
     }
 }
@@ -3572,6 +3630,63 @@ async fn rules(cmd: RulesCmd, c: &mut Client, out: &Output) -> Result<(), Error>
                 format!("rule {id} deleted")
             });
         }
+        RulesCmd::Test { id, flow, rule } => {
+            let mut spec = match id {
+                Some(id) => find(c, id).await?,
+                None if rule.part.is_none() || rule.pattern.is_none() => {
+                    return Err(Error::invalid(
+                        "give a rule's id, or --part and --match for a rule not saved yet",
+                    ));
+                }
+                None => pb::MatchReplaceRuleSpec {
+                    name: "test".into(),
+                    direction: "request".into(),
+                    ..Default::default()
+                },
+            };
+            rule.apply(&mut spec);
+            let r = c
+                .test_match_replace_rule(pb::TestMatchReplaceRuleRequest {
+                    spec: Some(spec),
+                    flow_id: flow,
+                })
+                .await
+                .map_err(st)?
+                .into_inner();
+            // Bytes as text, as in the other views of a message.
+            let data = serde_json::json!({
+                "flow_id": flow,
+                "changed": r.changed,
+                "decoded": r.decoded,
+                "encodes_the_same": r.encodes_the_same,
+                "head": String::from_utf8_lossy(&r.head),
+                "body": String::from_utf8_lossy(&r.body),
+                "notes": r.notes,
+            });
+            out.ok(&data, || {
+                let mut text = String::new();
+                if !r.changed {
+                    text += &format!("the rule does not change flow {flow}\n");
+                } else {
+                    text += &format!(
+                        "{}{}\n\n",
+                        String::from_utf8_lossy(&r.head),
+                        String::from_utf8_lossy(&r.body)
+                    );
+                }
+                if r.decoded > 0 {
+                    text += &format!("{} value(s) decoded", r.decoded);
+                    if r.encodes_the_same == Some(true) {
+                        text += "; encoded again they give the bytes received";
+                    }
+                    text.push('\n');
+                }
+                for n in &r.notes {
+                    text += &format!("note: {n}\n");
+                }
+                text.trim_end().to_string()
+            });
+        }
         RulesCmd::Presets => {
             let r = c
                 .list_match_replace_presets(pb::ListMatchReplacePresetsRequest {})
@@ -3669,6 +3784,20 @@ fn human_held(items: &[pb::InterceptedItem]) -> String {
     lines.join("\n")
 }
 
+fn human_transform(t: &pb::RuleTransform) -> String {
+    let mut out = t.steps.join(", ");
+    if t.group > 0 {
+        out += &format!(" of group {}", t.group);
+    }
+    if t.restore {
+        out += ", encoded again on the way out";
+        if !t.back.is_empty() {
+            out += &format!(" with {}", t.back.join(", "));
+        }
+    }
+    out
+}
+
 fn human_rules(rules: &[pb::MatchReplaceRule]) -> String {
     if rules.is_empty() {
         return "no rules".into();
@@ -3681,7 +3810,7 @@ fn human_rules(rules: &[pb::MatchReplaceRule]) -> String {
             None => s.part.clone(),
         };
         let mut line = format!(
-            "{:>3}. #{:<4} {:<3} {:<8} {:<20} {} {:?} -> {:?}",
+            "{:>3}. #{:<4} {:<3} {:<8} {:<20} {} {:?} -> {}",
             r.position,
             r.id,
             if s.enabled { "on" } else { "off" },
@@ -3689,7 +3818,10 @@ fn human_rules(rules: &[pb::MatchReplaceRule]) -> String {
             clip(&part, 20),
             if s.regex { "regex" } else { "literal" },
             s.pattern,
-            s.replacement
+            match &s.transform {
+                Some(t) => human_transform(t),
+                None => format!("{:?}", s.replacement),
+            }
         );
         if let Some(f) = &s.filter {
             line += &format!("  where `{f}`");

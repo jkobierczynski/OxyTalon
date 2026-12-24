@@ -113,6 +113,7 @@ mcp_servers:
 <tr><td><code>intercept_forward</code></td><td><strong>send</strong></td><td>Release a held message to its destination, unchanged, or replaced by edited raw bytes (request); for a WebSocket message, request is the new payload, sent as one uncompressed frame</td></tr>
 <tr><td><code>intercept_drop</code></td><td>change</td><td>Drop a held message: it never reaches its destination and the proxy answers the client with 403</td></tr>
 <tr><td><code>rules_list</code></td><td>read</td><td>Match-and-replace rules in the order they apply to every proxied message</td></tr>
+<tr><td><code>rule_test</code></td><td>read</td><td>What a match-and-replace rule, saved or not, does to a stored flow</td></tr>
 <tr><td><code>rule_add</code></td><td>change</td><td>Add a match-and-replace rule at the end of the list</td></tr>
 <tr><td><code>rule_set_enabled</code></td><td>change</td><td>Enable or disable a match-and-replace rule. May need a person&#x27;s approval (see wait_s)</td></tr>
 <tr><td><code>rule_remove</code></td><td>change</td><td>Delete a match-and-replace rule. May need a person&#x27;s approval (see wait_s)</td></tr>
@@ -284,6 +285,8 @@ mcp_servers:
 <tr><td><code>workflow_delete</code></td><td>change</td><td>Delete a workflow; its flows and findings stay.</td></tr>
 <tr><td><code>workflow_run</code></td><td><strong>send</strong></td><td>Run a workflow on a flow, a URL, a finding (<code>finding_id</code>), a Fuzzer result (<code>job_id</code> + <code>result_seq</code>) or the newest flow a query selects (<code>filter</code>). The target resolves to its flow and fills the workflow's parameters. One that sends or runs extension commands is one approval whose cost is its <code>max_sends</code>; the approval names the resolved flow.</td></tr>
 <tr><td><code>workflow_menu</code></td><td>read</td><td>The workflows a right-click <strong>Run workflow</strong> menu offers (saved and built-in), for one target (<code>on</code>: request, finding, endpoint, result) or all: name, label, where it appears, whether it sends and its request budget.</td></tr>
+<tr><td><code>workflow_from_flows</code></td><td>read</td><td>Build a request chain from captured flows: a workflow that sends them again in order, with the tokens and ids each took from an earlier answer read afresh. Returns the workflow and its links; saves and sends nothing.</td></tr>
+<tr><td><code>workflow_reading</code></td><td>read</td><td>The <code>extract</code> step that reads a given value from a flow's answer.</td></tr>
 <tr><td><code>workflows_builtins</code></td><td>read</td><td>The ready-made starter workflows (read-only catalogue): each has a name, kind (passive = never sends, active = runs on a flow), description, whether it sends and parameters; read a starter's full definition with <code>workflow_get</code> by name</td></tr>
 <tr><td><code>workflow_copy</code></td><td>change</td><td>Copy a built-in workflow into the saved set so it can be edited, optionally under a new name (save_as)</td></tr>
 <tr><th colspan="3">Extensions</th></tr>
