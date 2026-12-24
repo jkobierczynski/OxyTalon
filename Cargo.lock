@@ -4402,6 +4402,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "oxytalon-vuln"
+version = "0.8.0"
+dependencies = [
+ "oxytalon-model",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "oxytalon-winsec"
 version = "0.8.0"
 dependencies = [
