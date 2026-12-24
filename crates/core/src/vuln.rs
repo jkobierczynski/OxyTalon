@@ -10,6 +10,7 @@
 //! any is only listed.
 
 use std::fmt::Write as _;
+use std::sync::Weak;
 
 use oxytalon_model::{
     Confidence, Dedup, Error, ErrorCode, Evidence as Shown, Issue, Location, Origin, Taxonomy,
@@ -334,6 +335,43 @@ fn issue_of(c: &Component, m: &Matched) -> Option<Issue> {
     })
 }
 
+/// Compare the stored components again when they were compared with other
+/// data than this OxyTalon has. Sends nothing. It runs as the scan worker
+/// starts, so it holds the engine for one page at a time and not at all when
+/// there is nothing to compare: an engine closed meanwhile lets go of its
+/// project.
+pub(crate) fn rematch_components(
+    engine: &Weak<Engine>,
+    reader: &FlowReader,
+) -> Result<usize, Error> {
+    // The data takes a moment to read: not for a project without any.
+    if reader.component_counts()?.0 == 0 {
+        return Ok(0);
+    }
+    let name = data_name(current());
+    let (mut after, mut done) = (0, 0);
+    loop {
+        let page = reader.components_to_match(&name, after, 50)?;
+        let Some(last) = page.last() else {
+            return Ok(done);
+        };
+        after = last.id;
+        let Some(engine) = engine.upgrade() else {
+            return Ok(done);
+        };
+        if !engine.module_enabled(MODULE) {
+            return Ok(done);
+        }
+        for c in &page {
+            if let Err(e) = engine.rematch_component(reader, c) {
+                tracing::warn!(component = c.id, error = %e, "component not compared again");
+            } else {
+                done += 1;
+            }
+        }
+    }
+}
+
 impl Engine {
     /// Record the components a response shows, and a finding for each with
     /// known advisories. Failures are logged, never stop the scan.
@@ -519,31 +557,6 @@ impl Engine {
             note: Some(&format!("{data} lists no advisory for this version")),
         })?;
         Ok(())
-    }
-
-    /// Compare the stored components again when they were compared with
-    /// other data than this OxyTalon has. Sends nothing.
-    pub(crate) fn rematch_components(&self, reader: &FlowReader) -> Result<usize, Error> {
-        // The data takes a moment to read: not for a project without any.
-        if reader.component_counts()?.0 == 0 {
-            return Ok(0);
-        }
-        let name = data_name(current());
-        let (mut after, mut done) = (0, 0);
-        loop {
-            let page = reader.components_to_match(&name, after, 200)?;
-            let Some(last) = page.last() else {
-                return Ok(done);
-            };
-            after = last.id;
-            for c in &page {
-                if let Err(e) = self.rematch_component(reader, c) {
-                    tracing::warn!(component = c.id, error = %e, "component not compared again");
-                } else {
-                    done += 1;
-                }
-            }
-        }
     }
 
     fn rematch_component(&self, reader: &FlowReader, c: &Component) -> Result<(), Error> {

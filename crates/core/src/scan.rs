@@ -194,10 +194,7 @@ pub(crate) fn start(engine: &Arc<Engine>) -> Result<(), Error> {
 }
 
 fn worker(engine: Weak<Engine>, rx: Receiver<i64>, reader: FlowReader) {
-    if let Some(engine) = engine.upgrade()
-        && engine.module_enabled(vuln::MODULE)
-        && let Err(e) = engine.rematch_components(&reader)
-    {
+    if let Err(e) = vuln::rematch_components(&engine, &reader) {
         tracing::warn!(error = %e, "components not compared with the newer vulnerability data");
     }
     while let Ok(first) = rx.recv() {
