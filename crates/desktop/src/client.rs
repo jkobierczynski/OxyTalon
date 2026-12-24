@@ -432,6 +432,23 @@ pub enum LoggerCall {
     SetView,
 }
 
+/// A call of the notebook and Replay's collections (polled by the caller).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum NotesCall {
+    /// `ListNotes`.
+    List,
+    /// `GetNote`.
+    Get,
+    /// `SaveNote`.
+    Save,
+    /// `DeleteNote`.
+    Delete,
+    /// `ExportNotes`.
+    Export,
+    /// `MoveReplaySessions`.
+    Move,
+}
+
 /// A message-panes call (polled by the caller).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PanesCall {
@@ -826,6 +843,8 @@ pub enum Reply {
     ReplaySent(Box<pb::SendReplayReply>),
     /// A session's request options changed (the session as it is now).
     ReplayOptions(pb::ReplaySession),
+    /// A session's own note is saved.
+    ReplayNote(pb::ReplaySession),
     /// The project's default replay options; `true` when they were just changed.
     ReplayDefaults(pb::ReplaySettings, bool),
     Diff(pb::DiffFlowsReply),
@@ -2128,6 +2147,66 @@ impl Backend {
         })
     }
 
+    /// A call of the notebook, polled by the caller.
+    pub fn notes_json(
+        &self,
+        call: NotesCall,
+        req: serde_json::Value,
+    ) -> Receiver<Result<serde_json::Value, String>> {
+        self.polled(move |mut c| async move {
+            let r = pb::NotesJsonRequest {
+                json: req.to_string(),
+            };
+            let reply = match call {
+                NotesCall::List => c.list_notes(r).await?,
+                NotesCall::Get => c.get_note(r).await?,
+                NotesCall::Save => c.save_note(r).await?,
+                NotesCall::Delete => c.delete_note(r).await?,
+                NotesCall::Export => c.export_notes(r).await?,
+                NotesCall::Move => c.move_replay_sessions(r).await?,
+            }
+            .into_inner();
+            serde_json::from_str(&reply.json).map_err(|e| Status::internal(e.to_string()))
+        })
+    }
+
+    /// The notes that mention a thing (`ListNotes`) and, for a flow, its
+    /// highlight and comment.
+    pub fn notes_about(
+        &self,
+        kind: &'static str,
+        id: i64,
+        flow: Option<i64>,
+    ) -> Receiver<Result<(Option<pb::FlowSummary>, serde_json::Value), String>> {
+        self.polled(move |mut c| async move {
+            let marks = match flow {
+                Some(id) => c
+                    .query_flows(pb::QueryFlowsRequest {
+                        query: format!("id={id}"),
+                        limit: 1,
+                        after_id: None,
+                        oldest_first: false,
+                        headers: Vec::new(),
+                    })
+                    .await?
+                    .into_inner()
+                    .flows
+                    .pop(),
+                None => None,
+            };
+            let req = serde_json::json!({ "mentions": { "kind": kind, "id": id } });
+            let r = c
+                .list_notes(pb::NotesJsonRequest {
+                    json: req.to_string(),
+                })
+                .await?
+                .into_inner();
+            let notes =
+                serde_json::from_str(&r.json).map_err(|e| Status::internal(e.to_string()))?;
+            Ok((marks, notes))
+        })
+    }
+
     /// A call of the Logger's request table, polled by the caller.
     pub fn logger_json(
         &self,
@@ -2520,8 +2599,8 @@ impl Backend {
         self.call("CreateReplaySession", move |mut c| async move {
             let r = c
                 .create_replay_session(pb::CreateReplaySessionRequest {
-                    name: String::new(),
                     source: Some(pb::create_replay_session_request::Source::FlowId(flow_id)),
+                    ..Default::default()
                 })
                 .await?;
             let s = r
@@ -2538,7 +2617,6 @@ impl Backend {
         self.call("CreateReplaySession", move |mut c| async move {
             let r = c
                 .create_replay_session(pb::CreateReplaySessionRequest {
-                    name: String::new(),
                     source: Some(pb::create_replay_session_request::Source::Raw(
                         pb::RawReplaySource {
                             url,
@@ -2547,6 +2625,7 @@ impl Backend {
                             http_version: Some(http_version),
                         },
                     )),
+                    ..Default::default()
                 })
                 .await?;
             let s = r
@@ -2591,6 +2670,22 @@ impl Backend {
                 .session
                 .ok_or_else(|| ApiError::local("no session in reply"))?;
             Ok(Reply::ReplayOptions(s))
+        });
+    }
+
+    pub fn set_replay_note(&self, id: i64, note: String) {
+        self.call("UpdateReplaySession", move |mut c| async move {
+            let s = c
+                .update_replay_session(pb::UpdateReplaySessionRequest {
+                    session: id.to_string(),
+                    note: Some(note),
+                    ..Default::default()
+                })
+                .await?
+                .into_inner()
+                .session
+                .ok_or_else(|| ApiError::local("no session in reply"))?;
+            Ok(Reply::ReplayNote(s))
         });
     }
 

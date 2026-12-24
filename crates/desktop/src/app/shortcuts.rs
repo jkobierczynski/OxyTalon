@@ -382,6 +382,7 @@ impl App {
                         .save_replay(id, self.replay_editor.bytes().to_vec());
                 }
             }
+            "notes.save" => self.save_note(),
             "replay.delete" => {
                 if self.replay_confirm_delete.is_none() {
                     self.replay_ask_delete();

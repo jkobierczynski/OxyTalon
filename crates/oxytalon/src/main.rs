@@ -46,6 +46,7 @@ mod logging;
 mod mine;
 mod modules;
 mod network;
+mod notes;
 mod oast;
 mod organizer;
 mod panes;
@@ -410,6 +411,11 @@ enum Command {
     /// and export collections (JSON or Markdown). Sends nothing.
     #[command(subcommand)]
     Organizer(organizer::OrganizerCmd),
+    /// The notebook: the project's own notes, Markdown in folders, that
+    /// refer to flows, replay sessions, findings and each other as
+    /// [[flow:12]]. `--on flow:12` lists the notes about a request.
+    #[command(subcommand)]
+    Notes(notes::NotesCmd),
     /// The Logger: one timeline over requests (with the component, job,
     /// identity and test that sent each), findings, OAST callbacks, jobs
     /// and audited actions, filtered; a live tail; and the trace of a flow
@@ -792,6 +798,9 @@ enum ReplayCmd {
         /// Defaults to `flow-ID` or `replay`, made unique.
         #[arg(long)]
         name: Option<String>,
+        /// Put it into this collection (made when it is new).
+        #[arg(long)]
+        collection: Option<String>,
         /// TLS server name to send instead of the host.
         #[arg(long, requires = "target")]
         sni: Option<String>,
@@ -826,6 +835,25 @@ enum ReplayCmd {
         /// `1.1` or `2`.
         #[arg(long)]
         http_version: Option<String>,
+        /// Put it into this collection; an empty value takes it out.
+        #[arg(long)]
+        collection: Option<String>,
+        /// Words about the session; an empty value clears them.
+        #[arg(long)]
+        note: Option<String>,
+    },
+    /// Move sessions into a collection. A collection exists while a session
+    /// is in it, so `--from A --to B` renames A.
+    Move {
+        /// Session names or ids.
+        #[arg(required_unless_present = "from")]
+        sessions: Vec<String>,
+        /// Every session of this collection.
+        #[arg(long, value_name = "COLLECTION")]
+        from: Option<String>,
+        /// The collection; an empty value for none.
+        #[arg(long, value_name = "COLLECTION")]
+        to: String,
     },
     /// Delete a session and its send history (the sent flows stay).
     Rm { session: String },
@@ -1609,7 +1637,8 @@ fn cli_main() -> ExitCode {
         || matches!(
             &cli.command,
             Command::Organizer(organizer::OrganizerCmd::Export { out, .. }) if out.as_os_str() == "-"
-        );
+        )
+        || matches!(&cli.command, Command::Notes(cmd) if cmd.raw());
     let out = Output {
         json: (cli.json || !std::io::stdout().is_terminal()) && !raw,
         project: uses_project(&cli.command).then(|| project_label(&cli)),
@@ -2475,6 +2504,7 @@ waiting for the browser to exit..."
         Command::Extracts(a) => highlight::extracts(a, &mut client().await?, out).await?,
         Command::Oast(cmd) => oast::oast(cmd, &mut client().await?, out).await?,
         Command::Organizer(cmd) => organizer::organizer(cmd, &mut client().await?, out).await?,
+        Command::Notes(cmd) => notes::notes(cmd, &mut client().await?, out).await?,
         Command::Logger(cmd) => logger::logger(cmd, &mut client().await?, out).await?,
         Command::Workflow(cmd) => workflow::workflow(cmd, &mut client().await?, out).await?,
         Command::Auth(cmd) => auth::auth(cmd, &mut client().await?, out).await?,
@@ -3874,6 +3904,7 @@ async fn replay(cmd: ReplayCmd, c: &mut Client, out: &Output) -> Result<(), Erro
             target,
             raw,
             name,
+            collection,
             sni,
             http_version,
         } => {
@@ -3895,6 +3926,7 @@ async fn replay(cmd: ReplayCmd, c: &mut Client, out: &Output) -> Result<(), Erro
                 .create_replay_session(pb::CreateReplaySessionRequest {
                     name: name.unwrap_or_default(),
                     source: Some(source),
+                    collection: collection.unwrap_or_default(),
                 })
                 .await
                 .map_err(st)?
@@ -3921,19 +3953,20 @@ async fn replay(cmd: ReplayCmd, c: &mut Client, out: &Output) -> Result<(), Erro
                     return "no replay sessions".into();
                 }
                 let mut lines = vec![format!(
-                    "{:>5}  {:<24} {:<40} {:<8} {:>5} {:>8}",
-                    "ID", "NAME", "TARGET", "VERSION", "SENDS", "BYTES"
+                    "{:>5}  {:<24} {:<40} {:<8} {:>5} {:>8}  {}",
+                    "ID", "NAME", "TARGET", "VERSION", "SENDS", "BYTES", "COLLECTION"
                 )];
                 for s in &r.sessions {
                     let t = s.target.clone().unwrap_or_default();
                     lines.push(format!(
-                        "{:>5}  {:<24} {:<40} {:<8} {:>5} {:>8}",
+                        "{:>5}  {:<24} {:<40} {:<8} {:>5} {:>8}  {}",
                         s.id,
                         clip(&s.name, 24),
                         clip(&target_url(&t), 40),
                         t.http_version,
                         s.send_count,
-                        s.request_len
+                        s.request_len,
+                        s.collection
                     ));
                 }
                 lines.join("\n")
@@ -3990,6 +4023,8 @@ async fn replay(cmd: ReplayCmd, c: &mut Client, out: &Output) -> Result<(), Erro
             target,
             sni,
             http_version,
+            collection,
+            note,
         } => {
             let request = raw.as_deref().map(read_raw).transpose()?;
             let s = c
@@ -4000,6 +4035,8 @@ async fn replay(cmd: ReplayCmd, c: &mut Client, out: &Output) -> Result<(), Erro
                     url: target,
                     sni,
                     http_version,
+                    collection,
+                    note,
                     ..Default::default()
                 })
                 .await
@@ -4015,6 +4052,9 @@ async fn replay(cmd: ReplayCmd, c: &mut Client, out: &Output) -> Result<(), Erro
                     human_target(&s)
                 )
             });
+        }
+        ReplayCmd::Move { sessions, from, to } => {
+            notes::move_sessions(c, out, sessions, from, to).await?;
         }
         ReplayCmd::Rm { session } => {
             let s = c
@@ -4276,7 +4316,14 @@ fn human_target(s: &pb::ReplaySession) -> String {
     if let Some(f) = s.source_flow_id {
         text += &format!("  from flow {f}");
     }
-    text + &format!("  {} bytes  {} sends", s.request_len, s.send_count)
+    text += &format!("  {} bytes  {} sends", s.request_len, s.send_count);
+    if !s.collection.is_empty() {
+        text += &format!("  in {}", s.collection);
+    }
+    if !s.note.is_empty() {
+        text += &format!("\nnote: {}", s.note);
+    }
+    text
 }
 
 fn human_diff(d: &pb::DiffFlowsReply) -> String {

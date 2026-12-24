@@ -125,6 +125,7 @@ pub fn icon(view_id: &str) -> &'static str {
         "attack-surface" => "🎯",
         "js-miner" => "📜",
         "organizer" => "📁",
+        "notes" => "📝",
         "highlighter" => "🖊",
         "workflows" => "⚙",
         "playbooks" => "📖",

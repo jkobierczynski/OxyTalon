@@ -568,6 +568,7 @@ fn agent_approvals_through_the_client_layer() {
                         http_version: None,
                     },
                 )),
+                ..Default::default()
             })),
         )
         .unwrap();
@@ -3649,60 +3650,61 @@ fn finding_verification_through_the_client_layer() {
     h.backend.block_on(one.finish());
 }
 
+fn polled<T>(rx: std::sync::mpsc::Receiver<Result<T, String>>) -> T {
+    rx.recv_timeout(Duration::from_secs(30))
+        .expect("an answer")
+        .unwrap_or_else(|e| panic!("{e}"))
+}
+
+/// Store a captured request for `https://www.acme.test/page?q=1`.
+fn page_flow(project: &std::path::Path) -> i64 {
+    use oxytalon_model::{CapturedMessage, HttpVersion, NewFlow, Origin, Scheme};
+    let mut s = oxytalon_store::Store::open(project).unwrap();
+    s.insert_flow(&NewFlow {
+        origin: Origin::Proxy,
+        scheme: Scheme::Https,
+        host: "www.acme.test".into(),
+        port: 443,
+        ip: Some("93.184.216.34".parse().unwrap()),
+        http_version: HttpVersion::Http11,
+        method: "GET".into(),
+        target: "/page?q=1".into(),
+        request: CapturedMessage {
+            head: b"GET /page?q=1 HTTP/1.1\r\nHost: www.acme.test\r\nCookie: sid=secret\r\n\r\n"
+                .to_vec(),
+            body: Vec::new(),
+            body_truncated: false,
+            trailers: Vec::new(),
+        },
+        response: Some(CapturedMessage {
+            head: b"HTTP/1.1 200 OK\r\nX-Powered-By: Old/1.0\r\nContent-Length: 0\r\n\r\n".to_vec(),
+            body: Vec::new(),
+            body_truncated: false,
+            trailers: Vec::new(),
+        }),
+        status: Some(200),
+        started_ms: oxytalon_store::now_ms(),
+        ttfb_ms: Some(1),
+        duration_ms: Some(2),
+        tls: None,
+        error: None,
+        original_request: None,
+        original_response: None,
+        hooks: Vec::new(),
+    })
+    .unwrap()
+    .0
+}
+
 /// The Logger's request table through the client layer: the views, a page,
 /// following, a view saved and named in a filter, a CSV export, a refusal.
 #[test]
 fn the_request_table_through_the_client_layer() {
     use oxytalon_desktop::client::LoggerCall;
-    use oxytalon_model::{CapturedMessage, HttpVersion, NewFlow, Origin, Scheme};
-
-    fn answer<T>(rx: std::sync::mpsc::Receiver<Result<T, String>>) -> T {
-        rx.recv_timeout(Duration::from_secs(30))
-            .expect("an answer")
-            .unwrap_or_else(|e| panic!("{e}"))
-    }
 
     let dir = tempfile::tempdir().unwrap();
     let project = oxytalon_core::create_project(&dir.path().join("p")).unwrap();
-    let flow = {
-        let mut s = oxytalon_store::Store::open(&project).unwrap();
-        s.insert_flow(&NewFlow {
-            origin: Origin::Proxy,
-            scheme: Scheme::Https,
-            host: "www.acme.test".into(),
-            port: 443,
-            ip: Some("93.184.216.34".parse().unwrap()),
-            http_version: HttpVersion::Http11,
-            method: "GET".into(),
-            target: "/page?q=1".into(),
-            request: CapturedMessage {
-                head:
-                    b"GET /page?q=1 HTTP/1.1\r\nHost: www.acme.test\r\nCookie: sid=secret\r\n\r\n"
-                        .to_vec(),
-                body: Vec::new(),
-                body_truncated: false,
-                trailers: Vec::new(),
-            },
-            response: Some(CapturedMessage {
-                head: b"HTTP/1.1 200 OK\r\nX-Powered-By: Old/1.0\r\nContent-Length: 0\r\n\r\n"
-                    .to_vec(),
-                body: Vec::new(),
-                body_truncated: false,
-                trailers: Vec::new(),
-            }),
-            status: Some(200),
-            started_ms: oxytalon_store::now_ms(),
-            ttfb_ms: Some(1),
-            duration_ms: Some(2),
-            tls: None,
-            error: None,
-            original_request: None,
-            original_response: None,
-            hooks: Vec::new(),
-        })
-        .unwrap()
-        .0
-    };
+    let flow = page_flow(&project);
     let backend = Backend::new(|| {}).unwrap();
     let one = backend
         .block_on(oxytalon_api::in_process(
@@ -3720,8 +3722,8 @@ fn the_request_table_through_the_client_layer() {
         matches!(m, Msg::Conn(ConnState::Connected)).then_some(())
     });
 
-    let table = |req| answer(h.backend.logger_json(LoggerCall::Table, req));
-    let views = answer(
+    let table = |req| polled(h.backend.logger_json(LoggerCall::Table, req));
+    let views = polled(
         h.backend
             .logger_json(LoggerCall::Views, serde_json::json!({})),
     );
@@ -3736,12 +3738,12 @@ fn the_request_table_through_the_client_layer() {
     let newer = table(serde_json::json!({"after": flow, "oldest_first": true}));
     assert_eq!(newer["rows"], serde_json::json!([]), "{newer}");
 
-    let saved = answer(h.backend.logger_json(
+    let saved = polled(h.backend.logger_json(
         LoggerCall::SetView,
         serde_json::json!({"save": {"name": "gets", "query": "method=GET", "columns": ["id"]}}),
     ));
     assert_eq!(saved["is_default"], false, "{saved}");
-    let csv = answer(h.backend.logger_json(
+    let csv = polled(h.backend.logger_json(
         LoggerCall::Export,
         serde_json::json!({"query": "#gets", "columns": ["id", "method"], "format": "csv"}),
     ));
@@ -4175,4 +4177,80 @@ fn a_stepper_chain_through_the_client_layer() {
         answer(h.backend.stepper(StepperCall::List, json!({}))),
         json!([])
     );
+}
+
+/// Notes, what is noted about a request, and Replay's collections and notes.
+#[test]
+fn notes_and_collections_through_the_client_layer() {
+    use oxytalon_desktop::client::NotesCall;
+    use oxytalon_desktop::notebook::Ref;
+    use serde_json::json;
+
+    let dir = tempfile::tempdir().unwrap();
+    let project = oxytalon_core::create_project(&dir.path().join("p")).unwrap();
+    let flow = page_flow(&project);
+    let backend = Backend::new(|| {}).unwrap();
+    let one = backend
+        .block_on(oxytalon_api::in_process(
+            &project,
+            SystemScopeSource::Fixed(SystemScope::Absent),
+        ))
+        .unwrap();
+    backend.attach(one.client.clone());
+    let mut h = Harness {
+        backend,
+        history: History::default(),
+        queue: InterceptQueue::default(),
+    };
+    h.wait("connected", |_, m| {
+        matches!(m, Msg::Conn(ConnState::Connected)).then_some(())
+    });
+
+    // The markup the app writes is what the daemon links.
+    let body = format!("Odd answer {}", Ref::flow(flow).markup());
+    let note = polled(h.backend.notes_json(
+        NotesCall::Save,
+        json!({ "title": "", "folder": "auth", "body": body }),
+    ));
+    let id = note["id"].as_i64().unwrap();
+    h.wait("the note's event", |_, m| match m {
+        Msg::Event(e) => match &e.kind {
+            Some(pb::event::Kind::NotesChanged(n)) if n.id == id => Some(()),
+            _ => None,
+        },
+        _ => None,
+    });
+    let got = polled(h.backend.notes_json(NotesCall::Get, json!({ "id": id })));
+    assert_eq!(got["refs"][0]["id"], flow, "{got}");
+    assert_eq!(got["revision"], note["revision"]);
+    let (marks, about) = polled(h.backend.notes_about("flow", flow, Some(flow)));
+    assert_eq!(marks.unwrap().id, flow);
+    assert_eq!(about["notes"][0]["id"], id, "{about}");
+    // A text written over another one is refused by a code the app reads.
+    let req = json!({ "id": id, "body": "x", "revision": 0 });
+    let refused = h.backend.notes_json(NotesCall::Save, req);
+    let refused = refused.recv_timeout(Duration::from_secs(30)).unwrap();
+    assert!(refused.unwrap_err().starts_with("conflict"));
+    let list = polled(h.backend.notes_json(NotesCall::List, json!({ "text": "" })));
+    assert_eq!(list["folders"], json!(["auth"]));
+
+    h.backend.create_replay(flow);
+    let s = h.reply("a session", |r| match r {
+        Reply::ReplayCreated(s) => Some(s.clone()),
+        _ => None,
+    });
+    let req = json!({ "sessions": [s.id], "to": "login" });
+    let moved = polled(h.backend.notes_json(NotesCall::Move, req));
+    assert_eq!(moved["moved"], 1);
+    h.backend.set_replay_note(s.id, "needs a token".into());
+    let s = h.reply("the session's note", |r| match r {
+        Reply::ReplayNote(s) => Some(s.clone()),
+        _ => None,
+    });
+    assert_eq!((&*s.collection, &*s.note), ("login", "needs a token"));
+
+    polled(h.backend.notes_json(NotesCall::Delete, json!({ "id": id })));
+    let gone = h.backend.notes_json(NotesCall::Get, json!({ "id": id }));
+    let gone = gone.recv_timeout(Duration::from_secs(30)).unwrap();
+    assert!(gone.unwrap_err().starts_with("not_found"));
 }

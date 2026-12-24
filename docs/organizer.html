@@ -190,6 +190,22 @@ oxytalon organizer export "dvwa sqli" --max-body 65536 -o full.md</pre>
 <p><strong>Save to Organizer…</strong> files evidence from where you find it: History's right-click menu, a finding's detail (next to its evidence), a selected Intruder result and a Logger trace. A small form takes a collection (pick one with <strong>▾</strong> or type a new name), tags, a highlight and a note. Saving the same flow, finding or result again adds to its item.</p>
 <img src="screenshots/organizer.png" alt="The Organizer view: collections and tags on the left, the items of a collection, and the selected item with its tags, links and notes" style="max-width:100%;border:1px solid #2a3550;border-radius:8px">
 
+<h2 id="notes">23.10 Notes</h2>
+<p>The Organizer files evidence; the <strong>Notes</strong> tab is where you think. A project has one notebook of Markdown notes, in folders if you like, that refer to what they are about: <code>[[flow:12]]</code>, <code>[[replay:3]]</code>, <code>[[finding:7]]</code> and <code>[[note:4]]</code> become links, and <code>[[flow:12|the login]]</code> gives one a label. It works both ways: a request, a Replay session, a finding or a note shows which notes mention it.</p>
+<pre>oxytalon notes add "Login" --folder acme --text "The token is not checked in [[flow:1432]]"
+oxytalon notes append 1 --text "Same on the mobile API" --on flow:1507
+oxytalon notes list --on flow:1432                       <span class="c"># the notes about this request</span>
+oxytalon notes show 1                                    <span class="c"># with what it refers to and what refers to it</span>
+oxytalon notes edit 1 --file login.md
+oxytalon notes export --out notes.md --folder acme       <span class="c"># one Markdown file, references written out</span></pre>
+<ul>
+<li><strong>Writing.</strong> <strong>Write</strong> shows the text, <strong>Read</strong> the formatted note with its links. A note saves itself when you pause, go elsewhere or press Ctrl+S. <strong>Refer to ▾</strong> adds a reference to the selected request, session or finding.</li>
+<li><strong>From a request.</strong> Every request, Replay session and finding has a line with the notes that mention it and <strong>Add to note…</strong>; a request's line also shows and edits its comment and highlight. Select a part of a message, right-click and choose <strong>Add to note…</strong> to take it along as a quote.</li>
+<li><strong>More than one writer.</strong> When an agent or the CLI adds to the note you are writing, both texts are kept. When both changed the same part, nothing is overwritten: you choose.</li>
+<li><strong>Agents</strong> read notes, write new ones and add to them freely (<code>notes_list</code>, <code>note_get</code>, <code>note_add</code>). Changing or deleting one (<code>note_edit</code>, <code>note_delete</code>) is held under the <code>ask</code> policy. The audit log records each change, never the text.</li>
+</ul>
+<img src="screenshots/desktop/notes.png" alt="The Notes view: notes in folders on the left, a note with links to requests and a finding on the right" style="max-width:100%;border:1px solid #2a3550;border-radius:8px">
+
 <div class="pager"><a href="findings.html">← Findings &amp; imports</a><a href="logger.html">Next: Logger →</a></div>
 </main>
 </div>

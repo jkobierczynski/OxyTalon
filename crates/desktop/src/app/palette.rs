@@ -57,6 +57,7 @@ enum Cmd {
     Job(i64),
     Engagement,
     SuppressRules,
+    NewNote,
     StopAgents,
     Appearance,
     Shortcuts,
@@ -134,6 +135,13 @@ const FLOW_CMDS: &[(&str, &str, &str, &str, FlowCmd)] = &[
         "evidence note",
         "",
         FlowCmd::Message(MessageAction::Organizer),
+    ),
+    (
+        "note",
+        "Add flow # to a note…",
+        "annotate notebook comment",
+        "",
+        FlowCmd::Message(MessageAction::Note),
     ),
     (
         "copy-url",
@@ -264,6 +272,7 @@ fn view_words(id: &str) -> &'static str {
         "imports" => "openapi swagger har postman",
         "crawler" => "spider",
         "comparer" => "diff",
+        "notes" => "notebook write markdown",
         "stepper" => "chain sequence token macro",
         "collaborator" => "oast callbacks",
         "discovery" => "content dirbuster",
@@ -821,6 +830,7 @@ impl App {
             "New engagement…",
             "scope target",
         );
+        l.add(Cmd::NewNote, "notes.new", "New note", "notebook write");
         l.add(
             Cmd::SuppressRules,
             "findings.suppress",
@@ -1006,6 +1016,7 @@ impl App {
             Cmd::Job(id) => self.open_job(id),
             Cmd::Engagement => self.open_engagement_dialog(None),
             Cmd::SuppressRules => self.open_rule_editor(),
+            Cmd::NewNote => self.new_note(),
             Cmd::StopAgents => self.stop_agents(),
             Cmd::Appearance => self.open_appearance(),
             Cmd::Shortcuts => self.open_shortcuts(),
@@ -1046,6 +1057,9 @@ impl App {
             FlowCmd::Message(MessageAction::Comparer) => self.compare_from_flow(id),
             FlowCmd::Message(MessageAction::Organizer) => {
                 self.organizer_save_form(SaveTarget::Flow(id))
+            }
+            FlowCmd::Message(MessageAction::Note) => {
+                self.add_to_note(vec![crate::notebook::Ref::flow(id)], None);
             }
             FlowCmd::Message(MessageAction::CopyCurl) => self
                 .backend
@@ -1226,6 +1240,7 @@ mod tests {
             "browser.open",
             "intruder.new",
             "engagement.new",
+            "notes.new",
             "findings.suppress",
             "agents.stop",
             "history.filter",

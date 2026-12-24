@@ -428,7 +428,7 @@ const BUILTINS: &[Builtin] = &[
         id: "search",
         name: "Search",
         kind: C,
-        description: "Search everything in the project: traffic, JavaScript, secrets, findings, comments, workflows, jobs and the Organizer",
+        description: "Search everything in the project: traffic, JavaScript, secrets, findings, comments, notes, workflows, jobs and the Organizer",
         views: &[(
             "search",
             "Search",
@@ -487,12 +487,20 @@ const BUILTINS: &[Builtin] = &[
         name: "Organizer",
         kind: C,
         description: "Saved evidence: collections, tags, notes, export",
-        views: &[(
-            "organizer",
-            "Organizer",
-            200,
-            "Saved evidence: collections, tags, notes",
-        )],
+        views: &[
+            (
+                "organizer",
+                "Organizer",
+                200,
+                "Saved evidence: collections, tags, notes",
+            ),
+            (
+                "notes",
+                "Notes",
+                201,
+                "The project's notebook, linked to requests, Replay sessions and findings",
+            ),
+        ],
         actions: &[(
             "organizer.save",
             "Save to Organizer",

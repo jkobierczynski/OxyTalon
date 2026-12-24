@@ -12,6 +12,7 @@ use crate::config::{self, Config};
 use crate::diff::{self, DiffRow, Kind};
 use crate::editor::{ByteEditor, MessageAction};
 use crate::filter_recent::Act;
+use crate::notebook::Ref;
 use crate::state::{
     self, History, InterceptQueue, Log, VIEW_BYTES, decoded_message, decoding_label, held_bytes,
 };
@@ -55,6 +56,7 @@ mod menu;
 mod mine;
 mod msg_panes;
 mod network;
+mod notes;
 mod organizer;
 mod palette;
 mod panes_settings;
@@ -132,6 +134,7 @@ pub enum View {
     Console,
     /// Stepper: requests that use values from the answers before them.
     Stepper,
+    Notes,
     /// Access control: identity, IDOR and vertical checks, and their results.
     Access,
     /// The attack-surface inventory: hidden inputs Param Miner found, and
@@ -186,6 +189,7 @@ impl View {
             "playbooks" | "playbook" => View::Playbooks,
             "console" => View::Console,
             "stepper" => View::Stepper,
+            "notes" => View::Notes,
             "access" | "access-control" => View::Access,
             "attack-surface" | "attack_surface" => View::AttackSurface,
             "highlighter" | "highlight" => View::Highlighter,
@@ -543,6 +547,7 @@ pub struct App {
     playbooks: playbooks::PlaybooksUi,
     console: console::ConsoleUi,
     stepper: stepper::StepperUi,
+    notes: notes::NotesUi,
     decoder: decoder::DecoderUi,
     ws: websockets::WsUi,
     imports: imports::ImportsUi,
@@ -731,6 +736,7 @@ impl App {
             playbooks: playbooks::PlaybooksUi::default(),
             console: console::ConsoleUi::default(),
             stepper: stepper::StepperUi::default(),
+            notes: notes::NotesUi::default(),
             decoder: decoder::DecoderUi::default(),
             ws: websockets::WsUi::default(),
             imports: imports::ImportsUi::default(),
@@ -872,6 +878,7 @@ impl App {
         self.organizer_reset();
         self.workflows_reset();
         self.stepper_reset();
+        self.notes_reset();
         self.search_reset();
         self.extensions_reset();
         self.market = marketplace::MarketUi::default();
@@ -959,6 +966,7 @@ impl App {
             K::InterceptRulesChanged(_) => self.intercept_rules_changed(),
             K::CaChanged(_) => self.ca_changed(),
             K::SessionChanged(_) | K::OrganizerChanged(_) => {}
+            K::NotesChanged(_) => self.notes_changed(),
             K::ModulesChanged(_) => {
                 self.backend.get_modules();
                 self.backend.get_module_loadable();
@@ -1233,6 +1241,16 @@ impl App {
                 }
                 self.backend.list_replay();
             }
+            Reply::ReplayNote(s) => {
+                if let Some(cur) = self.replay.as_mut().and_then(|r| r.session.as_mut())
+                    && cur.id == s.id
+                {
+                    cur.note.clone_from(&s.note);
+                }
+                if let Some(cur) = self.sessions.iter_mut().find(|x| x.id == s.id) {
+                    cur.note = s.note;
+                }
+            }
             Reply::ReplayOptions(s) => {
                 if let Some(r) = &mut self.replay
                     && let Some(cur) = &mut r.session
@@ -1264,6 +1282,7 @@ impl App {
             Reply::Info(s) => self.log.info(s),
             Reply::FlowsMarked(ids, h, c) => {
                 self.history_marked(&ids, h.as_deref(), c.as_deref());
+                self.notes_flows_marked();
             }
             Reply::Copy(text, what) => {
                 self.hist.copy = Some(text);
@@ -3367,6 +3386,14 @@ impl App {
                         self.organizer_save_form(organizer::SaveTarget::Flow(id));
                         ui.close();
                     }
+                    if ui
+                        .button(format!("Add #{id} to note…"))
+                        .on_hover_text("Write about it in a note, with a link back to it")
+                        .clicked()
+                    {
+                        self.add_to_note(vec![Ref::flow(id)], None);
+                        ui.close();
+                    }
                     self.workflow_run_submenu(ui, workflow_menu::Target::Flow(id));
                     ui.separator();
                     self.history_row_menu(ui, &row);
@@ -3421,6 +3448,7 @@ impl App {
         }
         out.extend([
             MessageAction::Organizer,
+            MessageAction::Note,
             MessageAction::CopyUrl,
             MessageAction::CopyCurl,
         ]);
@@ -3436,6 +3464,10 @@ impl App {
             MessageAction::ActiveScan => self.open_active_flow(id),
             MessageAction::Comparer => self.compare_from_flow(id),
             MessageAction::Organizer => self.organizer_save_form(organizer::SaveTarget::Flow(id)),
+            MessageAction::Note => {
+                let quote = self.flow_view.selected().map(<[u8]>::to_vec);
+                self.add_to_note(vec![Ref::flow(id)], quote.as_deref());
+            }
             MessageAction::CopyUrl => {
                 if let Some(url) = auth::request_url(f) {
                     self.hist.copy = Some(url);
@@ -3508,6 +3540,7 @@ impl App {
                 );
             }
         });
+        self.notes_line(ui, Ref::flow(f.id));
         if f.error
             .as_deref()
             .is_some_and(|e| e.starts_with("out of scope"))
@@ -4321,9 +4354,19 @@ impl App {
                         self.replay_ask_delete();
                     }
                 });
-                let mut ask_delete = None;
                 let (toggle, range) = ui.input(|i| (i.modifiers.command, i.modifiers.shift));
-                let order: Vec<i64> = self.sessions.iter().map(|s| s.id).collect();
+                let sessions = std::mem::take(&mut self.sessions);
+                let groups = crate::notebook::grouped(&sessions, |s| s.collection.as_str());
+                let order: Vec<i64> = groups
+                    .iter()
+                    .filter(|(c, _)| !self.notes.folded_collections.contains(*c))
+                    .flat_map(|(_, v)| v.iter().map(|s| s.id))
+                    .collect();
+                let collections: Vec<String> = groups
+                    .iter()
+                    .filter(|(c, _)| !c.is_empty())
+                    .map(|(c, _)| c.to_string())
+                    .collect();
                 let mut list = ui.available_rect_before_wrap();
                 list.set_height(ui.available_height() * 0.45);
                 let keys = crate::nav::ListNav::begin_in(
@@ -4342,41 +4385,34 @@ impl App {
                     .max_height(ui.available_height() * 0.45)
                     .auto_shrink([false, true])
                     .show(ui, |ui| {
-                        if self.sessions.is_empty() {
+                        if sessions.is_empty() {
                             ui.label(RichText::new("No sessions yet.").weak());
                         }
-                        for s in &self.sessions {
-                            let t = s.target.clone().unwrap_or_default();
-                            let label = format!(
-                                "{}  {}://{}:{} · {} sends",
-                                s.name, t.scheme, t.host, t.port, s.send_count
-                            );
-                            let marked = self.replay_marked.contains(&s.id)
-                                || (self.replay_marked.is_empty()
-                                    && Some(s.id) == self.replay_selected);
-                            let row = ui.selectable_label(marked, RichText::new(label).monospace());
-                            keys.row(s.id, &row);
-                            if row.clicked() {
-                                pick = Some(s.id);
-                            }
-                            row.context_menu(|ui| {
-                                let many = marked && self.replay_marked.len() > 1;
-                                let text = if many {
-                                    format!("Delete {} marked sessions…", self.replay_marked.len())
-                                } else {
-                                    format!("Delete {}…", s.name)
-                                };
-                                if ui.button(RichText::new(text).color(RED)).clicked() {
-                                    ask_delete = Some(if many {
-                                        self.replay_marked.iter().copied().collect()
-                                    } else {
-                                        vec![s.id]
-                                    });
-                                    ui.close();
+                        for (name, in_it) in &groups {
+                            let open = !self.notes.folded_collections.contains(*name);
+                            let mut draw = |ui: &mut egui::Ui| {
+                                for s in in_it {
+                                    let r = self.replay_row(ui, s, &collections);
+                                    keys.row(s.id, &r);
+                                    if r.clicked() {
+                                        pick = Some(s.id);
+                                    }
                                 }
-                            });
+                            };
+                            if name.is_empty() {
+                                draw(ui);
+                                continue;
+                            }
+                            let h = notes::folder_header(name, in_it.len(), open);
+                            let h = h.show(ui, draw).header_response;
+                            if h.clicked() {
+                                notes::toggle(&mut self.notes.folded_collections, name);
+                            }
+                            self.replay_collection_header(&h, name, in_it);
                         }
                     });
+                drop(groups);
+                self.sessions = sessions;
                 if let Some(id) = pick {
                     let anchor = self.replay_selected;
                     if self.replay_marked.is_empty() {
@@ -4387,9 +4423,6 @@ impl App {
                     if !(toggle && !self.replay_marked.contains(&id)) {
                         self.select_session(id);
                     }
-                }
-                if let Some(ids) = ask_delete {
-                    self.replay_confirm_delete = Some(ids);
                 }
                 ui.separator();
                 ui.strong("Sends");
@@ -4488,6 +4521,8 @@ impl App {
                 ui.label(RichText::new(format!("from flow #{src}")).weak());
             }
         });
+        self.session_note_field(ui, &s);
+        self.notes_line(ui, Ref::replay(s.id));
         ui.horizontal(|ui| {
             let label = if self.replay_sending {
                 "Sending…"
@@ -4607,6 +4642,95 @@ impl App {
                 });
             crate::panes::rest(ui, "replay-bottom", true, |ui| self.replay_request_ui(ui));
         }
+    }
+
+    /// A session in Replay's list.
+    fn replay_row(
+        &mut self,
+        ui: &mut egui::Ui,
+        s: &pb::ReplaySession,
+        collections: &[String],
+    ) -> egui::Response {
+        let t = s.target.clone().unwrap_or_default();
+        let label = format!(
+            "{}  {}://{}:{} · {} sends",
+            s.name, t.scheme, t.host, t.port, s.send_count
+        );
+        let marked = self.replay_marked.contains(&s.id)
+            || (self.replay_marked.is_empty() && Some(s.id) == self.replay_selected);
+        let mut row = ui
+            .selectable_label(marked, RichText::new(label).monospace())
+            .interact(egui::Sense::click_and_drag());
+        if !s.note.is_empty() {
+            row = row.on_hover_text(&s.note);
+        }
+        let ids = self.sessions_meant(s.id);
+        row.dnd_set_drag_payload(ids.clone());
+        row.context_menu(|ui| {
+            let now = (ids.len() == 1).then_some(s.collection.as_str());
+            self.replay_move_menu(ui, collections, &ids, now);
+            if ui
+                .button("Add to note…")
+                .on_hover_text("Write about it in a note, with a link back to it")
+                .clicked()
+            {
+                self.add_to_note(ids.iter().copied().map(Ref::replay).collect(), None);
+                ui.close();
+            }
+            ui.separator();
+            let text = if ids.len() > 1 {
+                format!("Delete {} marked sessions…", ids.len())
+            } else {
+                format!("Delete {}…", s.name)
+            };
+            if ui.button(RichText::new(text).color(RED)).clicked() {
+                self.replay_confirm_delete = Some(ids.clone());
+                ui.close();
+            }
+        });
+        row
+    }
+
+    /// What a collection's header in Replay's list takes: sessions dropped
+    /// on it, and its menu.
+    fn replay_collection_header(
+        &mut self,
+        h: &egui::Response,
+        name: &str,
+        sessions: &[&pb::ReplaySession],
+    ) {
+        if h.dnd_hover_payload::<Vec<i64>>().is_some() {
+            let stroke = h.ctx.global_style().visuals.selection.stroke;
+            h.ctx.layer_painter(h.layer_id).rect_stroke(
+                h.rect,
+                2.0,
+                stroke,
+                egui::StrokeKind::Inside,
+            );
+        }
+        if let Some(ids) = h.dnd_release_payload::<Vec<i64>>() {
+            self.replay_move(&ids, None, name);
+        }
+        h.context_menu(|ui| {
+            if ui.button("Rename…").clicked() {
+                self.collect_form(Vec::new(), Some(name.to_string()));
+                ui.close();
+            }
+            if ui
+                .button("Ungroup")
+                .on_hover_text("Keep the sessions, in no collection")
+                .clicked()
+            {
+                self.replay_move(&[], Some(name), "");
+                ui.close();
+            }
+            ui.separator();
+            let delete = format!("Delete its {} sessions…", sessions.len());
+            if ui.button(RichText::new(delete).color(RED)).clicked() {
+                self.replay_confirm_delete = Some(sessions.iter().map(|s| s.id).collect());
+                ui.close();
+            }
+        });
     }
 
     /// Replay's response side: the response of the send shown, or the diff.
@@ -5128,6 +5252,7 @@ impl eframe::App for App {
         self.organizer_tick(&ctx);
         self.workflows_tick();
         self.search_tick();
+        self.notes_tick(&ctx);
         self.market_news();
         self.menus(ui);
         let zone = view_id(self.view).unwrap_or("view");
@@ -5206,6 +5331,7 @@ impl App {
             View::Playbooks => self.playbooks_view(ui),
             View::Console => self.console_view(ui),
             View::Stepper => self.stepper_view(ui),
+            View::Notes => self.notes_view(ui),
             View::Access => self.access_view(ui),
             View::AttackSurface => self.attack_surface_view(ui),
             View::Highlighter => self.highlighter_view(ui),
@@ -5237,6 +5363,7 @@ impl App {
         self.engagement_dialog(&ctx);
         self.replay_delete_dialog(&ctx);
         self.organizer_dialogs(&ctx);
+        self.notes_dialogs(&ctx);
         self.history_dialogs(&ctx);
         self.filter_dialog(&ctx);
         self.ext_action_modal(&ctx);
