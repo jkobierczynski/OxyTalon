@@ -16,6 +16,8 @@ members = [
     "examples/session-cookie-core",
     "examples/minimizer",
     "examples/minimizer-core",
+    "examples/modern-stack",
+    "examples/modern-stack-core",
 ]
 
 [workspace.package]

@@ -366,7 +366,7 @@ them, tries a list of weak secrets and signs changed ones again. It needs no
 capabilities and sends nothing.
 
 [`examples/minimizer`](../extensions/examples/minimizer) is a request
-minimizer, and the example of an extension that **sends**. It sends a request
+minimizer, and an example of an extension that **sends**. It sends a request
 again without some of its headers, cookies and parameters, compares the
 answers, and gives back the shortest request that still gets the same one: what
 a report should show, and a better start for fuzzing. There is a **Minimizer
@@ -392,6 +392,11 @@ has been freed, so it lets go of each answer before it allocates anything else.
 The search and the comparison are pure logic in
 [`minimizer-core`](../extensions/examples/minimizer-core), unit-tested on the
 host against fake targets.
+
+[`examples/modern-stack`](../extensions/examples/modern-stack) finds Supabase
+projects, Firebase databases and Next.js Server Actions in traffic with a
+passive check, and has two commands that send (`probe-supabase`,
+`probe-firebase`) to see which tables and paths are publicly readable.
 
 ## Other languages
 

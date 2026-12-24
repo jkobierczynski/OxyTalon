@@ -1,0 +1,47 @@
+id = "modern-stack"
+name = "Modern stack checks"
+version = "0.1.0"
+description = "Finds Supabase (PostgREST) and Firebase endpoints in traffic and probes which tables and paths are publicly readable, and lists Next.js Server Actions. Every probe goes through the scope-checked connector."
+api = "0.1"
+component = "modern-stack.wasm"
+categories = ["scanner", "recon"]
+# `storage` remembers what the passive check saw so the workbench and the
+# probe commands can use it; `http-send` lets the probe commands read a
+# Supabase table or a Firebase path — only from commands of risk `send`,
+# and only in scope.
+capabilities = ["storage", "http-send"]
+provides = ["passive-check", "command", "ui"]
+
+[[command]]
+name = "probe-supabase"
+description = "Read a list of common tables from a Supabase project with its anon key and report which are publicly readable."
+risk = "send"
+max_sends = 30
+params = { type = "object", properties = { base = { type = "string" }, apikey = { type = "string" }, tables = { type = "array", items = { type = "string" } } }, required = ["base", "apikey"] }
+
+[[command]]
+name = "probe-firebase"
+description = "Read a list of common paths from a Firebase Realtime Database and report which are world-readable."
+risk = "send"
+max_sends = 20
+params = { type = "object", properties = { db = { type = "string" }, paths = { type = "array", items = { type = "string" } } }, required = ["db"] }
+
+[[command]]
+name = "clear"
+description = "Forget the Supabase projects, Firebase databases and Server Actions remembered from traffic."
+risk = "change"
+params = { type = "object", properties = {} }
+
+[[view]]
+name = "workbench"
+title = "Modern stack"
+kind = "tool"
+description = "Supabase, Firebase and Next.js endpoints seen in traffic, with buttons to probe which tables and paths are open."
+
+[[view]]
+name = "flow"
+title = "Modern stack"
+kind = "message"
+description = "Supabase, Firebase or Next.js Server Actions detected in this flow."
+# Show the tab only on flows that carry one of the signals.
+when = "host~\"supabase.\" OR host~\"firebaseio.com\" OR host~\"firebasedatabase.app\" OR host~\"firestore.googleapis.com\" OR path~\"/rest/v1/\" OR req.head~\"next-action:\" OR resp.body~\"createServerReference\" OR resp.body~\"databaseURL\""

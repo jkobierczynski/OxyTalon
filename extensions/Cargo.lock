@@ -102,6 +102,10 @@ name = "minimizer-core"
 version = "0.1.0"
 
 [[package]]
+name = "modern-stack-core"
+version = "0.1.0"
+
+[[package]]
 name = "oxytalon-ext-csrf"
 version = "0.1.0"
 dependencies = [
@@ -122,6 +126,14 @@ name = "oxytalon-ext-minimizer"
 version = "0.1.0"
 dependencies = [
  "minimizer-core",
+ "oxytalon-extension-sdk",
+]
+
+[[package]]
+name = "oxytalon-ext-modern-stack"
+version = "0.1.0"
+dependencies = [
+ "modern-stack-core",
  "oxytalon-extension-sdk",
 ]
 

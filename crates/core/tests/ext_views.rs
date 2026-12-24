@@ -563,11 +563,13 @@ fn the_examples_message_views_match_the_flows_they_are_for() {
     let post = "POST / HTTP/1.1\r\nHost: a\r\n\r\n";
     let bearer = "GET / HTTP/1.1\r\nHost: a\r\nAuthorization: Bearer x.y.z\r\n\r\n";
     let cookie = "GET / HTTP/1.1\r\nHost: a\r\nCookie: session=x\r\n\r\n";
+    let action = "POST / HTTP/1.1\r\nHost: a\r\nNext-Action: 40aa\r\n\r\n";
     // Example, request heads its tab is shown on, and heads it is not.
     let cases = [
         ("jwt", vec![bearer], vec![get, post]),
         ("csrf-poc", vec![post], vec![get]),
         ("session-cookie", vec![cookie], vec![get, post]),
+        ("modern-stack", vec![action], vec![get, post, bearer]),
         ("minimizer", vec![get, post, bearer], vec![]),
     ];
     let examples = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../extensions/examples");

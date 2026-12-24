@@ -18,6 +18,7 @@ declare -A EXAMPLES=(
   [oxytalon-ext-csrf]=csrf-poc
   [oxytalon-ext-session-cookie]=session-cookie
   [oxytalon-ext-minimizer]=minimizer
+  [oxytalon-ext-modern-stack]=modern-stack
 )
 
 # Make sure the component target is installed for the toolchain cargo will

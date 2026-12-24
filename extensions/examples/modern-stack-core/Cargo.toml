@@ -1,0 +1,11 @@
+[package]
+name = "modern-stack-core"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.97"
+license = "MIT OR Apache-2.0"
+description = "Pure Supabase/Firebase/Next.js detection and probe logic for the OxyTalon modern-stack example (host-testable)."
+repository = "https://github.com/jkobierczynski/OxyTalon"
+publish = false
+
+[dependencies]

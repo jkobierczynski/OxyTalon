@@ -659,3 +659,209 @@ fn minimizer_example_loads_and_works() {
         assert!(v["request"].as_str().unwrap().contains(last), "{v}");
     }
 }
+
+#[test]
+fn modern_stack_example_loads_and_works() {
+    let Some(bytes) = dist("modern-stack", "modern-stack.wasm") else {
+        return;
+    };
+    let host = Host::new().unwrap();
+    let component = host.compile(&bytes).unwrap();
+
+    // It imports the two granted capabilities and exports the passive check,
+    // commands and views the manifest declares.
+    let shape = host.shape(&component).unwrap();
+    assert_eq!(
+        shape.imports,
+        [Capability::Storage, Capability::HttpSend]
+            .into_iter()
+            .collect::<BTreeSet<_>>(),
+        "modern-stack imports storage and http-send, got {:?}",
+        shape.imports
+    );
+    assert_eq!(
+        shape.exports,
+        [Export::PassiveCheck, Export::Command, Export::Ui]
+            .into_iter()
+            .collect::<BTreeSet<_>>()
+    );
+    let manifest =
+        include_str!("../../../extensions/examples/modern-stack/oxytalon-extension.toml");
+    let manifest = oxytalon_ext::Manifest::parse(manifest).unwrap();
+    manifest.check_shape(&shape).unwrap();
+
+    let grants = [Capability::Storage, Capability::HttpSend]
+        .into_iter()
+        .collect();
+    // One instance so the passive check's storage is read back by the views,
+    // as the engine's runtime keeps it per extension.
+    let mut ext = host
+        .load(
+            &component,
+            &grants,
+            Limits::default(),
+            Box::new(MemServices::default()),
+        )
+        .unwrap();
+
+    // ---- passive check ----
+    // A Supabase request carrying a service_role key is the critical find.
+    let svc = jwt_with_role("service_role");
+    let anon = jwt_with_role("anon");
+    let ms_exchange =
+        |method: &str, url: &str, req_head: String, resp_head: &str, resp_body: &[u8]| {
+            oxytalon_ext::Exchange {
+                method: method.into(),
+                url: url.into(),
+                status: 200,
+                request_head: req_head.into_bytes(),
+                request_body: Vec::new(),
+                response_head: resp_head.as_bytes().to_vec(),
+                response_body: resp_body.to_vec(),
+            }
+        };
+
+    let ex = ms_exchange(
+        "GET",
+        "https://proj.supabase.co/rest/v1/users?select=*",
+        format!(
+            "GET /rest/v1/users?select=* HTTP/1.1\r\nHost: proj.supabase.co\r\napikey: {svc}\r\n\r\n"
+        ),
+        "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n\r\n",
+        b"[]",
+    );
+    let checked = ext.check(&ex).unwrap();
+    assert!(
+        checked
+            .issues
+            .iter()
+            .any(|i| i.title.contains("service_role")
+                && matches!(i.severity, oxytalon_ext::Severity::Critical)),
+        "a service_role key is critical: {:?}",
+        checked.issues.iter().map(|i| &i.title).collect::<Vec<_>>()
+    );
+
+    // A Next.js bundle: the server actions are listed.
+    let bundle = br#"var a=createServerReference("40aa11bb22cc33dd44ee55ff6600112233445566",x);
+                     var b=(0,r.createServerReference)('aabbccddeeff00112233445566778899aabbccdd');"#;
+    let ex = ms_exchange(
+        "GET",
+        "https://app.test/_next/static/chunks/page.js",
+        "GET /_next/static/chunks/page.js HTTP/1.1\r\nHost: app.test\r\n\r\n".to_string(),
+        "HTTP/1.1 200 OK\r\nContent-Type: application/javascript\r\n\r\n",
+        bundle,
+    );
+    let checked = ext.check(&ex).unwrap();
+    assert!(
+        checked
+            .issues
+            .iter()
+            .any(|i| i.title.contains("found in client bundle"))
+    );
+
+    // Record an anon-keyed Supabase project so the workbench can offer a
+    // probe button for it.
+    let ex = ms_exchange(
+        "GET",
+        "https://proj.supabase.co/rest/v1/profiles",
+        format!(
+            "GET /rest/v1/profiles HTTP/1.1\r\nHost: proj.supabase.co\r\napikey: {anon}\r\n\r\n"
+        ),
+        "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n\r\n",
+        b"[]",
+    );
+    ext.check(&ex).unwrap();
+
+    // ---- the workbench view reads back what was stored ----
+    let tree = ext
+        .render("workbench", r#"{"form":{},"result":null}"#)
+        .unwrap()
+        .expect("workbench view ok");
+    let node = ui::check(&tree, &["probe-supabase", "probe-firebase", "clear"])
+        .expect("valid workbench tree");
+    let text = ui::to_text(&node);
+    assert!(
+        text.contains("proj.supabase.co"),
+        "supabase project shown: {text}"
+    );
+    assert!(
+        text.contains("40aa11bb22cc33dd44ee55ff6600112233445566"),
+        "server action listed: {text}"
+    );
+
+    // ---- probe-supabase sends through the sender, scope-checked ----
+    // The sender answers like PostgREST: `profiles` is open, `secrets` is not.
+    struct FakeSender;
+    impl oxytalon_ext::Sender for FakeSender {
+        fn send(&mut self, url: &str, _raw: &[u8]) -> Result<oxytalon_ext::HttpResponse, String> {
+            let (status, body): (u16, &[u8]) = if url.contains("/rest/v1/profiles") {
+                (200, br#"[{"id":1}]"#)
+            } else {
+                (401, br#"{"message":"permission denied"}"#)
+            };
+            Ok(oxytalon_ext::HttpResponse {
+                status,
+                head: b"HTTP/1.1 200 OK\r\n\r\n".to_vec(),
+                body: body.to_vec(),
+                flow_id: 1,
+            })
+        }
+    }
+    let params = format!(
+        r#"{{"base":"https://proj.supabase.co","apikey":"{anon}","tables":["profiles","secrets"]}}"#
+    );
+    let out = ext
+        .run_command("probe-supabase", &params, Some((Box::new(FakeSender), 30)))
+        .unwrap();
+    assert_eq!(out.sends, 2, "one send per table");
+    let result = out.result.expect("probe ok");
+    assert!(result.contains(r#""open":["profiles"]"#), "{result}");
+    assert!(
+        result.contains("open (empty)") || result.contains("open (data)"),
+        "{result}"
+    );
+
+    // Without a sender (e.g. risk below send) the host refuses the send; the
+    // attempt is still counted, and the extension reports it as refused.
+    let out = ext
+        .run_command(
+            "probe-firebase",
+            r#"{"db":"https://x.firebaseio.com","paths":["/"]}"#,
+            None,
+        )
+        .unwrap();
+    assert_eq!(
+        out.sends, 1,
+        "the attempted send is counted even when refused"
+    );
+    assert!(out.result.unwrap().contains("refused"));
+}
+
+/// A JWT-shaped token whose payload carries `role` (only the payload is read).
+fn jwt_with_role(role: &str) -> String {
+    const HEADER: &str = "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9";
+    let payload = b64url(format!(r#"{{"role":"{role}","iss":"supabase"}}"#).as_bytes());
+    format!("{HEADER}.{payload}.c2ln")
+}
+
+fn b64url(data: &[u8]) -> String {
+    const B64: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
+    let mut out = String::new();
+    for chunk in data.chunks(3) {
+        let b = [
+            chunk[0],
+            *chunk.get(1).unwrap_or(&0),
+            *chunk.get(2).unwrap_or(&0),
+        ];
+        let n = ((b[0] as u32) << 16) | ((b[1] as u32) << 8) | b[2] as u32;
+        out.push(B64[(n >> 18 & 63) as usize] as char);
+        out.push(B64[(n >> 12 & 63) as usize] as char);
+        if chunk.len() > 1 {
+            out.push(B64[(n >> 6 & 63) as usize] as char);
+        }
+        if chunk.len() > 2 {
+            out.push(B64[(n & 63) as usize] as char);
+        }
+    }
+    out
+}

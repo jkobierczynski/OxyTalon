@@ -1418,7 +1418,7 @@ Only a person fills them in, and an extension reads only its own. A secret goes 
 
 **Requirements.** An extension can require others, built-in modules or a minimum OxyTalon version. Required extensions are looked up in the same registry only, are reviewed and granted on their own, and share no permissions with the one that needs them. While a requirement is missing or off, the extension does not run (`ext list` says why); it starts again when the requirement is back.
 
-Limits are enforced by the host: fuel per call, memory, output sizes. A faulting extension stops alone, a traffic hook that is late or fails leaves the message unchanged, and every send goes through the connector and the agent policy. Each command is also an MCP tool. A Rust SDK and five examples (a JWT workbench, a payload library, a CSRF PoC generator, a session-cookie workbench and a request minimizer) are in `extensions/`; see [EXTENSION_SDK.md](EXTENSION_SDK.md). A TypeScript/JavaScript template is in `extensions/templates/typescript`. The UI vocabulary is in [EXTENSION_UI.md](EXTENSION_UI.md).
+Limits are enforced by the host: fuel per call, memory, output sizes. A faulting extension stops alone, a traffic hook that is late or fails leaves the message unchanged, and every send goes through the connector and the agent policy. Each command is also an MCP tool. A Rust SDK and six examples (a JWT workbench, a payload library, a CSRF PoC generator, a session-cookie workbench, a request minimizer and Supabase, Firebase and Next.js checks) are in `extensions/`; see [EXTENSION_SDK.md](EXTENSION_SDK.md). A TypeScript/JavaScript template is in `extensions/templates/typescript`. The UI vocabulary is in [EXTENSION_UI.md](EXTENSION_UI.md).
 
 ## Desktop app
 
