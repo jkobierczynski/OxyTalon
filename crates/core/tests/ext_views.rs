@@ -567,6 +567,8 @@ fn the_examples_message_views_match_the_flows_they_are_for() {
     let form =
         "POST / HTTP/1.1\r\nHost: a\r\nContent-Type: application/x-www-form-urlencoded\r\n\r\n";
     let h2 = ":method: PUT\r\n:path: /\r\ncontent-type: application/json\r\n\r\n";
+    // `matches` below puts a request's body in the response.
+    let wsdl = "GET /s?wsdl HTTP/1.1\r\nHost: a\r\n\r\n<definitions xmlns=\"http://schemas.xmlsoap.org/wsdl/\"/>";
     // Example, request heads its tab is shown on, and heads it is not.
     let cases = [
         ("jwt", vec![bearer], vec![get, post]),
@@ -575,6 +577,7 @@ fn the_examples_message_views_match_the_flows_they_are_for() {
         ("modern-stack", vec![action], vec![get, post, bearer]),
         ("minimizer", vec![get, post, bearer], vec![]),
         ("content-type", vec![form, h2], vec![get, post, bearer]),
+        ("wsdl", vec![wsdl], vec![get, post]),
     ];
     let examples = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../extensions/examples");
     for (name, shown, hidden) in cases {
@@ -588,12 +591,21 @@ fn the_examples_message_views_match_the_flows_they_are_for() {
             .unwrap();
         let when = view.when.as_deref().unwrap();
         let query = oxytalon_store::Query::parse(when).unwrap();
-        let matches = |head: &str| {
+        let matches = |request: &str| {
+            let end = request.find("\r\n\r\n").unwrap() + 4;
+            let (head, body) = request.split_at(end);
             let mut f = new_flow("/");
             let line = head.lines().next().unwrap();
             let line = line.strip_prefix(":method: ").unwrap_or(line);
             f.method = line.split(' ').next().unwrap().into();
             f.request.head = head.as_bytes().to_vec();
+            if !body.is_empty() {
+                f.response = Some(oxytalon_model::CapturedMessage {
+                    head: b"HTTP/1.1 200 OK\r\n\r\n".to_vec(),
+                    body: body.as_bytes().to_vec(),
+                    ..Default::default()
+                });
+            }
             query.matches_flow(None, &f)
         };
         for head in shown {

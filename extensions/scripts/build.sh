@@ -20,6 +20,7 @@ declare -A EXAMPLES=(
   [oxytalon-ext-minimizer]=minimizer
   [oxytalon-ext-modern-stack]=modern-stack
   [oxytalon-ext-content-type]=content-type
+  [oxytalon-ext-wsdl]=wsdl
 )
 
 # Make sure the component target is installed for the toolchain cargo will

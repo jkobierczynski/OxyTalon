@@ -20,6 +20,8 @@ members = [
     "examples/modern-stack-core",
     "examples/content-type",
     "examples/content-type-core",
+    "examples/wsdl",
+    "examples/wsdl-core",
 ]
 
 [workspace.package]

@@ -12,7 +12,7 @@ use oxytalon_model::Error;
 use serde_json::{Value, json};
 
 use super::session::when;
-use super::{Output, clip, st};
+use super::{Output, clip, log_table, st};
 
 /// Which entries: every filter given must match. A filter a kind does not
 /// have leaves that kind out (`--identity` shows requests and jobs only).
@@ -116,6 +116,17 @@ pub(crate) enum LoggerCmd {
         #[arg(long, value_name = "ID")]
         finding: Option<i64>,
     },
+    /// Every request in the columns you pick, narrowed by a flow query:
+    /// fields, header values and values a regex captures, newest first.
+    Table(log_table::TableArgs),
+    /// Write the table to a file as CSV or JSON lines.
+    Export(log_table::ExportArgs),
+    /// The columns a table can show.
+    Columns,
+    /// Saved views: a filter with its columns, under a name. A filter can
+    /// name another view as #NAME.
+    #[command(subcommand)]
+    Views(log_table::ViewsCmd),
 }
 
 /// `30s`, `15m`, `2h`, `1d` ago, or epoch milliseconds.
@@ -261,6 +272,10 @@ pub(crate) async fn logger(cmd: LoggerCmd, c: &mut Client, out: &Output) -> Resu
                 }
             });
         }
+        LoggerCmd::Table(a) => log_table::table(a, c, out).await?,
+        LoggerCmd::Export(a) => log_table::export(a, c, out).await?,
+        LoggerCmd::Columns => log_table::columns(c, out).await?,
+        LoggerCmd::Views(cmd) => log_table::views(cmd, c, out).await?,
     }
     Ok(())
 }

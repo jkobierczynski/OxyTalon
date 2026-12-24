@@ -417,6 +417,32 @@ its entities are not expanded. The logic is in
 [`content-type-core`](../extensions/examples/content-type-core), unit-tested on
 the host.
 
+[`examples/wsdl`](../extensions/examples/wsdl) turns a WSDL into ready SOAP
+requests. Give its **WSDL tab** the address of one; it fetches it with the
+documents it imports, lists the operations, and writes the request for the one
+you pick, with example values that fit the schema. It can also write the
+optional elements, and put `§` markers around every value for the Intruder.
+Send it from the tab, or copy it to Replay. A captured response that holds a
+WSDL gets a **WSDL tab** too.
+
+![The WSDL request builder with a built SOAP request](screenshots/desktop/ext-wsdl.png)
+
+```sh
+oxytalon ext run wsdl fetch --params '{"wsdl_url": "https://app.example/shop.asmx?wsdl"}'
+oxytalon ext run wsdl build --params '{"operation": "CreateOrder"}'
+```
+
+It reads WSDL 1.1 with SOAP 1.1 and 1.2 bindings, document and rpc style. What
+a schema leaves open is said beside the request: a pattern the value must
+match, a choice between elements, a type that is nowhere defined. Requests are
+examples, so an operation that changes data will do so when you send it.
+
+It shows how to work with input larger than the 64 KiB a command's parameters
+may be: `fetch` keeps the documents in `storage`, and the other commands name
+them by id. The fuel is for one command, so a WSDL and its imports may be
+1 MiB together. WSDL 2.0 and HTTP GET/POST bindings are not read. The logic is
+in [`wsdl-core`](../extensions/examples/wsdl-core), unit-tested on the host.
+
 ## Other languages
 
 An extension is a plain WebAssembly component, so any language that compiles to

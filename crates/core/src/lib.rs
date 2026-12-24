@@ -56,6 +56,7 @@ pub mod jsmap_fetch;
 pub mod jsminer;
 pub mod listeners;
 mod lockwatch;
+pub mod log_table;
 pub mod logger;
 pub mod logging;
 pub mod mine;

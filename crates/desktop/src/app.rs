@@ -48,6 +48,7 @@ mod history;
 mod history_filter;
 mod imports;
 mod jsminer;
+mod log_table;
 mod logger;
 mod marketplace;
 mod mine;

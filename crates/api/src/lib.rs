@@ -2825,6 +2825,42 @@ impl OxyTalon for Service {
         }
     }
 
+    async fn logger_table(
+        &self,
+        req: Request<pb::LoggerJsonRequest>,
+    ) -> Result<Response<pb::OrganizerJsonReply>, Status> {
+        let r = from_json(&req.into_inner().json, "table request")?;
+        let table = blocking(&self.engine, move |e| e.logger_table(r)).await?;
+        Ok(json_reply(&table))
+    }
+
+    async fn logger_export(
+        &self,
+        req: Request<pb::LoggerJsonRequest>,
+    ) -> Result<Response<pb::OrganizerJsonReply>, Status> {
+        let r = from_json(&req.into_inner().json, "export request")?;
+        let export = blocking(&self.engine, move |e| e.logger_export(r)).await?;
+        Ok(json_reply(&export))
+    }
+
+    async fn get_logger_views(
+        &self,
+        _req: Request<pb::LoggerJsonRequest>,
+    ) -> Result<Response<pb::OrganizerJsonReply>, Status> {
+        let views = blocking(&self.engine, |e| e.logger_views()).await?;
+        Ok(json_reply(&views))
+    }
+
+    async fn set_logger_view(
+        &self,
+        req: Request<pb::LoggerJsonRequest>,
+    ) -> Result<Response<pb::OrganizerJsonReply>, Status> {
+        let actor = self.actor(&req);
+        let change = from_json(&req.into_inner().json, "view change")?;
+        let views = blocking(&self.engine, move |e| e.set_logger_view(&actor, change)).await?;
+        Ok(json_reply(&views))
+    }
+
     async fn workflow_list(
         &self,
         _req: Request<pb::WorkflowListRequest>,

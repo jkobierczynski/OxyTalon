@@ -166,6 +166,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "oxytalon-ext-wsdl"
+version = "0.1.0"
+dependencies = [
+ "oxytalon-extension-sdk",
+ "wsdl-core",
+]
+
+[[package]]
 name = "oxytalon-extension-sdk"
 version = "0.1.0"
 dependencies = [
@@ -398,6 +406,10 @@ dependencies = [
  "unicode-ident",
  "wasmparser",
 ]
+
+[[package]]
+name = "wsdl-core"
+version = "0.1.0"
 
 [[package]]
 name = "zmij"
