@@ -2,7 +2,8 @@
 //!
 //! A data file is JSON: `format` (1), the `date` it was built, the `sources`
 //! with their licences, and the `advisories`. The baseline is built by
-//! `scripts/vuln_baseline.py`.
+//! `scripts/vuln_baseline.py`, and so are the files of the signed feed, one
+//! per ecosystem ([`Data::join`]).
 
 use std::io::Read;
 use std::sync::LazyLock;
@@ -76,6 +77,26 @@ impl Data {
         })
     }
 
+    /// One set of data from several files. An advisory for packages of two
+    /// ecosystems is in both files, each time with that one's packages.
+    pub fn join(date: String, files: Vec<Data>) -> Result<Data, Error> {
+        let mut sources: Vec<String> = Vec::new();
+        let mut advisories = Vec::new();
+        for f in files {
+            for s in f.sources {
+                if !sources.contains(&s) {
+                    sources.push(s);
+                }
+            }
+            advisories.append(&mut f.database.into_advisories());
+        }
+        Ok(Data {
+            date,
+            sources,
+            database: Database::new(advisories)?,
+        })
+    }
+
     pub fn info(&self) -> DataInfo {
         DataInfo {
             date: self.date.clone(),
@@ -85,17 +106,27 @@ impl Data {
     }
 }
 
+/// Unpacks a gzip file; one that holds more than `max` bytes is refused
+/// before it takes more memory than that.
+pub fn unpack(gz: &[u8], max: usize) -> Result<Vec<u8>, Error> {
+    let mut out = Vec::new();
+    GzDecoder::new(gz)
+        .take(max as u64 + 1)
+        .read_to_end(&mut out)
+        .map_err(|e| Error::invalid(format!("not a gzip file: {e}")))?;
+    if out.len() > max {
+        return Err(Error::invalid(format!("it unpacks to over {max} bytes")));
+    }
+    Ok(out)
+}
+
 /// The data that ships with OxyTalon, read on first use.
 ///
 /// # Panics
 /// If the embedded file is broken; a test loads it.
 pub fn baseline() -> &'static Data {
     static DATA: LazyLock<Data> = LazyLock::new(|| {
-        let mut json = Vec::new();
-        GzDecoder::new(BASELINE)
-            .take(MAX_FILE as u64 + 1)
-            .read_to_end(&mut json)
-            .expect("the embedded vulnerability data unpacks");
+        let json = unpack(BASELINE, MAX_FILE).expect("the embedded vulnerability data unpacks");
         Data::read(&json).expect("the embedded vulnerability data loads")
     });
     &DATA

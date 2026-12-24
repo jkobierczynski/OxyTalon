@@ -747,3 +747,79 @@ fn components_from_the_cli(p: &std::path::Path) {
         "{v}"
     );
 }
+
+/// A keeper makes a feed without a project, and a project takes it in.
+#[test]
+fn a_vulnerability_feed_from_the_cli() {
+    let dir = if cfg!(unix) {
+        tempfile::Builder::new().prefix("oxy").tempdir_in("/tmp")
+    } else {
+        tempfile::Builder::new().prefix("oxy").tempdir()
+    }
+    .unwrap();
+    let at = |name: &str| dir.path().join(name).display().to_string();
+    let run = |args: &[&str]| -> serde_json::Value {
+        let out = Command::new(env!("CARGO_BIN_EXE_oxytalon"))
+            .args(args)
+            .env("OXYTALON_LOG", "warn")
+            .env("OXYTALON_VULN_FEED", at("held"))
+            .env("OXYTALON_PROJECT", at("p"))
+            .stdin(std::process::Stdio::null())
+            .output()
+            .unwrap();
+        let text = String::from_utf8_lossy(&out.stdout);
+        serde_json::from_str(text.lines().last().unwrap_or("null"))
+            .unwrap_or_else(|e| panic!("{args:?}: not JSON ({e}): {text}"))
+    };
+    let feed = at("feed");
+    std::fs::create_dir_all(dir.path().join("feed/data")).unwrap();
+    let shipped = Path::new(env!("CARGO_MANIFEST_DIR")).join("../vuln/data/baseline.json.gz");
+    std::fs::copy(shipped, dir.path().join("feed/data/all.json.gz")).unwrap();
+    let about = r#"{"name":"Test feed","date":"2099-01-01"}"#;
+    std::fs::write(dir.path().join("feed/feed.json"), about).unwrap();
+
+    let (root, key, cert) = (at("root.pem"), at("feed.pem"), at("feed.cert"));
+    let r = run(&["vuln", "feed", "keygen", "--out", &root]);
+    let root_public = r["data"]["key"].as_str().unwrap().to_owned();
+    let r = run(&["vuln", "feed", "keygen", "--out", &root]);
+    assert_eq!(r["ok"], false, "a key is never overwritten: {r}");
+    let r = run(&["vuln", "feed", "keygen", "--out", &key]);
+    let public = r["data"]["key"].as_str().unwrap().to_owned();
+    let certify = ["vuln", "feed", "certify", &public, "--root-key", &root];
+    let r = run(&[&certify[..], &["--days", "91", "--out", &cert]].concat());
+    assert_eq!(r["ok"], false, "{r}");
+    let r = run(&[&certify[..], &["--out", &cert]].concat());
+    assert_eq!(r["data"]["root"], root_public, "{r}");
+    // The root key has no certificate of its own.
+    let r = run(&[
+        "vuln", "feed", "sign", &feed, "--key", &root, "--cert", &cert,
+    ]);
+    assert_eq!(r["ok"], false, "{r}");
+    let r = run(&[
+        "vuln", "feed", "sign", &feed, "--key", &key, "--cert", &cert,
+    ]);
+    assert_eq!(r["data"]["serial"], 1, "{r}");
+    assert_eq!(r["data"]["changes"][0]["change"], "added", "{r}");
+    let r = run(&["vuln", "feed", "check", &feed, "--key", &root_public]);
+    assert_eq!(r["data"]["serial"], 1, "{r}");
+    let r = run(&["vuln", "feed", "check", &feed, "--key", &public]);
+    assert_eq!(r["ok"], false, "{r}");
+
+    assert_eq!(run(&["init"])["ok"], true);
+    let r = run(&["vuln", "feed", "add", &feed]);
+    assert_eq!(r["data"]["added"], false, "{r}");
+    assert_eq!(r["data"]["key"], root_public, "{r}");
+    let r = run(&["vuln", "feed", "add", &feed, "--key", &root_public]);
+    assert_eq!(r["data"]["using"]["name"], "feed 1 (2099-01-01)", "{r}");
+    let r = run(&["vuln", "feed", "updates", "on"]);
+    assert_eq!(r["data"]["feed"]["daily"], true, "{r}");
+    let r = run(&["vuln", "feed", "refresh"]);
+    assert_eq!(r["data"]["updated"], false, "{r}");
+    let r = run(&["vuln", "lookup", "pkg:npm/lodash@4.17.20"]);
+    assert_eq!(r["data"]["data"]["name"], "feed 1 (2099-01-01)", "{r}");
+    let r = run(&["vuln", "feed", "rm"]);
+    assert_eq!(r["data"]["feed"], serde_json::Value::Null, "{r}");
+    let r = run(&["vuln", "feed", "status"]);
+    assert_eq!(r["data"]["feed"], serde_json::Value::Null, "{r}");
+    run(&["stop"]);
+}

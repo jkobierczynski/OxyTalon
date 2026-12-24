@@ -153,10 +153,15 @@ impl DefaultsFile {
 /// The defaults file's path: `$OXYTALON_DEFAULTS`, else the per-user
 /// configuration directory. `None` when neither can be found.
 pub fn path() -> Option<PathBuf> {
-    let var = |k: &str| std::env::var_os(k).filter(|v| !v.is_empty());
-    if let Some(p) = var(ENV) {
+    if let Some(p) = std::env::var_os(ENV).filter(|v| !v.is_empty()) {
         return Some(PathBuf::from(p));
     }
+    Some(user_dir()?.join(FILE_NAME))
+}
+
+/// OxyTalon's per-user configuration directory; `None` without a home.
+pub(crate) fn user_dir() -> Option<PathBuf> {
+    let var = |k: &str| std::env::var_os(k).filter(|v| !v.is_empty());
     let base = if cfg!(windows) {
         var("APPDATA").map(PathBuf::from)
     } else if cfg!(target_os = "macos") {
@@ -166,7 +171,7 @@ pub fn path() -> Option<PathBuf> {
             .map(PathBuf::from)
             .or_else(|| var("HOME").map(|h| PathBuf::from(h).join(".config")))
     }?;
-    Some(base.join("oxytalon").join(FILE_NAME))
+    Some(base.join("oxytalon"))
 }
 
 fn no_path() -> Error {

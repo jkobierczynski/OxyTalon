@@ -60,7 +60,7 @@ const LONG_TIMEOUT: Duration = Duration::from_secs(300);
 /// A stored registry and its index, or why that cannot be used.
 pub(crate) type Opened = (StoredRegistry, Result<Index, Error>);
 
-/// Where a registry's files are.
+/// Where the files of a registry, or of the vulnerability feed, are.
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) enum Location {
     Web {
@@ -73,7 +73,12 @@ pub(crate) enum Location {
 
 impl Location {
     pub(crate) fn parse(s: &str) -> Result<Self, Error> {
-        let bad = |why: &str| Error::invalid(format!("registry location {s:?}: {why}"));
+        Self::parse_for(s, "registry", INDEX_FILE)
+    }
+
+    /// `what` is the kind of place, for errors; `index` its signed file.
+    pub(crate) fn parse_for(s: &str, what: &str, index: &str) -> Result<Self, Error> {
+        let bad = |why: &str| Error::invalid(format!("{what} location {s:?}: {why}"));
         if s.is_empty() || s.len() > 1000 || s.chars().any(char::is_control) {
             return Err(bad("give an https:// URL or a directory"));
         }
@@ -92,17 +97,15 @@ impl Location {
         };
         let plain = |b: u8| b.is_ascii_alphanumeric() || b"-._~%+/@:".contains(&b);
         if !path.bytes().all(plain) || path.split('/').any(|p| p == "..") {
-            return Err(bad(
-                "give the address of the registry's directory, without a query",
-            ));
+            return Err(bad("give the address of the directory, without a query"));
         }
-        if path.ends_with(INDEX_FILE) {
+        if path.ends_with(index) {
             return Err(bad(
                 "give the directory that holds the index, not the index itself",
             ));
         }
         let server =
-            oxytalon_oast::parse_origin(&format!("{scheme}://{host}"), "registry address")?;
+            oxytalon_oast::parse_origin(&format!("{scheme}://{host}"), &format!("{what} address"))?;
         Ok(Location::Web {
             server,
             base: if path.is_empty() {
@@ -128,7 +131,7 @@ impl Location {
                     )),
                     (s @ 300..=399, Some(to)) => Err(Error::invalid(format!(
                         "{server}{path} answered {s} and points to {to:?}; redirects are not \
-                         followed, so add the registry by the address it moved to if you trust it"
+                         followed, so add the address it moved to if you trust it"
                     ))),
                     (s, _) => Err(Error::internal(format!("{server}{path} answered {s}"))),
                 }
@@ -143,7 +146,7 @@ impl Location {
     }
 }
 
-fn read_file(path: &Path, max: usize) -> Result<Vec<u8>, Error> {
+pub(crate) fn read_file(path: &Path, max: usize) -> Result<Vec<u8>, Error> {
     let fail = |e: std::io::Error| {
         Error::new(
             ErrorCode::NotFound,

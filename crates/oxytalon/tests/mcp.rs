@@ -3025,6 +3025,8 @@ async fn an_agent_reads_what_js_miner_found() {
             json!({ "product": "jquery", "version": "3.7.1" }),
         );
         assert_eq!(v["results"][0]["advisories_total"], 0, "{v}");
+        let v = m.ok("vulnerability_feed_status", json!({}));
+        assert!(v["using"]["advisories"].as_u64().unwrap() > 1000, "{v}");
         let a = m.ok(
             "js_assets_list",
             json!({ "kind": "script", "contains": "app.js" }),

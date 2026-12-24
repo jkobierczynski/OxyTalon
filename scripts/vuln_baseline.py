@@ -1,9 +1,14 @@
 #!/usr/bin/env python3
 """Builds the vulnerability data that ships with OxyTalon
 (crates/vuln/data/baseline.json.gz) from OSV's bulk exports and the data files the
-passive scanner already carries.
+passive scanner already carries, or the data files of a feed.
 
-    python3 -I scripts/vuln_baseline.py CACHE_DIR [--date YYYY-MM-DD]
+    python3 -I scripts/vuln_baseline.py CACHE_DIR [--date YYYY-MM-DD] [--feed DIR]
+
+With --feed the baseline is left alone. DIR gets feed.json and in data/ one file
+per ecosystem and the fingerprint rules; a file whose advisories did not change
+stays as it is, so that nobody downloads it again. `oxytalon vuln feed sign DIR`
+makes a feed of it (extensions/vuln-feed-template).
 
 CACHE_DIR gets the exports (npm.zip and friends, about 400 MB); a file already
 there is not fetched again. Every live npm and Packagist advisory is kept, since
@@ -49,6 +54,12 @@ ECOSYSTEMS = {
 KEPT = ("GHSA-", "PYSEC-", "BIT-")
 MAX_TITLE = 160
 MAX_RECORD = 32 << 20
+FEED_NAME = "OxyTalon vulnerability data"
+GITHUB = "GitHub Advisory Database (CC-BY 4.0), through OSV.dev; shortened"
+PYPA = "PyPA Advisory Database (CC-BY 4.0), through OSV.dev; shortened"
+BITNAMI = "Bitnami Vulnerability Database (Apache-2.0), through OSV.dev; shortened"
+ZAP = "Apache HTTP Server, nginx and PHP advisories as collected by ZAP (Apache-2.0)"
+RETIRE = "Retire.js repository (Apache-2.0)"
 # Those of an advisory's own database; anything else is only "database".
 SCORE_SOURCE = {"GHSA": "github"}
 
@@ -232,13 +243,56 @@ def retire(libraries, known):
     return list(out.values())
 
 
+def document(date, sources, advisories):
+    """The data file: one advisory a line, so that two builds can be compared
+    (zcat | diff)."""
+    lines = [json.dumps(a, ensure_ascii=False, separators=(",", ":")) for a in advisories]
+    body = json.dumps({"format": 1, "date": date, "sources": sources}, ensure_ascii=False)[:-1]
+    return f'{body}, "advisories": [\n' + ",\n".join(lines) + "\n]}\n"
+
+
+def pack(text):
+    # The same text always gives the same file.
+    return gzip.compress(text.encode(), 9, mtime=0)
+
+
+def write_feed(out, date, advisories):
+    data = out / "data"
+    data.mkdir(parents=True, exist_ok=True)
+    for kind in ECOSYSTEMS:
+        own = []
+        for a in advisories:
+            affected = [e for e in a["affected"] if e["package"].startswith(f"pkg:{kind}/")]
+            if affected:
+                own.append({**a, "affected": affected})
+        sources = {"npm": [GITHUB, RETIRE], "pypi": [GITHUB, PYPA], "bitnami": [BITNAMI, ZAP]}.get(kind, [GITHUB])
+        path = data / f"{kind}.json.gz"
+        if path.exists():
+            old = json.loads(gzip.decompress(path.read_bytes()))
+            if old["advisories"] == own and old["sources"] == sources:
+                print(f"{kind}: {len(own)} advisories, unchanged")
+                continue
+        path.write_bytes(pack(document(date, sources, own)))
+        print(f"{kind}: {len(own)} advisories, {path.stat().st_size} bytes")
+    (data / "fingerprints.json.gz").write_bytes(pack(FINGERPRINTS.read_text(encoding="utf-8")))
+    (out / "feed.json").write_text(json.dumps({"name": FEED_NAME, "date": date}) + "\n")
+
+
+def option(args, name):
+    if name not in args:
+        return None
+    at = args.index(name)
+    if at + 1 == len(args):
+        sys.exit(__doc__)
+    value = args[at + 1]
+    del args[at:at + 2]
+    return value
+
+
 def main():
     args = sys.argv[1:]
-    date = datetime.date.today().isoformat()
-    if "--date" in args:
-        at = args.index("--date")
-        date = args[at + 1]
-        del args[at:at + 2]
+    date = option(args, "--date") or datetime.date.today().isoformat()
+    feed = option(args, "--feed")
     if len(args) != 1:
         sys.exit(__doc__)
     cache = pathlib.Path(args[0])
@@ -248,22 +302,11 @@ def main():
     rest = osv(cache, wanted)
     advisories = first + sorted(rest, key=lambda a: a["id"])
     advisories += sorted(retire(libraries, advisories), key=lambda a: a["id"])
-    head = {
-        "format": 1,
-        "date": date,
-        "sources": [
-            "GitHub Advisory Database (CC-BY 4.0), through OSV.dev; shortened",
-            "PyPA Advisory Database (CC-BY 4.0), through OSV.dev; shortened",
-            "Bitnami Vulnerability Database (Apache-2.0), through OSV.dev; shortened",
-            "Apache HTTP Server, nginx and PHP advisories as collected by ZAP (Apache-2.0)",
-            "Retire.js repository (Apache-2.0)",
-        ],
-    }
-    lines = [json.dumps(a, ensure_ascii=False, separators=(",", ":")) for a in advisories]
-    body = json.dumps(head, ensure_ascii=False)[:-1]
-    # One advisory a line, so that two builds can be compared (zcat | diff).
-    text = f'{body}, "advisories": [\n' + ",\n".join(lines) + "\n]}\n"
-    OUT.write_bytes(gzip.compress(text.encode(), 9, mtime=0))
+    if feed is not None:
+        write_feed(pathlib.Path(feed), date, advisories)
+        return
+    text = document(date, [GITHUB, PYPA, BITNAMI, ZAP, RETIRE], advisories)
+    OUT.write_bytes(pack(text))
     print(f"{len(advisories)} advisories, {len(text.encode())} bytes ({OUT.stat().st_size} compressed): {len(first)} vendor, {len(rest)} OSV, "
           f"{len(advisories) - len(first) - len(rest)} Retire.js")
 

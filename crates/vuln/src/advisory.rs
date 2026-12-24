@@ -184,6 +184,10 @@ impl Database {
         Ok(Database { advisories, index })
     }
 
+    pub(crate) fn into_advisories(self) -> Vec<Advisory> {
+        self.advisories
+    }
+
     pub fn len(&self) -> usize {
         self.advisories.len()
     }

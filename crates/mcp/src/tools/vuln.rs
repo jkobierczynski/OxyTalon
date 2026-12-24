@@ -39,7 +39,7 @@ pub(super) fn tools() -> Vec<Tool> {
         ro(
             "vulnerability_lookup",
             "Look up a product version",
-            "The published advisories for any product and version in the data OxyTalon ships, whether or not a target runs it. Works offline.",
+            "The published advisories for any product and version in the data OxyTalon holds, whether or not a target runs it. Works offline.",
             obj(
                 json!({
                     "product": { "type": "string", "description": "A product OxyTalon knows (nginx, jQuery) or a package URL (pkg:pypi/django@3.2.0)." },
@@ -47,6 +47,12 @@ pub(super) fn tools() -> Vec<Tool> {
                 }),
                 &["product"],
             ),
+        ),
+        ro(
+            "vulnerability_feed_status",
+            "Show the vulnerability data in use",
+            "How old the vulnerability data is (using), and the signed feed that updates it: its location, serial, expiry, and why the last update failed, if it did. feed is null when only the data OxyTalon ships is used. Adding, updating and removing a feed is for a person: oxytalon vuln feed.",
+            obj(json!({}), &[]),
         ),
     ]
 }
@@ -56,8 +62,15 @@ pub(super) async fn call(ctx: &Ctx, name: &str, a: &Args<'_>) -> Option<R> {
         "components_list" => list(ctx, a).await,
         "component_get" => get(ctx, a).await,
         "vulnerability_lookup" => lookup(ctx, a).await,
+        "vulnerability_feed_status" => feed(ctx).await,
         _ => return None,
     })
+}
+
+async fn feed(ctx: &Ctx) -> R {
+    let mut c = ctx.client();
+    let r = c.get_vuln_feed(ctx.req(body(Map::new()))).await?;
+    Ok(super::json_or_text(&r.into_inner().json))
 }
 
 async fn list(ctx: &Ctx, a: &Args<'_>) -> R {

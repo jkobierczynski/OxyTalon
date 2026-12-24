@@ -16,7 +16,7 @@ use serde_json::{Value, json};
 use super::{Output, st};
 
 #[path = "ext_registry.rs"]
-mod registry;
+pub(crate) mod registry;
 #[path = "ext_settings.rs"]
 mod settings;
 
@@ -646,7 +646,7 @@ pub(crate) fn read_bundle(dir: &Path) -> Result<Bundle, Error> {
     })
 }
 
-fn read_text(path: &Path) -> Result<String, Error> {
+pub(crate) fn read_text(path: &Path) -> Result<String, Error> {
     std::fs::read_to_string(path).map_err(|e| {
         Error::new(
             ErrorCode::NotFound,
@@ -818,7 +818,7 @@ fn review_text(r: &Value) -> String {
 }
 
 /// Text a bundle or a registry wrote: nothing in it may drive the terminal.
-fn plain(s: &str) -> String {
+pub(crate) fn plain(s: &str) -> String {
     s.chars()
         .map(|c| if c.is_control() && c != '\n' { ' ' } else { c })
         .collect()

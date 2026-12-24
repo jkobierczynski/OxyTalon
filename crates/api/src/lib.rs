@@ -3248,6 +3248,69 @@ impl OxyTalon for Service {
         ))
     }
 
+    async fn get_vuln_feed(
+        &self,
+        _req: Request<pb::VulnJsonRequest>,
+    ) -> Result<Response<pb::OrganizerJsonReply>, Status> {
+        Ok(json_reply(
+            &blocking(&self.engine, |e| e.vuln_feed_json()).await?,
+        ))
+    }
+
+    async fn add_vuln_feed(
+        &self,
+        req: Request<pb::VulnJsonRequest>,
+    ) -> Result<Response<pb::OrganizerJsonReply>, Status> {
+        let actor = self.actor(&req);
+        let r = from_json(&req.into_inner().json, "vulnerability feed")?;
+        Ok(json_reply(
+            &self
+                .engine
+                .add_vuln_feed(&actor, r)
+                .await
+                .map_err(to_status)?,
+        ))
+    }
+
+    async fn refresh_vuln_feed(
+        &self,
+        req: Request<pb::VulnJsonRequest>,
+    ) -> Result<Response<pb::OrganizerJsonReply>, Status> {
+        let actor = self.actor(&req);
+        Ok(json_reply(
+            &self
+                .engine
+                .refresh_vuln_feed(&actor)
+                .await
+                .map_err(to_status)?,
+        ))
+    }
+
+    async fn set_vuln_feed_updates(
+        &self,
+        req: Request<pb::VulnJsonRequest>,
+    ) -> Result<Response<pb::OrganizerJsonReply>, Status> {
+        let actor = self.actor(&req);
+        let r = from_json(&req.into_inner().json, "vulnerability feed updates")?;
+        Ok(json_reply(
+            &blocking(&self.engine, move |e| e.set_vuln_feed_updates(&actor, &r)).await?,
+        ))
+    }
+
+    async fn remove_vuln_feed(
+        &self,
+        req: Request<pb::VulnJsonRequest>,
+    ) -> Result<Response<pb::OrganizerJsonReply>, Status> {
+        let actor = self.actor(&req);
+        Ok(json_reply(
+            &self
+                .engine
+                .remove_vuln_feed(&actor)
+                .await
+                .map_err(to_status)?,
+        ))
+    }
+
     async fn list_js_assets(
         &self,
         req: Request<pb::JsJsonRequest>,

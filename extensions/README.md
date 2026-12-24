@@ -29,6 +29,7 @@ extensions/
     csp-auditor-core/      pure Content-Security-Policy and security-header analysis, unit-tested on the host
     csp-auditor/           the CSP auditor component (uses the SDK + csp-auditor-core)
   registry-template/       the files of a registry kept on GitHub (see its KEEPING.md)
+  vuln-feed-template/      the files of a signed vulnerability feed kept on GitHub (see its KEEPING.md)
   scripts/build.sh         builds every example into an installable bundle under dist/
 ```
 

@@ -542,9 +542,14 @@ impl Engine {
             let mut issues = oxytalon_scan::run_checks(enabled, &ex);
             if fingerprint {
                 // The library check is left with what is in no registry.
+                let knowledge = self.knowledge();
+                let known_rules = knowledge.fingerprints();
                 issues.retain(|i| {
                     i.check_id != vuln::LIBRARY_CHECK
-                        || !i.param.as_deref().is_some_and(vuln::covers_library)
+                        || !i
+                            .param
+                            .as_deref()
+                            .is_some_and(|name| vuln::covers_library(known_rules.rules(), name))
                 });
             }
             issues

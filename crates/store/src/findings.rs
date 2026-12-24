@@ -285,8 +285,9 @@ pub struct NewVerification<'a> {
     /// The verifier that ran (`reflection`, `boolean`, ..., or `person`).
     pub verifier: &'a str,
     pub outcome: VerifyOutcome,
-    /// For [`VerifyTrigger::Manual`]: the tier the person chose (the outcome
-    /// is then only recorded). Otherwise the outcome decides.
+    /// For [`VerifyTrigger::Manual`]: the tier the person chose. Also names
+    /// the tier when the ground for a refutation is gone. The outcome is then
+    /// only recorded; without it the outcome decides.
     pub tier: Option<Tier>,
     /// The flows the verification sent.
     pub flows: &'a [i64],
@@ -1388,9 +1389,9 @@ impl Store {
     }
 
     /// Record one verification of a finding and set its tier, in one
-    /// transaction. The tier is the outcome's ([`VerifyOutcome::tier`]),
-    /// or for a [`VerifyTrigger::Manual`] one the tier the person chose,
-    /// audited as `finding.set_tier`. Machine verifications are not audited
+    /// transaction. The tier is the outcome's ([`VerifyOutcome::tier`]) or
+    /// the one named; a [`VerifyTrigger::Manual`] one names what the person
+    /// chose and is audited as `finding.set_tier`. Machine verifications are not audited
     /// (like findings themselves); their flows are recorded.
     pub fn record_verification(&mut self, v: &NewVerification<'_>) -> Result<Verification, Error> {
         let note = v.note.map(str::trim).filter(|n| !n.is_empty());
@@ -1417,7 +1418,7 @@ impl Store {
             _ => before,
         };
         let machine = match (v.trigger, v.tier) {
-            (VerifyTrigger::Manual, Some(t)) => t,
+            (_, Some(t)) => t,
             (VerifyTrigger::Manual, None) => {
                 return Err(Error::invalid("a manual verification names the tier"));
             }

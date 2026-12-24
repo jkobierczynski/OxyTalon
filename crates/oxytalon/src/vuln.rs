@@ -1,13 +1,14 @@
 //! `oxytalon vuln`: the libraries and server software captured traffic
-//! shows, and the published advisories for their versions. Reads only;
-//! nothing is sent. A match is by version, not a confirmed vulnerability,
-//! and every listing says so.
+//! shows, and the published advisories for their versions. Nothing is sent
+//! to a target. A match is by version, not a confirmed vulnerability, and
+//! every listing says so. The feed of newer data is in `vuln_feed.rs`.
 
 use clap::Subcommand;
 use oxytalon_api::{Client, pb};
 use oxytalon_model::Error;
 use serde_json::{Value, json};
 
+use super::vuln_feed::FeedCmd;
 use super::{Output, st};
 
 #[derive(Subcommand)]
@@ -43,6 +44,16 @@ pub(crate) enum VulnCmd {
         /// Not needed when the package URL has it.
         version: Option<String>,
     },
+    /// The signed feed that brings newer vulnerability data.
+    #[command(subcommand)]
+    Feed(FeedCmd),
+}
+
+impl VulnCmd {
+    /// Commands that need no project.
+    pub(crate) fn is_local(&self) -> bool {
+        matches!(self, VulnCmd::Feed(c) if c.is_local())
+    }
 }
 
 pub(crate) async fn vuln(cmd: VulnCmd, c: &mut Client, out: &Output) -> Result<(), Error> {
@@ -74,11 +85,14 @@ pub(crate) async fn vuln(cmd: VulnCmd, c: &mut Client, out: &Output) -> Result<(
             let v = read(c.lookup_vulnerabilities(body(req)).await)?;
             out.ok(&v, || lookup_text(&v));
         }
+        VulnCmd::Feed(cmd) => super::vuln_feed::run(cmd, c, out).await?,
     }
     Ok(())
 }
 
-fn read(r: Result<tonic::Response<pb::OrganizerJsonReply>, tonic::Status>) -> Result<Value, Error> {
+pub(super) fn read(
+    r: Result<tonic::Response<pb::OrganizerJsonReply>, tonic::Status>,
+) -> Result<Value, Error> {
     serde_json::from_str(&r.map_err(st)?.into_inner().json)
         .map_err(|e| Error::internal(format!("bad reply: {e}")))
 }
@@ -133,8 +147,8 @@ fn components_text(v: &Value) -> String {
 
 fn data_line(d: &Value) -> String {
     format!(
-        "Vulnerability data of {}: {} advisories.",
-        text(&d["date"]),
+        "Vulnerability data: {}, {} advisories.",
+        text(&d["name"]),
         d["advisories"]
     )
 }

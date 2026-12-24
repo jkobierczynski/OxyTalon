@@ -65,6 +65,7 @@ mod suppress;
 mod templates;
 mod transform;
 mod vuln;
+mod vuln_feed;
 mod wordlists;
 mod workflow;
 mod ws;
@@ -1515,6 +1516,7 @@ fn uses_project(cmd: &Command) -> bool {
         Command::Sequencer(c) => c.is_local(),
         Command::Compare(c) => c.is_local(),
         Command::Ext(c) => c.is_local(),
+        Command::Vuln(c) => c.is_local(),
         _ => false,
     }
 }
@@ -1679,6 +1681,10 @@ async fn run(cli: Cli, out: &Output) -> Result<ExitCode, Error> {
         }
         Command::Compare(cmd) if cmd.is_local() => {
             compare::compare_local(cmd, out)?;
+            return Ok(ExitCode::SUCCESS);
+        }
+        Command::Vuln(vuln::VulnCmd::Feed(cmd)) if cmd.is_local() => {
+            vuln_feed::local(cmd, out)?;
             return Ok(ExitCode::SUCCESS);
         }
         Command::Ext(cmd) if cmd.is_local() => {

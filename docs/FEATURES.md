@@ -1072,7 +1072,18 @@ oxytalon vuln lookup jquery 1.8.1              # what the data says about any pr
 oxytalon findings list --source vuln
 ```
 
-Reports list these findings in a section of their own, **Components with known advisories**, outside the severity totals. Project search has the kind `component`, which also finds a CVE id. While the module is on, the passive check `server-version-vulnerable` is skipped and `vulnerable-js-library` reports only libraries without an npm package; `oxytalon modules disable vuln` brings both back. The data is as old as the release: a later version will be able to update it.
+Reports list these findings in a section of their own, **Components with known advisories**, outside the severity totals. Project search has the kind `component`, which also finds a CVE id. While the module is on, the passive check `server-version-vulnerable` is skipped and `vulnerable-js-library` reports only libraries without an npm package; `oxytalon modules disable vuln` brings both back. The data is as old as the release, unless you add a feed.
+
+**Newer data from a signed feed.** A feed brings newer advisories and fingerprint rules without a new release. There is none by default and OxyTalon fetches nothing until you add one, by its address or folder and the public key its keeper gives you. Without `--key` nothing is added, and you are shown the key the feed claims, to compare. The daily update is a switch of its own, off by default.
+
+```
+oxytalon vuln feed add https://feed.example/oxytalon --key ed25519:...
+oxytalon vuln feed updates on        # look once a day; or: oxytalon vuln feed refresh
+oxytalon vuln feed status            # which data is in use, how old it is, and any problem
+oxytalon vuln feed rm                # back to the data that shipped
+```
+
+A feed is taken whole or not at all: it must be signed under the key you accepted, unexpired, no older than the one you have, and readable to the last record. If not, the data you have stays and the status says why. Fetching tells the server nothing about your projects. New data has stored components compared again; new fingerprint rules see older traffic after `oxytalon scan passive --rescan --restart`. The feed is kept once for all your projects. Agents can read its status and change nothing. To keep a feed of your own, see `extensions/vuln-feed-template`.
 
 ## Findings and evidence
 
@@ -1248,7 +1259,7 @@ The server speaks MCP 2026-07-28 (stateless: each request names its protocol ver
 | Discovery | `discover_start`, `mine_start` (sends); `miner_inputs_list`, `miner_words_list`, `miner_auto_show`, `wordlists_show` |
 | Highlighter | `highlight_rules_list`, `extracts_list`, `highlight_rule_test`, `highlight_rules_set` (change) |
 | Auth workbench | `auth_inspect_token`, `auth_analyze_oauth`, `auth_check_pkce`, `auth_inspect_saml`, `auth_verify_saml`, `auth_saml_replay`, `auth_mint_token`, `auth_redirect_mutations`; `oauth_redirect_start` (send) |
-| Components and CVEs | `components_list`, `component_get`, `vulnerability_lookup` (read-only) |
+| Components and CVEs | `components_list`, `component_get`, `vulnerability_lookup`, `vulnerability_feed_status` (read-only) |
 | JS Miner | `js_assets_list`, `js_asset_get`, `js_items_list`, `js_analyze`; `js_map_fetch_start` (send) |
 | Request smuggling | `smuggle_techniques_list`; `smuggle_scan_start` (send) |
 | Transform tags | `transform_tags_list`, `transform_expand` |
