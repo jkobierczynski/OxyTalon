@@ -252,6 +252,7 @@ pub fn event_to_pb(e: Event) -> pb::Event {
             name,
             new,
         }),
+        EventKind::NotesChanged { id } => Kind::NotesChanged(pb::NotesChanged { id }),
         EventKind::ResourcePoolsChanged => Kind::ResourcePoolsChanged(pb::ResourcePoolsChanged {}),
         EventKind::ProxyConnectionChanged => {
             Kind::ProxyConnectionChanged(pb::ProxyConnectionChanged {})
@@ -889,6 +890,8 @@ pub fn replay_session_to_pb(s: ReplaySession) -> pb::ReplaySession {
         updated_ms: s.updated_ms,
         send_count: s.send_count,
         settings: s.settings.map(replay_settings_to_pb),
+        collection: s.collection,
+        note: s.note,
     }
 }
 

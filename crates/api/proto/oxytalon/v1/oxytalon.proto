@@ -771,6 +771,34 @@ service OxyTalon {
   // Export the items an ExportSpec (JSON) selects, as JSON or Markdown.
   rpc OrganizerExport(OrganizerExportRequest) returns (OrganizerExportReply);
 
+  // The notebook: the project's own notes, Markdown in folders. A note
+  // refers to a flow, a replay session, a finding or another note as
+  // [[flow:12]], [[replay:3]], [[finding:7]] or [[note:4]], with a label
+  // as [[flow:12|the login]]. JSON in and out (oxytalon-core's notes
+  // types).
+  // {"folder"?, "text"?, "mentions"?: {"kind", "id"}} gives {"notes",
+  // "folders"}: the notes without their text.
+  rpc ListNotes(NotesJsonRequest) returns (OrganizerJsonReply);
+  // {"id"} gives the note, what it refers to ("refs", title null when it
+  // is gone) and the notes that refer to it ("mentioned_by").
+  rpc GetNote(NotesJsonRequest) returns (OrganizerJsonReply);
+  // Without "id" a new note ("title"?, "folder"?, "body"?); with "id" add
+  // "append" at its end, or change "title", "folder" and "body". A new
+  // body needs the "revision" it is based on; a note changed since is a
+  // conflict. Agents write and add freely; their changes follow the agent
+  // policy. Audited, without the text; returns the note.
+  rpc SaveNote(NotesJsonRequest) returns (OrganizerJsonReply);
+  // {"id"}. Follows the agent policy; returns the note without its text.
+  rpc DeleteNote(NotesJsonRequest) returns (OrganizerJsonReply);
+  // The notes a ListNotes filter selects as one Markdown text with the
+  // references written out: {"content", "notes"}.
+  rpc ExportNotes(NotesJsonRequest) returns (OrganizerJsonReply);
+  // Move replay sessions into a collection: {"sessions": [ids], "from"?:
+  // a whole collection, "to": its new one, empty for none}. A collection
+  // exists while a session is in it, so moving all of one renames it.
+  // Returns {"moved"}.
+  rpc MoveReplaySessions(NotesJsonRequest) returns (OrganizerJsonReply);
+
   // Logger: one timeline over requests (with the component, job, identity
   // and test that sent each), findings, OAST callbacks, jobs and audited
   // actions. Read-only; the replies are JSON (oxytalon-store's types).
@@ -3052,6 +3080,7 @@ message Event {
     ResourcePoolsChanged resource_pools_changed = 66;
     SavedSearchesChanged saved_searches_changed = 67;
     SearchAlert search_alert = 68;
+    NotesChanged notes_changed = 69;
   }
 }
 // The findings' suppression rules changed and were applied to the stored
@@ -3071,6 +3100,8 @@ message SearchAlert {
   // Alerts that are new; the same thing seen again only counts up.
   uint64 new = 3;
 }
+// A note was written, changed or deleted: call ListNotes again.
+message NotesChanged { int64 id = 1; }
 // The resource pool table changed: call GetResourcePools again.
 message ResourcePoolsChanged {}
 // The proxy listener table changed: call GetProxyListeners again.
@@ -4073,6 +4104,10 @@ message ReplaySession {
   // The session's own request options; unset: it follows the project
   // defaults (GetReplayDefaults).
   optional ReplaySettings settings = 10;
+  // The collection it is in; empty for none (see MoveReplaySessions).
+  string collection = 11;
+  // Words about it, at most 4096 bytes.
+  string note = 12;
 }
 // How a replay session sends. The built-in defaults are Burp Repeater's:
 // update_content_length, unpack_compressed, normalize_line_endings,
@@ -4127,6 +4162,8 @@ message CreateReplaySessionRequest {
     int64 flow_id = 2;
     RawReplaySource raw = 3;
   }
+  // Put the session into this collection.
+  string collection = 4;
 }
 message RawReplaySource {
   // "https://host[:port]"; a path is ignored (the request holds the target).
@@ -4159,6 +4196,10 @@ message UpdateReplaySessionRequest {
   optional ReplaySettings settings = 7;
   // Return the session to the project defaults (wins over `settings`).
   bool reset_settings = 8;
+  // Empty takes the session out of its collection.
+  optional string collection = 9;
+  // Empty clears the note.
+  optional string note = 10;
 }
 message DeleteReplaySessionRequest { string session = 1; }
 message SendReplayRequest {
@@ -4926,6 +4967,7 @@ message DomJsonRequest { string json = 1; }
 message PanesJsonRequest { string json = 1; }
 message PipesJsonRequest { string json = 1; }
 
+message NotesJsonRequest { string json = 1; }
 message LoggerJsonRequest { string json = 1; }
 message ConsoleJsonRequest { string json = 1; }
 // A global search request as JSON; its fields are given at each call.

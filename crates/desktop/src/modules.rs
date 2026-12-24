@@ -112,6 +112,11 @@ pub const KNOWN_VIEWS: &[(&str, &str, &str)] = &[
         "Saved evidence: collections, tags, statuses, notes and links",
     ),
     (
+        "notes",
+        "Notes",
+        "The project's notebook: notes in folders that link to requests, Replay sessions and findings",
+    ),
+    (
         "highlighter",
         "Highlighter",
         "Regex rules that colour flows and the values they extracted",

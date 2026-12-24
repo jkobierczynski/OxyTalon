@@ -11,6 +11,7 @@ use std::time::Duration;
 
 use oxytalon_core::agent::{Action, Outcome, Performed, PolicyMode};
 use oxytalon_core::ext_trust::InstallOptions;
+use oxytalon_core::notes;
 use oxytalon_core::replay::{DiffSide, ReplayEdit, ReplaySendOptions, ReplaySource};
 use oxytalon_core::session::SessionChange;
 use oxytalon_core::{Engine, EventKind, SystemScopeSource};
@@ -1260,7 +1261,7 @@ impl OxyTalon for Service {
         };
         let name = (!r.name.is_empty()).then_some(r.name);
         let session = blocking(&self.engine, move |e| {
-            e.create_replay_session(&actor, name.as_deref(), source)
+            e.create_replay_session_in(&actor, name.as_deref(), source, &r.collection)
         })
         .await?;
         Ok(Response::new(pb::ReplaySessionReply {
@@ -1323,6 +1324,8 @@ impl OxyTalon for Service {
                     .map_err(to_status)?
                     .map(Some)
             },
+            collection: r.collection,
+            note: r.note,
         };
         let session = blocking(&self.engine, move |e| {
             e.update_replay_session(&actor, &r.session, edit)
@@ -2866,6 +2869,80 @@ impl OxyTalon for Service {
                 "give exactly one of flow_id and finding_id",
             )),
         }
+    }
+
+    async fn list_notes(
+        &self,
+        req: Request<pb::NotesJsonRequest>,
+    ) -> Result<Response<pb::OrganizerJsonReply>, Status> {
+        let f: notes::NoteFilter = from_json(&req.into_inner().json, "note filter")?;
+        let list = blocking(&self.engine, move |e| e.notes(&f)).await?;
+        Ok(json_reply(&list))
+    }
+
+    async fn get_note(
+        &self,
+        req: Request<pb::NotesJsonRequest>,
+    ) -> Result<Response<pb::OrganizerJsonReply>, Status> {
+        let n: notes::NoteId = from_json(&req.into_inner().json, "note request")?;
+        let note = blocking(&self.engine, move |e| e.note(n.id)).await?;
+        Ok(json_reply(&note))
+    }
+
+    async fn save_note(
+        &self,
+        req: Request<pb::NotesJsonRequest>,
+    ) -> Result<Response<pb::OrganizerJsonReply>, Status> {
+        let actor = self.actor(&req);
+        let s: notes::SaveNote = from_json(&req.into_inner().json, "note")?;
+        match s.into_write().map_err(to_status)? {
+            notes::NoteWrite::Add(s) => {
+                let n = blocking(&self.engine, move |e| e.add_note(&actor, &s)).await?;
+                Ok(json_reply(&n))
+            }
+            notes::NoteWrite::Edit { id, edit } => {
+                match self.perform(&actor, Action::NoteEdit { id, edit }).await? {
+                    Outcome::Note(n) => Ok(json_reply(&n)),
+                    o => Err(unexpected(o)),
+                }
+            }
+        }
+    }
+
+    async fn delete_note(
+        &self,
+        req: Request<pb::NotesJsonRequest>,
+    ) -> Result<Response<pb::OrganizerJsonReply>, Status> {
+        let actor = self.actor(&req);
+        let n: notes::NoteId = from_json(&req.into_inner().json, "note request")?;
+        match self
+            .perform(&actor, Action::NoteDelete { id: n.id })
+            .await?
+        {
+            Outcome::NoteDeleted(n) => Ok(json_reply(&n)),
+            o => Err(unexpected(o)),
+        }
+    }
+
+    async fn export_notes(
+        &self,
+        req: Request<pb::NotesJsonRequest>,
+    ) -> Result<Response<pb::OrganizerJsonReply>, Status> {
+        let f: notes::NoteFilter = from_json(&req.into_inner().json, "note filter")?;
+        let (content, n) = blocking(&self.engine, move |e| e.export_notes(&f)).await?;
+        Ok(json_reply(
+            &serde_json::json!({ "content": content, "notes": n }),
+        ))
+    }
+
+    async fn move_replay_sessions(
+        &self,
+        req: Request<pb::NotesJsonRequest>,
+    ) -> Result<Response<pb::OrganizerJsonReply>, Status> {
+        let actor = self.actor(&req);
+        let m: notes::MoveReplaySessions = from_json(&req.into_inner().json, "move")?;
+        let n = blocking(&self.engine, move |e| e.move_replay_sessions(&actor, &m)).await?;
+        Ok(json_reply(&serde_json::json!({ "moved": n })))
     }
 
     async fn logger_table(
@@ -5086,6 +5163,7 @@ mod tests {
                     format!("http://127.0.0.1:{port}"),
                     b"GET /one HTTP/1.1\r\n\r\n",
                 ),
+                ..Default::default()
             })
             .await
             .unwrap()
@@ -5097,6 +5175,7 @@ mod tests {
             .create_replay_session(pb::CreateReplaySessionRequest {
                 name: "probe".into(),
                 source: raw(format!("http://127.0.0.1:{port}"), b"x"),
+                ..Default::default()
             })
             .await
             .unwrap_err();

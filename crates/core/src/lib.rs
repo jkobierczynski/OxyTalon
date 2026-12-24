@@ -65,6 +65,7 @@ pub mod mine_auto;
 pub mod miner;
 pub mod modules;
 pub mod network;
+pub mod notes;
 pub mod oast;
 pub mod oauth_redirect;
 pub mod organizer;
@@ -330,6 +331,10 @@ pub enum EventKind {
     OrganizerChanged {
         item: Option<i64>,
         collection: Option<String>,
+    },
+    /// A note was written, changed or deleted.
+    NotesChanged {
+        id: i64,
     },
 }
 

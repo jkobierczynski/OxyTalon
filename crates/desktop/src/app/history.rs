@@ -1103,12 +1103,13 @@ impl App {
             (n, _) => format!("Comment on {n} flows…"),
         };
         if ui.button(label).clicked() {
-            self.hist.comment = Some(CommentForm {
-                ids: ids.to_vec(),
-                text: comment.unwrap_or_default().to_string(),
-            });
+            self.comment_form(ids.to_vec(), comment.unwrap_or_default().to_string());
             ui.close();
         }
+    }
+
+    pub(super) fn comment_form(&mut self, ids: Vec<i64>, text: String) {
+        self.hist.comment = Some(CommentForm { ids, text });
     }
 
     /// The row menu's copy, save, filter, highlight and comment entries.

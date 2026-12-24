@@ -3831,6 +3831,68 @@ async fn an_agent_sees_external_tools_and_never_runs_them() {
     );
 }
 
+/// An agent keeps notes: it writes, adds, reads and finds them by what they
+/// are about; a change and a deletion wait for a person. A replay session
+/// goes into a collection with a note of its own.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_agent_keeps_notes_and_changes_them_only_with_approval() {
+    let dir = if cfg!(unix) {
+        tempfile::Builder::new().prefix("oxy").tempdir_in("/tmp")
+    } else {
+        tempfile::Builder::new().prefix("oxy").tempdir()
+    }
+    .unwrap();
+    let p = oxytalon_core::create_project(&dir.path().join("p")).unwrap();
+    let engine = Engine::open(
+        &p,
+        SystemScopeSource::Fixed(SystemScope::Absent),
+        oxytalon_net::Resolver::System,
+        "test",
+    )
+    .unwrap();
+    let flow = engine
+        .record_flow(captured("/orders", "alice", "{}"))
+        .unwrap()
+        .0;
+    serve(engine.clone(), &p).await;
+    let d = dir.path().to_path_buf();
+
+    blocking(move || {
+        let mut m = Mcp::start(&p, &d.join("mcp.log"));
+        m.call(
+            "initialize",
+            json!({ "protocolVersion": "2025-11-25", "capabilities": {}, "clientInfo": { "name": "t", "version": "1" } }),
+        );
+        m.send(&json!({ "jsonrpc": "2.0", "method": "notifications/initialized" }));
+        let r = m.ok("replay_create", json!({ "from_flow": flow, "name": "orders", "collection": "IDOR" }));
+        assert_eq!(r["session"]["collection"], "IDOR", "{r}");
+        let r = m.ok("replay_edit", json!({ "session": "orders", "note": "swap the id" }));
+        assert_eq!(r["session"]["note"], "swap the id", "{r}");
+        assert_eq!(r["session"]["collection"], "IDOR", "{r}");
+
+        let r = m.ok("note_add", json!({ "folder": "idor", "text": format!("Orders\n[[flow:{flow}]] takes any id") }));
+        assert_eq!(r["note"]["title"], "Orders", "{r}");
+        let id = r["note"]["id"].as_i64().unwrap();
+        m.ok("note_add", json!({ "id": id, "text": "confirmed as bob" }));
+        m.err("note_add", json!({ "id": id, "text": "x", "title": "y" }));
+        let r = m.ok("notes_list", json!({ "on": format!("flow:{flow}") }));
+        assert_eq!((&r["total"], &r["notes"][0]["id"]), (&json!(1), &json!(id)), "{r}");
+        m.err("notes_list", json!({ "on": "job:1" }));
+        let r = m.ok("note_get", json!({ "id": id, "offset": 7 }));
+        assert!(r["body"]["text"].as_str().unwrap().trim_end().ends_with("confirmed as bob"), "{r}");
+        assert!(r["refs"][0]["title"].as_str().unwrap().contains("/orders"), "{r}");
+
+        let r = m.ok("note_edit", json!({ "id": id, "text": "gone", "revision": r["revision"], "wait_s": 0 }));
+        assert_eq!(r["status"], "pending", "{r}");
+        let r = m.ok("note_delete", json!({ "id": id, "wait_s": 0 }));
+        assert_eq!(r["status"], "pending", "{r}");
+        let r = m.ok("note_get", json!({ "id": id }));
+        assert!(r["body"]["text"].as_str().unwrap().starts_with("Orders"), "{r}");
+    })
+    .await;
+    assert_eq!(engine.notes(&Default::default()).unwrap().notes.len(), 1);
+}
+
 /// An agent lists the message panes and runs them on a stored flow (a read:
 /// a response's token decoded by the default pane); a flow is required.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

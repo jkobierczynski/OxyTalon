@@ -28,6 +28,7 @@ pub mod jsminer;
 mod logger;
 mod marks;
 pub mod miner;
+pub mod notes;
 mod oast;
 mod organizer;
 pub mod query;
@@ -208,6 +209,7 @@ BEGIN SELECT RAISE(ABORT, 'the audit log is append-only'); END;
     extensions::SETTINGS_MIGRATION,
     components::MIGRATION,
     components::CONDITIONS_MIGRATION,
+    notes::MIGRATION,
 ];
 
 const GENESIS: &str = "0000000000000000000000000000000000000000000000000000000000000000";
