@@ -471,6 +471,23 @@ pub enum PipesCall {
     Run,
 }
 
+/// Which Components (vuln) call a [`Reply::Vuln`] answers.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum VulnKind {
+    /// `ListComponents`, a first page.
+    Components,
+    /// `ListComponents`, a further page (`after` was given).
+    MoreComponents,
+    /// `GetComponent`.
+    Component,
+    /// `LookupVulnerabilities`.
+    Lookup,
+    /// `StartVulnConfirm` with `dry_run`: the plan (job state "preview").
+    ConfirmPreview,
+    /// `StartVulnConfirm`: the started confirm job.
+    Confirm,
+}
+
 /// Which JS Miner read a [`Reply::Js`] answers.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum JsKind {
@@ -1066,6 +1083,8 @@ pub enum Reply {
     /// The GraphQL scan's plan (dry run, state "preview") or the started
     /// `graphql_scan` job.
     GraphqlScan(Box<pb::Job>),
+    /// A Components (vuln) read's JSON reply, or a confirm job's JSON.
+    Vuln(VulnKind, Box<serde_json::Value>),
     /// A JS Miner read's JSON reply.
     Js(JsKind, Box<serde_json::Value>),
     /// The source-map fetch's plan (dry run, state "preview") or the
@@ -4428,6 +4447,32 @@ impl Backend {
     /// One of the JS Miner reads (`req` is a `JsAssetsReq`, `JsAssetReq`,
     /// `JsItemsReq` or `JsAnalyzeReq` as JSON): forward the JSON request
     /// and tag the reply.
+    /// A Components (vuln) call (module `vuln`): `req` is the JSON request.
+    /// Every one goes through a `VulnJsonRequest` and returns JSON.
+    pub fn vuln_json(&self, kind: VulnKind, req: serde_json::Value) {
+        let op = match kind {
+            VulnKind::Components | VulnKind::MoreComponents => "ListComponents",
+            VulnKind::Component => "GetComponent",
+            VulnKind::Lookup => "LookupVulnerabilities",
+            VulnKind::ConfirmPreview | VulnKind::Confirm => "StartVulnConfirm",
+        };
+        self.call(op, move |mut c| async move {
+            let r = pb::VulnJsonRequest {
+                json: req.to_string(),
+            };
+            let reply = match kind {
+                VulnKind::Components | VulnKind::MoreComponents => c.list_components(r).await,
+                VulnKind::Component => c.get_component(r).await,
+                VulnKind::Lookup => c.lookup_vulnerabilities(r).await,
+                VulnKind::ConfirmPreview | VulnKind::Confirm => c.start_vuln_confirm(r).await,
+            }?;
+            Ok(Reply::Vuln(
+                kind,
+                Box::new(json_of(reply.into_inner(), op)?),
+            ))
+        });
+    }
+
     pub fn js_json(&self, kind: JsKind, req: serde_json::Value) {
         let op = match kind {
             JsKind::Assets => "ListJsAssets",

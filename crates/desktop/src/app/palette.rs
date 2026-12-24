@@ -61,6 +61,7 @@ enum Cmd {
     StopAgents,
     Appearance,
     Shortcuts,
+    CustomiseMenu,
     /// Run a workflow, by name, on what is selected.
     Workflow(String),
     RunWorkflowNow,
@@ -719,7 +720,7 @@ impl App {
     }
 
     fn place_commands(&self, l: &mut List) {
-        for tab in arrange(self.modules.tabs(), &self.config.tab_order) {
+        for tab in arrange(self.modules.tabs(), &self.menu.side.order) {
             let cmd = match View::parse(&tab.id) {
                 _ if tab.id.starts_with("ext:") => Cmd::ExtView(tab.id.clone()),
                 Some(v) => Cmd::View(v),
@@ -893,6 +894,12 @@ impl App {
             "keys keybindings hotkeys preferences",
         );
         l.add(
+            Cmd::CustomiseMenu,
+            "menu.customise",
+            "Customise menu…",
+            "customize sidebar top bar toolbar buttons views tabs size icons most used preferences",
+        );
+        l.add(
             Cmd::Log,
             "log",
             if self.show_log {
@@ -1013,6 +1020,7 @@ impl App {
             Cmd::StopAgents => self.stop_agents(),
             Cmd::Appearance => self.open_appearance(),
             Cmd::Shortcuts => self.open_shortcuts(),
+            Cmd::CustomiseMenu => self.open_customise(),
             Cmd::Workflow(name) => self.run_workflow(&name),
             Cmd::RunWorkflowNow => self.workflows_run_now(),
             Cmd::Theme(t) => {
@@ -1241,6 +1249,7 @@ mod tests {
             "history.scope",
             "appearance",
             "shortcuts",
+            "menu.customise",
             "log",
             "workflows.run-now",
         ] {
@@ -1248,7 +1257,7 @@ mod tests {
             seen += usize::from(source.matches(&format!("\"{id}\",")).count() > 1);
         }
         // nav.* are put together from two parts.
-        assert_eq!(seen, 21);
+        assert_eq!(seen, 22);
         for (id, title) in flow_actions() {
             assert!(keys.knows(&id));
             assert!(!title.contains('#'), "{title}");

@@ -88,8 +88,16 @@ pub struct Config {
         skip_serializing_if = "crate::history_filter::HistoryFilter::is_default"
     )]
     pub sitemap_filter: crate::history_filter::HistoryFilter,
-    /// The top bar's tabs by view id, as the user arranged them; empty
-    /// means the daemon's order (`crate::modules::arrange`).
+    /// The view menu's items: which bar each view is on, their order, size
+    /// and style (`crate::menu`); nothing means the default, or the older
+    /// `tab_order`, `menu_placement` and `menu_icons`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub menu: Option<crate::menu::Menu>,
+    /// How often each view was opened, by view id ("Put my most used on
+    /// the top bar").
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub view_opens: BTreeMap<String, u64>,
+    /// Older files: the order of the view menu (now in `menu`).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub tab_order: Vec<String>,
     /// Where History's Diff B shows the diff.
@@ -120,18 +128,18 @@ pub struct Config {
     /// How tightly the Site map tree's rows are packed.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub sitemap_rows: String,
-    /// Where the view menu goes: `top` for a row on top, empty or
-    /// `left` for a column on the left.
+    /// Older files: `top` for the view menu as a row on top (now in
+    /// `menu`).
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub menu_placement: String,
-    /// The groups of the view menu in the top bar and in the sidebar, by
-    /// id (`crate::toolbars`); both empty means the default
-    /// arrangement for `menu_placement`.
+    /// The groups of controls in the top bar and in the sidebar, by id
+    /// (`crate::toolbars`); both empty means the default arrangement.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub toolbar_top: Vec<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub toolbar_side: Vec<String>,
-    /// The view menu shows an icon before each title.
+    /// Older files: icons before the titles in the view menu (now in
+    /// `menu`).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub menu_icons: bool,
     /// The Render tab lets a page's scripts run.

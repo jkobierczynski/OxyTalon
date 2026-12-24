@@ -266,6 +266,21 @@ pub fn zone<R>(ui: &mut Ui, name: &str, add_contents: impl FnOnce(&mut Ui) -> R)
     out
 }
 
+/// Draw `add_contents` at `s` times the size around it, without a zoom of
+/// its own (the menu bars' items, whose size is a setting).
+pub fn sized<R>(ui: &mut Ui, s: f32, add_contents: impl FnOnce(&mut Ui) -> R) -> R {
+    let prev = scale();
+    SCALE.with(|c| c.set(prev * s));
+    let out = ui
+        .scope(|ui| {
+            rescale(ui, s);
+            add_contents(ui)
+        })
+        .inner;
+    SCALE.with(|c| c.set(prev));
+    out
+}
+
 /// Scale a `Ui`'s text and spacing by `r`.
 fn rescale(ui: &mut Ui, r: f32) {
     let style = ui.style_mut();

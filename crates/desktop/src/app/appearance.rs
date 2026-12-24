@@ -12,7 +12,7 @@ use egui::{FontId, RichText};
 use super::App;
 use crate::config::Config;
 use crate::fonts::{self, FontChoice, FontEntry, FontSettings, FontStore, KINDS, Set, TextKind};
-use crate::layout::{Density, Layout, MenuPlacement};
+use crate::layout::{Density, Layout};
 use crate::syntax::{self, Scheme};
 use crate::text_color;
 use crate::theme::{self, ColorSlot, Colors, CustomTheme, TextWeight, Theme};
@@ -349,6 +349,7 @@ enum Action {
     Revert,
     Defaults,
     Shortcuts,
+    CustomiseMenu,
 }
 
 fn choices(f: &FontSettings) -> Vec<FontChoice> {
@@ -494,6 +495,13 @@ impl App {
                     {
                         action = Some(Action::Shortcuts);
                     }
+                    if ui
+                        .button("Customise menu…")
+                        .on_hover_text("Which views the sidebar and the top bar list, and how large")
+                        .clicked()
+                    {
+                        action = Some(Action::CustomiseMenu);
+                    }
                     ui.label(
                         RichText::new(if changed {
                             "The preview shows the draft; Apply to use it."
@@ -530,6 +538,7 @@ impl App {
                 self.appearance.themes = ThemeEdit::default();
             }
             Some(Action::Shortcuts) => self.open_shortcuts(),
+            Some(Action::CustomiseMenu) => self.open_customise(),
             None => {}
         }
         if !open {
@@ -1047,16 +1056,6 @@ fn layout_settings(ui: &mut egui::Ui, layout: &mut Layout) {
                 });
                 ui.end_row();
             }
-            ui.label("Menu")
-                .on_hover_text("Where the views (Proxy, History, ...) are listed");
-            ui.horizontal(|ui| {
-                ui.selectable_value(&mut layout.menu, MenuPlacement::Top, "Row on top");
-                ui.selectable_value(&mut layout.menu, MenuPlacement::Left, "Column on the left");
-            });
-            ui.end_row();
-            ui.label("");
-            ui.checkbox(&mut layout.menu_icons, "Icons in the menu");
-            ui.end_row();
         });
 }
 
