@@ -3,3 +3,4 @@
 # rustfmt checks and any byte-exact fixtures stay identical everywhere.
 * text=auto eol=lf
 *.sh text eol=lf
+*.gz binary

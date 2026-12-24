@@ -1666,6 +1666,7 @@ pub const FINDING_SOURCES: &[&str] = &[
     "smuggle",
     "api",
     "dom",
+    "vuln",
 ];
 
 pub fn finding_filter_from_pb(
@@ -1905,6 +1906,7 @@ pub fn report_to_pb(r: Report) -> pb::GenerateReportReply {
         findings: r.findings as u32,
         content: r.content,
         below_min_tier: r.below_min_tier as u32,
+        components: r.components as u32,
     }
 }
 
@@ -4101,6 +4103,7 @@ mod tests {
             s::SOURCE_SMUGGLE,
             s::SOURCE_API,
             s::SOURCE_DOM,
+            s::SOURCE_VULN,
         ];
         assert_eq!(stored.len(), super::FINDING_SOURCES.len());
         for src in stored {

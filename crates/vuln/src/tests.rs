@@ -691,3 +691,79 @@ fn a_failed_check_clears_nothing() {
     };
     assert_eq!(grade(evidence, &[cve]).unwrap().severity, Severity::Low);
 }
+
+// ----- The data that ships -----
+
+fn known(package: &str, version: &str) -> Vec<String> {
+    let (package, _) = Package::from_purl(package).unwrap();
+    let seen = Observed::new(package.ecosystem(), version);
+    data::baseline()
+        .database
+        .lookup(&package, &seen)
+        .into_iter()
+        .filter(|m| m.verdict.is_match())
+        .map(|m| m.id.to_owned())
+        .collect()
+}
+
+#[test]
+fn the_shipped_data_loads_and_knows_well_known_vulnerabilities() {
+    let info = data::baseline().info();
+    assert!(info.advisories > 15_000);
+    assert!(info.sources.iter().any(|s| s.contains("CC-BY 4.0")));
+    for (package, version, cve) in [
+        ("pkg:npm/jquery", "1.8.3", "CVE-2020-11023"),
+        ("pkg:npm/lodash", "4.17.11", "CVE-2019-10744"),
+        ("pkg:npm/%40babel/traverse", "7.20.0", "CVE-2023-45133"),
+        ("pkg:bitnami/apache", "2.4.49", "CVE-2021-41773"),
+        ("pkg:bitnami/apache", "2.4.50", "CVE-2021-42013"),
+        ("pkg:bitnami/apache", "2.2.8", "CVE-2011-3192"),
+        ("pkg:bitnami/nginx", "1.18.0", "CVE-2021-23017"),
+        ("pkg:bitnami/php", "7.3.10", "CVE-2019-11043"),
+        ("pkg:composer/laravel/framework", "8.4.0", "CVE-2021-21263"),
+        ("pkg:pypi/django", "3.2.0", "CVE-2021-35042"),
+        ("pkg:bitnami/tomcat", "9.0.30", "CVE-2020-1938"),
+    ] {
+        let got = known(package, version);
+        assert!(
+            got.iter().any(|id| id == cve),
+            "{package}@{version}: {got:?}"
+        );
+    }
+    // Fixed versions, and one that never was a release.
+    for (package, version, cve) in [
+        ("pkg:npm/jquery", "3.7.1", "CVE-2020-11022"),
+        ("pkg:bitnami/apache", "2.4.51", "CVE-2021-42013"),
+        ("pkg:bitnami/nginx", "1.20.1", "CVE-2021-23017"),
+        ("pkg:npm/lodash", "no version", "CVE-2019-10744"),
+    ] {
+        assert!(
+            !known(package, version).iter().any(|id| id == cve),
+            "{package}@{version}"
+        );
+    }
+}
+
+#[test]
+fn data_files_of_another_format_or_with_a_bad_record_are_refused() {
+    let file = |format: u32, title: &str| {
+        serde_json::to_vec(&json!({
+            "format": format,
+            "date": "2026-12-24",
+            "sources": ["a test"],
+            "later": true,
+            "advisories": [{"id": "X-1", "title": title, "affected": []}],
+        }))
+        .unwrap()
+    };
+    assert_eq!(
+        data::Data::read(&file(1, "fine"))
+            .unwrap()
+            .info()
+            .advisories,
+        1
+    );
+    assert!(data::Data::read(&file(2, "fine")).is_err());
+    assert!(data::Data::read(&file(1, "two\nlines")).is_err());
+    assert!(data::Data::read(b"{").is_err());
+}

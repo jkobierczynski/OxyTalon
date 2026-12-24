@@ -599,7 +599,7 @@ impl Engine {
 
 /// The URL a script was fetched from, without a default port (so it
 /// matches the URLs scripts reference their maps by).
-fn asset_url(scheme: Scheme, host: &str, port: u16, target: &str) -> String {
+pub(crate) fn asset_url(scheme: Scheme, host: &str, port: u16, target: &str) -> String {
     // A plain-HTTP request through a proxy (the browser crawler's listener
     // too) carries the absolute form, which is the whole URL already.
     if is_absolute(target) {

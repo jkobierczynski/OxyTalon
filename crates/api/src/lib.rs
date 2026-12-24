@@ -3145,6 +3145,36 @@ impl OxyTalon for Service {
         ))
     }
 
+    async fn list_components(
+        &self,
+        req: Request<pb::VulnJsonRequest>,
+    ) -> Result<Response<pb::OrganizerJsonReply>, Status> {
+        let r = from_json(&req.into_inner().json, "component query")?;
+        Ok(json_reply(
+            &blocking(&self.engine, move |e| e.vuln_components_json(r)).await?,
+        ))
+    }
+
+    async fn get_component(
+        &self,
+        req: Request<pb::VulnJsonRequest>,
+    ) -> Result<Response<pb::OrganizerJsonReply>, Status> {
+        let r = from_json(&req.into_inner().json, "component query")?;
+        Ok(json_reply(
+            &blocking(&self.engine, move |e| e.vuln_component_json(r)).await?,
+        ))
+    }
+
+    async fn lookup_vulnerabilities(
+        &self,
+        req: Request<pb::VulnJsonRequest>,
+    ) -> Result<Response<pb::OrganizerJsonReply>, Status> {
+        let r = from_json(&req.into_inner().json, "vulnerability lookup")?;
+        Ok(json_reply(
+            &blocking(&self.engine, move |e| e.vuln_lookup_json(r)).await?,
+        ))
+    }
+
     async fn list_js_assets(
         &self,
         req: Request<pb::JsJsonRequest>,

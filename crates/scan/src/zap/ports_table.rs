@@ -128,7 +128,7 @@ pub const PORTS: &[Port] = &[
         "server-version-vulnerable",
         [20020],
         Host,
-        "PHP/, Apache/ and nginx/ version tokens in any response header (X-Powered-By, Server, ...) whose version has known vulnerabilities in ZAP's advisory data (`crates/scan/data/{php,apache,nginx}-known-vulnerabilities.json`). The issue names the product, version, header and CVEs by severity. Only the version is compared, so the finding is low severity whatever the CVEs are rated, and informational when the version is followed by a distribution (which may have backported fixes), when every match is only assumed, or when the version is partial (`PHP/8.1`, a \"possible\" alert). Not raised for versions without known vulnerabilities or names without a version. One finding per host, technology and version."
+        "PHP/, Apache/ and nginx/ version tokens in any response header (X-Powered-By, Server, ...) whose version has known vulnerabilities in ZAP's advisory data (`crates/scan/data/{php,apache,nginx}-known-vulnerabilities.json`). The issue names the product, version, header and CVEs by severity. Only the version is compared, so the finding is low severity whatever the CVEs are rated, and informational when the version is followed by a distribution (which may have backported fixes), when every match is only assumed, or when the version is partial (`PHP/8.1`, a \"possible\" alert). Not raised for versions without known vulnerabilities or names without a version. One finding per host, technology and version. While the `vuln` module is on, components are compared with its larger data instead and this check is skipped."
     ),
     port!(
         "weak-authentication",
@@ -271,7 +271,7 @@ pub const PORTS: &[Port] = &[
         "vulnerable-js-library",
         [10003],
         Path,
-        "JavaScript libraries with known vulnerabilities, identified by file name, URL, content and hash using Retire.js's repository (`crates/scan/data/jsrepository.json`, the copy ZAP's retire add-on ships). The issue names the library, version, CVEs and the most severe advisory's rating. Only the version is compared, so the finding is low severity. One finding per path and library."
+        "JavaScript libraries with known vulnerabilities, identified by file name, URL, content and hash using Retire.js's repository (`crates/scan/data/jsrepository.json`, the copy ZAP's retire add-on ships). The issue names the library, version, CVEs and the most severe advisory's rating. Only the version is compared, so the finding is low severity. One finding per path and library. While the `vuln` module is on, components are compared with its larger data instead and this check reports only libraries without an npm package."
     ),
     port!(
         "dangerous-js-functions",

@@ -23,7 +23,7 @@ use crate::client::SearchCall;
 use crate::panes::z;
 
 /// The daemon's kinds of result, in the order they are listed.
-const KINDS: [(&str, &str); 15] = [
+const KINDS: [(&str, &str); 16] = [
     ("url", "URLs and endpoints"),
     ("header", "Headers"),
     ("parameter", "Parameters"),
@@ -33,6 +33,7 @@ const KINDS: [(&str, &str); 15] = [
     ("websocket", "WebSocket messages"),
     ("js", "JavaScript"),
     ("secret", "Extracted secrets"),
+    ("component", "Components and CVEs"),
     ("finding", "Findings"),
     ("comment", "Comments"),
     ("workflow", "Workflows"),
@@ -244,6 +245,8 @@ impl Item {
         let text = |k: &str| t[k].as_str().map(str::to_string);
         let own = match t["type"].as_str().unwrap_or_default() {
             "finding" => num("id").map(Goto::Finding),
+            // A component without advisories has only its flow.
+            "component" => num("finding").map(Goto::Finding),
             "workflow" => text("name").map(Goto::Workflow),
             "api_operation" => num("api")
                 .zip(text("operation"))
@@ -1493,6 +1496,10 @@ mod tests {
         let p = at(json!({"type": "finding", "id": 3, "flow": 9}));
         assert_eq!(p[0], Goto::Finding(3));
         assert!(matches!(p[1], Goto::Flow { id: 9, .. }));
+        let p = at(json!({"type": "component", "id": 1, "finding": 3, "flow": 9}));
+        assert_eq!(p[0], Goto::Finding(3));
+        let p = at(json!({"type": "component", "id": 1, "finding": null, "flow": 9}));
+        assert!(matches!(p[..], [Goto::Flow { id: 9, .. }]));
         // Code is read in the response, an item in JS Miner.
         let code = at(json!({"type": "js_asset", "hash": "ab", "flow": 9}));
         assert!(matches!(

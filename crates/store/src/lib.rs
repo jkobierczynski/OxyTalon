@@ -16,6 +16,7 @@ use sha2::{Digest, Sha256};
 pub mod apis;
 pub mod attachments;
 pub mod blob;
+pub mod components;
 pub mod dom;
 pub mod extensions;
 pub mod findings;
@@ -47,12 +48,15 @@ pub use apis::{
 };
 pub use attachments::{Attachment, NewAttachment};
 pub use blob::BlobStore;
+pub use components::{
+    COMPONENT_PAGE, Component, ComponentAdvisory, ComponentQuery, NewComponent, RecordedComponent,
+};
 pub use findings::{
     Finding, FindingCounts, FindingDetail, FindingDiff, FindingFilter, FindingFlow, LastRetest,
     NewVerification, Occurrence, Recorded, SOURCE_ACCESS, SOURCE_ACTIVE, SOURCE_API, SOURCE_AUTH,
     SOURCE_DOM, SOURCE_EXTENSION, SOURCE_HIGHLIGHT, SOURCE_JSMINER, SOURCE_MINER, SOURCE_PASSIVE,
-    SOURCE_SEQUENCER, SOURCE_SMUGGLE, SOURCE_TEMPLATE, SOURCE_WORKFLOW, VERIFICATIONS_SHOWN,
-    Verification, VerifyOutcome, VerifyTrigger, initial_tier,
+    SOURCE_SEQUENCER, SOURCE_SMUGGLE, SOURCE_TEMPLATE, SOURCE_VULN, SOURCE_WORKFLOW,
+    VERIFICATIONS_SHOWN, Verification, VerifyOutcome, VerifyTrigger, initial_tier,
 };
 pub use flows::{
     FTS_BODY_MAX, FlowReader, FlowRecord, FlowSummary, Page, ReindexProgress, SUMMARY_TEXT_MAX,
@@ -200,6 +204,7 @@ BEGIN SELECT RAISE(ABORT, 'the audit log is append-only'); END;
     search::MIGRATION,
     extensions::VERSIONS_MIGRATION,
     extensions::SETTINGS_MIGRATION,
+    components::MIGRATION,
 ];
 
 const GENESIS: &str = "0000000000000000000000000000000000000000000000000000000000000000";

@@ -294,10 +294,12 @@ async fn passive_scan_dedup_rescan_triage_and_reports() {
                 oxytalon_model::Tier::Refuted,
             )
             .unwrap();
+        // Components with known advisories are counted apart.
         assert_eq!(
-            r.findings,
+            r.findings + r.components,
             e.findings(&FindingFilter::default()).unwrap().len()
         );
+        assert!(r.components > 0);
         assert!(!r.content.contains("AKIAIOSFODNN7EXAMPLE"));
         if matches!(format, ReportFormat::Markdown | ReportFormat::Html) {
             assert!(

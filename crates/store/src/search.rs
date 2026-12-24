@@ -79,6 +79,7 @@ pub enum SearchGroup {
     Replay,
     JsAssets,
     JsItems,
+    Components,
     Extracts,
     Jobs,
     JobResults,
@@ -88,7 +89,7 @@ pub enum SearchGroup {
 
 impl SearchGroup {
     /// In the order a search walks them: small tables first, traffic last.
-    pub const ALL: [SearchGroup; 13] = [
+    pub const ALL: [SearchGroup; 14] = [
         SearchGroup::Findings,
         SearchGroup::Organizer,
         SearchGroup::Workflows,
@@ -97,6 +98,7 @@ impl SearchGroup {
         SearchGroup::Replay,
         SearchGroup::JsAssets,
         SearchGroup::JsItems,
+        SearchGroup::Components,
         SearchGroup::Extracts,
         SearchGroup::Jobs,
         SearchGroup::JobResults,
@@ -114,6 +116,7 @@ impl SearchGroup {
             SearchGroup::Replay => "replay",
             SearchGroup::JsAssets => "js_assets",
             SearchGroup::JsItems => "js_items",
+            SearchGroup::Components => "components",
             SearchGroup::Extracts => "extracts",
             SearchGroup::Jobs => "jobs",
             SearchGroup::JobResults => "job_results",
@@ -133,6 +136,7 @@ impl SearchGroup {
             SearchGroup::Replay => ("replay_sessions", "id", "1"),
             SearchGroup::JsAssets => ("js_assets", "rowid", "1"),
             SearchGroup::JsItems => ("js_items", "id", "1"),
+            SearchGroup::Components => ("components", "id", "1"),
             SearchGroup::Extracts => ("flow_extracts", "flow_id", "1"),
             SearchGroup::Jobs => ("jobs", "id", "1"),
             SearchGroup::JobResults => ("job_results", "id", "1"),
@@ -439,6 +443,40 @@ impl FlowReader {
                     d.field("url", Some(url));
                     d.field("notes", r.get(5)?);
                     d.field("source map", r.get(6)?);
+                    Ok(d)
+                },
+            ),
+            SearchGroup::Components => self.docs(
+                &format!(
+                    "SELECT id, name, version, package, cpe, evidence, host, last_flow, last_ms, \
+                     finding_id, (SELECT group_concat(ids_json, ' ') FROM component_advisories \
+                     WHERE component = components.id) \
+                     FROM components WHERE {}",
+                    span.sql("id")
+                ),
+                |r| {
+                    let id: i64 = r.get(0)?;
+                    let (name, version): (String, String) = (r.get(1)?, r.get(2)?);
+                    let title = format!("{name} {version}").trim().to_string();
+                    let mut d = SearchDoc {
+                        at: id,
+                        ts_ms: r.get(8)?,
+                        key: format!("component:{id}"),
+                        target: json!({
+                            "type": "component", "id": id,
+                            "finding": r.get::<_, Option<i64>>(9)?,
+                            "flow": r.get::<_, i64>(7)?,
+                        }),
+                        title: title.clone(),
+                        detail: "component".into(),
+                        host: r.get(6)?,
+                        ..Default::default()
+                    };
+                    d.field("name", Some(title));
+                    d.field("package", r.get(3)?);
+                    d.field("cpe", r.get(4)?);
+                    d.field("seen", r.get(5)?);
+                    d.field("advisories", r.get(10)?);
                     Ok(d)
                 },
             ),

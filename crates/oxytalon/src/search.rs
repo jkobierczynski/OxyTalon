@@ -23,7 +23,7 @@ pub(crate) struct ForArgs {
     #[arg(short = 's', long)]
     case_sensitive: bool,
     /// Only these kinds, comma-separated: url, header, parameter, cookie,
-    /// request, response, websocket, js, secret, finding, comment,
+    /// request, response, websocket, js, secret, component, finding, comment,
     /// workflow, job, organizer, replay.
     #[arg(short = 'k', long = "kind", value_name = "KIND", value_delimiter = ',')]
     kinds: Vec<String>,

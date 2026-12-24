@@ -2914,8 +2914,12 @@ async fn an_agent_reads_what_js_miner_found() {
     f.ip = Some("93.184.216.34".parse().unwrap());
     f.response.as_mut().unwrap().head =
         b"HTTP/1.1 200 OK\r\nContent-Type: application/javascript\r\n\r\n".to_vec();
+    let mut lib = f.clone();
+    lib.target = "/static/jquery.js".into();
+    lib.response.as_mut().unwrap().body = b"/*! jQuery v1.8.3 jquery.com */".to_vec();
+    engine.record_flow(lib).unwrap();
     let flow = engine.record_flow(f).unwrap().0;
-    assert!(engine.passive_idle(Duration::from_secs(10)).await);
+    assert!(engine.passive_idle(Duration::from_secs(30)).await);
     serve(engine.clone(), &p).await;
     let d = dir.path().to_path_buf();
 
@@ -2926,7 +2930,23 @@ async fn an_agent_reads_what_js_miner_found() {
             json!({ "protocolVersion": "2025-11-25", "capabilities": {}, "clientInfo": { "name": "t", "version": "1" } }),
         );
         m.send(&json!({ "jsonrpc": "2.0", "method": "notifications/initialized" }));
-        let a = m.ok("js_assets_list", json!({ "kind": "script" }));
+        // Components: a version match, said not to be more than that.
+        let c = m.ok("components_list", json!({ "with_advisories": true }));
+        assert_eq!(c["components"][0]["name"], "jquery", "{c}");
+        assert!(c["note"].as_str().unwrap().contains("not a confirmed"), "{c}");
+        let one = m.ok("component_get", json!({ "id": c["components"][0]["id"] }));
+        let cve = one["advisories"].as_array().unwrap();
+        let cve = cve.iter().find(|a| a["id"] == "CVE-2020-11023").unwrap();
+        assert_eq!(cve["state"], "version_affected", "{one}");
+        let v = m.ok(
+            "vulnerability_lookup",
+            json!({ "product": "jquery", "version": "3.7.1" }),
+        );
+        assert_eq!(v["results"][0]["advisories_total"], 0, "{v}");
+        let a = m.ok(
+            "js_assets_list",
+            json!({ "kind": "script", "contains": "app.js" }),
+        );
         assert_eq!(a["assets"][0]["url"], "https://shop.test/static/app.js", "{a}");
         let hash = a["assets"][0]["hash"].as_str().unwrap().to_string();
         let one = m.ok("js_asset_get", json!({ "hash": &hash[..10] }));
