@@ -564,6 +564,8 @@ fn the_examples_message_views_match_the_flows_they_are_for() {
     let bearer = "GET / HTTP/1.1\r\nHost: a\r\nAuthorization: Bearer x.y.z\r\n\r\n";
     let cookie = "GET / HTTP/1.1\r\nHost: a\r\nCookie: session=x\r\n\r\n";
     let action = "POST / HTTP/1.1\r\nHost: a\r\nNext-Action: 40aa\r\n\r\n";
+    // `matches` below puts a request's body in the response.
+    let wsdl = "GET /s?wsdl HTTP/1.1\r\nHost: a\r\n\r\n<definitions xmlns=\"http://schemas.xmlsoap.org/wsdl/\"/>";
     // Example, request heads its tab is shown on, and heads it is not.
     let cases = [
         ("jwt", vec![bearer], vec![get, post]),
@@ -571,6 +573,7 @@ fn the_examples_message_views_match_the_flows_they_are_for() {
         ("session-cookie", vec![cookie], vec![get, post]),
         ("modern-stack", vec![action], vec![get, post, bearer]),
         ("minimizer", vec![get, post, bearer], vec![]),
+        ("wsdl", vec![wsdl], vec![get, post]),
     ];
     let examples = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../extensions/examples");
     for (name, shown, hidden) in cases {
@@ -584,10 +587,19 @@ fn the_examples_message_views_match_the_flows_they_are_for() {
             .unwrap();
         let when = view.when.as_deref().unwrap();
         let query = oxytalon_store::Query::parse(when).unwrap();
-        let matches = |head: &str| {
+        let matches = |request: &str| {
+            let end = request.find("\r\n\r\n").unwrap() + 4;
+            let (head, body) = request.split_at(end);
             let mut f = new_flow("/");
             f.method = head.split(' ').next().unwrap().into();
             f.request.head = head.as_bytes().to_vec();
+            if !body.is_empty() {
+                f.response = Some(oxytalon_model::CapturedMessage {
+                    head: b"HTTP/1.1 200 OK\r\n\r\n".to_vec(),
+                    body: body.as_bytes().to_vec(),
+                    ..Default::default()
+                });
+            }
             query.matches_flow(None, &f)
         };
         for head in shown {

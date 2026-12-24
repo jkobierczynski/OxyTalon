@@ -837,6 +837,352 @@ fn modern_stack_example_loads_and_works() {
     assert!(out.result.unwrap().contains("refused"));
 }
 
+/// A SOAP server with a WSDL, for the WSDL request builder.
+struct SoapServer {
+    /// Address and headers of what was asked.
+    seen: std::sync::Arc<std::sync::Mutex<Vec<(String, String)>>>,
+    files: HashMap<String, String>,
+}
+
+impl Sender for SoapServer {
+    fn send(&mut self, url: &str, raw: &[u8]) -> Result<HttpResponse, String> {
+        let raw = String::from_utf8(raw.to_vec()).unwrap();
+        self.seen.lock().unwrap().push((url.to_string(), raw));
+        let (status, head, body) = match self.files.get(url) {
+            Some(to) if to.starts_with("http") => (302, format!("Location: {to}\r\n"), ""),
+            Some(body) => (200, String::new(), body.as_str()),
+            None if url.contains("outside.test") => {
+                return Err("out_of_scope: outside.test".into());
+            }
+            None => (404, String::new(), "no"),
+        };
+        Ok(HttpResponse {
+            status,
+            head: format!("HTTP/1.1 {status} X\r\n{head}\r\n").into_bytes(),
+            body: body.into(),
+            flow_id: 7,
+        })
+    }
+}
+
+type Run = Option<(Box<dyn Sender>, u32)>;
+
+fn run_wsdl(
+    ext: &mut oxytalon_ext::Loaded,
+    name: &str,
+    params: serde_json::Value,
+    sender: Run,
+) -> Result<serde_json::Value, String> {
+    let out = ext.run_command(name, &params.to_string(), sender).unwrap();
+    out.result.map(|t| serde_json::from_str(&t).unwrap())
+}
+
+/// A WSDL with `operations` operations, each with an element of its own, and
+/// extra schema elements.
+fn sample_wsdl(operations: usize, extra: &str) -> String {
+    let (mut types, mut messages, mut port, mut binding) = Default::default();
+    let each = |out: &mut String, text: &str| {
+        for i in 0..operations {
+            out.push_str(&text.replace("{i}", &i.to_string()));
+        }
+    };
+    each(
+        &mut types,
+        r#"<s:element name="Get{i}"><s:complexType><s:sequence><s:element name="id" type="s:int"/><s:element name="size" type="t:Size"/><s:element minOccurs="0" name="comment" type="s:string"/></s:sequence></s:complexType></s:element>"#,
+    );
+    each(
+        &mut messages,
+        r#"<message name="Get{i}In"><part name="parameters" element="t:Get{i}"/></message>"#,
+    );
+    each(
+        &mut port,
+        r#"<operation name="Get{i}"><input message="t:Get{i}In"/></operation>"#,
+    );
+    each(
+        &mut binding,
+        r#"<operation name="Get{i}"><soap:operation soapAction="urn:t/Get{i}"/><input><soap:body use="literal"/></input></operation>"#,
+    );
+    format!(
+        r#"<?xml version="1.0"?><definitions name="Orders" xmlns="http://schemas.xmlsoap.org/wsdl/" targetNamespace="urn:t" xmlns:t="urn:t" xmlns:s="http://www.w3.org/2001/XMLSchema" xmlns:soap="http://schemas.xmlsoap.org/wsdl/soap/">
+<types><s:schema targetNamespace="urn:t" elementFormDefault="qualified"><s:include schemaLocation="types.xsd"/>{extra}{types}</s:schema></types>{messages}
+<portType name="P">{port}</portType><binding name="B" type="t:P"><soap:binding style="document"/>{binding}</binding>
+<service name="Orders"><port name="Soap" binding="t:B"><soap:address location="http://internal.test/orders.asmx"/></port></service></definitions>"#
+    )
+}
+
+const SAMPLE_XSD: &str = r#"<s:schema targetNamespace="urn:t" xmlns:s="http://www.w3.org/2001/XMLSchema"><s:import namespace="urn:o" schemaLocation="http://outside.test/o.xsd"/><s:simpleType name="Size"><s:restriction base="s:string"><s:enumeration value="small"/></s:restriction></s:simpleType></s:schema>"#;
+
+#[test]
+fn wsdl_example_loads_and_works() {
+    let Some(bytes) = dist("wsdl", "wsdl.wasm") else {
+        return;
+    };
+    let host = Host::new().unwrap();
+    let component = host.compile(&bytes).unwrap();
+    let shape = host.shape(&component).unwrap();
+    assert_eq!(
+        shape.imports,
+        BTreeSet::from([Capability::Storage, Capability::HttpSend])
+    );
+    assert_eq!(shape.exports, BTreeSet::from([Export::Command, Export::Ui]));
+    let mut ext = host
+        .load(
+            &component,
+            &shape.imports,
+            Limits::default(),
+            Box::new(MemServices::default()),
+        )
+        .unwrap();
+
+    let address = "https://shop.test/ws/orders.asmx?wsdl";
+    let seen = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+    let files: HashMap<String, String> = [
+        ("https://shop.test/orders", address),
+        (
+            address,
+            &sample_wsdl(3, r#"<s:import schemaLocation="bad.xsd"/>"#),
+        ),
+        ("https://shop.test/ws/bad.xsd", "<html><br></html>"),
+        ("https://shop.test/ws/types.xsd", SAMPLE_XSD),
+        ("http://internal.test/orders.asmx", "<ok/>"),
+    ]
+    .map(|(a, b)| (a.to_string(), b.to_string()))
+    .into();
+    let server = |files: &HashMap<String, String>| {
+        let server = SoapServer {
+            seen: seen.clone(),
+            files: files.clone(),
+        };
+        Some((Box::new(server) as Box<dyn Sender>, 25))
+    };
+    let commands = ["fetch", "load", "list", "build", "send", "remove"];
+    // Fetched through a redirect, with its include; what is out of scope is
+    // named, and the cookie stays with the WSDL's own server.
+    let got = run_wsdl(
+        &mut ext,
+        "fetch",
+        serde_json::json!({"wsdl_url": "https://shop.test/orders", "headers": "Cookie: sid=1"}),
+        server(&files),
+    )
+    .unwrap();
+    assert_eq!(got["operations"].as_array().unwrap().len(), 3);
+    assert_eq!(
+        got["problems"],
+        serde_json::json!([
+            "https://shop.test/ws/bad.xsd: not well-formed XML at byte 10: </html> closes nothing",
+            "http://outside.test/o.xsd: out_of_scope: outside.test"
+        ])
+    );
+    let asked = std::mem::take(&mut *seen.lock().unwrap());
+    assert_eq!(asked.len(), 5);
+    for (to, raw) in &asked {
+        assert_eq!(raw.contains("Cookie: sid=1"), to.contains("shop.test"));
+    }
+
+    // Built from what is kept, without sending.
+    let built = run_wsdl(
+        &mut ext,
+        "build",
+        serde_json::json!({"operation": "Orders.Soap.Get1", "headers": "Cookie: sid=1"}),
+        None,
+    )
+    .unwrap();
+    let raw = built["raw"].as_str().unwrap();
+    assert!(raw.contains("<ns1:Get1>\n      <ns1:id>1</ns1:id>\n      <ns1:size>small</ns1:size>"));
+    assert!(raw.contains("SOAPAction: \"urn:t/Get1\"\r\nCookie: sid=1\r\n"));
+    assert_eq!(built["url"], "http://internal.test/orders.asmx");
+    assert!(
+        built["notes"][0]
+            .as_str()
+            .unwrap()
+            .contains("internal.test")
+    );
+
+    // Sent as edited, with the length put right.
+    let edited = raw
+        .replace(">small<", ">small' OR 1<")
+        .replace("\r\n", "\n");
+    let sent = run_wsdl(
+        &mut ext,
+        "send",
+        serde_json::json!({"form": {"url": built["url"], "raw": edited}}),
+        server(&files),
+    )
+    .unwrap();
+    assert_eq!((&sent["status"], &sent["flow"]), (&200.into(), &7.into()));
+    let (_, wire) = seen.lock().unwrap().pop().unwrap();
+    let (head, body) = wire.split_once("\r\n\r\n").unwrap();
+    assert!(head.ends_with(&format!("Content-Length: {}", body.len())));
+
+    // Markers are for the Intruder.
+    let marked = run_wsdl(
+        &mut ext,
+        "build",
+        serde_json::json!({"operation": "Get2", "marked": true}),
+        None,
+    )
+    .unwrap();
+    assert!(marked["raw"].as_str().unwrap().contains(">§small§<"));
+    let refused = run_wsdl(&mut ext, "send", marked, server(&files)).unwrap_err();
+    assert!(refused.contains("Intruder"), "{refused}");
+    assert!(seen.lock().unwrap().is_empty());
+
+    // A pasted one, then the same address again: one entry.
+    for _ in 0..2 {
+        run_wsdl(
+            &mut ext,
+            "load",
+            serde_json::json!({"wsdl": sample_wsdl(120, ""), "wsdl_url": "http://b.test/s"}),
+            None,
+        )
+        .unwrap();
+    }
+    let list = run_wsdl(
+        &mut ext,
+        "list",
+        serde_json::json!({"filter": "get11"}),
+        None,
+    )
+    .unwrap();
+    assert_eq!(list["loaded"].as_array().unwrap().len(), 2);
+    assert_eq!(list["operations"].as_array().unwrap().len(), 11);
+    assert!(
+        run_wsdl(
+            &mut ext,
+            "load",
+            serde_json::json!({"wsdl": "<html/>"}),
+            None
+        )
+        .is_err()
+    );
+
+    // The workbench: the operations of the chosen WSDL, and a built request
+    // in its editor.
+    let source = "1: Orders (https://shop.test/ws/orders.asmx?wsdl)";
+    let form = serde_json::json!({"source": source, "operation": "Orders.Soap.Get1"});
+    let render = |ext: &mut oxytalon_ext::Loaded, view: &str, ctx: serde_json::Value| {
+        let tree = ext.render(view, &ctx.to_string()).unwrap().unwrap();
+        ui::check(&tree, &commands).unwrap();
+        tree
+    };
+    let tree = render(
+        &mut ext,
+        "workbench",
+        serde_json::json!({"form": form, "result": {"command": "build", "ok": true, "output": built}}),
+    );
+    for want in [
+        "Orders.Soap.Get1",
+        "Send to",
+        "SOAPAction",
+        "names the endpoint",
+    ] {
+        assert!(tree.contains(want), "{want}");
+    }
+    // 120 operations: the first 100, unless filtered.
+    let tree = render(&mut ext, "workbench", serde_json::json!({"form": {}}));
+    assert!(tree.contains("The first 100 of 120"));
+    assert!(!tree.contains("Get119"));
+    let filtered = serde_json::json!({"form": {"filter": "get119"}});
+    assert!(render(&mut ext, "workbench", filtered).contains("Get119"));
+
+    // The tab on a captured flow.
+    let flow = |body: &str, cut: bool| {
+        serde_json::json!({"flow": {"url": address,
+            "request": {"head": "GET /ws/orders.asmx?wsdl HTTP/1.1\r\nHost: shop.test\r\ncookie: a=b\r\n\r\n", "body": ""},
+            "response": {"head": "HTTP/1.1 200 OK\r\n\r\n", "body": body, "body_cut": cut}}})
+    };
+    let tree = render(&mut ext, "flow", flow(&sample_wsdl(3, ""), false));
+    assert!(tree.contains("3 SOAP operations, 1 imported"));
+    assert!(tree.contains("sends nothing") && tree.contains("cookie: a=b"));
+    let tree = render(&mut ext, "flow", flow("<definitions", true));
+    assert!(tree.contains("too large") && tree.contains("\"fetch\""));
+    render(
+        &mut ext,
+        "flow",
+        flow("a page about schemas.xmlsoap.org/wsdl/", false),
+    );
+
+    run_wsdl(
+        &mut ext,
+        "remove",
+        serde_json::json!({"source": source}),
+        None,
+    )
+    .unwrap();
+    assert!(
+        run_wsdl(
+            &mut ext,
+            "build",
+            serde_json::json!({"source": "1", "operation": "Get1"}),
+            None
+        )
+        .is_err()
+    );
+}
+
+/// Real WSDLs reach megabytes: reading, building and showing the largest the
+/// extension takes must fit the host's limits for one call.
+#[test]
+fn wsdl_example_handles_large_wsdls() {
+    let Some(bytes) = dist("wsdl", "wsdl.wasm") else {
+        return;
+    };
+    let host = Host::new().unwrap();
+    let component = host.compile(&bytes).unwrap();
+    let grants = host.shape(&component).unwrap().imports;
+    let mut ext = host
+        .load(
+            &component,
+            &grants,
+            Limits::default(),
+            Box::new(MemServices::default()),
+        )
+        .unwrap();
+    let fat = |ns: &str, size: usize| {
+        let mut x = String::from(
+            r#"<s:schema targetNamespace="urn:t" xmlns:s="http://www.w3.org/2001/XMLSchema">"#,
+        );
+        let mut i = 0;
+        while x.len() < size {
+            x.push_str(&format!(r#"<s:complexType name="{ns}{i}"><s:sequence><s:element minOccurs="0" maxOccurs="1" name="value" type="s:string"/></s:sequence></s:complexType>"#));
+            i += 1;
+        }
+        x + "</s:schema>"
+    };
+    let wsdl = sample_wsdl(
+        900,
+        r#"<s:include schemaLocation="b.xsd"/><s:include schemaLocation="c.xsd"/>"#,
+    );
+    let files: HashMap<String, String> = [
+        ("http://big.test/s.wsdl", wsdl),
+        ("http://big.test/types.xsd", SAMPLE_XSD.to_string()),
+        ("http://big.test/b.xsd", fat("B", 300_000)),
+        ("http://big.test/c.xsd", fat("C", 300_000)),
+    ]
+    .map(|(a, b)| (a.to_string(), b))
+    .into();
+    let server = SoapServer {
+        seen: Default::default(),
+        files,
+    };
+    let got = run_wsdl(
+        &mut ext,
+        "fetch",
+        serde_json::json!({"wsdl_url": "http://big.test/s.wsdl"}),
+        Some((Box::new(server), 25)),
+    )
+    .unwrap();
+    assert_eq!(got["documents"], 4, "{}", got["problems"]);
+    run_wsdl(
+        &mut ext,
+        "build",
+        serde_json::json!({"operation": "Orders.Soap.Get899"}),
+        None,
+    )
+    .unwrap();
+    ext.render("workbench", r#"{"form": {}}"#).unwrap().unwrap();
+}
+
 /// A JWT-shaped token whose payload carries `role` (only the payload is read).
 fn jwt_with_role(role: &str) -> String {
     const HEADER: &str = "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9";

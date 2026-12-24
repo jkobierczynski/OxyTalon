@@ -1,0 +1,63 @@
+id = "wsdl"
+name = "WSDL request builder"
+version = "0.1.0"
+description = "Loads a WSDL with the documents it imports, lists its SOAP operations and writes a ready request for each, with example values that fit the schema. SOAP 1.1 and 1.2, document and rpc style."
+api = "0.1"
+component = "wsdl.wasm"
+categories = ["manual-tools", "recon"]
+# `storage` keeps the loaded WSDLs in the project; `http-send` fetches a WSDL
+# and sends a built request, only from commands of risk `send` and only in
+# scope.
+capabilities = ["storage", "http-send"]
+provides = ["command", "ui"]
+
+[[command]]
+name = "fetch"
+description = "Fetch a WSDL (http or https URL) and the documents it imports, at most 25 requests, and keep it. headers: extra header lines, sent only to the WSDL's own origin. Returns its id and operations."
+risk = "send"
+max_sends = 25
+params = { type = "object", required = ["wsdl_url"], properties = { wsdl_url = { type = "string" }, headers = { type = "string" } } }
+
+[[command]]
+name = "load"
+description = "Keep a WSDL given as text (at most 60 KB; use fetch for a larger one). wsdl_url: where it came from, optional. Sends nothing, so documents it imports are missing. Returns its id and operations."
+risk = "change"
+params = { type = "object", required = ["wsdl"], properties = { wsdl = { type = "string" }, wsdl_url = { type = "string" } } }
+
+[[command]]
+name = "list"
+description = "List the loaded WSDLs and the operations of one (source: its id; the newest when left out). filter: only operations containing this text."
+risk = "read"
+params = { type = "object", properties = { source = { type = "string" }, filter = { type = "string" } } }
+
+[[command]]
+name = "build"
+description = "Write the SOAP request for an operation (its id or name) of a loaded WSDL. Sends nothing. endpoint: another address than the WSDL's; headers: extra header lines; optional: also write optional elements; marked: put Intruder markers around every value. Returns url, raw and notes."
+risk = "read"
+params = { type = "object", required = ["operation"], properties = { source = { type = "string" }, operation = { type = "string" }, endpoint = { type = "string" }, headers = { type = "string" }, optional = { type = "boolean" }, marked = { type = "boolean" } } }
+
+[[command]]
+name = "send"
+description = "Send one request (raw, HTTP/1.1) to url. Content-Length is set. An operation may change data on the target."
+risk = "send"
+max_sends = 1
+params = { type = "object", required = ["url", "raw"], properties = { url = { type = "string" }, raw = { type = "string" } } }
+
+[[command]]
+name = "remove"
+description = "Forget a loaded WSDL (source: its id)."
+risk = "change"
+params = { type = "object", required = ["source"], properties = { source = { type = "string" } } }
+
+[[view]]
+name = "workbench"
+title = "WSDL"
+kind = "tool"
+description = "Load a WSDL, pick an operation, and build and send its SOAP request."
+
+[[view]]
+name = "flow"
+title = "WSDL"
+kind = "message"
+description = "The SOAP operations of the WSDL in this response."
+when = "resp.body~\"schemas.xmlsoap.org/wsdl/\""

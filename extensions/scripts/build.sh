@@ -19,6 +19,7 @@ declare -A EXAMPLES=(
   [oxytalon-ext-session-cookie]=session-cookie
   [oxytalon-ext-minimizer]=minimizer
   [oxytalon-ext-modern-stack]=modern-stack
+  [oxytalon-ext-wsdl]=wsdl
 )
 
 # Make sure the component target is installed for the toolchain cargo will
