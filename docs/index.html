@@ -69,7 +69,7 @@
 <table>
 <tr><th>Tool</th><th>What it does</th><th>Burp equivalent</th><th>Chapter</th></tr>
 <tr><td>Proxy and History</td><td>HTTP proxy, CONNECT with TLS interception and SOCKS5 on one port; HTTP/1.1 and HTTP/2; every exchange stored and searchable</td><td>Proxy, HTTP history</td><td><a href="proxy.html">5–6</a></td></tr>
-<tr><td>Project search</td><td>One search over traffic, scripts, extracted secrets, findings, comments, workflows, jobs, the Organizer and Replay: text, regex or hex, with history, saved searches and alerts</td><td>Search, Locator</td><td><a href="proxy.html#search">6.6</a></td></tr>
+<tr><td>Project search</td><td>One search over traffic, scripts, extracted secrets, components and CVEs, findings, comments, workflows, jobs, the Organizer and Replay: text, regex or hex, with history, saved searches and alerts</td><td>Search, Locator</td><td><a href="proxy.html#search">6.6</a></td></tr>
 <tr><td>Site map</td><td>Hosts and path segments built from recorded flows, with counts, methods, status classes and scope refusals</td><td>Target → Site map</td><td><a href="proxy.html#history">6</a></td></tr>
 <tr><td>Intercept, Match &amp; replace</td><td>Hold requests, responses and WebSocket messages; edit, forward or drop; rewrite rules applied to every proxied message</td><td>Intercept, Match and replace</td><td><a href="proxy.html#intercept">7</a></td></tr>
 <tr><td>Proxy settings</td><td>Interception rule tables, CA import/export, named listeners, logging filters, response modification, HTTP/1.0 forcing, upstream proxies, TLS pass-through, client certificates, defaults for new projects</td><td>Proxy settings, Network settings</td><td><a href="settings.html">25</a></td></tr>
@@ -89,6 +89,7 @@
 <tr><td>Content discovery</td><td>Wordlists for directories, files, configuration files and API descriptions; backups; routes and parameters; recursion; not-found fingerprints and lookalike clustering against false positives</td><td>Content discovery</td><td><a href="scanning.html#discover">15.1</a></td></tr>
 <tr><td>Param Miner</td><td>Hidden query, form, JSON, header and cookie inputs; names learned from traffic; cache-key (poisoning) analysis</td><td>Param Miner</td><td><a href="scanning.html#miner">15</a></td></tr>
 <tr><td>JS Miner</td><td>Endpoints, parameters, secrets, DOM XSS sinks and source maps from every script seen</td><td>JS Miner</td><td><a href="intel.html">30</a></td></tr>
+<tr><td>Components and CVEs</td><td>Libraries, frameworks and servers in captured responses, and the CVEs known for their versions</td><td>Retire.js, Software Vulnerability Scanner</td><td><a href="findings.html#components">Findings</a></td></tr>
 <tr><td>Highlighter &amp; Extractor</td><td>Regex rules colour History and keep the values they match</td><td>HaE</td><td><a href="intel.html#highlighter">31</a></td></tr>
 <tr><td>WebSockets</td><td>Capture, intercept, replay on a new connection, fuzz one message</td><td>WebSockets history, Repeater</td><td><a href="websockets.html">19</a></td></tr>
 <tr><td>Access control</td><td>Replay as other identities; horizontal IDOR; vertical privilege checks</td><td>Autorize-style extensions</td><td><a href="access.html">20</a></td></tr>

@@ -18,7 +18,7 @@ use std::sync::atomic::Ordering;
 use std::time::Duration;
 
 use oxytalon_model::finding::Issue;
-use oxytalon_model::{Error, ErrorCode, Origin, Scheme};
+use oxytalon_model::{Error, ErrorCode, Origin, Scheme, Severity};
 use oxytalon_oast::{Interaction, Oast, Probe};
 use oxytalon_store::{FindingFlow, NewOastInteraction, NewOastPayload, OAST_SOURCE_MANUAL};
 pub use oxytalon_store::{
@@ -75,6 +75,17 @@ pub(crate) struct PendingFinding {
     pub host: String,
     pub port: u16,
     pub path: String,
+    /// Which scanner the finding belongs to: the OAST payload source
+    /// ([`OAST_SOURCE_ACTIVE`] for active scans, which is the default so a
+    /// pending finding stored before this field reads as active;
+    /// [`oxytalon_store::OAST_SOURCE_EVERYWHERE`] for Collaborator
+    /// Everywhere). It picks the store wrapper and the callback's grading.
+    #[serde(default = "default_pending_source")]
+    pub source: String,
+}
+
+fn default_pending_source() -> String {
+    oxytalon_store::OAST_SOURCE_ACTIVE.to_string()
 }
 
 fn host_only(host: &str) -> &str {
@@ -267,28 +278,74 @@ impl Engine {
                     },
                 );
             }
+            // Peek, so a Collaborator Everywhere payload whose injecting flow
+            // is not recorded yet keeps its pending finding for a later
+            // callback rather than losing it.
             let pending = if payload.finding_pending {
-                self.store().take_oast_pending(&id)?
+                self.store().oast_peek_pending(&id)?
             } else {
                 None
             };
             if let Some(json) = pending {
                 match serde_json::from_str::<PendingFinding>(&json) {
                     Ok(mut pending) => {
+                        // Collaborator Everywhere mints a payload before its
+                        // flow is recorded; the flow id lands on the payload
+                        // row a moment later. Until it does, leave the
+                        // pending in place.
+                        if pending.flow_ids.is_empty() {
+                            pending.flow_ids = payload.flow_id.into_iter().collect();
+                        }
+                        if pending.flow_ids.is_empty() {
+                            continue;
+                        }
+                        // The finding can be raised now: consume the pending.
+                        self.store().take_oast_pending(&id)?;
                         let mut kinds: Vec<&str> = new.iter().map(|i| i.kind.as_str()).collect();
                         kinds.sort_unstable();
                         kinds.dedup();
-                        pending.issue.evidence.excerpt = oxytalon_model::clip(
-                            &format!(
-                                "{} [late out-of-band callback ({}) for payload {id}]",
-                                pending.issue.evidence.excerpt,
-                                kinds.join(", ")
-                            ),
-                            oxytalon_model::EVIDENCE_MAX,
-                        );
-                        if let (_, Some(fid)) = self.record_pending_finding(&pending)? {
-                            self.store().set_oast_finding(&id, fid)?;
-                            self.note_oob_callback(fid, &pending, &kinds.join(", "));
+                        let kinds_s = kinds.join(", ");
+                        if pending.source == oxytalon_store::OAST_SOURCE_EVERYWHERE {
+                            // An HTTP or SMTP callback means the back-end
+                            // fetched the injected URL (High, confirmed); a
+                            // DNS lookup alone is weaker (Medium, reproduced).
+                            let strong = kinds
+                                .iter()
+                                .any(|k| matches!(*k, "http" | "https" | "smtp"));
+                            pending.issue.severity = if strong {
+                                Severity::High
+                            } else {
+                                Severity::Medium
+                            };
+                            pending.issue.evidence.excerpt = oxytalon_model::clip(
+                                &format!(
+                                    "an out-of-band callback ({kinds_s}) arrived for the payload \
+                                     injected into the {} header",
+                                    pending.issue.param.as_deref().unwrap_or("header"),
+                                ),
+                                oxytalon_model::EVIDENCE_MAX,
+                            );
+                            if let (_, Some(fid)) = self.record_pending_finding(&pending)? {
+                                self.store().set_oast_finding(&id, fid)?;
+                                let outcome = if strong {
+                                    oxytalon_store::VerifyOutcome::Confirmed
+                                } else {
+                                    oxytalon_store::VerifyOutcome::Reproduced
+                                };
+                                self.note_everywhere_callback(fid, &pending, &kinds_s, outcome);
+                            }
+                        } else {
+                            pending.issue.evidence.excerpt = oxytalon_model::clip(
+                                &format!(
+                                    "{} [late out-of-band callback ({kinds_s}) for payload {id}]",
+                                    pending.issue.evidence.excerpt,
+                                ),
+                                oxytalon_model::EVIDENCE_MAX,
+                            );
+                            if let (_, Some(fid)) = self.record_pending_finding(&pending)? {
+                                self.store().set_oast_finding(&id, fid)?;
+                                self.note_oob_callback(fid, &pending, &kinds_s);
+                            }
                         }
                     }
                     Err(e) => {
@@ -309,19 +366,23 @@ impl Engine {
         let mut first = None;
         let mut new = 0;
         for &fid in &p.flow_ids {
-            let recorded = self.store().record_active_issues(
-                &FindingFlow {
-                    id: fid,
-                    scheme: p.scheme,
-                    host: &p.host,
-                    port: p.port,
-                    path: &p.path,
-                    started_ms: oxytalon_store::now_ms(),
-                },
-                std::slice::from_ref(&p.issue),
-                std::slice::from_ref(&p.payload),
-                &p.actor,
-            )?;
+            let flow = FindingFlow {
+                id: fid,
+                scheme: p.scheme,
+                host: &p.host,
+                port: p.port,
+                path: &p.path,
+                started_ms: oxytalon_store::now_ms(),
+            };
+            let issues = std::slice::from_ref(&p.issue);
+            let payloads = std::slice::from_ref(&p.payload);
+            let recorded = if p.source == oxytalon_store::OAST_SOURCE_EVERYWHERE {
+                self.store()
+                    .record_everywhere_issues(&flow, issues, payloads, &p.actor)?
+            } else {
+                self.store()
+                    .record_active_issues(&flow, issues, payloads, &p.actor)?
+            };
             for rec in &recorded {
                 first.get_or_insert(rec.finding_id);
                 if rec.new || rec.reopened {

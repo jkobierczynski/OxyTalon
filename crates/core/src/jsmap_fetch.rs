@@ -502,6 +502,9 @@ async fn run_js_map_fetch(
                 };
                 let url = mt.url.split('#').next().unwrap_or(&mt.url);
                 sources += engine.mine_fetched_map(&ff, url, &body, &mut mined) as u64;
+                if engine.module_enabled(crate::vuln::MODULE) {
+                    engine.fingerprint_response(&ff, url, status, &[], &body, &mut mined);
+                }
                 fetched += 1;
                 for h in &mt.scripts {
                     let _ = engine.store().set_js_map_state(h, "fetched");

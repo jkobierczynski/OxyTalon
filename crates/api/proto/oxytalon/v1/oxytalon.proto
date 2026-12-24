@@ -892,6 +892,20 @@ service OxyTalon {
       returns (ListTransformTagsReply);
   rpc ExpandTransform(ExpandTransformRequest) returns (ExpandTransformReply);
 
+  // Known vulnerabilities (module `vuln`): the libraries and server software
+  // captured traffic shows and the published advisories for their versions.
+  // Nothing is sent, stored or audited. A match is by version only: it is
+  // not a confirmed vulnerability. The request is a JSON string (see
+  // crates/core/src/vuln.rs: ComponentsReq, ComponentReq, LookupReq); the
+  // reply is JSON.
+  //
+  // The components found, by host.
+  rpc ListComponents(VulnJsonRequest) returns (OrganizerJsonReply);
+  // One component with its advisories and its finding.
+  rpc GetComponent(VulnJsonRequest) returns (OrganizerJsonReply);
+  // What the data says about a product and version, on a target or not.
+  rpc LookupVulnerabilities(VulnJsonRequest) returns (OrganizerJsonReply);
+
   // JS Miner (module `jsminer`): reads of what the passive analysis of
   // captured JavaScript stored, and an on-demand analysis. Nothing is sent,
   // stored or audited. The request is a JSON string shaped for each op (see
@@ -2346,6 +2360,9 @@ message GenerateReportReply {
   string content = 4;
   // Findings below min_tier (in the appendix).
   uint32 below_min_tier = 5;
+  // Components whose version has known advisories: a section of their own,
+  // not counted in `findings`.
+  uint32 components = 6;
 }
 // The passive scanner created a finding, or one marked fixed was seen
 // again (`reopened`). Not sent for further occurrences.
@@ -4817,6 +4834,10 @@ message AuthJsonRequest { string json = 1; }
 // Every JS Miner read takes its parameters as one JSON object; the RPC name
 // says which (see crates/core/src/jsminer.rs for each shape).
 message JsJsonRequest { string json = 1; }
+
+// Every read of components and known vulnerabilities takes its parameters as
+// one JSON object (see crates/core/src/vuln.rs for each shape).
+message VulnJsonRequest { string json = 1; }
 
 message DomJsonRequest { string json = 1; }
 message PanesJsonRequest { string json = 1; }

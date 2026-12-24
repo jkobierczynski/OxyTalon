@@ -101,7 +101,7 @@ mcp_servers:
 <tr><td><code>flows_query</code></td><td>read</td><td>List captured flows (request/response pairs), newest first, as compact rows</td></tr>
 <tr><td><code>flow_get</code></td><td>read</td><td>One flow&#x27;s metadata and its raw request and response (heads and bodies, exactly as captured), each cut at max_bytes</td></tr>
 <tr><td><code>flows_grep</code></td><td>read</td><td>Grep with context: find text or a regex in the heads and bodies of stored flows (decoded) and get each match with the bytes around it, its offset, line and column, and optionally a capture group</td></tr>
-<tr><td><code>project_search</code></td><td>read</td><td>One search (text, regex or hex) over everything the project holds: URLs, headers, parameters, cookies, bodies, WebSocket messages, JavaScript, extracted secrets, findings, comments, workflows, jobs, the Organizer and Replay</td></tr>
+<tr><td><code>project_search</code></td><td>read</td><td>One search (text, regex or hex) over everything the project holds: URLs, headers, parameters, cookies, bodies, WebSocket messages, JavaScript, extracted secrets, components and CVEs, findings, comments, workflows, jobs, the Organizer and Replay</td></tr>
 <tr><td><code>saved_searches_list</code></td><td>read</td><td>The saved searches and how many new matches each has</td></tr>
 <tr><td><code>search_alerts_list</code></td><td>read</td><td>What saved searches with alerts found since they were saved</td></tr>
 <tr><td><code>flow_diff</code></td><td>read</td><td>Line diff of the responses (or with request=true the requests) of two flows: heads and bodies, as hunks of lines prefixed &#x27; &#x27; (same), &#x27;-&#x27; (only in a), &#x27;+&#x27; (only in b)</td></tr>
@@ -184,6 +184,10 @@ mcp_servers:
 <tr><td><code>miner_inputs_list</code></td><td>read</td><td>The attack-surface inventory: every input Param Miner found, per endpoint, with the signal that showed it and its flow</td></tr>
 <tr><td><code>miner_words_list</code></td><td>read</td><td>Parameter, header and cookie names learned from the engagement's proxied traffic, per host, most often seen first</td></tr>
 <tr><td><code>miner_auto_show</code></td><td>read</td><td>The automatic miner (switched on by a person only): settings, endpoints waiting, today's requests, the job mining now, and its queue</td></tr>
+<tr><th colspan="3">Components and CVEs</th></tr>
+<tr><td><code>components_list</code></td><td>read</td><td>Software recognised in captured responses, with versions and how many known advisories each version has.</td></tr>
+<tr><td><code>component_get</code></td><td>read</td><td>One component: the text that showed it, where it was seen, and its advisories with CVSS, CWE and fixed version.</td></tr>
+<tr><td><code>vulnerability_lookup</code></td><td>read</td><td>The advisories known for a product and version; nothing is contacted.</td></tr>
 <tr><th colspan="3">JS Miner</th></tr>
 <tr><td><code>js_assets_list</code></td><td>read</td><td>Scripts, inline scripts, source maps and map sources analysed from proxied traffic, with their source-map state.</td></tr>
 <tr><td><code>js_asset_get</code></td><td>read</td><td>One asset: its flows, item counts and the assets derived from it.</td></tr>

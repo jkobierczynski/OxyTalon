@@ -75,6 +75,7 @@ pub enum Kind {
     WebSocket,
     Js,
     Secret,
+    Component,
     Finding,
     Comment,
     Workflow,
@@ -84,7 +85,7 @@ pub enum Kind {
 }
 
 impl Kind {
-    pub const ALL: [Kind; 15] = [
+    pub const ALL: [Kind; 16] = [
         Kind::Url,
         Kind::Header,
         Kind::Parameter,
@@ -94,6 +95,7 @@ impl Kind {
         Kind::WebSocket,
         Kind::Js,
         Kind::Secret,
+        Kind::Component,
         Kind::Finding,
         Kind::Comment,
         Kind::Workflow,
@@ -113,6 +115,7 @@ impl Kind {
             Kind::WebSocket => "websocket",
             Kind::Js => "js",
             Kind::Secret => "secret",
+            Kind::Component => "component",
             Kind::Finding => "finding",
             Kind::Comment => "comment",
             Kind::Workflow => "workflow",
@@ -133,6 +136,7 @@ impl Kind {
             Kind::WebSocket => "WebSocket messages",
             Kind::Js => "JavaScript",
             Kind::Secret => "Extracted secrets",
+            Kind::Component => "Components and CVEs",
             Kind::Finding => "Findings",
             Kind::Comment => "Comments",
             Kind::Workflow => "Workflows",
@@ -152,6 +156,7 @@ impl Kind {
             Kind::WebSocket => &[G::WebSockets],
             Kind::Js => &[G::JsAssets, G::JsItems],
             Kind::Secret => &[G::JsItems, G::Extracts],
+            Kind::Component => &[G::Components],
             Kind::Finding => &[G::Findings],
             Kind::Comment => &[G::Comments],
             Kind::Workflow => &[G::Workflows],
@@ -619,6 +624,7 @@ impl<'a> Scan<'a> {
             SearchGroup::JsItems if d.subkind == "secret" => Kind::Secret,
             SearchGroup::JsItems | SearchGroup::JsAssets => Kind::Js,
             SearchGroup::Extracts => Kind::Secret,
+            SearchGroup::Components => Kind::Component,
             SearchGroup::Findings => Kind::Finding,
             SearchGroup::Organizer => Kind::Organizer,
             SearchGroup::Workflows => Kind::Workflow,
@@ -1166,6 +1172,7 @@ fn multipart_params(boundary: &str, body: &[u8], out: &mut Vec<(&'static str, St
 fn module_of(g: SearchGroup) -> Option<&'static str> {
     match g {
         SearchGroup::JsAssets | SearchGroup::JsItems => Some("jsminer"),
+        SearchGroup::Components => Some(crate::vuln::MODULE),
         SearchGroup::Extracts => Some("highlighter"),
         SearchGroup::ApiOperations => Some("api"),
         _ => None,
