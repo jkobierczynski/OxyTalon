@@ -273,6 +273,16 @@ fn message_views_apply_to_the_flows_their_when_matches() {
             .starts_with("GET /api/user ")
     );
 
+    // A plain-HTTP request to a proxy names the whole URL already.
+    let proxied = flow(&e, "http://127.0.0.1:8080/api/user?a=b");
+    let r = e
+        .render_extension_view(&req("flowtab", Some(proxied)))
+        .unwrap();
+    assert_eq!(
+        ctx_of(&r.tree)["flow"]["url"],
+        "http://127.0.0.1:8080/api/user?a=b"
+    );
+
     // Not on a flow its when does not match, and never without a flow.
     let err = e
         .render_extension_view(&req("flowtab", Some(other)))
@@ -569,6 +579,11 @@ fn the_examples_message_views_match_the_flows_they_are_for() {
     let h2 = ":method: PUT\r\n:path: /\r\ncontent-type: application/json\r\n\r\n";
     // `matches` below puts a request's body in the response.
     let wsdl = "GET /s?wsdl HTTP/1.1\r\nHost: a\r\n\r\n<definitions xmlns=\"http://schemas.xmlsoap.org/wsdl/\"/>";
+    // A body that is a response of its own is taken as that.
+    let page =
+        "GET / HTTP/1.1\r\nHost: a\r\n\r\nHTTP/1.1 200 OK\r\nContent-Type: text/html\r\n\r\n";
+    let sets = "GET / HTTP/1.1\r\nHost: a\r\n\r\nHTTP/1.1 302 Found\r\nSet-Cookie: a=b\r\n\r\n";
+    let json = "GET / HTTP/1.1\r\nHost: a\r\n\r\nHTTP/1.1 200 OK\r\nContent-Type: application/json\r\n\r\n";
     // Example, request heads its tab is shown on, and heads it is not.
     let cases = [
         ("jwt", vec![bearer], vec![get, post]),
@@ -578,6 +593,7 @@ fn the_examples_message_views_match_the_flows_they_are_for() {
         ("minimizer", vec![get, post, bearer], vec![]),
         ("content-type", vec![form, h2], vec![get, post, bearer]),
         ("wsdl", vec![wsdl], vec![get, post]),
+        ("csp-auditor", vec![page, sets], vec![get, json, wsdl]),
     ];
     let examples = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../extensions/examples");
     for (name, shown, hidden) in cases {
@@ -600,8 +616,12 @@ fn the_examples_message_views_match_the_flows_they_are_for() {
             f.method = line.split(' ').next().unwrap().into();
             f.request.head = head.as_bytes().to_vec();
             if !body.is_empty() {
+                let (head, body) = match body.starts_with("HTTP/") {
+                    true => (body, ""),
+                    false => ("HTTP/1.1 200 OK\r\n\r\n", body),
+                };
                 f.response = Some(oxytalon_model::CapturedMessage {
-                    head: b"HTTP/1.1 200 OK\r\n\r\n".to_vec(),
+                    head: head.as_bytes().to_vec(),
                     body: body.as_bytes().to_vec(),
                     ..Default::default()
                 });

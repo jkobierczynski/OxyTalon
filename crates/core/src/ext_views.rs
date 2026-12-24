@@ -258,14 +258,10 @@ impl Engine {
                 "body_cut": cut,
             }))
         };
-        let port = match (f.scheme.as_str(), f.port) {
-            ("https", 443) | ("http", 80) => String::new(),
-            (_, p) => format!(":{p}"),
-        };
         Ok(json!({
             "id": f.id,
             "method": f.method,
-            "url": format!("{}://{}{port}{}", f.scheme.as_str(), f.host, f.target),
+            "url": crate::jsminer::asset_url(f.scheme, &f.host, f.port, &f.target),
             "status": f.status,
             "request": msg(&f.request)?,
             "response": f.response.as_ref().map(msg).transpose()?,
