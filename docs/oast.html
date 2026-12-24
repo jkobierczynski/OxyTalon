@@ -143,7 +143,20 @@ oxytalon events tail                               <span class="c"># oast_intera
 <h2 id="agents">16.6 For agents</h2>
 <p>MCP <code>oast_new_payload</code> mints a payload. It needs no approval because it sends nothing; the agent still has to place it in a request, and that send is gated as usual. <code>oast_payloads</code> and <code>oast_interactions</code> are read-only. API: <code>OastNewPayload</code>, <code>OastGetPayload</code>, <code>OastListPayloads</code>, <code>OastListInteractions</code>, and the <code>oast_interaction</code> event.</p>
 
-<h2 id="lab">16.7 Lab walkthrough</h2>
+<h2 id="everywhere">16.7 Collaborator Everywhere</h2>
+<p>Minting a payload and placing it by hand finds what you think to test. <strong>Collaborator Everywhere</strong> tests the rest automatically: a module (<code>collaborator-everywhere</code>, off by default, needs OAST) that, as in-scope proxied traffic passes, injects a unique callback payload into the request's <em>trust headers</em> — the ones a reverse proxy, load balancer or framework might act on — and ties any callback back to the exact flow and header. It is modelled on the Burp extension of the same name, and it catches blind SSRF and header-driven injection in the background while you browse.</p>
+<pre>oxytalon oast configure --provider self-hosted ...   <span class="c"># OAST must be set up first</span>
+oxytalon modules enable collaborator-everywhere
+oxytalon collab-everywhere show                      <span class="c"># the headers injected and the host filters</span>
+oxytalon collab-everywhere set --host '*.acme.test'  <span class="c"># limit to one host; --header to choose headers</span></pre>
+<ul>
+<li><strong>Which headers.</strong> By default <code>X-Forwarded-For</code>, <code>X-Forwarded-Host</code>, <code>Referer</code>, <code>True-Client-IP</code>, <code>X-Real-IP</code>, <code>Forwarded</code>, <code>X-Forwarded-Server</code>, <code>X-Host</code>, <code>Client-IP</code> and <code>CF-Connecting-IP</code>. Each carries the payload in the form that header expects: the full callback URL (<code>Referer</code>), a bare callback host, or <code>host=…</code> for <code>Forwarded</code>. Use <code>--header</code> to set the list, <code>--reset-headers</code> to go back to the defaults.</li>
+<li><strong>Where.</strong> Only in-scope requests, limited to the host globs you set (<code>--host</code>, repeatable; <code>--clear-hosts</code> means every in-scope host). The payload is added to the request the proxy forwards; History keeps the request as received.</li>
+<li><strong>What you get.</strong> A DNS, HTTP or SMTP callback is correlated to the flow and header that carried it and raised as a <code>collaborator-everywhere/out-of-band-header</code> finding, with the request as evidence. The callbacks arrive and are shown exactly as the Collaborator's are (§16.3).</li>
+</ul>
+<p>Only a person changes the settings; the MCP tool <code>collab_everywhere_show</code> is read-only.</p>
+
+<h2 id="lab">16.8 Lab walkthrough</h2>
 <p>Metasploitable is on a host-only network, so it can only call back to something it can reach. Point the provider at your host's address on that network with a self-hosted listener:</p>
 <pre>oxytalon oast configure --provider self-hosted \
     --public-url http://192.168.56.1:8099 --listen 192.168.56.1:8099 --allow-remote

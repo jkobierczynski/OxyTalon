@@ -20,7 +20,7 @@ Every feature is available from the CLI, the desktop app and (where it makes sen
 3. [Manual testing](#manual-testing)
    [Replay](#replay) · [Decoder](#decoder) · [Transform tags](#transform-tags) · [Comparer (response differential analysis)](#comparer-response-differential-analysis) · [Sequencer (token randomness)](#sequencer-token-randomness) · [Session handling (CSRF tokens, cookie jar, macros)](#session-handling-csrf-tokens-cookie-jar-macros) · [Auth workbench (JWT, OAuth 2.0, OIDC, SAML)](#auth-workbench-jwt-oauth-20-oidc-saml)
 4. [Scanning and attacks](#scanning-and-attacks)
-   [Fuzzer and race mode](#fuzzer-and-race-mode) · [Active scanning](#active-scanning) · [Templates (Nuclei format)](#templates-nuclei-format) · [Request smuggling](#request-smuggling) · [DOM security](#dom-security) · [Access-control comparison](#access-control-comparison) · [Out-of-band testing (OAST)](#out-of-band-testing-oast)
+   [Fuzzer and race mode](#fuzzer-and-race-mode) · [Active scanning](#active-scanning) · [Templates (Nuclei format)](#templates-nuclei-format) · [Request smuggling](#request-smuggling) · [DOM security](#dom-security) · [Access-control comparison](#access-control-comparison) · [Out-of-band testing (OAST)](#out-of-band-testing-oast) · [Collaborator Everywhere](#collaborator-everywhere)
 5. [Discovery and attack surface](#discovery-and-attack-surface)
    [Crawler](#crawler) · [Content discovery](#content-discovery) · [Param Miner (hidden inputs)](#param-miner-hidden-inputs) · [API import (OpenAPI, Swagger, HAR, Postman, GraphQL)](#api-import-openapi-swagger-har-postman-graphql) · [API security workbench](#api-security-workbench) · [JS Miner](#js-miner) · [Components and CVEs](#components-and-cves)
 6. [Findings and evidence](#findings-and-evidence)
@@ -820,6 +820,22 @@ oxytalon oast show ID                                                # one paylo
 - **Active scans.** Every payload an out-of-band rule mints is stored with the job, the rule, the request (`GET https://shop.example/avatar?url=…`) and the insertion point that carried it, and linked to the finding its callback confirmed. A check still waiting when the scan's end-of-scan sweep (about 6 s) is over is handed to the watcher: a callback that arrives minutes or days later is recorded as **late**, with its delay, and raises the finding then, backed by the attack request that carried the payload.
 - **API, MCP, desktop.** `OastNewPayload`, `OastGetPayload`, `OastListPayloads`, `OastListInteractions` and an `oast_interaction` event; MCP `oast_new_payload` (no approval: it sends nothing) and the read-only `oast_payloads` and `oast_interactions` (raw text marked untrusted). The desktop's **Collaborator** tab sets the provider, mints payloads (copy URL, DNS name, e-mail), lists payloads and callbacks live with the raw text, and **OAST payload for #N…** in History ties one to a request. The callback's raw text is what the caller sent: it is shown as plain text and never interpreted.
 
+### Collaborator Everywhere
+
+A module (`collaborator-everywhere`, **off** by default, needs OAST) that automates the OAST payload: as in-scope proxied traffic passes, it injects a unique callback payload into the request's **trust headers** — the ones a reverse proxy, load balancer or framework might act on — and ties any callback back to the exact flow and header. It catches blind SSRF and header-driven injection you would never think to test by hand, in the background, while you browse.
+
+- **Which headers.** By default `X-Forwarded-For`, `X-Forwarded-Host`, `Referer`, `True-Client-IP`, `X-Real-IP`, `Forwarded`, `X-Forwarded-Server`, `X-Host`, `Client-IP` and `CF-Connecting-IP`. Each carries the payload in the form that header expects: the full callback URL (`Referer`), a bare callback host, or `host=…` for `Forwarded`.
+- **Where.** Only in-scope requests, limited to the host globs you set (empty = every in-scope host). The payload is added to the request the proxy forwards; History keeps the request as received.
+- **What you get.** A DNS, HTTP or SMTP callback is correlated to the flow and header that carried it and raised as a `collaborator-everywhere/out-of-band-header` finding, with the request as evidence.
+
+```sh
+oxytalon modules enable collaborator-everywhere     # needs OAST configured first
+oxytalon collab-everywhere show                     # the headers injected and host filters
+oxytalon collab-everywhere set --host '*.acme.test' # limit to one host; --header to choose headers, --reset-headers, --clear-hosts
+```
+
+Only a person changes the settings (MCP `collab_everywhere_show` is read-only). The callbacks arrive and are shown exactly as the OAST Collaborator's are.
+
 ## Discovery and attack surface
 
 Find what the application exposes beyond what the browser showed.
@@ -1258,6 +1274,7 @@ The server speaks MCP 2026-07-28 (stateless: each request names its protocol ver
 | API workbench | `api_list`, `api_get`, `api_coverage`, `api_unmatched`, `api_flow`, `api_authz_policy`, `api_authz_matrix`, `grpc_decode`, `grpc_schemas`; `api_infer`, `api_delete`, `api_authz_policy_set` (changes); `api_undocumented_start`, `api_authz_start`, `graphql_scan_start`, `grpc_reflect_start` (sends) |
 | Crawling and playbooks | `browser_crawl_settings`, `playbooks_list`; `browser_crawl_start`, `playbook_start` (sends) |
 | OAST | `oast_new_payload` (change; sends nothing), `oast_payloads`, `oast_interactions` |
+| Collaborator Everywhere | `collab_everywhere_show` (read-only; a person changes it) |
 | Organizer | `organizer_save`, `organizer_update`, `organizer_collection` (changes; send nothing, not held), `organizer_delete` (change), `organizer_list`, `organizer_get`, `organizer_overview`, `organizer_compare`, `organizer_export` |
 | Logger | `logger_timeline` (requests with component, job, identity and test; findings, callbacks, jobs and audited actions; filtered and paged), `logger_trace` (a flow from request to finding, or a finding back to its flows), `logger_table` (every request in chosen columns: fields, headers, values a regex captures), `logger_views_list` |
 | Discovery | `discover_start`, `mine_start` (sends); `miner_inputs_list`, `miner_words_list`, `miner_auto_show`, `wordlists_show` |
@@ -1496,7 +1513,7 @@ Only a person fills them in, and an extension reads only its own. A secret goes 
 
 **Requirements.** An extension can require others, built-in modules or a minimum OxyTalon version. Required extensions are looked up in the same registry only, are reviewed and granted on their own, and share no permissions with the one that needs them. While a requirement is missing or off, the extension does not run (`ext list` says why); it starts again when the requirement is back.
 
-Limits are enforced by the host: fuel per call, memory, output sizes. A faulting extension stops alone, a traffic hook that is late or fails leaves the message unchanged, and every send goes through the connector and the agent policy. Each command is also an MCP tool. A Rust SDK and ten examples (a JWT workbench, a payload library, a CSRF PoC generator, a session-cookie workbench, a request minimizer, Supabase, Firebase and Next.js checks, a WSDL request builder, a content-type converter, a 403 bypasser, and a CSP and security-header auditor) are in `extensions/`; see [EXTENSION_SDK.md](EXTENSION_SDK.md). A TypeScript/JavaScript template is in `extensions/templates/typescript`. The UI vocabulary is in [EXTENSION_UI.md](EXTENSION_UI.md).
+Limits are enforced by the host: fuel per call, memory, output sizes. A faulting extension stops alone, a traffic hook that is late or fails leaves the message unchanged, and every send goes through the connector and the agent policy. Each command is also an MCP tool. A Rust SDK and eleven examples (a JWT workbench, a payload library, a CSRF PoC generator, a session-cookie workbench, a request minimizer, Supabase, Firebase and Next.js checks, a WSDL request builder, a content-type converter, a 403 bypasser, a CSP and security-header auditor, and an IIS 8.3 short-name enumerator) are in `extensions/`; see [EXTENSION_SDK.md](EXTENSION_SDK.md). A TypeScript/JavaScript template is in `extensions/templates/typescript`. The UI vocabulary is in [EXTENSION_UI.md](EXTENSION_UI.md).
 
 ## Desktop app
 
