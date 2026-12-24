@@ -20,7 +20,7 @@
 //! ([`zap`]); their [`CheckInfo::zap_ids`] name the ZAP plugin ids.
 
 use std::net::IpAddr;
-use std::sync::OnceLock;
+use std::sync::{LazyLock, OnceLock};
 
 use oxytalon_model::{
     Confidence, Dedup, EVIDENCE_MAX, Evidence, Issue, Location, Scheme, Severity, Taxonomy, clip,
@@ -36,6 +36,22 @@ mod catalog;
 
 /// Decoded bodies longer than this are checked up to this length.
 pub const SCAN_BODY_MAX: usize = 1 << 20;
+
+/// What recognises libraries and server software: Retire.js's patterns and
+/// OxyTalon's own rules, compiled on first use.
+///
+/// # Panics
+/// If an embedded data file is broken; the tests load both.
+pub fn fingerprints() -> &'static oxytalon_vuln::fingerprint::Fingerprints {
+    static BUILTIN: LazyLock<oxytalon_vuln::fingerprint::Fingerprints> = LazyLock::new(|| {
+        oxytalon_vuln::fingerprint::Fingerprints::new(
+            zap::data::get("jsrepository.json"),
+            oxytalon_vuln::fingerprint::RULES,
+        )
+        .expect("the embedded fingerprints load")
+    });
+    &BUILTIN
+}
 
 /// Where a check comes from.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]

@@ -12,6 +12,8 @@ Copyright the ZAP development team, licensed under the Apache License, Version 2
   pscanrulesBeta and retire add-ons (and helpers from commonlib), including
   their alert texts. Each file names the ZAP class it was ported from;
   zap-sync.json lists the upstream files and the pinned commit.
+- crates/vuln/src/fingerprint/retire.rs: how the retire add-on reads Retire.js's
+  database, ported from its model classes.
 - crates/scan/data/: data files copied unchanged from the pscanrules,
   pscanrulesBeta and retire add-ons (zap-sync.json lists their upstream paths).
 - crates/active/src/rules/: active scan rules ported from the ascanrules,
@@ -29,6 +31,8 @@ Copyright 2026 the brainproxy authors, licensed under the Apache License, Versio
   crates/scan/src/zap/util.rs: adapted from brainproxy's Rust ports of the ZAP
   passive rules (crates/core/src/scan/passive/). Each file names its
   brainproxy source.
+- crates/vuln/src/fingerprint/retire.rs and crates/vuln/src/sha1.rs: moved here
+  from those ports (vulnerable_js.rs and util.rs).
 - crates/active/: the active scanner engine (insertion points, the rule
   interface and Probe, the scan policy, the canary/differential/timing
   helpers, and the active rules) is adapted from brainproxy's active
@@ -48,6 +52,12 @@ Retire.js (https://github.com/RetireJS/retire.js)
 Copyright the Retire.js authors, licensed under the Apache License, Version 2.0:
 - crates/scan/data/jsrepository.json: the Retire.js vulnerable JavaScript
   library database, as ZAP's retire add-on ships it.
+
+JavaScript libraries published on npm
+- crates/scan/tests/fingerprints/libraries.json: excerpts of their builds, used
+  as test data only and not shipped. Every one is under a permissive licence
+  (MIT, Apache-2.0, BSD, ISC or 0BSD); each entry names the package, its
+  version, its licence and its copyright line.
 
 nuclei-templates (https://github.com/projectdiscovery/nuclei-templates)
 Copyright (c) 2025 ProjectDiscovery, Inc., licensed under the MIT License:

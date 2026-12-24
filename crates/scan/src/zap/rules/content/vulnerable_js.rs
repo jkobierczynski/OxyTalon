@@ -7,19 +7,17 @@
 //! `<script>` elements), or SHA-1, and its version checked against the database's
 //! vulnerable ranges. Beyond ZAP, a page's `<script src>` URLs are matched by URL and file
 //! name too, so a library loaded from an out-of-scope CDN (never fetched) is still found, and
-//! every vulnerable library of a file is reported, not only the first. Patterns use the regex
-//! crate: the few that need look-around or a backreference are rewritten (see
-//! [`rust_compatible`]), and one that still doesn't compile is skipped and said. Compiled once,
-//! not per response as in ZAP (about 25 ms for 1 MB of script; a `RegexSet` over all
-//! content patterns was 40 times slower, as it loses the literal prefilters).
+//! every vulnerable library of a file is reported, not only the first. The patterns are read and
+//! compiled once by `oxytalon_vuln::fingerprint::retire` (about 25 ms for 1 MB of script; a
+//! `RegexSet` over all content patterns was 40 times slower, as it loses the literal prefilters).
 
-use std::collections::BTreeMap;
 use std::sync::LazyLock;
 
-use regex::Regex;
-use serde::Deserialize;
-
 use oxytalon_model::Severity;
+#[cfg(test)]
+use oxytalon_vuln::fingerprint::retire::parse;
+use oxytalon_vuln::fingerprint::retire::{Library, Pattern, good_candidate};
+use regex::Regex;
 
 use crate::zap::{AlertDef, Confidence, Finding, Message, PassiveRule, Risk};
 
@@ -41,272 +39,10 @@ static ALERT: AlertDef = AlertDef {
 
 static ALERTS: [&AlertDef; 1] = [&ALERT];
 
-#[derive(Deserialize)]
-struct RawEntry {
-    #[serde(default)]
-    extractors: RawExtractors,
-    #[serde(default)]
-    vulnerabilities: Vec<RawVuln>,
-}
-
-#[derive(Deserialize, Default)]
-struct RawExtractors {
-    #[serde(default)]
-    uri: Vec<String>,
-    #[serde(default)]
-    filename: Vec<String>,
-    #[serde(default)]
-    filecontent: Vec<String>,
-    #[serde(default)]
-    hashes: BTreeMap<String, String>,
-}
-
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct RawVuln {
-    below: Option<String>,
-    at_or_above: Option<String>,
-    severity: Option<String>,
-    #[serde(default)]
-    identifiers: Identifiers,
-    #[serde(default)]
-    info: Vec<String>,
-}
-
-#[derive(Deserialize, Default)]
-struct Identifiers {
-    #[serde(default)]
-    #[serde(rename = "CVE")]
-    cve: Vec<String>,
-}
-
-/// A compiled pattern, and the groups that must have captured the same text (what a
-/// backreference `(\2)` asked for, which the regex crate doesn't do).
-struct Pattern {
-    re: Regex,
-    same: Vec<(usize, usize)>,
-}
-
-impl Pattern {
-    fn captures<'h>(&self, input: &'h str) -> Option<regex::Captures<'h>> {
-        // The first match whose backreferenced groups agree.
-        self.re.captures_iter(input).find(|c| {
-            self.same
-                .iter()
-                .all(|&(a, b)| c.get(a).map(|m| m.as_str()) == c.get(b).map(|m| m.as_str()))
-        })
-    }
-
-    fn is_match(&self, input: &str) -> bool {
-        if self.same.is_empty() {
-            self.re.is_match(input)
-        } else {
-            self.captures(input).is_some()
-        }
-    }
-}
-
-struct Library {
-    name: String,
-    uri: Vec<Pattern>,
-    filename: Vec<Pattern>,
-    content: Vec<Pattern>,
-    hashes: BTreeMap<String, String>,
-    vulns: Vec<RawVuln>,
-}
-
-struct Repo {
-    libs: Vec<Library>,
-    /// Patterns of the "dont check" entry: such files aren't checked at all.
-    skip: Vec<Pattern>,
-    /// Patterns that couldn't be compiled even after [`rust_compatible`], as given.
-    dropped: Vec<String>,
-}
-
-/// ZAP's VersionConverter: the `§§version§§` token becomes a lazy version pattern; a
-/// pattern ending with it gets a trailing whitespace check.
-fn fix_pattern(p: &str) -> String {
-    const VERSION: &str = "[0-9][0-9a-z._\\-]+?";
-    let mut p = p.replace("§§version§§", VERSION).replace("{}", "\\{\\}");
-    if p.ends_with(&format!("{VERSION})")) {
-        p.push_str("\\s");
-    }
-    p
-}
-
-/// The content ranges of a pattern's capturing groups, in group-number order.
-fn capture_groups(p: &str) -> Vec<(usize, usize)> {
-    let b = p.as_bytes();
-    let (mut groups, mut open): (Vec<(usize, usize)>, Vec<Option<usize>>) =
-        (Vec::new(), Vec::new());
-    let mut i = 0;
-    while i < b.len() {
-        match b[i] {
-            b'\\' => i += 1,
-            b'[' => {
-                // A class: `]` right after `[` or `[^` is a literal.
-                i += 1;
-                if b.get(i) == Some(&b'^') {
-                    i += 1;
-                }
-                if b.get(i) == Some(&b']') {
-                    i += 1;
-                }
-                while i < b.len() && b[i] != b']' {
-                    i += if b[i] == b'\\' { 2 } else { 1 };
-                }
-            }
-            b'(' => {
-                let rest = &p[i + 1..];
-                let named = rest.starts_with("?P<")
-                    || (rest.starts_with("?<")
-                        && !rest.starts_with("?<=")
-                        && !rest.starts_with("?<!"));
-                if rest.starts_with('?') && !named {
-                    open.push(None);
-                } else {
-                    let start = if named {
-                        rest.find('>').map_or(i + 1, |g| i + 1 + g + 1)
-                    } else {
-                        i + 1
-                    };
-                    groups.push((start, start));
-                    open.push(Some(groups.len() - 1));
-                }
-            }
-            b')' => {
-                if let Some(Some(g)) = open.pop() {
-                    groups[g].1 = i;
-                }
-            }
-            _ => {}
-        }
-        i += 1;
-    }
-    groups
-}
-
-/// The end of the group that opens at byte `at` (the index just past its `)`).
-fn group_end(p: &str, at: usize) -> Option<usize> {
-    let b = p.as_bytes();
-    let (mut depth, mut i, mut class) = (0usize, at, false);
-    while i < b.len() {
-        match b[i] {
-            b'\\' => i += 1,
-            b'[' if !class => class = true,
-            b']' if class => class = false,
-            b'(' if !class => depth += 1,
-            b')' if !class => {
-                depth = depth.saturating_sub(1);
-                if depth == 0 {
-                    return Some(i + 1);
-                }
-            }
-            _ => {}
-        }
-        i += 1;
-    }
-    None
-}
-
-/// Retire.js's patterns are JavaScript regexes; a few use what the regex crate doesn't have.
-/// A positive look-around is dropped (it only narrows a match the version check narrows
-/// again), and a backreference that is a whole group, `(\2)`, becomes a copy of group 2 with
-/// the two groups checked for equal text after matching. Anything else is left as None.
-fn rust_compatible(p: &str) -> Option<(String, Vec<(usize, usize)>)> {
-    let mut p = p.to_string();
-    while let Some(at) = ["(?<=", "(?="].iter().filter_map(|l| p.find(l)).min() {
-        let end = group_end(&p, at)?;
-        p.replace_range(at..end, "");
-    }
-    let mut same = Vec::new();
-    loop {
-        let groups = capture_groups(&p);
-        let Some((g, n)) = groups.iter().enumerate().find_map(|(g, &(s, e))| {
-            let inner = p.get(s..e)?;
-            let n: usize = inner.strip_prefix('\\')?.parse().ok()?;
-            (1..=9).contains(&n).then_some((g, n))
-        }) else {
-            break;
-        };
-        let (s, e) = groups[g];
-        let (rs, re) = *groups.get(n - 1)?;
-        let source = p.get(rs..re)?.to_string();
-        p.replace_range(s..e, &source);
-        same.push((n, g + 1));
-    }
-    Some((p, same))
-}
-
-fn compile(patterns: &[String], dropped: &mut Vec<String>) -> Vec<Pattern> {
-    let mut out = Vec::new();
-    for p in patterns {
-        let fixed = fix_pattern(p);
-        let compiled = match Regex::new(&fixed) {
-            Ok(re) => Some(Pattern {
-                re,
-                same: Vec::new(),
-            }),
-            Err(_) => rust_compatible(&fixed).and_then(|(rewritten, same)| {
-                Regex::new(&rewritten).ok().map(|re| Pattern { re, same })
-            }),
-        };
-        match compiled {
-            Some(pattern) => out.push(pattern),
-            None => dropped.push(p.clone()),
-        }
-    }
-    out
-}
-
-fn parse(text: &str) -> Result<Repo, String> {
-    let entries: BTreeMap<String, RawEntry> =
-        serde_json::from_str(text).map_err(|e| format!("not a Retire.js repository: {e}"))?;
-    let mut libs = Vec::new();
-    let mut skip = Vec::new();
-    let mut dropped = Vec::new();
-    for (name, e) in entries {
-        let x = e.extractors;
-        if name == "dont check" {
-            skip = compile(&[x.uri, x.filename, x.filecontent].concat(), &mut dropped);
-            continue;
-        }
-        libs.push(Library {
-            uri: compile(&x.uri, &mut dropped),
-            filename: compile(&x.filename, &mut dropped),
-            content: compile(&x.filecontent, &mut dropped),
-            name,
-            hashes: x
-                .hashes
-                .into_iter()
-                .map(|(h, v)| (h.to_ascii_lowercase(), v))
-                .collect(),
-            vulns: e.vulnerabilities,
-        });
-    }
-    if libs.is_empty() || skip.is_empty() {
-        return Err(String::from("no libraries, or no \"dont check\" entry"));
-    }
-    Ok(Repo {
-        libs,
-        skip,
-        dropped,
-    })
-}
-
 /// Number of libraries (data files are validated before use; see `crate::zap::data`).
 pub(crate) fn validate(text: &str) -> Result<usize, String> {
-    Ok(parse(text)?.libs.len())
+    Ok(oxytalon_vuln::fingerprint::retire::parse(text)?.libs.len())
 }
-
-static REPO: LazyLock<Option<Repo>> = LazyLock::new(|| {
-    let repo = parse(crate::zap::data::get("jsrepository.json")).ok()?;
-    // Said once per process: a library whose patterns are all gone is never found.
-    for p in &repo.dropped {
-        eprintln!("oxytalon: a Retire.js pattern doesn't compile and is skipped: {p}");
-    }
-    Some(repo)
-});
 
 /// ZAP's RetireUtil.isAtOrAbove: dot/dash-separated parts, numbers above words.
 fn at_or_above(v1: &str, v2: &str) -> bool {
@@ -335,17 +71,6 @@ fn at_or_above(v1: &str, v2: &str) -> bool {
         }
     }
     true
-}
-
-/// A version worth checking: has separators (not a cache buster) and isn't all zeros.
-fn good_candidate(v: &str) -> bool {
-    let parts: Vec<&str> = v.split(['.', '_', '-']).collect();
-    parts.len() > 1
-        && parts
-            .iter()
-            .map(|p| p.parse::<u64>())
-            .sum::<Result<u64, _>>()
-            != Ok(0)
 }
 
 struct Hit<'a> {
@@ -414,8 +139,8 @@ fn scan_by<'a>(
     pick: fn(&Library) -> &Vec<Pattern>,
 ) -> Option<Hit<'a>> {
     pick(lib).iter().find_map(|p| {
-        let c = p.captures(input)?;
-        vulnerable(lib, c.get(1)?.as_str(), c.get(0)?.as_str())
+        let (version, evidence) = p.version(input)?;
+        vulnerable(lib, &version, evidence)
     })
 }
 
@@ -449,12 +174,12 @@ impl PassiveRule for VulnerableJs {
     }
 
     fn scan(&self, msg: &Message, out: &mut Vec<Finding>) {
-        // Before touching REPO: its first use compiles the database.
+        // Before touching the database: its first use compiles it.
         // Diverges from ZAP: a script served as plain text or bytes is read too.
         if msg.status != 200 || !(msg.is_html() || is_script(msg)) {
             return;
         }
-        let Some(repo) = REPO.as_ref() else { return };
+        let repo = crate::fingerprints().retire();
         let url = msg.url.split(['?', '#']).next().unwrap_or("");
         let file = url.rsplit('/').next().unwrap_or("");
         // For pages, only the script elements (ZAP: Jericho's SCRIPT elements).

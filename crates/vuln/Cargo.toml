@@ -1,6 +1,6 @@
 [package]
 name = "oxytalon-vuln"
-description = "OxyTalon vulnerability intelligence: package names, version order per ecosystem, affected ranges, CVSS scores and the states between a vulnerable version and a confirmed vulnerability (no I/O)"
+description = "OxyTalon vulnerability intelligence: package names, version order per ecosystem, affected ranges, fingerprints of libraries and servers, CVSS scores and the states between a vulnerable version and a confirmed vulnerability (no I/O)"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -9,9 +9,8 @@ publish.workspace = true
 
 [dependencies]
 oxytalon-model.workspace = true
+regex.workspace = true
 serde.workspace = true
-
-[dev-dependencies]
 serde_json.workspace = true
 
 [lints]

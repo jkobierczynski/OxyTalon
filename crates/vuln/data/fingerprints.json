@@ -1,0 +1,676 @@
+{
+  "format": 1,
+  "products": [
+    { "name": "Apache httpd", "package": "pkg:bitnami/apache", "cpe": "cpe:2.3:a:apache:http_server:*:*:*:*:*:*:*:*",
+      "match": [
+        {"in": "header:server", "re": "^Apache(?:/{v})?(?: |$)", "strength": "strong"},
+        {"in": "error_page", "re": "(?i)<address>Apache(?:/{v})?[^<]{0,200} (?:Server )?at ", "strength": "medium"}
+      ] },
+    { "name": "nginx", "package": "pkg:bitnami/nginx", "cpe": "cpe:2.3:a:f5:nginx:*:*:*:*:*:*:*:*",
+      "match": [
+        {"in": "header:server", "re": "(?i)^nginx(?:/{v})?(?: |$)", "strength": "strong"},
+        {"in": "error_page", "re": "(?i)<center>nginx(?:/{v})?(?: \\([^)<]{1,40}\\))?</center>", "strength": "medium"}
+      ] },
+    { "name": "OpenResty", "package": "pkg:bitnami/openresty", "cpe": "cpe:2.3:a:openresty:openresty:*:*:*:*:*:*:*:*",
+      "match": [
+        {"in": "header:server", "re": "(?i)^openresty(?:/{v})?(?: |$)", "strength": "strong"},
+        {"in": "error_page", "re": "(?i)<center>openresty(?:/{v})?</center>", "strength": "medium"}
+      ] },
+    { "name": "Microsoft IIS", "cpe": "cpe:2.3:a:microsoft:internet_information_services:*:*:*:*:*:*:*:*",
+      "match": [
+        {"in": "header:server", "re": "(?i)^Microsoft-IIS(?:/{v})?(?: |$)", "strength": "strong"},
+        {"in": "error_page", "re": "(?i)<title>IIS {v} Detailed Error", "strength": "medium"}
+      ] },
+    { "name": "lighttpd", "cpe": "cpe:2.3:a:lighttpd:lighttpd:*:*:*:*:*:*:*:*",
+      "match": [
+        {"in": "header:server", "re": "(?i)^lighttpd(?:/{v})?(?: |$)", "strength": "strong"}
+      ] },
+    { "name": "LiteSpeed", "cpe": "cpe:2.3:a:litespeedtech:litespeed_web_server:*:*:*:*:*:*:*:*",
+      "match": [
+        {"in": "header:server", "re": "(?i)^LiteSpeed(?:/{v})?(?: |$)", "strength": "strong"}
+      ] },
+    { "name": "Caddy", "cpe": "cpe:2.3:a:caddyserver:caddy:*:*:*:*:*:*:*:*",
+      "match": [
+        {"in": "header:server", "re": "^Caddy(?:/v?{v})?(?: |$)", "strength": "strong"}
+      ] },
+    { "name": "Varnish", "package": "pkg:bitnami/varnish", "cpe": "cpe:2.3:a:varnish_cache_project:varnish_cache:*:*:*:*:*:*:*:*",
+      "match": [
+        {"in": "header:server", "re": "^Varnish$", "strength": "strong"},
+        {"in": "header:via", "re": "\\(Varnish/{v}\\)", "strength": "strong"},
+        {"in": "header:x-varnish", "re": "^[0-9]+(?: [0-9]+)?$", "strength": "medium"},
+        {"in": "error_page", "re": "(?s)Guru Meditation:.{0,200}<p>Varnish cache server</p>", "strength": "medium"}
+      ] },
+    { "name": "HAProxy", "package": "pkg:bitnami/haproxy", "cpe": "cpe:2.3:a:haproxy:haproxy:*:*:*:*:*:*:*:*",
+      "match": [
+        {"in": "header:server", "re": "(?i)^haproxy(?:[/ ]{v})?$", "strength": "strong"},
+        {"in": "error_page", "re": "<h1>503 Service Unavailable</h1>\\s*No server is available to handle this request\\.", "strength": "medium"}
+      ] },
+    { "name": "Envoy", "package": "pkg:bitnami/envoy", "cpe": "cpe:2.3:a:envoyproxy:envoy:*:*:*:*:*:*:*:*",
+      "match": [
+        {"in": "header:server", "re": "^envoy$", "strength": "strong"},
+        {"in": "header:x-envoy-upstream-service-time", "re": "^[0-9]+$", "strength": "medium"}
+      ] },
+    { "name": "Squid", "cpe": "cpe:2.3:a:squid-cache:squid:*:*:*:*:*:*:*:*",
+      "match": [
+        {"in": "header:server", "re": "(?i)^squid(?:/{v})?(?: |$)", "strength": "strong"},
+        {"in": "header:via", "re": "(?i)\\(squid/{v}\\)", "strength": "strong"},
+        {"in": "error_page", "re": "(?i)<p>Generated [^<]{10,80} by [^<]{1,200} \\(squid/{v}\\)</p>", "strength": "medium"}
+      ] },
+    { "name": "OpenSSL", "cpe": "cpe:2.3:a:openssl:openssl:*:*:*:*:*:*:*:*",
+      "match": [
+        {"in": "header:server", "re": "(?i) OpenSSL/{v}", "strength": "strong"}
+      ] },
+    { "name": "ModSecurity", "package": "pkg:bitnami/modsecurity", "cpe": "cpe:2.3:a:trustwave:modsecurity:*:*:*:*:*:*:*:*",
+      "match": [
+        {"in": "header:server", "re": "(?i)mod_security2?/{v}", "strength": "strong"}
+      ] },
+    { "name": "mod_wsgi", "package": "pkg:pypi/mod-wsgi", "cpe": "cpe:2.3:a:modwsgi:mod_wsgi:*:*:*:*:*:*:*:*",
+      "match": [
+        {"in": "header:server", "re": "(?i) mod_wsgi/{v}", "strength": "strong"}
+      ] },
+    { "name": "Phusion Passenger", "package": "pkg:bitnami/passenger", "cpe": "cpe:2.3:a:phusion:passenger:*:*:*:*:*:*:*:*",
+      "match": [
+        {"in": "header:server", "re": "(?i) Phusion_Passenger/{v}", "strength": "strong"},
+        {"in": "header:x-powered-by", "re": "(?i)^Phusion Passenger(?:\\(R\\))?(?: \\([^)]*\\))?(?: {v})?", "strength": "strong"}
+      ] },
+    { "name": "Apache Tomcat", "package": "pkg:bitnami/tomcat", "cpe": "cpe:2.3:a:apache:tomcat:*:*:*:*:*:*:*:*",
+      "match": [
+        {"in": "header:server", "re": "^Apache Tomcat(?:/{v})?", "strength": "strong"},
+        {"in": "header:server", "re": "^Apache-Coyote/", "strength": "strong"},
+        {"in": "error_page", "re": "<h3>Apache Tomcat(?:/{v})?[^<]{0,60}</h3>", "strength": "medium"},
+        {"in": "page", "re": "(?i)<title>Apache Tomcat(?:/{v})?</title>", "strength": "medium"}
+      ] },
+    { "name": "Jetty", "package": "pkg:maven/org.eclipse.jetty/jetty-server", "cpe": "cpe:2.3:a:eclipse:jetty:*:*:*:*:*:*:*:*",
+      "match": [
+        {"in": "header:server", "re": "(?i)^Jetty(?:\\({v}\\)|$)", "strength": "strong"},
+        {"in": "error_page", "re": "(?i)Powered by Jetty://(?: {v})?", "strength": "medium"}
+      ] },
+    { "name": "Undertow", "package": "pkg:maven/io.undertow/undertow-core", "cpe": "cpe:2.3:a:redhat:undertow:*:*:*:*:*:*:*:*",
+      "match": [
+        {"in": "header:server", "re": "(?i)^Undertow(?:/{v})?$", "strength": "strong"},
+        {"in": "header:x-powered-by", "re": "^Undertow(?:/{v})?", "strength": "strong"}
+      ] },
+    { "name": "WildFly", "package": "pkg:bitnami/wildfly", "cpe": "cpe:2.3:a:redhat:wildfly:*:*:*:*:*:*:*:*",
+      "match": [
+        {"in": "header:server", "re": "^WildFly/{v}$", "strength": "strong"}
+      ] },
+    { "name": "JBoss EAP", "cpe": "cpe:2.3:a:redhat:jboss_enterprise_application_platform:*:*:*:*:*:*:*:*",
+      "match": [
+        {"in": "header:server", "re": "^JBoss-EAP/{v}$", "strength": "strong"}
+      ] },
+    { "name": "Oracle WebLogic", "cpe": "cpe:2.3:a:oracle:weblogic_server:*:*:*:*:*:*:*:*",
+      "match": [
+        {"in": "header:server", "re": "(?i)^WebLogic(?: Server)?(?: {v})?", "strength": "strong"}
+      ] },
+    { "name": "GlassFish", "cpe": "cpe:2.3:a:eclipse:glassfish:*:*:*:*:*:*:*:*",
+      "match": [
+        {"in": "header:server", "re": "(?i)^(?:Sun |Oracle |Eclipse )?GlassFish(?: Server)?(?: Open Source Edition)?\\s*(?:v?{v})?", "strength": "strong"}
+      ] },
+    { "name": "Java servlet container",
+      "match": [
+        {"in": "cookie", "re": "^JSESSIONID$", "strength": "weak"},
+        {"in": "header:x-powered-by", "re": "^Servlet/[0-9.]+", "strength": "medium"}
+      ] },
+    { "name": "Spring Boot", "package": "pkg:maven/org.springframework.boot/spring-boot", "cpe": "cpe:2.3:a:vmware:spring_boot:*:*:*:*:*:*:*:*",
+      "match": [
+        {"in": "header:x-application-context", "re": "^[^\\s]+:[0-9]+$", "strength": "medium"},
+        {"in": "error_page", "re": "<h1>Whitelabel Error Page</h1>", "strength": "medium"}
+      ] },
+    { "name": "PHP", "package": "pkg:bitnami/php", "cpe": "cpe:2.3:a:php:php:*:*:*:*:*:*:*:*",
+      "match": [
+        {"in": "header:x-powered-by", "re": "(?i)^PHP(?:/{v})?", "strength": "strong"},
+        {"in": "header:server", "re": "(?i) PHP/{v}", "strength": "strong"},
+        {"in": "page", "re": "(?i)<h1 class=\\\"p\\\">PHP Version {v}[^<]{0,60}</h1>", "strength": "medium"},
+        {"in": "cookie", "re": "^PHPSESSID$", "strength": "weak"}
+      ] },
+    { "name": "WordPress", "package": "pkg:bitnami/wordpress", "cpe": "cpe:2.3:a:wordpress:wordpress:*:*:*:*:*:*:*:*",
+      "match": [
+        {"in": "generator", "re": "^WordPress(?: {v})?$", "strength": "medium"},
+        {"in": "page", "re": "<generator>https?://wordpress\\.org/\\?v={v}</generator>", "strength": "medium"},
+        {"in": "page", "re": "wp-includes(?:\\\\?/)js(?:\\\\?/)wp-emoji-release\\.min\\.js\\?ver={v}", "strength": "medium"},
+        {"in": "header:link", "re": "rel=\\\"https://api\\.w\\.org/\\\"", "strength": "medium"},
+        {"in": "header:x-redirect-by", "re": "^WordPress$", "strength": "medium"},
+        {"in": "url", "re": "/wp-(?:content|includes)/", "strength": "medium"},
+        {"in": "cookie", "re": "^(?:wordpress_|wp-settings-)", "strength": "weak"}
+      ] },
+    { "name": "Drupal", "package": "pkg:bitnami/drupal", "cpe": "cpe:2.3:a:drupal:drupal:*:*:*:*:*:*:*:*",
+      "match": [
+        {"in": "generator", "re": "^Drupal(?: {v})?", "strength": "medium"},
+        {"in": "header:x-generator", "re": "^Drupal(?: {v})?", "strength": "strong"},
+        {"in": "header:x-drupal-cache", "re": "^(?:HIT|MISS|UNCACHEABLE)", "strength": "medium"},
+        {"in": "cookie", "re": "^S?SESS[0-9a-f]{32}$", "strength": "weak"}
+      ] },
+    { "name": "Joomla", "package": "pkg:bitnami/joomla", "cpe": "cpe:2.3:a:joomla:joomla\\!:*:*:*:*:*:*:*:*",
+      "match": [
+        {"in": "generator", "re": "^Joomla!(?: {v})?", "strength": "medium"}
+      ] },
+    { "name": "TYPO3", "package": "pkg:bitnami/typo3", "cpe": "cpe:2.3:a:typo3:typo3:*:*:*:*:*:*:*:*",
+      "match": [
+        {"in": "generator", "re": "^TYPO3(?: {v})?(?: CMS)?", "strength": "medium"},
+        {"in": "cookie", "re": "^fe_typo_user$", "strength": "weak"}
+      ] },
+    { "name": "MediaWiki", "package": "pkg:bitnami/mediawiki", "cpe": "cpe:2.3:a:mediawiki:mediawiki:*:*:*:*:*:*:*:*",
+      "match": [
+        {"in": "generator", "re": "^MediaWiki(?: {v})?", "strength": "medium"}
+      ] },
+    { "name": "Ghost", "package": "pkg:bitnami/ghost", "cpe": "cpe:2.3:a:ghost:ghost:*:*:*:*:*:*:*:*",
+      "match": [
+        {"in": "generator", "re": "^Ghost(?: {v})?$", "strength": "medium"}
+      ] },
+    { "name": "Discourse", "package": "pkg:bitnami/discourse", "cpe": "cpe:2.3:a:discourse:discourse:*:*:*:*:*:*:*:*",
+      "match": [
+        {"in": "generator", "re": "^Discourse(?: {v})?", "strength": "medium"},
+        {"in": "header:x-discourse-route", "re": "^\\w", "strength": "medium"}
+      ] },
+    { "name": "DokuWiki", "package": "pkg:bitnami/dokuwiki", "cpe": "cpe:2.3:a:dokuwiki:dokuwiki:*:*:*:*:*:*:*:*",
+      "match": [
+        {"in": "generator", "re": "^DokuWiki$", "strength": "medium"},
+        {"in": "cookie", "re": "^DokuWiki$", "strength": "weak"}
+      ] },
+    { "name": "Moodle", "package": "pkg:bitnami/moodle", "cpe": "cpe:2.3:a:moodle:moodle:*:*:*:*:*:*:*:*",
+      "match": [
+        {"in": "cookie", "re": "^MoodleSession", "strength": "weak"}
+      ] },
+    { "name": "phpMyAdmin", "package": "pkg:bitnami/phpmyadmin", "cpe": "cpe:2.3:a:phpmyadmin:phpmyadmin:*:*:*:*:*:*:*:*",
+      "match": [
+        {"in": "page", "re": "PMA_VERSION:\\s*\\\"{v}", "strength": "medium"},
+        {"in": "page", "re": "(?i)<title>phpMyAdmin(?: {v})?</title>", "strength": "medium"},
+        {"in": "cookie", "re": "^(?:phpMyAdmin(?:_https)?|pma_lang(?:_https)?)$", "strength": "weak"}
+      ] },
+    { "name": "phpBB", "package": "pkg:bitnami/phpbb", "cpe": "cpe:2.3:a:phpbb:phpbb:*:*:*:*:*:*:*:*",
+      "match": [
+        {"in": "cookie", "re": "^phpbb3_\\w+_sid$", "strength": "weak"}
+      ] },
+    { "name": "MyBB", "package": "pkg:bitnami/mybb", "cpe": "cpe:2.3:a:mybb:mybb:*:*:*:*:*:*:*:*",
+      "match": [
+        {"in": "cookie", "re": "^mybb\\[", "strength": "weak"}
+      ] },
+    { "name": "OpenCart", "package": "pkg:bitnami/opencart", "cpe": "cpe:2.3:a:opencart:opencart:*:*:*:*:*:*:*:*",
+      "match": [
+        {"in": "cookie", "re": "^OCSESSID$", "strength": "weak"}
+      ] },
+    { "name": "Roundcube", "package": "pkg:bitnami/roundcube", "cpe": "cpe:2.3:a:roundcube:webmail:*:*:*:*:*:*:*:*",
+      "match": [
+        {"in": "cookie", "re": "^roundcube_sess(?:id|auth)$", "strength": "weak"}
+      ] },
+    { "name": "Matomo", "package": "pkg:bitnami/matomo", "cpe": "cpe:2.3:a:matomo:matomo:*:*:*:*:*:*:*:*",
+      "match": [
+        {"in": "cookie", "re": "^MATOMO_SESSID$", "strength": "weak"}
+      ] },
+    { "name": "Laravel", "package": "pkg:composer/laravel/framework", "cpe": "cpe:2.3:a:laravel:laravel:*:*:*:*:*:*:*:*",
+      "match": [
+        {"in": "cookie", "re": "^laravel_session$", "strength": "weak"},
+        {"in": "page", "re": "Laravel v{v} \\(PHP v", "strength": "medium"}
+      ] },
+    { "name": "CodeIgniter", "package": "pkg:composer/codeigniter4/framework", "cpe": "cpe:2.3:a:codeigniter:codeigniter:*:*:*:*:*:*:*:*",
+      "match": [
+        {"in": "cookie", "re": "^ci_session$", "strength": "weak"}
+      ] },
+    { "name": "Symfony", "package": "pkg:composer/symfony/symfony", "cpe": "cpe:2.3:a:sensiolabs:symfony:*:*:*:*:*:*:*:*",
+      "match": [
+        {"in": "header:x-debug-token-link", "re": "/_profiler/", "strength": "medium"}
+      ] },
+    { "name": "ASP.NET", "cpe": "cpe:2.3:a:microsoft:asp.net:*:*:*:*:*:*:*:*",
+      "match": [
+        {"in": "header:x-aspnet-version", "re": "^{v}$", "strength": "strong"},
+        {"in": "header:x-powered-by", "re": "^ASP\\.NET$", "strength": "strong"},
+        {"in": "error_page", "re": "ASP\\.NET Version:{v}", "strength": "medium"},
+        {"in": "cookie", "re": "^ASP\\.NET_SessionId$", "strength": "weak"}
+      ] },
+    { "name": "ASP.NET MVC", "package": "pkg:nuget/Microsoft.AspNet.Mvc", "cpe": "cpe:2.3:a:microsoft:asp.net_model_view_controller:*:*:*:*:*:*:*:*",
+      "match": [
+        {"in": "header:x-aspnetmvc-version", "re": "^{v}$", "strength": "strong"}
+      ] },
+    { "name": "ASP.NET Core", "package": "pkg:bitnami/aspnet-core", "cpe": "cpe:2.3:a:microsoft:asp.net_core:*:*:*:*:*:*:*:*",
+      "match": [
+        {"in": "header:server", "re": "^Kestrel$", "strength": "strong"},
+        {"in": "cookie", "re": "^\\.AspNetCore\\.", "strength": "weak"}
+      ] },
+    { "name": "Python", "package": "pkg:bitnami/python", "cpe": "cpe:2.3:a:python:python:*:*:*:*:*:*:*:*",
+      "match": [
+        {"in": "header:server", "re": "(?i)(?:^| )C?Python/{v}", "strength": "strong"},
+        {"in": "error_page", "re": "\\nPython Version: {v}\\n", "strength": "medium"}
+      ] },
+    { "name": "Werkzeug", "package": "pkg:pypi/werkzeug", "cpe": "cpe:2.3:a:palletsprojects:werkzeug:*:*:*:*:*:*:*:*",
+      "match": [
+        {"in": "header:server", "re": "(?i)^Werkzeug(?:/{v})?(?: |$)", "strength": "strong"}
+      ] },
+    { "name": "gunicorn", "package": "pkg:pypi/gunicorn", "cpe": "cpe:2.3:a:gunicorn:gunicorn:*:*:*:*:*:*:*:*",
+      "match": [
+        {"in": "header:server", "re": "(?i)^gunicorn(?:/{v})?(?: |$)", "strength": "strong"}
+      ] },
+    { "name": "uvicorn", "package": "pkg:pypi/uvicorn", "cpe": "cpe:2.3:a:encode:uvicorn:*:*:*:*:*:*:*:*",
+      "match": [
+        {"in": "header:server", "re": "(?i)^uvicorn(?:/{v})?(?: |$)", "strength": "strong"}
+      ] },
+    { "name": "Hypercorn", "package": "pkg:pypi/hypercorn",
+      "match": [
+        {"in": "header:server", "re": "(?i)^hypercorn(?:-h[0-9]+)?(?:/{v})?(?: |$)", "strength": "strong"}
+      ] },
+    { "name": "waitress", "package": "pkg:pypi/waitress", "cpe": "cpe:2.3:a:agendaless:waitress:*:*:*:*:*:*:*:*",
+      "match": [
+        {"in": "header:server", "re": "(?i)^waitress(?:/{v})?(?: |$)", "strength": "strong"}
+      ] },
+    { "name": "Twisted", "package": "pkg:pypi/twisted", "cpe": "cpe:2.3:a:twisted:twisted:*:*:*:*:*:*:*:*",
+      "match": [
+        {"in": "header:server", "re": "(?i)^TwistedWeb(?:/{v})?(?: |$)", "strength": "strong"}
+      ] },
+    { "name": "Tornado", "package": "pkg:pypi/tornado", "cpe": "cpe:2.3:a:tornadoweb:tornado:*:*:*:*:*:*:*:*",
+      "match": [
+        {"in": "header:server", "re": "(?i)^TornadoServer(?:/{v})?(?: |$)", "strength": "strong"}
+      ] },
+    { "name": "CherryPy", "package": "pkg:pypi/cherrypy",
+      "match": [
+        {"in": "header:server", "re": "(?i)^CherryPy(?:/{v})?(?: |$)", "strength": "strong"},
+        {"in": "error_page", "re": "Powered by <a href=\\\"https?://www\\.cherrypy\\.\\w+\\\">CherryPy {v}</a>", "strength": "medium"}
+      ] },
+    { "name": "aiohttp", "package": "pkg:pypi/aiohttp", "cpe": "cpe:2.3:a:aiohttp:aiohttp:*:*:*:*:*:*:*:*",
+      "match": [
+        {"in": "header:server", "re": "(?i) aiohttp/{v}", "strength": "strong"}
+      ] },
+    { "name": "Django", "package": "pkg:pypi/django", "cpe": "cpe:2.3:a:djangoproject:django:*:*:*:*:*:*:*:*",
+      "match": [
+        {"in": "error_page", "re": "Django Version:(?:</th>\\s*<td>| ){v}", "strength": "medium"},
+        {"in": "cookie", "re": "^csrftoken$", "strength": "weak"}
+      ] },
+    { "name": "Jupyter Server", "package": "pkg:pypi/jupyter-server", "cpe": "cpe:2.3:a:jupyter:jupyter_server:*:*:*:*:*:*:*:*",
+      "match": [
+        {"in": "page", "re": "<title>Jupyter Server</title>", "strength": "medium"}
+      ] },
+    { "name": "Ruby", "package": "pkg:bitnami/ruby", "cpe": "cpe:2.3:a:ruby-lang:ruby:*:*:*:*:*:*:*:*",
+      "match": [
+        {"in": "header:server", "re": "\\(Ruby/{v}/[0-9-]+\\)", "strength": "strong"}
+      ] },
+    { "name": "WEBrick", "package": "pkg:gem/webrick", "cpe": "cpe:2.3:a:ruby-lang:webrick:*:*:*:*:*:*:*:*",
+      "match": [
+        {"in": "header:server", "re": "^WEBrick/{v}", "strength": "strong"},
+        {"in": "error_page", "re": "(?i)<address>\\s*WEBrick/{v}", "strength": "medium"}
+      ] },
+    { "name": "Puma", "package": "pkg:gem/puma", "cpe": "cpe:2.3:a:puma:puma:*:*:*:*:*:*:*:*",
+      "match": [
+        {"in": "header:server", "re": "(?i)^puma(?: {v})?", "strength": "strong"}
+      ] },
+    { "name": "thin", "package": "pkg:gem/thin",
+      "match": [
+        {"in": "header:server", "re": "^thin(?: {v})?(?: |$)", "strength": "strong"}
+      ] },
+    { "name": "Rack", "package": "pkg:gem/rack", "cpe": "cpe:2.3:a:rack:rack:*:*:*:*:*:*:*:*",
+      "match": [
+        {"in": "cookie", "re": "^rack\\.session$", "strength": "weak"}
+      ] },
+    { "name": "Redmine", "package": "pkg:bitnami/redmine", "cpe": "cpe:2.3:a:redmine:redmine:*:*:*:*:*:*:*:*",
+      "match": [
+        {"in": "page", "re": "<meta name=\\\"description\\\" content=\\\"Redmine\\\"", "strength": "medium"},
+        {"in": "cookie", "re": "^_redmine_session$", "strength": "weak"}
+      ] },
+    { "name": "GitLab", "package": "pkg:bitnami/gitlab", "cpe": "cpe:2.3:a:gitlab:gitlab:*:*:*:*:*:*:*:*",
+      "match": [
+        {"in": "header:x-gitlab-meta", "re": "^\\{", "strength": "medium"},
+        {"in": "cookie", "re": "^_gitlab_session$", "strength": "weak"}
+      ] },
+    { "name": "Express", "package": "pkg:npm/express", "cpe": "cpe:2.3:a:openjsf:express:*:*:*:*:*:*:*:*",
+      "match": [
+        {"in": "header:x-powered-by", "re": "^Express$", "strength": "strong"},
+        {"in": "cookie", "re": "^connect\\.sid$", "strength": "weak"}
+      ] },
+    { "name": "Next.js", "package": "pkg:npm/next", "cpe": "cpe:2.3:a:vercel:next.js:*:*:*:*:*:*:*:*",
+      "match": [
+        {"in": "header:x-powered-by", "re": "^Next\\.js(?: {v})?$", "strength": "strong"},
+        {"in": "page", "re": "<script id=\\\"__NEXT_DATA__\\\" type=\\\"application/json\\\"", "strength": "medium"},
+        {"in": "script", "re": "window\\.next=\\{version:\\\"{v}\\\"", "strength": "strong"},
+        {"in": "script", "re": "const version = \\\"{v}\\\";\\s*(?:let router;|exports\\.version = version;\\s*const looseToArray|window\\.next = \\{)", "strength": "strong"},
+        {"in": "script", "re": "[A-Za-z0-9_$]+=\\\"{v}\\\",[A-Za-z0-9_$]+=\\(0,[A-Za-z0-9_$]+\\.default\\)\\(\\),[A-Za-z0-9_$]+=[A-Za-z0-9_$]+=>\\[\\]\\.slice\\.call\\([A-Za-z0-9_$]+\\)", "strength": "strong"}
+      ] },
+    { "name": "Nuxt", "package": "pkg:npm/nuxt", "cpe": "cpe:2.3:a:nuxt:nuxt:*:*:*:*:*:*:*:*",
+      "match": [
+        {"in": "header:x-powered-by", "re": "^Nuxt$", "strength": "strong"},
+        {"in": "page", "re": "<div id=\\\"__nuxt\\\"", "strength": "medium"}
+      ] },
+    { "name": "Jenkins", "package": "pkg:bitnami/jenkins", "cpe": "cpe:2.3:a:jenkins:jenkins:*:*:*:*:*:*:*:*",
+      "match": [
+        {"in": "header:x-jenkins", "re": "^{v}$", "strength": "strong"},
+        {"in": "cookie", "re": "^JSESSIONID\\.[0-9a-f]{8}$", "strength": "weak"}
+      ] },
+    { "name": "Grafana", "package": "pkg:bitnami/grafana", "cpe": "cpe:2.3:a:grafana:grafana:*:*:*:*:*:*:*:*",
+      "match": [
+        {"in": "page", "re": "\\\"buildInfo\\\":\\{[^{}]*?\\\"version\\\":\\\"{v}\\\"", "strength": "medium"},
+        {"in": "cookie", "re": "^grafana_session$", "strength": "weak"}
+      ] },
+    { "name": "Kibana", "package": "pkg:bitnami/kibana", "cpe": "cpe:2.3:a:elastic:kibana:*:*:*:*:*:*:*:*",
+      "match": [
+        {"in": "header:kbn-version", "re": "^{v}$", "strength": "strong"},
+        {"in": "header:kbn-name", "re": "^\\S", "strength": "medium"}
+      ] },
+    { "name": "Elasticsearch", "package": "pkg:bitnami/elasticsearch", "cpe": "cpe:2.3:a:elastic:elasticsearch:*:*:*:*:*:*:*:*",
+      "match": [
+        {"in": "page", "re": "^\\s*\\{\\s*\\\"name\\\"\\s*:[^{}]*?\\\"version\\\"\\s*:\\s*\\{\\s*\\\"number\\\"\\s*:\\s*\\\"{v}\\\"[^{}]*?\\\"lucene_version\\\"", "strength": "medium"}
+      ] },
+    { "name": "Apache Solr", "package": "pkg:bitnami/solr", "cpe": "cpe:2.3:a:apache:solr:*:*:*:*:*:*:*:*",
+      "match": [
+        {"in": "page", "re": "\\\"solr-spec-version\\\"\\s*:\\s*\\\"{v}\\\"", "strength": "medium"}
+      ] },
+    { "name": "Apache CouchDB", "package": "pkg:bitnami/couchdb", "cpe": "cpe:2.3:a:apache:couchdb:*:*:*:*:*:*:*:*",
+      "match": [
+        {"in": "header:server", "re": "^CouchDB/{v}", "strength": "strong"}
+      ] },
+    { "name": "Gitea", "package": "pkg:bitnami/gitea", "cpe": "cpe:2.3:a:gitea:gitea:*:*:*:*:*:*:*:*",
+      "match": [
+        {"in": "page", "re": "(?i)Powered by Gitea(?:</a>)?\\s+Version:\\s*(?:<a [^>]{0,200}>\\s*)?{v}", "strength": "medium"},
+        {"in": "cookie", "re": "^i_like_gitea$", "strength": "weak"}
+      ] },
+    { "name": "InfluxDB", "package": "pkg:bitnami/influxdb", "cpe": "cpe:2.3:a:influxdata:influxdb:*:*:*:*:*:*:*:*",
+      "match": [
+        {"in": "header:x-influxdb-version", "re": "^v?{v}$", "strength": "strong"}
+      ] },
+    { "name": "Confluence", "cpe": "cpe:2.3:a:atlassian:confluence_server:*:*:*:*:*:*:*:*",
+      "match": [
+        {"in": "page", "re": "<meta name=\\\"ajs-version-number\\\" content=\\\"{v}\\\"", "strength": "medium"},
+        {"in": "header:x-confluence-request-time", "re": "^[0-9]+$", "strength": "medium"}
+      ] },
+    { "name": "Jira", "cpe": "cpe:2.3:a:atlassian:jira_server:*:*:*:*:*:*:*:*",
+      "match": [
+        {"in": "page", "re": "<meta name=\\\"application-name\\\" content=\\\"JIRA\\\" data-name=\\\"jira\\\" data-version=\\\"{v}\\\"", "strength": "medium"}
+      ] },
+    { "name": "@angular/core", "package": "pkg:npm/@angular/core",
+      "match": [
+        {"in": "page", "re": "(?i)<[a-z][^<>]*?\\sng-version=\\\"{v}\\\"", "strength": "strong"},
+        {"in": "script", "re": "@license Angular v{v}", "strength": "strong"}
+      ] },
+    { "name": "react", "package": "pkg:npm/react",
+      "match": [
+        {"in": "script", "re": "\\.useTransition ?= ?function ?\\(\\) ?\\{\\s*return [A-Za-z0-9_$.]+\\.useTransition\\(\\);?\\s*\\}[,;]\\s*[A-Za-z0-9_$]+\\.version ?= ?\\\"{v}(?:-[0-9a-f]+-[0-9]+)?\\\"", "strength": "strong"}
+      ] },
+    { "name": "react-dom", "package": "pkg:npm/react-dom",
+      "match": [
+        {"in": "script", "re": "\\bversion: ?\\\"{v}(?:-[0-9a-f]+-[0-9]+)?\\\",\\s*rendererPackageName: ?\\\"react-dom\\\"", "strength": "strong"},
+        {"in": "script", "re": "var ReactVersion = '{v}(?:-[0-9a-f]+-[0-9]+)?';[\\s\\S]*?rendererPackageName: 'react-dom'", "strength": "strong"},
+        {"in": "script", "re": "^/\\*\\*\\s*\\* ReactDOM v{v}\\s", "strength": "strong"}
+      ] },
+    { "name": "swagger-ui", "package": "pkg:npm/swagger-ui",
+      "match": [
+        {"in": "script", "re": "PACKAGE_VERSION:\\\"{v}\\\",GIT_COMMIT:\\\"g[0-9a-f]+", "strength": "strong"},
+        {"in": "script", "re": "=\\\"g[0-9a-f]{7,9}\\\",[A-Za-z0-9_$]+=\\\"{v}\\\",[A-Za-z0-9_$]+=\\\"[^\\\"]*\\\",[A-Za-z0-9_$]+=\\\"[A-Z][a-z]{2}, ", "strength": "strong"}
+      ] },
+    { "name": "backbone", "package": "pkg:npm/backbone",
+      "match": [
+        {"in": "script", "re": "\\.VERSION=\\\"{v}\\\";[A-Za-z0-9_$]+\\.\\$=[A-Za-z0-9_$]+;[A-Za-z0-9_$]+\\.noConflict=function\\(\\)\\{[A-Za-z0-9_$]+\\.Backbone=", "strength": "strong"}
+      ] },
+    { "name": "dompurify", "package": "pkg:npm/dompurify",
+      "match": [
+        {"in": "script", "re": "\\.version=[\\\"`]{v}[\\\"`],[A-Za-z0-9_$]+\\.removed=\\[\\]", "strength": "strong"}
+      ] },
+    { "name": "echarts", "package": "pkg:npm/echarts",
+      "match": [
+        {"in": "script", "re": "\\.version=\\\"{v}\\\",[A-Za-z0-9_$]+\\.zrUtil=", "strength": "strong"},
+        {"in": "script", "re": "\\.version=\\\"{v}\\\",[A-Za-z0-9_$]+\\.dependencies=\\{zrender:\\\"", "strength": "strong"}
+      ] },
+    { "name": "htmx.org", "package": "pkg:npm/htmx.org",
+      "match": [
+        {"in": "script", "re": "parseInterval:null,(?:location:location,)?_:null,version:\\\"{v}\\\"", "strength": "strong"}
+      ] },
+    { "name": "ace-builds", "package": "pkg:npm/ace-builds",
+      "match": [
+        {"in": "script", "re": "or with webpack use ace/webpack-resolver\\\"\\),[A-Za-z0-9_$]+=function\\(\\)\\{\\}\\)\\};[A-Za-z0-9_$]+\\.version=\\\"{v}\\\"", "strength": "strong"}
+      ] },
+    { "name": "bootstrap-table", "package": "pkg:npm/bootstrap-table",
+      "match": [
+        {"in": "script", "re": "@version v?{v}\\s*\\* @homepage https://bootstrap-table\\.com", "strength": "strong"},
+        {"in": "script", "re": "\\bVERSION:\\\"{v}\\\",THEME:\\\"bootstrap\\\"\\.concat\\(", "strength": "strong"},
+        {"in": "script", "re": "@version v{v}\\s*\\* @homepage http://bootstrap-table\\.wenzhixin", "strength": "strong"}
+      ] },
+    { "name": "hls.js", "package": "pkg:npm/hls.js",
+      "match": [
+        {"in": "script", "re": "\\{key:\\\"version\\\",get:function\\(\\)\\{return\\\"{v}\\\"\\}\\},\\{key:\\\"Events\\\",get:", "strength": "strong"},
+        {"in": "script", "re": "in hls\\.js version {v}'", "strength": "strong"}
+      ] },
+    { "name": "dropzone", "package": "pkg:npm/dropzone",
+      "match": [
+        {"in": "script", "re": "\\bDropzone\\.version ?= ?[\\\"']{v}[\\\"']", "strength": "strong"},
+        {"in": "script", "re": "[A-Za-z0-9_$]+\\.initClass\\(\\),[A-Za-z0-9_$]+\\.version=\\\"{v}\\\",[A-Za-z0-9_$]+\\.options=\\{\\}", "strength": "strong"}
+      ] },
+    { "name": "alpinejs", "package": "pkg:npm/alpinejs",
+      "match": [
+        {"in": "script", "re": "const Alpine = \\{\\s*version: \\\"{v}\\\"", "strength": "strong"},
+        {"in": "script", "re": "get raw\\(\\)\\{return [A-Za-z0-9_$]+\\},version:\\\"{v}\\\",", "strength": "strong"}
+      ] },
+    { "name": "mermaid", "package": "pkg:npm/mermaid",
+      "match": [
+        {"in": "script", "re": "\\\"name\\\":\\\"mermaid\\\",\\\"version\\\":\\\"{v}\\\"", "strength": "strong"},
+        {"in": "script", "re": "\\.renderer\\.draw\\([A-Za-z0-9_$]+,[A-Za-z0-9_$]+,\\\"{v}\\\",", "strength": "strong"}
+      ] },
+    { "name": "pdfjs-dist", "package": "pkg:npm/pdfjs-dist",
+      "match": [
+        {"in": "script", "re": "\\.version=\\\"{v}\\\",[A-Za-z0-9_$]+\\.build=\\\"[0-9a-f]+\\\",[A-Za-z0-9_$]+\\.getDocument=", "strength": "strong"}
+      ] },
+    { "name": "popper.js", "package": "pkg:npm/popper.js",
+      "match": [
+        {"in": "script", "re": "poppers near their reference elements\\.\\s*\\* @version {v}", "strength": "strong"}
+      ] },
+    { "name": "slick-carousel", "package": "pkg:npm/slick-carousel",
+      "match": [
+        {"in": "script", "re": "\\bVersion: {v}\\s+Author: Ken Wheeler", "strength": "strong"}
+      ] },
+    { "name": "sweetalert2", "package": "pkg:npm/sweetalert2",
+      "match": [
+        {"in": "script", "re": "\\.DismissReason=[A-Za-z0-9_$]+,(?:[A-Za-z0-9_$]+\\.noop=function\\(\\)\\{\\},)?[A-Za-z0-9_$]+\\.version=\\\"{v}\\\"", "strength": "strong"},
+        {"in": "script", "re": "\\.resetDefaults=function\\(\\)\\{[^}]{0,60}\\{\\}[^}]{0,20}\\},[A-Za-z0-9_$]+\\.noop=function\\(\\)\\{\\},[A-Za-z0-9_$]+\\.version=\\\"{v}\\\"", "strength": "strong"}
+      ] },
+    { "name": "tableexport.jquery.plugin", "package": "pkg:npm/tableexport.jquery.plugin",
+      "match": [
+        {"in": "script", "re": "@preserve tableExport\\.jquery\\.plugin[\\s*]+Version {v}", "strength": "strong"}
+      ] },
+    { "name": "video.js", "package": "pkg:npm/video.js",
+      "match": [
+        {"in": "script", "re": "\\.hooks\\(\\\"setup\\\"\\)\\.forEach\\([^;]*?\\}var [A-Za-z0-9_$]+,[A-Za-z0-9_$]+=\\\"{v}\\\"", "strength": "strong"}
+      ] },
+    { "name": "vue", "package": "pkg:npm/vue",
+      "match": [
+        {"in": "script", "re": "\\.push\\([A-Za-z0-9_$]+\\),!0\\}const [A-Za-z0-9_$]+=\\\"{v}\\\",[A-Za-z0-9_$]+=\\\"undefined\\\"!=typeof document\\?document:null", "strength": "strong"}
+      ] },
+    { "name": "mathjax", "package": "pkg:npm/mathjax",
+      "match": [
+        {"in": "script", "re": "setA11yOptions:\\(\\)=>[A-Za-z0-9_$]+\\}\\);const [A-Za-z0-9_$]+=\\\"{v}\\\"", "strength": "strong"}
+      ] },
+    { "name": "alasql", "package": "pkg:npm/alasql",
+      "match": [
+        {"in": "script", "re": "^//! AlaSQL v{v} ", "strength": "strong"},
+        {"in": "script", "re": "\\balasql\\.version ?= ?[\\\"']{v}[\\\"'];", "strength": "strong"},
+        {"in": "script", "re": "//! AlaSQL v{v} build", "strength": "strong"}
+      ] },
+    { "name": "hammerjs", "package": "pkg:npm/hammerjs",
+      "match": [
+        {"in": "script", "re": "\\bHammer\\.VERSION = '{v}'", "strength": "strong"}
+      ] },
+    { "name": "leaflet", "package": "pkg:npm/leaflet",
+      "match": [
+        {"in": "script", "re": "\\* Leaflet {v}, a JS library for interactive maps\\.", "strength": "strong"},
+        {"in": "script", "re": "^/\\*\\s*Leaflet {v}, a JS library for interactive maps\\.", "strength": "strong"},
+        {"in": "script", "re": "\\n Leaflet {v}, a JS library for interactive maps\\.", "strength": "strong"}
+      ] },
+    { "name": "bootbox", "package": "pkg:npm/bootbox",
+      "match": [
+        {"in": "script", "re": "\\* Bootbox\\.js [^*]{0,120}\\* @version: {v}", "strength": "strong"}
+      ] },
+    { "name": "dojo", "package": "pkg:npm/dojo",
+      "match": [
+        {"in": "script", "re": "major: ([0-9]+), minor: ([0-9]+), patch: ([0-9]+), flag: \\\"[^\\\"]*\\\",\\s*revision: rev", "version": "$1.$2.$3", "strength": "strong"}
+      ] },
+    { "name": "three", "package": "pkg:npm/three",
+      "match": [
+        {"in": "script", "re": "threejs\\.org/license\\s*const REVISION = '([0-9]+)'", "version": "0.$1.0", "strength": "strong"},
+        {"in": "script", "re": "=\\\"([0-9]+)\\\",[A-Za-z0-9_$]+=100,[A-Za-z0-9_$]+=300,[A-Za-z0-9_$]+=301,[A-Za-z0-9_$]+=302", "version": "0.$1.0", "strength": "strong"},
+        {"in": "script", "re": "\\\"THREE\\.WebGLRenderer\\\",\\\"([0-9]+)\\\"\\)", "version": "0.$1.0", "strength": "strong"},
+        {"in": "script", "re": "\\bvar REVISION = '([0-9]+)';\\s*var MOUSE =", "version": "0.$1.0", "strength": "strong"}
+      ] },
+    { "name": "c3", "package": "pkg:npm/c3",
+      "match": [
+        {"in": "script", "re": "axisSubX\\.call\\([^;]{1,40}\\);?\\s*\\};\\s*var [^;{]{0,30}\\{ ?version: ?\\\"{v}\\\" ?\\}", "strength": "strong"}
+      ] },
+    { "name": "datatables.net", "package": "pkg:npm/datatables.net",
+      "match": [
+        {"in": "script", "re": "type:[A-Za-z0-9_$]+,_unique:0,version:\\\"{v}\\\"", "strength": "strong"},
+        {"in": "script", "re": "\\* Software version\\s+\\*\\s+@type string\\s+\\*/\\s+version: '{v}'", "strength": "strong"}
+      ] },
+    { "name": "lodash", "package": "pkg:npm/lodash",
+      "match": [
+        {"in": "script", "re": "[A-Za-z0-9_$]+\\.VERSION=\\\"{v}\\\",[A-Za-z0-9_$]+\\(\\\"bind bindKey curry curryRight partial partialRight\\\"", "strength": "strong"}
+      ] },
+    { "name": "zrender", "package": "pkg:npm/zrender",
+      "match": [
+        {"in": "script", "re": "\\.vector=[A-Za-z0-9_$]+,[A-Za-z0-9_$]+\\.version=\\\"{v}\\\"", "strength": "strong"},
+        {"in": "script", "re": "\\bVML mode painter not support method [^;]{1,90};?\\}\\}\\([A-Za-z0-9_$]+\\)\\}\\),[A-Za-z0-9_$]+\\(\\\"vml\\\",[A-Za-z0-9_$]+\\),[A-Za-z0-9_$]+\\.version=\\\"{v}\\\",[A-Za-z0-9_$]+\\.init=", "strength": "strong"},
+        {"in": "script", "re": "// ZRender[^\\n]{0,40}\\s+/\\*\\*\\s+\\* @type \\{string\\}\\s+\\*/\\s+var version = '{v}'", "strength": "strong"}
+      ] },
+    { "name": "summernote", "package": "pkg:npm/summernote",
+      "match": [
+        {"in": "script", "re": "\\.summernote,\\{version:\\\"{v}\\\",plugins:", "strength": "strong"}
+      ] }
+  ],
+  "libraries": {
+    "pkg:npm/%40angular/core": ["@angular/core"],
+    "pkg:npm/%40fancyapps/fancybox": ["@fancyapps/fancybox", "fancybox"],
+    "pkg:npm/%40popperjs/core": ["@popperjs/core"],
+    "pkg:npm/ace-builds": ["ace-builds", "ace"],
+    "pkg:npm/alasql": ["alasql"],
+    "pkg:npm/alpinejs": ["alpinejs"],
+    "pkg:npm/angular": ["angular", "angularjs", "angular.js"],
+    "pkg:npm/animate.css": ["animate.css"],
+    "pkg:npm/axios": ["axios"],
+    "pkg:npm/backbone": ["backbone", "backbone.js"],
+    "pkg:npm/blueimp-file-upload": ["blueimp-file-upload"],
+    "pkg:npm/bootbox": ["bootbox", "bootbox.js"],
+    "pkg:npm/bootstrap": ["bootstrap", "twitter-bootstrap", "Bootstrap Grid", "Bootstrap Reboot", "Bootstrap Utilities", "Bootstrap Icons"],
+    "pkg:npm/bootstrap-datepicker": ["bootstrap-datepicker", "Datepicker for Bootstrap"],
+    "pkg:npm/bootstrap-select": ["bootstrap-select"],
+    "pkg:npm/bootstrap-table": ["bootstrap-table"],
+    "pkg:npm/bulma": ["bulma"],
+    "pkg:npm/c3": ["c3", "c3.js"],
+    "pkg:npm/chart.js": ["chart.js"],
+    "pkg:npm/ckeditor4": ["ckeditor4", "ckeditor"],
+    "pkg:npm/ckeditor5": ["ckeditor5"],
+    "pkg:npm/clipboard": ["clipboard", "clipboard.js"],
+    "pkg:npm/codemirror": ["codemirror"],
+    "pkg:npm/core-js": ["core-js"],
+    "pkg:npm/crypto-js": ["crypto-js"],
+    "pkg:npm/d3": ["d3"],
+    "pkg:npm/datatables.net": ["datatables.net", "jquery.datatables", "datatables", "jQuery DataTables"],
+    "pkg:npm/dayjs": ["dayjs"],
+    "pkg:npm/dojo": ["dojo"],
+    "pkg:npm/dompurify": ["dompurify"],
+    "pkg:npm/dropzone": ["dropzone"],
+    "pkg:npm/easyxdm": ["easyxdm"],
+    "pkg:npm/echarts": ["echarts"],
+    "pkg:npm/ember-source": ["ember-source", "ember", "ember.js"],
+    "pkg:npm/es-toolkit": ["es-toolkit"],
+    "pkg:npm/flatpickr": ["flatpickr"],
+    "pkg:npm/font-awesome": ["font-awesome"],
+    "pkg:npm/foundation-sites": ["foundation-sites", "foundation"],
+    "pkg:npm/froala-editor": ["froala-editor", "froala"],
+    "pkg:npm/fullcalendar": ["fullcalendar", "FullCalendar Standard Bundle", "FullCalendar Core Package"],
+    "pkg:npm/gsap": ["gsap"],
+    "pkg:npm/hammerjs": ["hammerjs", "hammer.js"],
+    "pkg:npm/handlebars": ["handlebars", "handlebars.js"],
+    "pkg:npm/highcharts": ["highcharts"],
+    "pkg:npm/highlight.js": ["highlight.js", "highlightjs", "@highlightjs/cdn-assets"],
+    "pkg:npm/hls.js": ["hls.js"],
+    "pkg:npm/htmx.org": ["htmx.org", "htmx"],
+    "pkg:npm/i18next": ["i18next"],
+    "pkg:npm/jplayer": ["jplayer"],
+    "pkg:npm/jquery": ["jquery", "jQuery JavaScript Library"],
+    "pkg:npm/jquery-form": ["jquery-form", "jquery.form", "jQuery Form Plugin"],
+    "pkg:npm/jquery-migrate": ["jquery-migrate", "jQuery Migrate"],
+    "pkg:npm/jquery-mobile": ["jquery-mobile", "jQuery Mobile"],
+    "pkg:npm/jquery-ui": ["jquery-ui", "jqueryui", "jQuery UI", "jquery-ui-dialog", "jquery-ui-autocomplete", "jquery-ui-tooltip", "jquery-ui-dist"],
+    "pkg:npm/jquery-validation": ["jquery-validation", "jquery-validate", "jQuery Validation Plugin"],
+    "pkg:npm/jquery.cookie": ["jquery.cookie", "jquery-cookie", "jQuery Cookie Plugin"],
+    "pkg:npm/jquery.terminal": ["jquery.terminal", "jQuery Terminal"],
+    "pkg:npm/js-cookie": ["js-cookie", "JavaScript Cookie"],
+    "pkg:npm/jstree": ["jstree"],
+    "pkg:npm/jszip": ["jszip"],
+    "pkg:npm/knockout": ["knockout", "Knockout JavaScript library"],
+    "pkg:npm/lazysizes": ["lazysizes"],
+    "pkg:npm/leaflet": ["leaflet"],
+    "pkg:npm/lodash": ["lodash", "lodash.js"],
+    "pkg:npm/magnific-popup": ["magnific-popup", "magnific-popup.js", "Magnific Popup"],
+    "pkg:npm/markdown-it": ["markdown-it"],
+    "pkg:npm/marked": ["marked"],
+    "pkg:npm/materialize-css": ["materialize-css", "materialize"],
+    "pkg:npm/mathjax": ["mathjax"],
+    "pkg:npm/mermaid": ["mermaid"],
+    "pkg:npm/modernizr": ["modernizr"],
+    "pkg:npm/moment": ["moment", "moment.js"],
+    "pkg:npm/mootools": ["mootools"],
+    "pkg:npm/mustache": ["mustache", "mustache.js"],
+    "pkg:npm/next": ["next", "nextjs"],
+    "pkg:npm/normalize.css": ["normalize.css"],
+    "pkg:npm/owl.carousel": ["owl.carousel", "Owl Carousel"],
+    "pkg:npm/papaparse": ["papaparse"],
+    "pkg:npm/pdfjs-dist": ["pdfjs-dist", "pdf.js"],
+    "pkg:npm/pdfobject": ["pdfobject"],
+    "pkg:npm/photoswipe": ["photoswipe"],
+    "pkg:npm/plupload": ["plupload"],
+    "pkg:npm/popper.js": ["popper.js"],
+    "pkg:npm/prismjs": ["prismjs", "prism"],
+    "pkg:npm/protobufjs": ["protobufjs", "protobuf.js"],
+    "pkg:npm/quill": ["quill"],
+    "pkg:npm/raphael": ["raphael"],
+    "pkg:npm/react": ["react"],
+    "pkg:npm/react-dom": ["react-dom"],
+    "pkg:npm/react-is": ["react-is"],
+    "pkg:npm/redux": ["redux"],
+    "pkg:npm/requirejs": ["requirejs", "require.js"],
+    "pkg:npm/rxjs": ["rxjs"],
+    "pkg:npm/scheduler": ["scheduler"],
+    "pkg:npm/select2": ["select2"],
+    "pkg:npm/semantic-ui": ["semantic-ui"],
+    "pkg:npm/showdown": ["showdown"],
+    "pkg:npm/slick-carousel": ["slick-carousel"],
+    "pkg:npm/socket.io-client": ["socket.io-client", "socket.io"],
+    "pkg:npm/sockjs-client": ["sockjs-client"],
+    "pkg:npm/summernote": ["summernote"],
+    "pkg:npm/svelte": ["svelte"],
+    "pkg:npm/swagger-ui": ["swagger-ui", "swagger-ui-dist"],
+    "pkg:npm/sweetalert": ["sweetalert"],
+    "pkg:npm/sweetalert2": ["sweetalert2", "limonte-sweetalert2"],
+    "pkg:npm/swfobject": ["swfobject"],
+    "pkg:npm/swiper": ["swiper"],
+    "pkg:npm/tableexport.jquery.plugin": ["tableexport.jquery.plugin"],
+    "pkg:npm/three": ["three", "threejs", "three.js"],
+    "pkg:npm/tinymce": ["tinymce"],
+    "pkg:npm/toastr": ["toastr", "toastr.js"],
+    "pkg:npm/typeahead.js": ["typeahead.js"],
+    "pkg:npm/ua-parser-js": ["ua-parser-js"],
+    "pkg:npm/uikit": ["uikit"],
+    "pkg:npm/underscore": ["underscore", "underscore.js"],
+    "pkg:npm/video.js": ["video.js"],
+    "pkg:npm/vue": ["vue", "vue.js"],
+    "pkg:npm/vue-router": ["vue-router"],
+    "pkg:npm/vuex": ["vuex"],
+    "pkg:npm/xlsx": ["xlsx"],
+    "pkg:npm/yui": ["yui"],
+    "pkg:npm/zepto": ["zepto"],
+    "pkg:npm/zrender": ["zrender"]
+  },
+  "unpackaged": ["prototypejs", "prototype", "DWR", "sessvars", "jquery.prettyPhoto", "ExtJS", "pendo", "flowplayer", "jquery-deparam", "dojox"],
+  "cdns": [
+    {"host": "cdn.jsdelivr.net", "npm": "/npm/"},
+    {"host": "fastly.jsdelivr.net", "npm": "/npm/"},
+    {"host": "unpkg.com", "npm": "/"},
+    {"host": "esm.sh", "npm": "/"},
+    {"host": "cdn.skypack.dev", "npm": "/"},
+    {"host": "ga.jspm.io", "npm": "/npm:"},
+    {"host": "cdnjs.cloudflare.com", "libs": "/ajax/libs/"},
+    {"host": "ajax.googleapis.com", "libs": "/ajax/libs/"},
+    {"host": "cdn.bootcdn.net", "libs": "/ajax/libs/"},
+    {"host": "cdn.staticfile.org", "libs": "/"},
+    {"host": "maxcdn.bootstrapcdn.com", "libs": "/"},
+    {"host": "netdna.bootstrapcdn.com", "libs": "/"},
+    {"host": "stackpath.bootstrapcdn.com", "libs": "/"},
+    {"host": "code.jquery.com"},
+    {"host": "ajax.aspnetcdn.com"},
+    {"host": "cdn.datatables.net"},
+    {"host": "code.angularjs.org"},
+    {"host": "cdn.socket.io"},
+    {"host": "cdn.ckeditor.com"}
+  ]
+}
