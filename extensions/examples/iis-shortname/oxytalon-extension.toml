@@ -1,0 +1,31 @@
+id = "iis-shortname"
+name = "IIS short-name enumerator"
+version = "0.1.0"
+description = "Recover 8.3 short-name aliases of unlinked files and directories on IIS (the tilde disclosure), to find backups and hidden pages during an authorized assessment."
+api = "0.1"
+component = "iis-shortname.wasm"
+categories = ["recon", "manual-tools"]
+# It sends calibrated requests to the target, so it needs http-send. Every
+# send goes through the engine's scope-checked connector; it keeps no state.
+capabilities = ["http-send"]
+provides = ["command", "ui"]
+
+[[command]]
+name = "check"
+description = "Calibrate against the target and report whether short-name enumeration is possible, and the response signatures used."
+risk = "send"
+max_sends = 8
+params = { type = "object", properties = { url = { type = "string" } }, required = ["url"] }
+
+[[command]]
+name = "enumerate"
+description = "Recover the 8.3 short names under one directory of the target."
+risk = "send"
+max_sends = 1000
+params = { type = "object", properties = { url = { type = "string" }, dir = { type = "string" }, charset = { type = "string" }, method = { type = "string" }, max_requests = { type = "integer" } }, required = ["url"] }
+
+[[view]]
+name = "workbench"
+title = "IIS short names"
+kind = "tool"
+description = "Check an IIS target and enumerate its 8.3 short names."

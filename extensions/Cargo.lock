@@ -67,6 +67,10 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "3d3067d79b975e8844ca9eb072e16b31c3c1c36928edf9c6789548c524d0d954"
 
 [[package]]
+name = "iis-shortname-core"
+version = "0.1.0"
+
+[[package]]
 name = "indexmap"
 version = "2.14.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -146,6 +150,14 @@ name = "oxytalon-ext-csrf"
 version = "0.1.0"
 dependencies = [
  "csrf-core",
+ "oxytalon-extension-sdk",
+]
+
+[[package]]
+name = "oxytalon-ext-iis-shortname"
+version = "0.1.0"
+dependencies = [
+ "iis-shortname-core",
  "oxytalon-extension-sdk",
 ]
 

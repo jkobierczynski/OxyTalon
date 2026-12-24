@@ -26,6 +26,8 @@ members = [
     "examples/bypass403-core",
     "examples/csp-auditor",
     "examples/csp-auditor-core",
+    "examples/iis-shortname",
+    "examples/iis-shortname-core",
 ]
 
 [workspace.package]
