@@ -297,17 +297,17 @@ impl App {
         self.findings.scroll_to_selected = true;
     }
 
-    pub(super) fn findings_tab_label(&self) -> RichText {
+    pub(super) fn findings_tab_label(&self, title: &str) -> RichText {
         match &self.findings.counts {
             Some(c) if c.open > 0 => {
-                let text = format!("Findings ({})", c.open);
+                let text = format!("{title} ({})", c.open);
                 if c.critical + c.high > 0 {
                     RichText::new(text).color(RED)
                 } else {
                     RichText::new(text)
                 }
             }
-            _ => RichText::new("Findings"),
+            _ => RichText::new(title),
         }
     }
 

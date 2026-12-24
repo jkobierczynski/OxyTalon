@@ -52,6 +52,7 @@ mod jsminer;
 mod log_table;
 mod logger;
 mod marketplace;
+mod menu;
 mod mine;
 mod msg_panes;
 mod network;
@@ -443,7 +444,11 @@ pub struct App {
     /// The reveal follows the list starting over, not a request: say
     /// nothing when the flow is not in it.
     reveal_quiet: bool,
-    /// The view menu's toolbars: which bar holds each group, and their
+    /// The view menu: the views each bar lists (`app/menu.rs`) and the
+    /// window that changes them.
+    menu: crate::menu::Menu,
+    customise: Option<menu::Customise>,
+    /// The two bars: which one holds each group of controls, and their
     /// state while one is dragged (`app/toolbar.rs`).
     toolbars: crate::toolbars::Toolbars,
     tb: toolbar::TbState,
@@ -648,6 +653,8 @@ impl App {
             scroll_to_selected: false,
             reveal_flow: None,
             reveal_quiet: false,
+            menu: crate::menu::Menu::default(),
+            customise: None,
             toolbars: crate::toolbars::Toolbars::default(),
             tb: Default::default(),
             queue: InterceptQueue::default(),
@@ -780,6 +787,8 @@ impl App {
             Some(Open::Remote(url, bin)) => app.open_remote(&url, bin.as_deref()),
             None => app.view = View::Project,
         }
+        app.menu = crate::menu::Menu::from_config(&app.config);
+        app.toolbars = crate::toolbars::Toolbars::from_config(&app.config);
         app.apply_look(ctx);
         crate::keymap::set_active(ctx, &app.keymap);
         crate::panes::load(ctx, &app.config.pane_zoom);
@@ -1846,9 +1855,9 @@ impl App {
         };
         match view {
             View::Proxy => RichText::new(count(self.queue.items.len())),
-            View::Agent => self.agent_tab_label(),
-            View::Findings => self.findings_tab_label(),
-            View::Fuzzer => self.fuzzer_tab_label(),
+            View::Agent => self.agent_tab_label(title),
+            View::Findings => self.findings_tab_label(title),
+            View::Fuzzer => self.fuzzer_tab_label(title),
             View::Sessions => RichText::new(count(self.profiles.list.len())),
             View::Collaborator => RichText::new(count(self.collab.unseen as usize)),
             View::Search => RichText::new(count(self.search.unseen())),
@@ -2112,87 +2121,6 @@ impl App {
             } else {
                 self.nav_forward(steps);
             }
-        }
-    }
-
-    fn top_tabs(&mut self, ui: &mut egui::Ui) {
-        let tabs = crate::modules::arrange(self.modules.tabs(), &self.config.tab_order);
-        let layout = self.appearance.applied.layout;
-        let column =
-            self.toolbars.bar_of(crate::toolbars::Group::Tabs) == crate::toolbars::Bar::Side;
-        // The title with the view's icon before it, when icons are on.
-        let titled = |id: &str, text: RichText| {
-            let mut atoms = egui::Atoms::default();
-            if layout.menu_icons {
-                atoms.push_right(crate::layout::icon(id));
-            }
-            atoms.push_right(text);
-            atoms
-        };
-        let mut moved = None;
-        for tab in &tabs {
-            let r = if tab.id.starts_with("ext:") {
-                let on = self.view == View::Extension
-                    && self.ext_views.current.as_deref() == Some(tab.id.as_str());
-                let r = ui
-                    .selectable_label(on, titled(&tab.id, RichText::new(&tab.title).italics()))
-                    .on_hover_text(format!(
-                        "{}\nExtension view; right-click to move",
-                        self.tab_tip(tab)
-                    ));
-                if r.clicked() {
-                    self.view = View::Extension;
-                    self.ext_views.current = Some(tab.id.clone());
-                }
-                r
-            } else {
-                let Some(view) = View::parse(&tab.id) else {
-                    continue;
-                };
-                let label = self.tab_label(view, &tab.title);
-                let tip = format!("{}\nRight-click to move", self.tab_tip(tab));
-                ui.selectable_value(&mut self.view, view, titled(&tab.id, label))
-                    .on_hover_text(tip)
-            };
-            r.context_menu(|ui| {
-                use crate::modules::Move;
-                let (back, on) = if column {
-                    ("Move up", "Move down")
-                } else {
-                    ("Move left", "Move right")
-                };
-                for (how, text) in [
-                    (Move::Left, back),
-                    (Move::Right, on),
-                    (Move::First, "Move to the start"),
-                    (Move::Last, "Move to the end"),
-                ] {
-                    let order = crate::modules::moved(&tabs, &self.config.tab_order, &tab.id, how);
-                    if ui
-                        .add_enabled(order.is_some(), egui::Button::new(text))
-                        .clicked()
-                    {
-                        moved = order;
-                        ui.close();
-                    }
-                }
-                ui.separator();
-                if ui
-                    .add_enabled(
-                        !self.config.tab_order.is_empty(),
-                        egui::Button::new("Reset tab order"),
-                    )
-                    .on_hover_text("Back to the order the modules give")
-                    .clicked()
-                {
-                    moved = Some(Vec::new());
-                    ui.close();
-                }
-            });
-        }
-        if let Some(order) = moved {
-            self.config.tab_order = order;
-            self.save_config();
         }
     }
 
@@ -5344,6 +5272,7 @@ impl eframe::App for App {
             .show(ui, |ui| crate::panes::zone(ui, zone, |ui| self.view_ui(ui)));
         self.after_views(&ctx);
         self.places.visit(self.place());
+        self.count_opened();
     }
 }
 
@@ -5455,6 +5384,7 @@ impl App {
         self.ext_settings_dialog(&ctx);
         self.appearance_window(&ctx);
         self.shortcuts_window(&ctx);
+        self.customise_window(&ctx);
         self.run_panel_window(&ctx);
         if self.show_log {
             self.log_window(&ctx);

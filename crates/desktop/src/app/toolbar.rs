@@ -9,51 +9,38 @@ use std::collections::HashMap;
 use egui::{Color32, CursorIcon, Rect, RichText, Sense, Stroke, Vec2};
 
 use super::{App, row_separator};
-use crate::layout::MenuPlacement;
 use crate::panes::z;
-use crate::toolbars::{Bar, Group, Toolbars, drop_index, pack_width, rows};
+use crate::toolbars::{Bar, Group, Toolbars, drop_index, pack_width, rows, split};
 
 /// The bars' state between frames.
 #[derive(Default)]
 pub(super) struct TbState {
-    /// The group being dragged.
-    drag: Option<Group>,
+    /// The group being dragged, and the bar it comes from.
+    drag: Option<(Group, Bar)>,
     /// Where each group was drawn this frame, in order.
     drawn: Vec<(Group, Bar, Rect)>,
     /// Each shown bar's area this frame.
     bars: Vec<(Bar, Rect)>,
     /// Each group's width in the top bar, as last drawn.
     widths: HashMap<Group, f32>,
-    /// The tabs' width on one row, as last drawn there.
-    tabs_w: f32,
-    /// The menu placement the bars were last set from (the Appearance
-    /// window's setting names the bar of the tabs).
-    menu: Option<MenuPlacement>,
-}
-
-fn bar_of(menu: MenuPlacement) -> Bar {
-    match menu {
-        MenuPlacement::Top => Bar::Top,
-        MenuPlacement::Left => Bar::Side,
-    }
-}
-
-fn placement(tabs: Bar) -> MenuPlacement {
-    match tabs {
-        Bar::Top => MenuPlacement::Top,
-        Bar::Side => MenuPlacement::Left,
-    }
+    /// And its height.
+    heights: HashMap<Group, f32>,
+    /// The size the top bar's buttons take on one row, as last drawn.
+    pub(super) tabs_size: Vec2,
+    /// The view last counted as opened (`App::count_opened`).
+    pub(super) opened: Option<String>,
 }
 
 impl App {
     /// The top bar, the status bar and the sidebar, around the view.
     pub(super) fn menus(&mut self, ui: &mut egui::Ui) {
-        self.sync_toolbars();
         self.tb.drawn.clear();
         self.tb.bars.clear();
-        let dragging = self.tb.drag.is_some();
-        if !self.toolbars.top.is_empty() {
-            let r = egui::Panel::top("top").show(ui, |ui| self.top_bar(ui));
+        // The views only move within their bar, so no strip for them.
+        let dragging = self.tb.drag.is_some_and(|(g, _)| g != Group::Tabs);
+        let top = self.groups(Bar::Top);
+        if !top.is_empty() {
+            let r = egui::Panel::top("top").show(ui, |ui| self.top_bar(ui, &top));
             self.tb.bars.push((Bar::Top, r.response.rect));
         } else if dragging {
             let r = egui::Panel::top("top-drop")
@@ -61,11 +48,12 @@ impl App {
             self.tb.bars.push((Bar::Top, r.response.rect));
         }
         egui::Panel::bottom("status").show(ui, |ui| self.status_bar(ui));
-        if !self.toolbars.side.is_empty() {
+        let side = self.groups(Bar::Side);
+        if !side.is_empty() {
             let r = egui::Panel::left("menu")
                 .resizable(true)
                 .default_size(180.0)
-                .show(ui, |ui| self.side_bar(ui));
+                .show(ui, |ui| self.side_bar(ui, &side));
             self.tb.bars.push((Bar::Side, r.response.rect));
         } else if dragging {
             let r = egui::Panel::left("menu-drop")
@@ -76,48 +64,16 @@ impl App {
         self.toolbar_drag(ui.ctx());
     }
 
-    /// Follow the Appearance window's menu placement: it says where the
-    /// tabs go (and the rest with them while nothing was moved).
-    fn sync_toolbars(&mut self) {
-        let menu = self.appearance.applied.layout.menu;
-        let Some(last) = self.tb.menu else {
-            self.tb.menu = Some(menu);
-            self.toolbars = Toolbars::from_config(
-                &self.config.toolbar_top,
-                &self.config.toolbar_side,
-                bar_of(menu),
-            );
-            // Kept bars win over the placement (files written before the
-            // sidebar became the default name no placement for the top).
-            let menu = placement(self.toolbars.bar_of(Group::Tabs));
-            self.appearance.applied.layout.menu = menu;
-            self.tb.menu = Some(menu);
-            return;
-        };
-        if last == menu {
-            return;
-        }
-        self.tb.menu = Some(menu);
-        let bar = bar_of(menu);
-        if self.toolbars == Toolbars::default_for(bar_of(last)) {
-            self.toolbars = Toolbars::default_for(bar);
-        } else if self.toolbars.bar_of(Group::Tabs) != bar {
-            self.toolbars.move_to(Group::Tabs, bar, 0);
-        }
-        self.save_toolbars();
+    /// The groups to draw in `bar`: the views only when it lists any.
+    fn groups(&self, bar: Bar) -> Vec<Group> {
+        let views = !self.menu.shown(bar, self.modules.tabs()).is_empty();
+        self.toolbars.shown(bar, views)
     }
 
-    /// Keep the bars in `desktop.json`, with the menu placement following
-    /// the tabs.
-    fn save_toolbars(&mut self) {
-        let bar = self.toolbars.bar_of(Group::Tabs);
-        let menu = placement(bar);
-        self.appearance.applied.layout.menu = menu;
-        self.tb.menu = Some(menu);
-        self.appearance.applied.layout.store(&mut self.config);
-        let (top, side) = self.toolbars.to_config(bar);
-        self.config.toolbar_top = top;
-        self.config.toolbar_side = side;
+    /// Keep the bars and their items in `desktop.json`.
+    pub(super) fn save_menu(&mut self) {
+        self.toolbars.store(&mut self.config);
+        self.menu.store(&mut self.config);
         self.save_config();
     }
 
@@ -129,8 +85,8 @@ impl App {
     /// groups after them on the right. On one row when it all fits;
     /// otherwise the tabs wrap and the groups on each side pack into at
     /// most two rows, so the bar is no taller than it needs.
-    fn top_bar(&mut self, ui: &mut egui::Ui) {
-        let (before, tabs, after) = self.toolbars.split(Bar::Top);
+    fn top_bar(&mut self, ui: &mut egui::Ui, groups: &[Group]) {
+        let (before, tabs, after) = split(groups);
         let gap = ui.spacing().item_spacing.x;
         let sep = 3.0 * gap + 1.0;
         let widths_now = self.tb.widths.clone();
@@ -139,28 +95,28 @@ impl App {
                 .map(|g| widths_now.get(g).copied().unwrap_or(z(100.0)) + sep)
                 .sum::<f32>()
         };
-        let fixed = sum(&before) + sum(&after);
+        let fixed = sum(before) + sum(after);
         if !tabs {
             let w = ui.available_width();
-            self.top_block(ui, &before, w);
+            self.top_block(ui, before, w);
             return;
         }
-        let one_row =
-            self.tb.tabs_w == 0.0 || fixed + self.tb.tabs_w + 16.0 <= ui.available_width();
+        let tabs = self.tb.tabs_size;
+        let one_row = tabs.x == 0.0 || fixed + tabs.x + 16.0 <= ui.available_width();
         if one_row {
             ui.horizontal(|ui| {
-                for g in &before {
+                // As tall as its tallest group from the start, so that every
+                // group is centred on the same line.
+                let heights = before.iter().chain(after).map(|g| self.tb.heights.get(g));
+                ui.set_min_height(heights.flatten().fold(tabs.y, |a, b| a.max(*b)));
+                for g in before {
                     self.top_group(ui, *g);
                     row_separator(ui);
                 }
-                let r = ui.horizontal(|ui| {
-                    self.grip(ui, Group::Tabs, Bar::Top);
-                    self.top_tabs(ui)
-                });
-                self.tb.tabs_w = r.response.rect.width();
+                let r = ui.horizontal(|ui| self.view_group(ui, Bar::Top));
                 self.tb.drawn.push((Group::Tabs, Bar::Top, r.response.rect));
                 if !after.is_empty() {
-                    let room = ui.available_width() - sum(&after) + sep;
+                    let room = ui.available_width() - sum(after) + sep;
                     if room > 0.0 {
                         ui.add_space(room);
                     }
@@ -175,13 +131,13 @@ impl App {
             return;
         }
         let widths = |gs: &[Group]| gs.iter().map(|g| self.width_of(*g)).collect::<Vec<_>>();
-        let left_w = pack_width(&widths(&before), 2.0 * gap, 2);
-        let right_w = pack_width(&widths(&after), 2.0 * gap, 2);
+        let left_w = pack_width(&widths(before), 2.0 * gap, 2);
+        let right_w = pack_width(&widths(after), 2.0 * gap, 2);
         let stroke = ui.visuals().widgets.noninteractive.bg_stroke;
         ui.horizontal_top(|ui| {
             let mut lines = Vec::new();
             if !before.is_empty() {
-                self.top_block(ui, &before, left_w);
+                self.top_block(ui, before, left_w);
                 lines.push(ui.cursor().left() + gap);
                 ui.add_space(2.0 * gap + 1.0);
             }
@@ -191,17 +147,14 @@ impl App {
             }
             let r = ui.vertical(|ui| {
                 ui.set_max_width(tabs_w.max(z(80.0)));
-                ui.horizontal_wrapped(|ui| {
-                    self.grip(ui, Group::Tabs, Bar::Top);
-                    self.top_tabs(ui)
-                })
+                ui.horizontal_wrapped(|ui| self.view_group(ui, Bar::Top))
             });
             let tabs_rect = r.response.rect;
             self.tb.drawn.push((Group::Tabs, Bar::Top, tabs_rect));
             if !after.is_empty() {
                 lines.push(ui.cursor().left() + gap);
                 ui.add_space(2.0 * gap + 1.0);
-                self.top_block(ui, &after, right_w);
+                self.top_block(ui, after, right_w);
             }
             // As tall as the tab rows (`ui.separator()` would take all
             // the height left in the panel).
@@ -243,19 +196,20 @@ impl App {
         });
         let rect = r.response.rect;
         self.tb.widths.insert(g, rect.width());
+        self.tb.heights.insert(g, rect.height());
         self.tb.drawn.push((g, Bar::Top, rect));
     }
 
     /// The sidebar: the groups before the tabs at its head, the tabs in
     /// the middle (scrolling), the groups after them at its foot.
-    fn side_bar(&mut self, ui: &mut egui::Ui) {
-        let (before, tabs, after) = self.toolbars.split(Bar::Side);
+    fn side_bar(&mut self, ui: &mut egui::Ui, groups: &[Group]) {
+        let (before, tabs, after) = split(groups);
         if !tabs {
             egui::ScrollArea::vertical()
                 .id_salt("menu-column")
                 .auto_shrink([false, false])
                 .show(ui, |ui| {
-                    for g in &before {
+                    for g in before {
                         self.side_group(ui, *g);
                     }
                 });
@@ -263,7 +217,7 @@ impl App {
         }
         if !after.is_empty() {
             egui::Panel::bottom("menu-status").show(ui, |ui| {
-                for g in &after {
+                for g in after {
                     self.side_group(ui, *g);
                 }
             });
@@ -271,7 +225,7 @@ impl App {
         if !before.is_empty() {
             egui::Panel::top("menu-nav").show(ui, |ui| {
                 ui.add_space(4.0);
-                for g in &before {
+                for g in before {
                     self.side_group(ui, *g);
                 }
                 ui.add_space(2.0);
@@ -287,7 +241,7 @@ impl App {
                     ui.label(RichText::new("Views").weak().small());
                 });
                 ui.with_layout(egui::Layout::top_down_justified(egui::Align::LEFT), |ui| {
-                    self.top_tabs(ui)
+                    self.view_group(ui, Bar::Side)
                 });
             });
         let rect = Rect::from_x_y_ranges(ui.max_rect().x_range(), top..=ui.max_rect().bottom());
@@ -418,16 +372,16 @@ impl App {
 
     /// The handle a group is dragged by (six dots), with a menu to send
     /// it to the other bar or put every group back.
-    fn grip(&mut self, ui: &mut egui::Ui, g: Group, bar: Bar) {
+    pub(super) fn grip(&mut self, ui: &mut egui::Ui, g: Group, bar: Bar) {
         let (rect, _) = ui.allocate_exact_size(Vec2::new(z(8.0), z(22.0)), Sense::hover());
         // Its own id: a grip keeps its drag when the bars are drawn
         // differently from one frame to the next.
         let r = ui.interact(
             rect,
-            egui::Id::unique(("toolbar-grip", g.id())),
+            egui::Id::unique(("toolbar-grip", g.id(), g == Group::Tabs && bar == Bar::Side)),
             Sense::click_and_drag(),
         );
-        let color = if r.hovered() || self.tb.drag == Some(g) {
+        let color = if r.hovered() || self.tb.drag == Some((g, bar)) {
             ui.visuals().strong_text_color()
         } else {
             ui.visuals().weak_text_color()
@@ -440,26 +394,45 @@ impl App {
             }
         }
         let r = r.on_hover_cursor(CursorIcon::Grab).on_hover_text(format!(
-            "Drag to move the {} within this bar or to the other one (right-click for more)",
-            g.title().to_lowercase()
+            "Drag to move the {} within this bar{} (right-click for more)",
+            g.title().to_lowercase(),
+            if g == Group::Tabs {
+                ""
+            } else {
+                " or to the other one"
+            }
         ));
         if r.drag_started() {
-            self.tb.drag = Some(g);
+            self.tb.drag = Some((g, bar));
         }
         let mut moved = false;
         r.context_menu(|ui| {
             let (other, text) = match bar {
-                Bar::Top => (Bar::Side, "Move to the sidebar"),
-                Bar::Side => (Bar::Top, "Move to the top bar"),
+                Bar::Top => (Bar::Side, "the sidebar"),
+                Bar::Side => (Bar::Top, "the top bar"),
             };
-            if ui.button(text).clicked() {
-                moved |= self.toolbars.move_to(g, other, usize::MAX);
+            if g == Group::Tabs {
+                if ui.button("Customise menu…").clicked() {
+                    self.open_customise();
+                    ui.close();
+                }
+                if ui
+                    .button(format!("List every view on {text} only"))
+                    .on_hover_text("Replaces the choice of bar made for each view")
+                    .clicked()
+                {
+                    self.menu.move_all(other);
+                    moved = true;
+                    ui.close();
+                }
+            } else if ui.button(format!("Move to {text}")).clicked() {
+                moved |= self.toolbars.move_to(g, other, None);
                 ui.close();
             }
             let at = Toolbars::default();
             if ui
                 .add_enabled(self.toolbars != at, egui::Button::new("Reset toolbars"))
-                .on_hover_text("The default arrangement: Intercept, Forward / Drop and Back / Forward on top, the tabs and the status in the sidebar")
+                .on_hover_text("Every group of controls back to its place; which views are listed where stays (Customise menu)")
                 .clicked()
             {
                 self.toolbars = at;
@@ -468,86 +441,98 @@ impl App {
             }
         });
         if moved {
-            self.save_toolbars();
+            self.save_menu();
         }
     }
 
     /// While a group is dragged: show where it would land, and move it
     /// there when the button is let go.
     fn toolbar_drag(&mut self, ctx: &egui::Context) {
-        let Some(g) = self.tb.drag else { return };
+        let Some((g, from)) = self.tb.drag else {
+            return;
+        };
         ctx.set_cursor_icon(CursorIcon::Grabbing);
         let pos = ctx.pointer_latest_pos();
-        let target = pos.and_then(|p| self.drop_target(p));
+        let target = pos
+            .and_then(|p| self.drop_target(p))
+            .filter(|(bar, _)| g != Group::Tabs || *bar == from);
         if let Some((bar, index)) = target {
             let painter = ctx.layer_painter(egui::LayerId::new(
                 egui::Order::Foreground,
                 egui::Id::unique("toolbar-drop"),
             ));
             let stroke = Stroke::new(3.0, ctx.global_style().visuals.selection.bg_fill);
-            let rects: Vec<Rect> = self.bar_rects(bar);
-            match (bar, rects.get(index), rects.last()) {
-                (Bar::Top, Some(r), _) => {
-                    painter.vline(r.left() - 2.0, r.y_range(), stroke);
+            let rects: Vec<Rect> = self.bar_rects(bar).iter().map(|(_, r)| *r).collect();
+            if rects.is_empty() {
+                if let Some((_, r)) = self.tb.bars.iter().find(|(b, _)| *b == bar) {
+                    painter.rect_stroke(r.shrink(2.0), 4.0, stroke, egui::StrokeKind::Inside);
                 }
-                (Bar::Top, None, Some(r)) => {
-                    painter.vline(r.right() + 2.0, r.y_range(), stroke);
-                }
-                (Bar::Side, Some(r), _) => {
-                    painter.hline(r.x_range(), r.top() - 1.0, stroke);
-                }
-                (Bar::Side, None, Some(r)) => {
-                    painter.hline(r.x_range(), r.bottom() + 1.0, stroke);
-                }
-                (_, _, None) => {
-                    if let Some((_, r)) = self.tb.bars.iter().find(|(b, _)| *b == bar) {
-                        painter.rect_stroke(r.shrink(2.0), 4.0, stroke, egui::StrokeKind::Inside);
-                    }
-                }
+            } else {
+                drop_line(&painter, bar, &rects, index, stroke);
             }
         }
         ctx.request_repaint();
         if !ctx.input(|i| i.pointer.primary_down()) {
             self.tb.drag = None;
-            if let Some((bar, index)) = target
-                && self.toolbars.move_to(g, bar, index)
-            {
-                self.save_toolbars();
+            if let Some((bar, index)) = target {
+                let before = self.bar_rects(bar).get(index).map(|(g, _)| *g);
+                if self.toolbars.move_to(g, bar, before) {
+                    self.save_menu();
+                }
             }
         }
     }
 
-    fn bar_rects(&self, bar: Bar) -> Vec<Rect> {
-        self.toolbars
-            .list(bar)
-            .iter()
-            .filter_map(|g| {
-                self.tb
-                    .drawn
-                    .iter()
-                    .find(|(d, b, _)| d == g && *b == bar)
-                    .map(|(_, _, r)| *r)
-            })
-            .collect()
+    /// The groups drawn in `bar`, in order, and where.
+    fn bar_rects(&self, bar: Bar) -> Vec<(Group, Rect)> {
+        let drawn = |g: Group| {
+            let mut all = self.tb.drawn.iter();
+            all.find(|(d, b, _)| *d == g && *b == bar)
+                .map(|(_, _, r)| (g, *r))
+        };
+        let groups = self.toolbars.shown(bar, true);
+        groups.into_iter().filter_map(drawn).collect()
     }
 
     /// The bar under `p` and the index there a dropped group takes.
     fn drop_target(&self, p: egui::Pos2) -> Option<(Bar, usize)> {
         let (bar, _) = self.tb.bars.iter().find(|(_, r)| r.contains(p))?;
-        let rects = self.bar_rects(*bar);
-        let index = match bar {
-            // Rows first, then across: a group on a later row is after.
-            Bar::Top => rects
-                .iter()
-                .position(|r| p.y < r.top() || (p.y <= r.bottom() && p.x < r.center().x))
-                .unwrap_or(rects.len()),
-            Bar::Side => {
-                let spans: Vec<(f32, f32)> = rects.iter().map(|r| (r.top(), r.bottom())).collect();
-                drop_index(&spans, p.y)
-            }
-        };
-        Some((*bar, index))
+        let rects: Vec<Rect> = self.bar_rects(*bar).iter().map(|(_, r)| *r).collect();
+        Some((*bar, drop_place(*bar, &rects, p)))
     }
+}
+
+/// The index at which something dropped at `p` goes among the things drawn
+/// at `rects` in a bar.
+pub(super) fn drop_place(bar: Bar, rects: &[Rect], p: egui::Pos2) -> usize {
+    match bar {
+        // Rows first, then across: a group on a later row is after.
+        Bar::Top => rects
+            .iter()
+            .position(|r| p.y < r.top() || (p.y <= r.bottom() && p.x < r.center().x))
+            .unwrap_or(rects.len()),
+        Bar::Side => {
+            let spans: Vec<(f32, f32)> = rects.iter().map(|r| (r.top(), r.bottom())).collect();
+            drop_index(&spans, p.y)
+        }
+    }
+}
+
+/// The line that shows where `index` among `rects` is.
+pub(super) fn drop_line(
+    painter: &egui::Painter,
+    bar: Bar,
+    rects: &[Rect],
+    index: usize,
+    stroke: Stroke,
+) {
+    match (bar, rects.get(index), rects.last()) {
+        (Bar::Top, Some(r), _) => painter.vline(r.left() - 2.0, r.y_range(), stroke),
+        (Bar::Top, None, Some(r)) => painter.vline(r.right() + 2.0, r.y_range(), stroke),
+        (Bar::Side, Some(r), _) => painter.hline(r.x_range(), r.top() - 1.0, stroke),
+        (Bar::Side, None, Some(r)) => painter.hline(r.x_range(), r.bottom() + 1.0, stroke),
+        (_, _, None) => return,
+    };
 }
 
 /// The strip shown for an empty bar while a group is dragged.
