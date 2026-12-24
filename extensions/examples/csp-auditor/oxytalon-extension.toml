@@ -1,0 +1,48 @@
+id = "csp-auditor"
+name = "CSP auditor"
+version = "0.1.0"
+description = "Grades a response's Content-Security-Policy, security headers and cookies the way a browser reads them, finds ways around the policy, and writes stricter headers to start from. Sends nothing."
+api = "0.1"
+component = "csp-auditor.wasm"
+categories = ["scanner"]
+# The hosts and nonces seen, to report a problem once per host and to notice
+# a nonce that is used twice.
+capabilities = ["storage"]
+provides = ["passive-check", "command", "ui"]
+
+[[command]]
+name = "audit"
+description = "Audit pasted response headers, or a Content-Security-Policy alone: a grade, what each header leaves open, and stricter headers to start from."
+risk = "read"
+params = { type = "object", required = ["headers"], properties = { headers = { type = "string" }, url = { type = "string" } } }
+
+[[command]]
+name = "column-grade"
+description = "The grade of the flow's page, for the History column; empty for other responses."
+risk = "read"
+params = { type = "object", properties = { flow = { type = "object" } } }
+
+[[command]]
+name = "clear"
+description = "Forget the hosts and nonces seen."
+risk = "change"
+params = { type = "object", properties = {} }
+
+[[column]]
+name = "grade"
+title = "Header grade"
+command = "column-grade"
+description = "A+ to F for a page's security headers"
+
+[[view]]
+name = "workbench"
+title = "CSP auditor"
+kind = "tool"
+description = "Paste headers or a policy to audit, and see the hosts seen with their grades."
+
+[[view]]
+name = "flow"
+title = "Headers"
+kind = "message"
+description = "The grade of this response's security headers, what they leave open, and stricter ones."
+when = "resp.head~\"text/html\" OR resp.head~\"content-security-policy\" OR resp.head~\"set-cookie:\""

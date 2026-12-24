@@ -24,6 +24,8 @@ members = [
     "examples/wsdl-core",
     "examples/bypass403",
     "examples/bypass403-core",
+    "examples/csp-auditor",
+    "examples/csp-auditor-core",
 ]
 
 [workspace.package]

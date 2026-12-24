@@ -1,0 +1,16 @@
+[package]
+name = "oxytalon-ext-csp-auditor"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.97"
+license = "MIT OR Apache-2.0"
+description = "CSP auditor: an example OxyTalon extension that grades a response's Content-Security-Policy, security headers and cookies, and writes a stricter policy to start from."
+repository = "https://github.com/jkobierczynski/OxyTalon"
+publish = false
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+oxytalon-extension-sdk = { path = "../../sdk-rust" }
+csp-auditor-core = { path = "../csp-auditor-core" }

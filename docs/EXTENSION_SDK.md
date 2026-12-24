@@ -469,6 +469,33 @@ hand, not a finding. The logic is in
 [`bypass403-core`](../extensions/examples/bypass403-core), unit-tested on the
 host.
 
+[`examples/csp-auditor`](../extensions/examples/csp-auditor) grades a page's
+Content-Security-Policy, HSTS, framing, CORS, cookies and other security
+headers from A+ to F, the way a browser reads them: `'unsafe-inline'` next to
+a nonce does not count, nor do hosts next to `'strict-dynamic'`, and of
+several policies only what all of them allow. Captured pages get a **Headers
+tab** with what each header leaves open and stricter headers to start from.
+History can show a **Header grade** column (right-click the header,
+**Columns**). In the **CSP auditor tab** you paste headers or a policy, and see
+the hosts seen with their worst page.
+
+```sh
+oxytalon ext run csp-auditor audit --params '{"headers": "Content-Security-Policy: script-src https://ajax.googleapis.com"}'
+```
+
+![A captured page's Headers tab, with the Header grade column above it](screenshots/desktop/ext-csp-auditor.png)
+
+OxyTalon's own passive checks report missing and weak headers, so its passive
+check raises only what they do not see: allowed hosts that serve JSONP, old
+AngularJS or anybody's files, a nonce used on two pages or easy to guess, a
+missing semicolon or misspelt directive, development hosts, and cookies whose
+prefix makes browsers refuse them. A policy is usually the same on every page,
+so each problem is raised once per host: `storage` keeps where. The list of
+hosts is a selection, and an endpoint may be gone, so check a match by hand.
+It is the example of a History column, and sends nothing. The logic is in
+[`csp-auditor-core`](../extensions/examples/csp-auditor-core), unit-tested on
+the host.
+
 ## Other languages
 
 An extension is a plain WebAssembly component, so any language that compiles to

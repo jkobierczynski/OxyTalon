@@ -1463,3 +1463,130 @@ fn bypass403_example_loads_and_works() {
     assert!(out.result.unwrap_err().contains("allow_unsafe"));
     assert_eq!(out.sends, 0);
 }
+
+#[test]
+fn csp_auditor_example_loads_and_works() {
+    let Some(bytes) = dist("csp-auditor", "csp-auditor.wasm") else {
+        return;
+    };
+    let host = Host::new().unwrap();
+    let component = host.compile(&bytes).unwrap();
+    let manifest = include_str!("../../../extensions/examples/csp-auditor/oxytalon-extension.toml");
+    let manifest = oxytalon_ext::Manifest::parse(manifest).unwrap();
+    let shape = host.shape(&component).unwrap();
+    let grants: BTreeSet<_> = [Capability::Storage].into_iter().collect();
+    assert_eq!(shape.imports, grants, "it sends nothing");
+    manifest.check_shape(&shape).unwrap();
+    let mut ext = host
+        .load(
+            &component,
+            &grants,
+            Limits::default(),
+            Box::new(MemServices::default()),
+        )
+        .unwrap();
+    let commands = ["audit", "clear"];
+
+    let page = |url: &str, request: &str, headers: &str| oxytalon_ext::Exchange {
+        method: "GET".into(),
+        url: url.into(),
+        status: 200,
+        request_head: format!("GET / HTTP/1.1\r\nHost: x\r\n{request}\r\n").into_bytes(),
+        request_body: Vec::new(),
+        response_head: format!("HTTP/1.1 200 OK\r\nContent-Type: text/html\r\n{headers}\r\n")
+            .into_bytes(),
+        // As large as the host hands over.
+        response_body: b"<html><p>".repeat((1 << 20) / 9),
+    };
+    let mut titles = |url: &str, request: &str, headers: &str| -> Vec<String> {
+        let issues = ext.check(&page(url, request, headers)).unwrap();
+        issues.issues.into_iter().map(|i| i.title).collect()
+    };
+
+    // What the built-in checks report is left to them.
+    assert!(titles("https://bare.test/", "", "Set-Cookie: sid=1\r\n").is_empty());
+
+    // A problem is raised once per host, and again only where it was first.
+    let jsonp = "Content-Security-Policy: script-src https://ajax.googleapis.com\r\n";
+    let bypass = ["ajax.googleapis.com can be used to get around the policy"];
+    assert_eq!(titles("https://shop.test/a?x=1", "", jsonp), bypass);
+    assert!(titles("https://shop.test/b", "", jsonp).is_empty());
+    assert_eq!(titles("https://shop.test/a?x=2", "", jsonp), bypass);
+    assert_eq!(titles("https://other.test/b", "", jsonp), bypass);
+
+    // One nonce on two pages.
+    let nonce = "Content-Security-Policy: script-src 'nonce-bm9uY2Utd2l0aC0xMjgtYml0cw=='\r\n";
+    let asks = "X-Nonce: bm9uY2Utd2l0aC0xMjgtYml0cw==\r\n";
+    assert!(titles("https://n.test/1", "", nonce).is_empty());
+    assert!(titles("https://n.test/1", "", nonce).is_empty(), "a rescan");
+    assert!(
+        titles("https://n.test/2", asks, nonce).is_empty(),
+        "a script asked for it"
+    );
+    let reused = ["The CSP nonce is used again"];
+    assert_eq!(titles("https://n.test/2", "", nonce), reused);
+    assert!(titles("https://n.test/1", "", nonce).is_empty());
+    assert!(titles("https://m.test/2", "", nonce).is_empty());
+
+    // The hosts, worst first, and a run on pasted headers.
+    let tree = ext.render("workbench", "{}").unwrap().unwrap();
+    let shown = ui::to_text(&ui::check(&tree, &commands).unwrap());
+    assert!(
+        shown.contains("bare.test") && shown.contains("shop.test"),
+        "{shown}"
+    );
+    let form = r#""form":{"headers":"script-src 'unsafe-inline'","url":""}"#;
+    let out = ext
+        .run_command(
+            "audit",
+            &format!("{{{form}}}"),
+            None::<(Box<dyn Sender>, u32)>,
+        )
+        .unwrap()
+        .result
+        .unwrap();
+    let v: serde_json::Value = serde_json::from_str(&out).unwrap();
+    assert_eq!(v["csp"], "ineffective");
+    assert_eq!(v["findings"][0]["id"], "unsafe-inline");
+    let ctx = format!(r#"{{{form},"result":{{"command":"audit","ok":true,"output":{out}}}}}"#);
+    let tree = ext.render("workbench", &ctx).unwrap().unwrap();
+    let shown = ui::to_text(&ui::check(&tree, &commands).unwrap());
+    assert!(shown.contains("Inline scripts are allowed"), "{shown}");
+    assert!(shown.contains("'strict-dynamic'"), "{shown}");
+
+    // The tab and the column of a flow, with the largest body a view gets.
+    let flow = |kind: &str| {
+        serde_json::json!({ "flow": {
+            "id": 1, "method": "GET", "url": "https://shop.test/a", "status": 200,
+            "request": { "head": "GET /a HTTP/1.1\r\n\r\n", "body": "", "body_cut": false },
+            "response": {
+                "head": format!("HTTP/1.1 200 OK\r\nContent-Type: {kind}\r\n{jsonp}\r\n"),
+                "body": "<p>\"\n".repeat((256 << 10) / 5),
+                "body_cut": true,
+            },
+        }})
+        .to_string()
+    };
+    let tree = ext.render("flow", &flow("text/html")).unwrap().unwrap();
+    let shown = ui::to_text(&ui::check(&tree, &commands).unwrap());
+    assert!(shown.contains("Grade F"), "{shown}");
+    assert!(shown.contains("ajax.googleapis.com"), "{shown}");
+    for (kind, grade) in [("text/html", "F"), ("application/json", "")] {
+        let out = ext
+            .run_command("column-grade", &flow(kind), None::<(Box<dyn Sender>, u32)>)
+            .unwrap();
+        let v: serde_json::Value = serde_json::from_str(&out.result.unwrap()).unwrap();
+        assert_eq!(v["text"], grade, "{kind}");
+    }
+
+    ext.run_command("clear", "{}", None::<(Box<dyn Sender>, u32)>)
+        .unwrap()
+        .result
+        .unwrap();
+    let tree = ext.render("workbench", "{}").unwrap().unwrap();
+    let shown = ui::to_text(&ui::check(&tree, &commands).unwrap());
+    assert!(
+        shown.contains("None yet") && !shown.contains("shop.test"),
+        "{shown}"
+    );
+}

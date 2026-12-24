@@ -23,6 +23,10 @@ name = "content-type-core"
 version = "0.1.0"
 
 [[package]]
+name = "csp-auditor-core"
+version = "0.1.0"
+
+[[package]]
 name = "csrf-core"
 version = "0.1.0"
 dependencies = [
@@ -126,6 +130,14 @@ name = "oxytalon-ext-content-type"
 version = "0.1.0"
 dependencies = [
  "content-type-core",
+ "oxytalon-extension-sdk",
+]
+
+[[package]]
+name = "oxytalon-ext-csp-auditor"
+version = "0.1.0"
+dependencies = [
+ "csp-auditor-core",
  "oxytalon-extension-sdk",
 ]
 
