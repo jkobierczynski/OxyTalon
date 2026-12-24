@@ -23,6 +23,7 @@ mod access;
 mod active;
 mod api;
 mod auth;
+mod collab_everywhere;
 mod compare;
 mod connection;
 mod console;
@@ -1226,6 +1227,11 @@ enum ProxyCmd {
     /// extension adds and highlight each flow with its container's colour.
     #[command(subcommand, name = "pwnfox")]
     PwnFox(pwnfox::PwnFoxCmd),
+    /// Collaborator Everywhere: inject an out-of-band payload into trust
+    /// headers (X-Forwarded-Host, Referer, ...) of in-scope proxy traffic
+    /// and catch blind SSRF via the callback. Module off by default.
+    #[command(subcommand, name = "collab-everywhere")]
+    CollabEverywhere(collab_everywhere::CollabEverywhereCmd),
     /// The user's defaults for new projects: save this project's proxy
     /// settings there; `oxytalon init` copies them into each new project.
     #[command(subcommand)]
@@ -2032,6 +2038,9 @@ waiting for the browser to exit..."
         }
         Command::Proxy(ProxyCmd::Connection(cmd)) => {
             connection::connection(cmd, &mut client().await?, out).await?
+        }
+        Command::Proxy(ProxyCmd::CollabEverywhere(cmd)) => {
+            collab_everywhere::collab_everywhere(cmd, &mut client().await?, out).await?
         }
         Command::Proxy(ProxyCmd::PwnFox(cmd)) => {
             pwnfox::pwnfox(cmd, &mut client().await?, out).await?

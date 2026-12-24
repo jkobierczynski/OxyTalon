@@ -501,6 +501,15 @@ async fn an_agent_works_under_supervision() {
         let pf = m.ok("proxy_pwnfox_show", json!({}));
         assert_eq!(pf["enabled"], true, "{pf}");
         assert_eq!(pf["is_default"], true, "{pf}");
+        // Collaborator Everywhere: read-only, defaults (trust headers, every host).
+        assert_eq!(ann("collab_everywhere_show")["readOnlyHint"], true);
+        let ce = m.ok("collab_everywhere_show", json!({}));
+        assert_eq!(ce["is_default"], true, "{ce}");
+        assert!(ce["hosts"].as_array().unwrap().is_empty(), "{ce}");
+        let headers: Vec<&str> =
+            ce["headers"].as_array().unwrap().iter().map(|h| h.as_str().unwrap()).collect();
+        assert!(headers.contains(&"X-Forwarded-Host"), "{ce}");
+        assert_eq!(ce["headers"], ce["default_headers"], "{ce}");
         // Defaults for new projects: read-only.
         assert_eq!(ann("project_defaults_show")["readOnlyHint"], true);
         let pd = m.ok("project_defaults_show", json!({}));
