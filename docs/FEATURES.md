@@ -1063,18 +1063,22 @@ Values are kept whole in the project and redacted in findings and reports. The d
 
 The module `vuln` (on by default, nothing is sent) recognises JavaScript libraries, frameworks and server software in every in-scope response, from file contents, headers, cookies, URLs, lock files and source maps, and compares each version with the advisories that ship with OxyTalon: every npm and Composer package and the PyPI, Maven, RubyGems and NuGet packages it can recognise (GitHub's and PyPA's advisories), and server products (Bitnami's), all through OSV.dev, plus Retire.js and the Apache, nginx and PHP lists.
 
-**A vulnerable version is not a confirmed vulnerability.** A component with known advisories gives one finding per host, not one per CVE, of Low severity at most (Informational when only part of the version is shown, or when it is a distribution's build that may hold the fixes) and never of the tier confirmed. The CVSS scores are listed and do not set the severity. A version that cannot be compared is counted as undecided, never as affected. Components without advisories are only listed.
+**A vulnerable version is not a confirmed vulnerability.** A component with known advisories gives one finding per host, not one per CVE, of Low severity (Informational when only part of the version is shown, or when it is a distribution's build that may hold the fixes) and never of the tier confirmed. Only when everything an advisory needs was seen on the host is it Medium. The CVSS scores (from the advisory, or else from its NVD record) are listed and do not set the severity. A version that cannot be compared is counted as undecided, never as affected. Components without advisories are only listed.
+
+**What an advisory needs besides the version.** Many CVEs apply only to some installations: Apache on Windows, nginx with HTTP/3 on, PHP under FPM behind nginx. OxyTalon has rules for 125 CVEs of server software and frameworks, and answers each need *seen*, *not seen* (the traffic shows the opposite) or *unknown*, with the text and the flow that showed it. Most needs, such as a certain `mod_rewrite` rule, cannot be seen from outside: they are listed for you to check and stay unknown. *Conditions seen* still means that nothing was tried. The answers are per host and port and come from your traffic; a sign once seen is kept, and signs that contradict each other give unknown.
+
+**Exploited vulnerabilities.** An advisory on CISA's Known Exploited Vulnerabilities list is marked with the day it was listed and comes first. It says that somebody was attacked through it somewhere, not that this target is vulnerable, so it does not change the severity.
 
 ```
 oxytalon vuln components --affected            # also --host, --contains, --cve
-oxytalon vuln show 3                           # the text that showed it, and each advisory
+oxytalon vuln show 3                           # the text that showed it, each advisory, and what it needs
 oxytalon vuln lookup jquery 1.8.1              # what the data says about any product
 oxytalon findings list --source vuln
 ```
 
 Reports list these findings in a section of their own, **Components with known advisories**, outside the severity totals. Project search has the kind `component`, which also finds a CVE id. While the module is on, the passive check `server-version-vulnerable` is skipped and `vulnerable-js-library` reports only libraries without an npm package; `oxytalon modules disable vuln` brings both back. The data is as old as the release, unless you add a feed.
 
-**Newer data from a signed feed.** A feed brings newer advisories and fingerprint rules without a new release. There is none by default and OxyTalon fetches nothing until you add one, by its address or folder and the public key its keeper gives you. Without `--key` nothing is added, and you are shown the key the feed claims, to compare. The daily update is a switch of its own, off by default.
+**Newer data from a signed feed.** A feed brings newer advisories, fingerprint rules and condition rules without a new release. There is none by default and OxyTalon fetches nothing until you add one, by its address or folder and the public key its keeper gives you. Without `--key` nothing is added, and you are shown the key the feed claims, to compare. The daily update is a switch of its own, off by default.
 
 ```
 oxytalon vuln feed add https://feed.example/oxytalon --key ed25519:...
@@ -1083,7 +1087,7 @@ oxytalon vuln feed status            # which data is in use, how old it is, and 
 oxytalon vuln feed rm                # back to the data that shipped
 ```
 
-A feed is taken whole or not at all: it must be signed under the key you accepted, unexpired, no older than the one you have, and readable to the last record. If not, the data you have stays and the status says why. Fetching tells the server nothing about your projects. New data has stored components compared again; new fingerprint rules see older traffic after `oxytalon scan passive --rescan --restart`. The feed is kept once for all your projects. Agents can read its status and change nothing. To keep a feed of your own, see `extensions/vuln-feed-template`.
+A feed is taken whole or not at all: it must be signed under the key you accepted, unexpired, no older than the one you have, and readable to the last record. If not, the data you have stays and the status says why. Fetching tells the server nothing about your projects. New data has stored components compared again; new fingerprint and condition rules see older traffic after `oxytalon scan passive --rescan --restart`. The feed is kept once for all your projects. Agents can read its status and change nothing. To keep a feed of your own, see `extensions/vuln-feed-template`.
 
 ## Findings and evidence
 

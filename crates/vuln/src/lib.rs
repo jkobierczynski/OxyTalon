@@ -9,6 +9,8 @@
 //! - [`data`] reads the data files; [`data::baseline`] is the one shipped.
 //! - [`fingerprint`] recognises products and their versions in captured
 //!   responses.
+//! - [`conditions`] says what a CVE needs besides the version, and what of it a
+//!   response shows.
 //! - [`cvss`] scores vectors. A [`cvss::Rating`] says what could be at
 //!   stake; it is a type of its own so that it cannot become a finding's
 //!   severity by accident.
@@ -20,6 +22,7 @@
 //! [`Verdict::Undecided`], never a match.
 
 mod advisory;
+pub mod conditions;
 mod cpe;
 pub mod cvss;
 pub mod data;

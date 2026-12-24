@@ -110,7 +110,9 @@ pub const MAX_ADVISORIES_LISTED: usize = 20;
 
 const COMPONENTS_NOTE: &str = "Software found in the traffic whose version has published advisories. \
      These are version matches, not confirmed vulnerabilities: whether one can be exploited here \
-     depends on how the software is built, configured and used. They are not part of the severity \
+     depends on how the software is built, configured and used. \"Conditions seen\" means that what an \
+     advisory needs besides the version was seen on the host, \"known exploited\" that CISA lists it \
+     as exploited elsewhere; neither was tried here. They are not part of the severity \
      totals above.";
 
 impl ComponentSummary {
@@ -124,17 +126,28 @@ impl ComponentSummary {
         }
     }
 
-    /// `CVE-2020-11023 (CVSS 6.1), ... and 3 more`.
+    /// `CVE-2020-11023 (CVSS 6.1, conditions seen), ... and 3 more`.
     fn advisories(&self) -> String {
         let mut line = self
             .advisories
             .iter()
             .take(MAX_ADVISORIES_LISTED)
-            .map(|a| match (a.cvss_score, &a.exploited) {
-                (Some(s), Some(_)) => format!("{} (CVSS {s:.1}, known exploited)", a.id),
-                (None, Some(_)) => format!("{} (known exploited)", a.id),
-                (Some(s), None) => format!("{} (CVSS {s:.1})", a.id),
-                (None, None) => a.id.clone(),
+            .map(|a| {
+                let mut facts = Vec::new();
+                if let Some(s) = a.cvss_score {
+                    facts.push(format!("CVSS {s:.1}"));
+                }
+                if a.exploited.is_some() {
+                    facts.push("known exploited".into());
+                }
+                if a.state == "conditions_seen" {
+                    facts.push("conditions seen".into());
+                }
+                if facts.is_empty() {
+                    a.id.clone()
+                } else {
+                    format!("{} ({})", a.id, facts.join(", "))
+                }
             })
             .collect::<Vec<_>>()
             .join(", ");
@@ -1127,7 +1140,8 @@ fn security_severity(s: Severity) -> &'static str {
 fn sarif(r: &ReportInput) -> serde_json::Value {
     // One rule per check, in order of first appearance.
     let mut rules: Vec<&Finding> = Vec::new();
-    // Components are version matches: Low at most, so never above a note.
+    // Components are version matches: a note, or a warning when what an
+    // advisory needs besides the version was seen too (Medium at most).
     let all = || {
         r.findings
             .iter()
@@ -1398,8 +1412,13 @@ mod tests {
             id: format!("CVE-2020-{n}"),
             ids: vec![format!("CVE-2020-{n}")],
             title: format!("Bad {XSS}"),
-            state: "version_affected".into(),
-            conditions: "none".into(),
+            state: if n == 0 {
+                "conditions_seen"
+            } else {
+                "version_affected"
+            }
+            .into(),
+            conditions: "unknown".into(),
             partial: false,
             disputed: false,
             cvss_vector: None,
@@ -1411,6 +1430,8 @@ mod tests {
             fixed: Some("3.5.0".into()),
             data: "test".into(),
             finding_id: None,
+            needs: Vec::new(),
+            note: String::new(),
         };
         ComponentSummary {
             finding: found,
@@ -1457,7 +1478,11 @@ mod tests {
             m.contains("| Findings | 3 (0 critical, 1 high, 0 medium, 1 low, 1 info) |"),
             "{m}"
         );
-        assert!(m.contains("CVE-2020-0 \\(CVSS 9.8\\)"), "{m}");
+        assert!(
+            m.contains("CVE-2020-0 \\(CVSS 9.8, conditions seen\\)"),
+            "{m}"
+        );
+        assert!(m.contains("CVE-2020-1 \\(CVSS 9.8\\)"), "{m}");
         let v: serde_json::Value = serde_json::from_str(&render(&i, Format::Json)).unwrap();
         assert_eq!(v["report"]["counts"]["critical"], 0);
         assert_eq!(v["report"]["counts"]["low"], 1);

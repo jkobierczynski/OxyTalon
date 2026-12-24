@@ -380,6 +380,145 @@ async fn a_component_counts_as_compared_only_after_its_finding() {
     assert_eq!(data(first), old, "its finding was not updated");
 }
 
+/// An answer over HTTP/2, as the proxy stores it.
+fn page2(host: &str, target: &str, server: &str) -> NewFlow {
+    let mut f = page(host, target, server);
+    f.http_version = HttpVersion::Http2;
+    let head = format!(":status: 200\r\nserver: {server}\r\ncontent-type: text/html\r\n\r\n");
+    f.response.as_mut().unwrap().head = head.into_bytes();
+    f
+}
+
+/// The finding of the one component on `host` whose name starts so.
+fn finding_of(e: &Engine, host: &str, product: &str) -> Finding {
+    let mut all = findings(e, Some(SOURCE_VULN));
+    all.retain(|f| f.host == host && f.title.starts_with(product));
+    assert_eq!(all.len(), 1, "{all:?}");
+    all.remove(0)
+}
+
+/// One advisory of the one component on `host` of this package.
+fn advisory_of(e: &Engine, host: &str, package: &str, cve: &str) -> Value {
+    let all = components(
+        e,
+        ComponentsReq {
+            host: Some(host.into()),
+            ..Default::default()
+        },
+    );
+    let id = all.iter().find(|c| c["package"] == package).unwrap()["id"].as_i64();
+    let v = e
+        .vuln_component_json(ComponentReq { id: id.unwrap() })
+        .unwrap();
+    let list = v["advisories"].as_array().unwrap();
+    list.iter().find(|a| a["id"] == cve).unwrap().clone()
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn conditions_seen_make_a_finding_medium_and_never_confirmed() {
+    let dir = tempfile::tempdir().unwrap();
+    let e = engine(dir.path());
+    let (host, apache, cve) = ("www.acme.test", "pkg:bitnami/apache", "CVE-2023-43622");
+    e.record_flow(page(host, "/", "Apache/2.4.57")).unwrap();
+    // HTTP/2 of something in front says nothing about Apache, nor does
+    // Apache's own on another host.
+    e.record_flow(page2(host, "/cdn", "cloudflare")).unwrap();
+    e.record_flow(page2("other.acme.test", "/", "Apache/2.4.57"))
+        .unwrap();
+    scanned(&e).await;
+    let f = finding_of(&e, host, "Apache");
+    assert_eq!((f.severity, f.tier), (Severity::Low, Tier::Likely));
+    assert!(f.title.contains("version only"), "{f:?}");
+    let a = advisory_of(&e, host, apache, cve);
+    assert_eq!(a["state"], "version_affected");
+    assert_eq!(a["conditions"], "unknown");
+    assert_eq!(a["needs"][0]["answer"], "unknown");
+
+    let at = e.record_flow(page2(host, "/h2", "Apache/2.4.57")).unwrap();
+    scanned(&e).await;
+    let f = finding_of(&e, host, "Apache");
+    assert_eq!((f.severity, f.tier), (Severity::Medium, Tier::Likely));
+    assert!(f.title.contains("not confirmed"), "{f:?}");
+    assert!(f.description.contains("None of them was tried"), "{f:?}");
+    assert!(f.description.contains("was seen on this host"), "{f:?}");
+    let a = advisory_of(&e, host, apache, cve);
+    assert_eq!(a["state"], "conditions_seen");
+    assert_eq!(a["needs"][0]["flows"], serde_json::json!([at]));
+    // One that also needs something traffic cannot show stays as it was.
+    let a = advisory_of(&e, host, apache, "CVE-2024-38475");
+    assert_eq!(a["state"], "version_affected");
+    // Nothing anywhere became confirmed.
+    for f in findings(&e, Some(SOURCE_VULN)) {
+        assert!(f.severity <= Severity::Medium && f.tier < Tier::Confirmed);
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn conditions_never_make_up_for_an_unsure_version() {
+    let dir = tempfile::tempdir().unwrap();
+    let e = engine(dir.path());
+    for (host, server) in [
+        ("a.acme.test", "Apache/2.4"),
+        ("b.acme.test", "Apache/2.4.57 (Debian)"),
+    ] {
+        e.record_flow(page2(host, "/", server)).unwrap();
+        scanned(&e).await;
+        let f = finding_of(&e, host, "Apache");
+        assert_eq!(f.severity, Severity::Info, "{server}: {f:?}");
+        assert!(f.tier <= Tier::Likely, "{server}");
+    }
+}
+
+/// CVE-2019-11043 is about PHP under FPM behind nginx: another component,
+/// found later or earlier, answers it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_component_of_the_host_answers_what_another_needs() {
+    const PHP: &str = "pkg:bitnami/php";
+    let dir = tempfile::tempdir().unwrap();
+    let e = engine(dir.path());
+    let php = |host: &str, body: &str| {
+        flow(
+            host,
+            "/index.php",
+            "X-Powered-By: PHP/7.2.10\r\nContent-Type: text/html\r\n",
+            body,
+        )
+    };
+    let host = "shop.acme.test";
+    let state = |host: &str| advisory_of(&e, host, PHP, "CVE-2019-11043")["state"].clone();
+    e.record_flow(php(host, "<html></html>")).unwrap();
+    // Another port is another server.
+    let mut elsewhere = page(host, "/", "nginx/1.28.0");
+    elsewhere.port = 8443;
+    e.record_flow(elsewhere).unwrap();
+    scanned(&e).await;
+    assert_eq!(state(host), "version_affected");
+    assert_eq!(finding_of(&e, host, "PHP").severity, Severity::Low);
+
+    e.record_flow(page(host, "/", "nginx/1.28.0")).unwrap();
+    scanned(&e).await;
+    assert_eq!(state(host), "conditions_seen");
+    let f = finding_of(&e, host, "PHP");
+    assert_eq!((f.severity, f.tier), (Severity::Medium, Tier::Likely));
+    assert!(f.description.contains("CVE-2019-11043"), "{f:?}");
+
+    // The other way round.
+    let late = "late.acme.test";
+    e.record_flow(page(late, "/", "nginx/1.28.0")).unwrap();
+    e.record_flow(php(late, "<html></html>")).unwrap();
+    scanned(&e).await;
+    assert_eq!(state(late), "conditions_seen");
+
+    // Signs that disagree show nothing: the finding goes back.
+    let info = "<tr><td class=\"e\">Server API </td><td class=\"v\">Apache 2.0 Handler </td></tr>";
+    e.record_flow(php(host, info)).unwrap();
+    scanned(&e).await;
+    assert_eq!(state(host), "version_affected");
+    let f = finding_of(&e, host, "PHP");
+    assert_eq!(f.severity, Severity::Low, "{f:?}");
+    assert!(f.title.contains("version only"), "{f:?}");
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_lookup_answers_for_any_product_and_version() {
     let dir = tempfile::tempdir().unwrap();

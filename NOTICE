@@ -67,6 +67,15 @@ versions, CVSS vectors and CWE numbers are kept, the rest is left out.
   OSV.dev: licensed under the Apache License, Version 2.0.
 - The Apache HTTP Server, nginx and PHP advisories that OWASP ZAP collected and
   the Retire.js database, both named elsewhere in this file (Apache-2.0).
+- NVD, the National Vulnerability Database (https://nvd.nist.gov), by way of the
+  mirror of Fraunhofer FKIE (https://github.com/fkie-cad/nvd-json-data-feeds):
+  scores and weakness types for advisories that have none of their own. This
+  product uses the NVD API but is not endorsed or certified by the NVD. NVD's
+  records are built on the CVE List, Copyright (c) 1999-2026, The MITRE
+  Corporation; CVE is a registered trademark of The MITRE Corporation.
+- CISA's Known Exploited Vulnerabilities catalog
+  (https://github.com/cisagov/kev-data): the days on which CVEs were listed,
+  CC0 1.0 Universal.
 OxyTalon is not endorsed or certified by any of them.
 
 JavaScript libraries published on npm

@@ -201,8 +201,27 @@ fn advisory_lines(v: &Value, t: &mut Vec<String>) {
         if let Some(f) = a["fixed"].as_str() {
             line.push_str(&format!("  fixed in {f}"));
         }
+        if a["state"] == "conditions_seen" {
+            line.push_str("  conditions seen");
+        }
         line.push_str(&format!("  {}", text(&a["title"])));
         t.push(line);
+        for n in list(&a["needs"]) {
+            let because: Vec<&str> = list(&n["because"]).map(text).collect();
+            let because = if because.is_empty() {
+                String::new()
+            } else {
+                format!(" ({})", because.join(", "))
+            };
+            t.push(format!(
+                "    needs: {}: {}{because}",
+                text(&n["what"]),
+                text(&n["answer"]).replace('_', " ")
+            ));
+        }
+        if let Some(note) = a["note"].as_str() {
+            t.push(format!("    note: {note}"));
+        }
     }
 }
 

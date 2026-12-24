@@ -1,21 +1,28 @@
 #!/usr/bin/env python3
 """Builds the vulnerability data that ships with OxyTalon
-(crates/vuln/data/baseline.json.gz) from OSV's bulk exports and the data files the
-passive scanner already carries, or the data files of a feed.
+(crates/vuln/data/baseline.json.gz) from OSV's bulk exports, the data files the
+passive scanner already carries, NVD's records and CISA's list of exploited
+vulnerabilities, or the data files of a feed.
 
     python3 -I scripts/vuln_baseline.py CACHE_DIR [--date YYYY-MM-DD] [--feed DIR]
 
 With --feed the baseline is left alone. DIR gets feed.json and in data/ one file
-per ecosystem and the fingerprint rules; a file whose advisories did not change
-stays as it is, so that nobody downloads it again. `oxytalon vuln feed sign DIR`
-makes a feed of it (extensions/vuln-feed-template).
+per ecosystem, the fingerprint rules and the condition rules; a file whose
+advisories did not change stays as it is, so that nobody downloads it again.
+`oxytalon vuln feed sign DIR` makes a feed of it (extensions/vuln-feed-template).
 
-CACHE_DIR gets the exports (npm.zip and friends, about 400 MB); a file already
-there is not fetched again. Every live npm and Packagist advisory is kept, since
+CACHE_DIR gets the exports (npm.zip and friends, about 400 MB), CISA's list and
+a git clone with the NVD records asked for; an export, list or clone already there
+is used as it is. Every live npm and Packagist advisory is kept, since
 lock files and source maps name any package; of the other ecosystems only the
 packages in crates/vuln/data/fingerprints.json. Malicious-package notices,
 withdrawn records, ranges of git commits, long descriptions and links are left
 out. Standard library only.
+
+A CVE's NVD record gives a score or weakness types only to an advisory that has
+none of its own, each score with who gave it (NVD, CISA, the CVE record's
+author) and its vector as written. CISA's list gives the day a CVE was listed as
+exploited.
 
 What is kept (also written into the file, which NOTICE refers to):
 - GitHub's advisories, through OSV: CC-BY 4.0
@@ -23,6 +30,9 @@ What is kept (also written into the file, which NOTICE refers to):
 - Bitnami's vulnerability database, through OSV: Apache-2.0
 - Apache httpd, nginx and PHP advisories as ZAP collects them, and Retire.js's
   repository: Apache-2.0 (crates/scan/data)
+- NVD: no copyright in the United States, a notice asked for; its records come
+  from the mirror that Fraunhofer FKIE keeps
+- CISA's Known Exploited Vulnerabilities catalog: CC0 1.0
 Records of other databases are left out, so that no other licence comes in.
 """
 
@@ -31,6 +41,8 @@ import gzip
 import json
 import pathlib
 import re
+import shutil
+import subprocess
 import sys
 import urllib.parse
 import urllib.request
@@ -38,9 +50,13 @@ import zipfile
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 FINGERPRINTS = ROOT / "crates/vuln/data/fingerprints.json"
+CONDITIONS = ROOT / "crates/vuln/data/conditions.json"
 SCAN_DATA = ROOT / "crates/scan/data"
 OUT = ROOT / "crates/vuln/data/baseline.json.gz"
 EXPORT = "https://storage.googleapis.com/osv-vulnerabilities/{}/all.zip"
+NVD_MIRROR = "https://github.com/fkie-cad/nvd-json-data-feeds"
+EXPLOITED = "https://raw.githubusercontent.com/cisagov/kev-data/develop/known_exploited_vulnerabilities.json"
+AGENT = "oxytalon-baseline"
 # Package URL type to OSV's name, and whether every package is kept.
 ECOSYSTEMS = {
     "npm": ("npm", True),
@@ -60,8 +76,26 @@ PYPA = "PyPA Advisory Database (CC-BY 4.0), through OSV.dev; shortened"
 BITNAMI = "Bitnami Vulnerability Database (Apache-2.0), through OSV.dev; shortened"
 ZAP = "Apache HTTP Server, nginx and PHP advisories as collected by ZAP (Apache-2.0)"
 RETIRE = "Retire.js repository (Apache-2.0)"
+NVD = "NVD (nvd.nist.gov), by way of Fraunhofer FKIE's mirror; not endorsed or certified by the NVD"
+KEV = "CISA Known Exploited Vulnerabilities catalog (CC0 1.0)"
 # Those of an advisory's own database; anything else is only "database".
 SCORE_SOURCE = {"GHSA": "github"}
+# Who scored a CVE in its NVD record. A product's maker is one that writes CVE
+# records for its own products only; everybody else is "cna".
+SCORED_BY = {
+    "nvd@nist.gov": "nvd",
+    "134c704f-9b21-4f2e-91b3-4a467353bcc0": "cisa",
+    "security-advisories@github.com": "github",
+    "security@apache.org": "vendor",
+    "security@php.net": "vendor",
+    "f5sirt@f5.com": "vendor",
+    "security@elastic.co": "vendor",
+    "security@grafana.com": "vendor",
+    "cna@python.org": "vendor",
+    "security@joomla.org": "vendor",
+    "security@mautic.org": "vendor",
+}
+METRICS = ("cvssMetricV40", "cvssMetricV31", "cvssMetricV30", "cvssMetricV2")
 
 
 def clean(text):
@@ -96,16 +130,16 @@ def fingerprinted():
     return out, doc["libraries"]
 
 
-def fetch(cache, name):
-    path = cache / f"{name}.zip"
+def fetch(cache, name, url):
+    path = cache / name
     if not path.exists():
         part = path.with_suffix(".part")
-        request = urllib.request.Request(EXPORT.format(name), headers={"User-Agent": "oxytalon-baseline"})
+        request = urllib.request.Request(url, headers={"User-Agent": AGENT})
         with urllib.request.urlopen(request, timeout=120) as r, part.open("wb") as f:
             while chunk := r.read(1 << 20):
                 f.write(chunk)
         part.rename(path)
-    return zipfile.ZipFile(path)
+    return path
 
 
 def cwe_numbers(ids):
@@ -165,7 +199,7 @@ def from_osv(record, kind, wanted):
 def osv(cache, wanted):
     merged = {}
     for kind, (system, _) in ECOSYSTEMS.items():
-        archive = fetch(cache, system)
+        archive = zipfile.ZipFile(fetch(cache, f"{system}.zip", EXPORT.format(system)))
         for info in archive.infolist():
             if not info.filename.startswith(KEPT) or info.file_size > MAX_RECORD:
                 continue
@@ -243,6 +277,84 @@ def retire(libraries, known):
     return list(out.values())
 
 
+def cves_of(advisory):
+    ids = [advisory["id"], *advisory.get("aliases", [])]
+    return [i for i in ids if re.fullmatch(r"CVE-\d{4}-\d{4,19}", i)]
+
+
+def git(repo, *args, given=None):
+    done = subprocess.run(["git", "-C", str(repo), *args], input=given, capture_output=True, check=False)
+    if done.returncode:
+        sys.exit(f"git {args[0]}: {done.stderr.decode(errors='replace')[-500:]}")
+    return done.stdout
+
+
+def nvd(cache, wanted):
+    """NVD's records of the CVEs wanted. The mirror is one file a CVE, so only
+    those files are fetched, all in one request."""
+    repo = cache / "nvd"
+    if not repo.exists():
+        part = cache / "nvd.part"
+        shutil.rmtree(part, ignore_errors=True)
+        git(cache, "clone", "-q", "--depth", "1", "--filter=blob:none", "--no-checkout", NVD_MIRROR, str(part.resolve()))
+        part.rename(repo)
+    blobs = {}
+    for line in git(repo, "ls-tree", "-r", "HEAD").decode().splitlines():
+        about, path = line.split("\t", 1)
+        name = path.rsplit("/", 1)[-1].removesuffix(".json")
+        if name in wanted:
+            blobs[about.split()[2]] = name
+    asked = "".join(f"{b}\n" for b in blobs).encode()
+    git(repo, "-c", "fetch.negotiationAlgorithm=noop", "fetch", "-q", "origin", "--no-tags",
+        "--no-write-fetch-head", "--filter=blob:none", "--stdin", given=asked)
+    out, at = {}, 0
+    text = git(repo, "cat-file", "--batch", given=asked)
+    while at < len(text):
+        end = text.index(b"\n", at)
+        size = int(text[at:end].split()[2])
+        record = json.loads(text[end + 1:end + 1 + size])
+        at = end + size + 2
+        if record.get("vulnStatus") != "Rejected":
+            out[record["id"]] = record
+    return out
+
+
+def scores_of(record):
+    """One score of everybody who gave one, in the newest CVSS version."""
+    out = {}
+    for version in METRICS:
+        for m in record.get("metrics", {}).get(version, []):
+            source = SCORED_BY.get(m.get("source"), "cna")
+            if vector := (m.get("cvssData") or {}).get("vectorString"):
+                out.setdefault(source, vector)
+    return [{"source": s, "vector": v} for s, v in sorted(out.items())]
+
+
+def weaknesses_of(record):
+    return cwe_numbers(d.get("value") for w in record.get("weaknesses", []) for d in w.get("description", []))
+
+
+def enrich(cache, advisories):
+    records = nvd(cache, {c for a in advisories for c in cves_of(a)})
+    listed = json.loads(fetch(cache, "exploited.json", EXPLOITED).read_bytes())["vulnerabilities"]
+    exploited = {v["cveID"]: v["dateAdded"] for v in listed}
+    count = {"scores": 0, "cwe": 0, "exploited": 0}
+    for a in advisories:
+        cves = cves_of(a)
+        found = [records[c] for c in cves if c in records]
+        # With several CVEs it is not said which of them a score is for.
+        if "scores" not in a and len(cves) == 1 and found and (scores := scores_of(found[0])):
+            a["scores"] = scores
+            count["scores"] += 1
+        if "cwe" not in a and (cwe := sorted({n for r in found for n in weaknesses_of(r)})):
+            a["cwe"] = cwe
+            count["cwe"] += 1
+        if days := [exploited[c] for c in cves if c in exploited]:
+            a["exploited"] = min(days)
+            count["exploited"] += 1
+    print(f"{len(records)} NVD records; added: " + ", ".join(f"{n} {k}" for k, n in count.items()))
+
+
 def document(date, sources, advisories):
     """The data file: one advisory a line, so that two builds can be compared
     (zcat | diff)."""
@@ -266,6 +378,7 @@ def write_feed(out, date, advisories):
             if affected:
                 own.append({**a, "affected": affected})
         sources = {"npm": [GITHUB, RETIRE], "pypi": [GITHUB, PYPA], "bitnami": [BITNAMI, ZAP]}.get(kind, [GITHUB])
+        sources = [*sources, NVD, KEV]
         path = data / f"{kind}.json.gz"
         if path.exists():
             old = json.loads(gzip.decompress(path.read_bytes()))
@@ -274,7 +387,8 @@ def write_feed(out, date, advisories):
                 continue
         path.write_bytes(pack(document(date, sources, own)))
         print(f"{kind}: {len(own)} advisories, {path.stat().st_size} bytes")
-    (data / "fingerprints.json.gz").write_bytes(pack(FINGERPRINTS.read_text(encoding="utf-8")))
+    for rules in (FINGERPRINTS, CONDITIONS):
+        (data / f"{rules.name}.gz").write_bytes(pack(rules.read_text(encoding="utf-8")))
     (out / "feed.json").write_text(json.dumps({"name": FEED_NAME, "date": date}) + "\n")
 
 
@@ -302,10 +416,11 @@ def main():
     rest = osv(cache, wanted)
     advisories = first + sorted(rest, key=lambda a: a["id"])
     advisories += sorted(retire(libraries, advisories), key=lambda a: a["id"])
+    enrich(cache, advisories)
     if feed is not None:
         write_feed(pathlib.Path(feed), date, advisories)
         return
-    text = document(date, [GITHUB, PYPA, BITNAMI, ZAP, RETIRE], advisories)
+    text = document(date, [GITHUB, PYPA, BITNAMI, ZAP, RETIRE, NVD, KEV], advisories)
     OUT.write_bytes(pack(text))
     print(f"{len(advisories)} advisories, {len(text.encode())} bytes ({OUT.stat().st_size} compressed): {len(first)} vendor, {len(rest)} OSV, "
           f"{len(advisories) - len(first) - len(rest)} Retire.js")

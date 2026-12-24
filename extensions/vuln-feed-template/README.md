@@ -18,12 +18,14 @@ instead of the address.
 
 ## What it is
 
-Data only: advisories, and patterns that recognise products. It cannot carry
+Data only: advisories, patterns that recognise products, and what an advisory
+needs besides the version. It cannot carry
 code or a check that sends anything. OxyTalon tells the feed's server nothing
 about what you test, and compares the versions on your own computer.
 
 A vulnerable version is **not** a confirmed vulnerability. OxyTalon reports a
-version found here as Low at most, whatever the score of the advisory.
+version found here as Low, whatever the score of the advisory, and as Medium
+when everything it needs was seen on the host.
 
 Where the data comes from, and under which licence, is in [NOTICE.md](NOTICE.md).
 Report a wrong advisory to the database it comes from; its number starts with

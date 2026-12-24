@@ -55,6 +55,8 @@ pub enum ScoreSource {
     /// The product's own maker.
     Vendor,
     GitHub,
+    /// Whoever wrote the CVE record, when that is not the product's maker.
+    Cna,
     Cisa,
     Nvd,
     /// The database the record came from, or a source not known here.
