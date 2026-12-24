@@ -51,7 +51,7 @@ pub mod ui;
 
 /// Define the component runtime in the calling crate: a bump global
 /// allocator that reclaims when every allocation is freed (so a view that
-/// re-renders does not leak), `cabi_realloc`, and a panic handler that
+/// re-renders does not leak) and takes back the newest one at once, `cabi_realloc`, and a panic handler that
 /// traps. Call it once, at the crate root, in a `#![no_std]` extension.
 #[macro_export]
 macro_rules! runtime {
@@ -88,8 +88,14 @@ macro_rules! runtime {
                         start as *mut u8
                     }
                 }
-                unsafe fn dealloc(&self, _p: *mut u8, _l: Layout) {
+                unsafe fn dealloc(&self, p: *mut u8, l: Layout) {
                     unsafe {
+                        // The newest allocation goes back at once, so a
+                        // command that handles many responses in turn does
+                        // not run out of memory.
+                        if p as usize + l.size() == NEXT {
+                            NEXT = p as usize;
+                        }
                         if LIVE > 0 {
                             LIVE -= 1;
                         }

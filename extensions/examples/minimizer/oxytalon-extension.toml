@@ -1,0 +1,31 @@
+id = "minimizer"
+name = "Request minimizer"
+version = "0.1.0"
+description = "Sends a request again without its headers, cookies and parameters, to find the ones the response needs, and gives back the shortest request that still works. For reports, and before fuzzing."
+api = "0.1"
+component = "minimizer.wasm"
+categories = ["manual-tools"]
+# Its only way out is OxyTalon's own sender: every request is checked against
+# the project's scope and recorded in History.
+capabilities = ["http-send"]
+provides = ["command", "ui"]
+
+[[command]]
+name = "minimize"
+description = "Send a request up to 150 times without some of its parts and return the shortest one with the same response. match: auto (default), status, or text (with text). A method other than GET, HEAD or OPTIONS needs allow_unsafe, because every send may change data on the target."
+risk = "send"
+max_sends = 150
+params = { type = "object", required = ["raw"], properties = { raw = { type = "string" }, url = { type = "string" }, match = { type = "string", enum = ["auto", "status", "text"] }, text = { type = "string" }, allow_unsafe = { type = "boolean" }, max_requests = { type = "integer", minimum = 5, maximum = 150 } } }
+
+[[view]]
+name = "workbench"
+title = "Minimizer"
+kind = "tool"
+description = "Paste a request and find the parts its response needs."
+
+[[view]]
+name = "flow"
+title = "Minimize"
+kind = "message"
+description = "Find the parts of this request its response needs."
+when = "method!=CONNECT"

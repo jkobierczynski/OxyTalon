@@ -58,8 +58,8 @@ fn install(e: &Engine, when: Option<&str>) {
     e.set_extension_enabled(&me(), "echo", true).unwrap();
 }
 
-fn flow(e: &Engine, path: &str) -> i64 {
-    e.record_flow(NewFlow {
+fn new_flow(path: &str) -> NewFlow {
+    NewFlow {
         origin: Origin::Proxy,
         scheme: Scheme::Http,
         host: "127.0.0.1".into(),
@@ -89,9 +89,11 @@ fn flow(e: &Engine, path: &str) -> i64 {
         original_request: None,
         original_response: None,
         hooks: Vec::new(),
-    })
-    .unwrap()
-    .0
+    }
+}
+
+fn flow(e: &Engine, path: &str) -> i64 {
+    e.record_flow(new_flow(path)).unwrap().0
 }
 
 /// The context the sample put into its button's params.
@@ -550,4 +552,49 @@ fn a_view_with_a_bad_when_is_refused_at_install() {
         )
         .unwrap_err();
     assert!(err.message.contains("view flowtab"), "{}", err.message);
+}
+
+/// The flow query of each example's message view, run on real flows: a query
+/// that parses but never matches (`method != "GET"` with spaces is three
+/// search words) would leave the tab out everywhere, without an error.
+#[test]
+fn the_examples_message_views_match_the_flows_they_are_for() {
+    let get = "GET / HTTP/1.1\r\nHost: a\r\n\r\n";
+    let post = "POST / HTTP/1.1\r\nHost: a\r\n\r\n";
+    let bearer = "GET / HTTP/1.1\r\nHost: a\r\nAuthorization: Bearer x.y.z\r\n\r\n";
+    let cookie = "GET / HTTP/1.1\r\nHost: a\r\nCookie: session=x\r\n\r\n";
+    let action = "POST / HTTP/1.1\r\nHost: a\r\nNext-Action: 40aa\r\n\r\n";
+    // Example, request heads its tab is shown on, and heads it is not.
+    let cases = [
+        ("jwt", vec![bearer], vec![get, post]),
+        ("csrf-poc", vec![post], vec![get]),
+        ("session-cookie", vec![cookie], vec![get, post]),
+        ("modern-stack", vec![action], vec![get, post, bearer]),
+        ("minimizer", vec![get, post, bearer], vec![]),
+    ];
+    let examples = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../extensions/examples");
+    for (name, shown, hidden) in cases {
+        let text =
+            std::fs::read_to_string(examples.join(name).join("oxytalon-extension.toml")).unwrap();
+        let manifest = oxytalon_ext::manifest::Manifest::parse(&text).unwrap();
+        let view = manifest
+            .views
+            .iter()
+            .find(|v| v.kind == ViewKind::Message)
+            .unwrap();
+        let when = view.when.as_deref().unwrap();
+        let query = oxytalon_store::Query::parse(when).unwrap();
+        let matches = |head: &str| {
+            let mut f = new_flow("/");
+            f.method = head.split(' ').next().unwrap().into();
+            f.request.head = head.as_bytes().to_vec();
+            query.matches_flow(None, &f)
+        };
+        for head in shown {
+            assert!(matches(head), "{name}: {when} leaves out {head:?}");
+        }
+        for head in hidden {
+            assert!(!matches(head), "{name}: {when} takes {head:?}");
+        }
+    }
 }

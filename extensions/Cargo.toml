@@ -14,6 +14,8 @@ members = [
     "examples/csrf-core",
     "examples/session-cookie",
     "examples/session-cookie-core",
+    "examples/minimizer",
+    "examples/minimizer-core",
     "examples/modern-stack",
     "examples/modern-stack-core",
 ]

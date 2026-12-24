@@ -17,6 +17,7 @@ declare -A EXAMPLES=(
   [oxytalon-ext-payloads]=payloads
   [oxytalon-ext-csrf]=csrf-poc
   [oxytalon-ext-session-cookie]=session-cookie
+  [oxytalon-ext-minimizer]=minimizer
   [oxytalon-ext-modern-stack]=modern-stack
 )
 

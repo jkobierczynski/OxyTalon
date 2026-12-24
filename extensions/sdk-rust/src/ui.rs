@@ -28,7 +28,7 @@ pub fn text(s: impl Into<String>) -> Json {
     node("text", vec![("text", Json::Str(s.into()))])
 }
 
-/// Text with a style (`strong`, `muted`, `error`, `success`).
+/// Text with a style (`normal`, `strong`, `muted`, `error`).
 pub fn text_styled(s: impl Into<String>, style: &str) -> Json {
     node(
         "text",

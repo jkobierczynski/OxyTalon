@@ -350,7 +350,7 @@ host.
 proof-of-concept generator, the third example. It adds a **builder tab** where
 you paste a request and get the HTML a third-party page would use to make a
 logged-in victim's browser replay it, and a **message tab** on state-changing
-flows (`when = "method != \"GET\" AND method != \"HEAD\""`) that builds the PoC
+flows (`when = "method!=GET AND method!=HEAD"`; no spaces around an operator) that builds the PoC
 for that request at once. It picks an auto-posting `<form>` when the request
 allows one (GET, or POST with a form enctype) and a `fetch()` with
 `credentials: "include"` otherwise, and warns about SameSite cookies,
@@ -359,6 +359,44 @@ workbench it needs no capabilities and sends nothing — its one command is risk
 `read` and only builds markup. The request parsing and HTML building are pure
 logic in [`csrf-core`](../extensions/examples/csrf-core), unit-tested on the
 host.
+
+[`examples/session-cookie`](../extensions/examples/session-cookie) is a
+workbench for the signed session cookies of Flask, Django and Rails: it decodes
+them, tries a list of weak secrets and signs changed ones again. It needs no
+capabilities and sends nothing.
+
+[`examples/minimizer`](../extensions/examples/minimizer) is a request
+minimizer, and an example of an extension that **sends**. It sends a request
+again without some of its headers, cookies and parameters, compares the
+answers, and gives back the shortest request that still gets the same one: what
+a report should show, and a better start for fuzzing. There is a **Minimizer
+tab** to paste a request into and a **Minimize tab** on every captured flow.
+
+It asks for the `http-send` capability, and its one command, `minimize`, has
+risk `send` with `max_sends = 150`. That is all the access it has: the host
+checks every request against the project's scope, records it as a flow
+(`component=ext:minimizer`) and refuses the 151st, and an agent needs approval
+for the whole run. On top of that it refuses methods other than `GET`, `HEAD`
+and `OPTIONS` until you allow them, because each send may change data on the
+target. Run it from the command line with:
+
+```sh
+oxytalon ext run minimizer minimize --params '{"url": "https://app.example/", "raw": "GET /list?id=7 HTTP/1.1\r\nHost: app.example\r\n\r\n"}'
+```
+
+Two things matter to a command that sends many requests. The fuel and the
+memory limit are for the whole run, not per answer, so it looks at the first
+256 KB of each answer and stops by itself before the fuel is used up. And the
+SDK's allocator reuses memory only when everything, or the newest allocation,
+has been freed, so it lets go of each answer before it allocates anything else.
+The search and the comparison are pure logic in
+[`minimizer-core`](../extensions/examples/minimizer-core), unit-tested on the
+host against fake targets.
+
+[`examples/modern-stack`](../extensions/examples/modern-stack) finds Supabase
+projects, Firebase databases and Next.js Server Actions in traffic with a
+passive check, and has two commands that send (`probe-supabase`,
+`probe-firebase`) to see which tables and paths are publicly readable.
 
 ## Other languages
 
