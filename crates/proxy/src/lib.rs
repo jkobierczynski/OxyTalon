@@ -16,7 +16,7 @@ pub mod ws;
 
 pub use ca::{CaHandle, CaInfo, CertificateAuthority};
 pub use pipeline::{
-    BODY_LIMIT, BoxFuture, Direction, Interest, Message, Outcome, Pipeline, Stage, Verdict,
+    BODY_LIMIT, BoxFuture, Direction, Handoff, Interest, Message, Outcome, Pipeline, Stage, Verdict,
 };
 pub use server::{FlowSink, Proxy, ProxyConfig, bind};
 pub use ws::{WS_CAPTURE_LIMIT, WS_HOLD_LIMIT, WsAction, WsSink, WsVerdict};

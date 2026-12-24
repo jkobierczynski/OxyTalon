@@ -832,6 +832,7 @@ mod tests {
                     replacement: "POST /rewritten".into(),
                     filter: None,
                     update_content_length: false,
+                    transform: None,
                 },
             )
             .unwrap();

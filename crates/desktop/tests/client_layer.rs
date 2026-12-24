@@ -2680,6 +2680,14 @@ fn match_replace_presets_through_the_client_layer() {
     });
     assert_eq!(rules.len(), 1);
     assert_eq!(rules[0].spec.as_ref().unwrap().part, "header_line");
+
+    // The dialog's test: polled, and an unknown flow is an answer.
+    let rx = h.backend.test_rule(rules[0].spec.clone().unwrap(), 1);
+    let e = rx
+        .recv_timeout(std::time::Duration::from_secs(10))
+        .expect("an answer")
+        .unwrap_err();
+    assert!(e.contains('1'), "{e}");
 }
 
 /// The Render tab: a real headless browser draws a page. Offline (the

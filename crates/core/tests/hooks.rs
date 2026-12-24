@@ -236,6 +236,7 @@ fn rule(
         replacement: replacement.into(),
         filter: None,
         update_content_length: false,
+        transform: None,
     }
 }
 
@@ -386,6 +387,21 @@ async fn held(h: &mut Harness) -> u64 {
 
 fn text(b: &[u8]) -> String {
     String::from_utf8_lossy(b).into_owned()
+}
+
+/// Let go of the engine and wait until it is gone. Its background workers
+/// hold it for a moment while they look for work, and the project stays
+/// locked until the last one lets go.
+async fn closed(e: Arc<Engine>) {
+    let weak = Arc::downgrade(&e);
+    drop(e);
+    for _ in 0..1000 {
+        if weak.strong_count() == 0 {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    panic!("the engine is still in use");
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -1176,4 +1192,244 @@ async fn parameter_rules_rewrite_query_and_form_with_the_length_following() {
     let f = flow_at(&h, "/p").await;
     let orig = f.original_request.expect("original request kept");
     assert_eq!(text(&orig.body.data), body);
+}
+
+/// Base64 JSON in a query, a form and a JSON body, decoded for the rules
+/// after it and for Intercept.
+fn decode(part: RulePart, pattern: &str, group: u32) -> RuleSpec {
+    RuleSpec {
+        update_content_length: true,
+        transform: Some(oxytalon_store::RuleTransform {
+            steps: vec!["d_base64".into()],
+            group,
+            restore: true,
+            back: Vec::new(),
+        }),
+        ..rule(
+            RuleDirection::Request,
+            part,
+            None,
+            MatchKind::Regex,
+            pattern,
+            "",
+        )
+    }
+}
+
+/// Send raw bytes through the proxy and give the status and body back.
+fn send_raw(proxy: SocketAddr, raw: String) -> tokio::task::JoinHandle<(u16, String, String)> {
+    tokio::spawn(async move {
+        let mut c = TcpStream::connect(proxy).await.unwrap();
+        c.write_all(raw.as_bytes()).await.unwrap();
+        read_response(&mut c).await
+    })
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn decoded_values_are_plain_in_intercept_and_encoded_on_the_way_out() {
+    let (origin, seen) = plain_origin().await;
+    let mut h = start().await;
+    let port = origin.port();
+    for spec in [
+        decode(RulePart::ParamValue, r"^eyJ[A-Za-z0-9+/]+={0,2}$", 0),
+        decode(RulePart::Body, r#""(eyJ[A-Za-z0-9+/]+={0,2})""#, 1),
+    ] {
+        h.engine.add_match_replace_rule(&me(), spec).unwrap();
+    }
+    h.engine
+        .set_intercept(
+            &me(),
+            InterceptSettings {
+                enabled: true,
+                filter: None,
+                responses: false,
+                websockets: false,
+            },
+        )
+        .unwrap();
+    // {"role":"user"}; the first without the padding an encoder would add.
+    let q = "eyJyb2xlIjoidXNlciJ9";
+    let raw = |path: &str| {
+        let body = format!(r#"{{"data":"{q}","n":1}}"#);
+        format!(
+            "POST http://localhost:{port}{path}?d={q}&x=1 HTTP/1.1\r\nHost: localhost:{port}\r\n\
+             Content-Type: application/json\r\nContent-Length: {}\r\n\r\n{body}",
+            body.len()
+        )
+    };
+
+    // Forwarded as held: the target gets the bytes the client sent, and the
+    // flow does not count as changed.
+    let client = send_raw(h.proxy, raw("/same"));
+    let id = held(&mut h).await;
+    let item = text(&h.engine.intercepted_item(id).unwrap().raw);
+    assert!(
+        item.contains(
+            r#"?d=<@urlencode_plus><@base64>{"role":"user"}</@base64></@urlencode_plus>&x=1 HTTP"#
+        ),
+        "{item}"
+    );
+    assert!(
+        item.contains(r#"{"data":"<@base64>{"role":"user"}</@base64>","n":1}"#),
+        "{item}"
+    );
+    h.engine
+        .forward_intercepted(&me(), id, None, false)
+        .unwrap();
+    assert_eq!(client.await.unwrap().0, 200);
+    let sent = raw("/same").replace(&format!("http://localhost:{port}/"), "/");
+    assert_eq!(text(seen.lock().unwrap().last().unwrap()), sent);
+    let f = flow_at(&h, "/same").await;
+    assert!(f.original_request.is_none());
+    let actions: Vec<_> = f.flow.hooks.iter().map(|k| k.action.as_str()).collect();
+    assert_eq!(
+        actions,
+        ["modified", "forwarded", "restored"],
+        "{:?}",
+        f.flow.hooks
+    );
+
+    // Edited as plain text: encoded again, with the length right.
+    let client = send_raw(h.proxy, raw("/edit"));
+    let id = held(&mut h).await;
+    let edit = text(&h.engine.intercepted_item(id).unwrap().raw)
+        .replace(r#"{"role":"user"}"#, r#"{"role":"admin & co"}"#);
+    h.engine
+        .forward_intercepted(&me(), id, Some(edit.into_bytes()), true)
+        .unwrap();
+    assert_eq!(client.await.unwrap().0, 200);
+    let got = text(seen.lock().unwrap().last().unwrap());
+    // {"role":"admin & co"}
+    let new = "eyJyb2xlIjoiYWRtaW4gJiBjbyJ9";
+    let body = format!(r#"{{"data":"{new}","n":1}}"#);
+    assert!(
+        got.starts_with(&format!("POST /edit?d={new}&x=1 HTTP/1.1\r\n")),
+        "{got}"
+    );
+    assert!(
+        got.contains(&format!("Content-Length: {}\r\n", body.len())),
+        "{got}"
+    );
+    assert!(got.ends_with(&body), "{got}");
+
+    // An edit that breaks the tags is not sent.
+    let before = seen.lock().unwrap().len();
+    let client = send_raw(h.proxy, raw("/broken"));
+    let id = held(&mut h).await;
+    let edit = text(&h.engine.intercepted_item(id).unwrap().raw).replace("</@base64>", "");
+    h.engine
+        .forward_intercepted(&me(), id, Some(edit.into_bytes()), true)
+        .unwrap();
+    let (status, _, why) = client.await.unwrap();
+    assert_ne!(status, 200);
+    assert!(why.contains("could not be encoded again"), "{why}");
+    assert_eq!(seen.lock().unwrap().len(), before);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn later_rules_work_on_decoded_text_and_workflows_undo_an_apps_own_encoding() {
+    let (origin, seen) = plain_origin().await;
+    let h = start().await;
+    let port = origin.port();
+    // The app's own scheme: base64 of the text turned around.
+    for (name, code) in [
+        ("app-open", "input.split('').reverse().join('')"),
+        ("app-close", "input.split('').reverse().join('')"),
+    ] {
+        h.engine
+            .save_workflow(
+                &me(),
+                &serde_json::from_value(serde_json::json!({
+                    "name": name, "max_sends": 0,
+                    "steps": [
+                        { "op": "javascript", "code": code, "input": "{{payload}}", "into": "out" },
+                        { "op": "output", "value": "{{out}}" }
+                    ]
+                }))
+                .unwrap(),
+            )
+            .unwrap();
+    }
+    let mut open = decode(RulePart::ParamValue, "^[A-Za-z0-9+/]{8,}={0,2}$", 0);
+    open.transform = Some(oxytalon_store::RuleTransform {
+        steps: vec!["d_base64".into(), "workflow(app-open)".into()],
+        group: 0,
+        restore: true,
+        back: vec!["workflow(app-close)".into(), "base64".into()],
+    });
+    // A workflow that is not there is refused when the rule is added.
+    let mut missing = open.clone();
+    missing.transform.as_mut().unwrap().steps[1] = "workflow(nope)".into();
+    let e = h.engine.add_match_replace_rule(&me(), missing).unwrap_err();
+    assert!(e.message.contains("nope"), "{e}");
+    h.engine.add_match_replace_rule(&me(), open).unwrap();
+    h.engine
+        .add_match_replace_rule(
+            &me(),
+            rule(
+                RuleDirection::Request,
+                RulePart::ParamValue,
+                None,
+                MatchKind::Literal,
+                "role=user",
+                "role=root",
+            ),
+        )
+        .unwrap();
+    // "role=user;id=7" reversed, in base64; `q` is not touched.
+    let raw = format!(
+        "GET http://localhost:{port}/w?t=Nz1kaTtyZXN1PWVsb3I%3D&q=a%20b HTTP/1.1\r\nHost: localhost:{port}\r\n\r\n"
+    );
+    assert_eq!(send_raw(h.proxy, raw).await.unwrap().0, 200);
+    let got = text(seen.lock().unwrap().last().unwrap());
+    // "role=root;id=7" reversed, in base64.
+    assert!(
+        got.starts_with("GET /w?t=Nz1kaTt0b29yPWVsb3I%3D&q=a%20b HTTP/1.1\r\n"),
+        "{got}"
+    );
+    // The transform module off: the value goes out as it came.
+    h.engine
+        .set_module_enabled(&me(), "transform", false)
+        .unwrap();
+    let raw = format!(
+        "GET http://localhost:{port}/off?t=Nz1kaTtyZXN1PWVsb3I%3D HTTP/1.1\r\nHost: localhost:{port}\r\n\r\n"
+    );
+    assert_eq!(send_raw(h.proxy, raw).await.unwrap().0, 200);
+    let got = text(seen.lock().unwrap().last().unwrap());
+    assert!(
+        got.starts_with("GET /off?t=Nz1kaTtyZXN1PWVsb3I%3D HTTP"),
+        "{got}"
+    );
+    let f = flow_at(&h, "/off").await;
+    assert_eq!(f.flow.hooks[0].action, "not_transformed");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_rule_is_tried_on_a_stored_flow() {
+    let (origin, seen) = plain_origin().await;
+    let h = start().await;
+    let port = origin.port();
+    let raw = format!(
+        "GET http://localhost:{port}/t?d=eyJhIjoxfQ&e=eyJhIjoxfQ%3D%3D HTTP/1.1\r\nHost: localhost:{port}\r\n\r\n"
+    );
+    assert_eq!(send_raw(h.proxy, raw).await.unwrap().0, 200);
+    let id = flow_at(&h, "/t").await.flow.id.0;
+    let padded = decode(RulePart::ParamValue, r"^eyJ[A-Za-z0-9+/]+==$", 0);
+    let t = h.engine.test_match_replace_rule(&padded, id).unwrap();
+    assert!(t.changed);
+    assert_eq!((t.decoded, t.encodes_the_same), (1, Some(true)));
+    assert!(text(&t.head).contains(r#"<@base64>{"a":1}</@base64>"#));
+    // Without padding it does not encode to the same bytes, and says so.
+    let any = decode(RulePart::ParamValue, r"^eyJ[A-Za-z0-9+/]+={0,2}$", 0);
+    let t = h.engine.test_match_replace_rule(&any, id).unwrap();
+    assert_eq!((t.decoded, t.encodes_the_same), (2, Some(false)));
+    assert!(!t.notes.is_empty());
+    // A filter that leaves the flow out.
+    let mut filtered = any;
+    filtered.filter = Some("host:other.test".into());
+    let t = h.engine.test_match_replace_rule(&filtered, id).unwrap();
+    assert!(!t.changed && t.notes[0].contains("filter"));
+    // Nothing was stored or sent.
+    assert!(h.engine.match_replace_rules().unwrap().is_empty());
+    assert_eq!(seen.lock().unwrap().len(), 1);
 }
