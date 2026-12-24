@@ -106,6 +106,10 @@ pub const SOURCE_API: &str = "api";
 /// The `source` of findings the DOM security scanner raises (DOM XSS and the
 /// other client-side classes).
 pub const SOURCE_DOM: &str = "dom";
+/// The `source` of findings Collaborator Everywhere raises (an out-of-band
+/// callback for a payload it injected into a trust header of proxied
+/// traffic).
+pub const SOURCE_EVERYWHERE: &str = "everywhere";
 
 /// Migration 12: for active-scan findings, the attack payload that
 /// triggered the finding (first occurrence; redacted like evidence).
@@ -738,6 +742,27 @@ impl Store {
         raised_by: &Origin,
     ) -> Result<Vec<Recorded>, Error> {
         self.record_issues_from(flow, issues, &[], payloads, Some(SOURCE_ACTIVE), raised_by)
+    }
+
+    /// [`Self::record_issues`] for Collaborator Everywhere findings: `source`
+    /// is [`SOURCE_EVERYWHERE`] and each issue's payload names the OAST
+    /// payload that was injected into the header (`payloads` is parallel to
+    /// `issues`).
+    pub fn record_everywhere_issues(
+        &mut self,
+        flow: &FindingFlow<'_>,
+        issues: &[Issue],
+        payloads: &[Option<String>],
+        raised_by: &Origin,
+    ) -> Result<Vec<Recorded>, Error> {
+        self.record_issues_from(
+            flow,
+            issues,
+            &[],
+            payloads,
+            Some(SOURCE_EVERYWHERE),
+            raised_by,
+        )
     }
 
     /// [`Self::record_issues`] for access-control findings: `source` is
