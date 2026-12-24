@@ -193,6 +193,14 @@ impl StepperUi {
         self.selected = self.selected.min(self.chain.steps.len().saturating_sub(1));
     }
 
+    /// Take step `i` out of the chain; the last one leaves it empty.
+    fn remove(&mut self, i: usize) {
+        if i < self.chain.steps.len() {
+            self.chain.steps.remove(i);
+        }
+        self.changed_steps();
+    }
+
     fn leave_to(&mut self, to: Leave) {
         if self.dirty() && !self.chain.steps.is_empty() {
             self.leave = Some(to);
@@ -421,6 +429,12 @@ impl App {
             .default_size(270.0)
             .min_size(150.0)
             .show(ui, |ui| self.stepper_steps(ui));
+        if self.stepper.chain.steps.is_empty() {
+            // The last step was just removed: there is no request and no
+            // answer to draw beside the list any more.
+            ui.ctx().request_repaint();
+            return;
+        }
         let w = ui.available_width();
         Pane::right("stepper-answer")
             .resizable(true)
@@ -734,8 +748,7 @@ impl App {
                 .on_hover_text("Remove it from the chain")
                 .clicked()
             {
-                s.chain.steps.remove(i);
-                changed = true;
+                s.remove(i);
             }
             if changed {
                 s.changed_steps();
@@ -1101,5 +1114,88 @@ mod tests {
         s.sync_request();
         assert!(s.chain.steps[0].request.starts_with("GET /9"));
         assert!(s.chain.steps[1].request.starts_with("GET /1"));
+    }
+
+    #[test]
+    fn every_step_can_be_removed() {
+        let mut s = StepperUi::default();
+        s.chain.add("https://a.test", "GET /1 HTTP/1.1\r\n\r\n");
+        s.chain.add("https://a.test", "GET /2 HTTP/1.1\r\n\r\n");
+        s.selected = 1;
+        s.sync_request();
+        s.remove(1);
+        assert_eq!(s.selected, 0);
+        s.sync_request();
+        assert!(s.request.bytes().starts_with(b"GET /1"));
+        s.remove(0);
+        // What the view still asks for in the frame of the click.
+        assert!(s.chain.steps.is_empty());
+        assert!(s.chain.problems(s.selected).is_empty());
+        assert!(s.chain.values_before(s.selected).is_empty());
+        s.sync_request();
+        assert!(s.loaded.is_none());
+        // A new first step does not show the removed one's text.
+        s.selected = s.chain.add("https://b.test", "GET /3 HTTP/1.1\r\n\r\n");
+        s.changed_steps();
+        s.sync_request();
+        assert!(s.request.bytes().starts_with(b"GET /3"));
+    }
+
+    /// Where `text` was drawn, in the shapes of a frame.
+    fn drawn(shape: &egui::Shape, text: &str) -> Option<egui::Pos2> {
+        match shape {
+            egui::Shape::Text(t) if t.galley.text() == text => {
+                Some(t.visual_bounding_rect().center())
+            }
+            egui::Shape::Vec(v) => v.iter().find_map(|s| drawn(s, text)),
+            _ => None,
+        }
+    }
+
+    /// One frame of the view; where `text` is in it.
+    fn frame(
+        ctx: &egui::Context,
+        app: &mut App,
+        events: Vec<egui::Event>,
+        text: &str,
+    ) -> Option<egui::Pos2> {
+        let input = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(1400.0, 800.0),
+            )),
+            events,
+            ..Default::default()
+        };
+        let mut full = ctx.run_ui(input, |ui| app.stepper_view(ui));
+        full.textures_delta.clear();
+        full.shapes.iter().find_map(|s| drawn(&s.shape, text))
+    }
+
+    #[test]
+    fn removing_the_last_step_shows_the_empty_view() {
+        let ctx = egui::Context::default();
+        let mut app = App::new(&ctx, None, crate::app::View::Stepper).unwrap();
+        // Nothing here may touch the settings of whoever runs the test.
+        app.config_path = None;
+        for n in 1..=2 {
+            let request = format!("GET /{n} HTTP/1.1\r\n\r\n");
+            app.stepper.chain.add("https://a.test", &request);
+        }
+        for left in [1, 0] {
+            frame(&ctx, &mut app, vec![], "Remove");
+            let pos = frame(&ctx, &mut app, vec![], "Remove").expect("the button");
+            let press = |pressed| egui::Event::PointerButton {
+                pos,
+                button: egui::PointerButton::Primary,
+                pressed,
+                modifiers: egui::Modifiers::NONE,
+            };
+            frame(&ctx, &mut app, vec![egui::Event::PointerMoved(pos)], "");
+            frame(&ctx, &mut app, vec![press(true)], "");
+            frame(&ctx, &mut app, vec![press(false)], "");
+            assert_eq!(app.stepper.chain.steps.len(), left);
+        }
+        assert!(frame(&ctx, &mut app, vec![], "Start with an empty request").is_some());
     }
 }
