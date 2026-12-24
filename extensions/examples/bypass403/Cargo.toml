@@ -1,0 +1,16 @@
+[package]
+name = "oxytalon-ext-bypass403"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.97"
+license = "MIT OR Apache-2.0"
+description = "403 bypasser: an example OxyTalon extension that re-sends a forbidden request with path, header and method variations and reports which changed the status."
+repository = "https://github.com/jkobierczynski/OxyTalon"
+publish = false
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+oxytalon-extension-sdk = { path = "../../sdk-rust" }
+bypass403-core = { path = "../bypass403-core" }

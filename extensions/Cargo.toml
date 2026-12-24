@@ -20,6 +20,8 @@ members = [
     "examples/modern-stack-core",
     "examples/wsdl",
     "examples/wsdl-core",
+    "examples/bypass403",
+    "examples/bypass403-core",
 ]
 
 [workspace.package]

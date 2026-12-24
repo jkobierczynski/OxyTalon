@@ -22,6 +22,8 @@ extensions/
     modern-stack/          the modern-stack workbench component (uses the SDK + modern-stack-core)
     wsdl-core/             pure WSDL and XML Schema reading and SOAP writing, unit-tested on the host
     wsdl/                  the WSDL request builder component (sends; uses the SDK + wsdl-core)
+    bypass403-core/        pure request-variation logic for the 403 bypasser, unit-tested on the host
+    bypass403/             the 403 bypasser component (sends; uses the SDK + bypass403-core)
   registry-template/       the files of a registry kept on GitHub (see its KEEPING.md)
   scripts/build.sh         builds every example into an installable bundle under dist/
 ```
