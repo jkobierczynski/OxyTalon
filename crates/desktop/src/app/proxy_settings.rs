@@ -114,6 +114,7 @@ pub(crate) struct ProxySettingsUi {
     mods: ModsUi,
     connection: ConnectionUi,
     pwnfox: PwnFoxUi,
+    collab: CollabEverywhereUi,
     user_defaults: DefaultsUi,
 }
 
@@ -160,6 +161,52 @@ impl PwnFoxUi {
         self.reply
             .as_ref()
             .map(|r| r.settings.and_then(|s| s.enabled).unwrap_or(true))
+    }
+}
+
+/// Collaborator Everywhere: the daemon's answer and the headers and host globs
+/// being edited (one per line). Saved whole with `SetCollabEverywhere`.
+#[derive(Default)]
+pub(crate) struct CollabEverywhereUi {
+    reply: Option<pb::CollabEverywhere>,
+    saved: pb::CollabEverywhereSettings,
+    /// Trust headers to inject into, one per line.
+    headers: String,
+    /// Host globs to inject into, one per line (empty = every in-scope host).
+    hosts: String,
+}
+
+/// A text area with one entry per line, blanks and surrounding space dropped.
+fn one_per_line(text: &str) -> Vec<String> {
+    text.lines()
+        .map(str::trim)
+        .filter(|l| !l.is_empty())
+        .map(String::from)
+        .collect()
+}
+
+impl CollabEverywhereUi {
+    /// The draft as settings: one entry per non-blank line.
+    fn draft(&self) -> pb::CollabEverywhereSettings {
+        pb::CollabEverywhereSettings {
+            headers: one_per_line(&self.headers),
+            hosts: one_per_line(&self.hosts),
+        }
+    }
+
+    fn dirty(&self) -> bool {
+        self.reply.is_some() && self.draft() != self.saved
+    }
+
+    /// Take the daemon's settings, keeping edits in progress.
+    fn take(&mut self, r: pb::CollabEverywhere) {
+        let s = r.settings.clone().unwrap_or_default();
+        if !self.dirty() || self.draft() == s {
+            self.headers = s.headers.join("\n");
+            self.hosts = s.hosts.join("\n");
+        }
+        self.saved = s;
+        self.reply = Some(r);
     }
 }
 
@@ -578,6 +625,10 @@ impl App {
             self.proxy_settings.pwnfox.reply = Some(p);
             return;
         }
+        if let Reply::CollabEverywhere(c) = r {
+            self.proxy_settings.collab.take(c);
+            return;
+        }
         if let Reply::ProjectDefaults(d) = r {
             let u = &mut self.proxy_settings.user_defaults;
             u.reply = Some(d);
@@ -644,6 +695,7 @@ impl App {
             self.backend.response_mods();
             self.backend.proxy_connection();
             self.backend.pwnfox();
+            self.backend.collab_everywhere();
             self.backend.project_defaults();
         }
         let dirty = self.proxy_settings.dirty();
@@ -743,6 +795,8 @@ impl App {
                 self.connection_section(ui);
                 ui.add_space(crate::panes::z(14.0));
                 self.pwnfox_section(ui);
+                ui.add_space(crate::panes::z(14.0));
+                self.collab_section(ui);
                 ui.add_space(crate::panes::z(14.0));
                 self.panes_section(ui);
                 ui.add_space(crate::panes::z(14.0));
@@ -1170,6 +1224,71 @@ impl App {
         );
         if want != on {
             self.backend.set_pwnfox(want);
+        }
+    }
+
+    fn collab_section(&mut self, ui: &mut egui::Ui) {
+        ui.heading("Collaborator Everywhere");
+        ui.label(
+            RichText::new(
+                "When the Collaborator Everywhere module is on, the proxy adds a unique OAST \
+                 payload to the trust headers below of every in-scope request you browse, so a \
+                 blind SSRF or header-trust bug calls back out of band. Turn the module on under \
+                 Project > Modules and configure OAST under Collaborator; the header is only \
+                 added when the message has none of that name. Leave the hosts empty to inject \
+                 into every in-scope host, or list host globs (name, *.domain, *) to narrow it.",
+            )
+            .weak(),
+        );
+        let c = &mut self.proxy_settings.collab;
+        let Some(reply) = c.reply.clone() else {
+            ui.label(RichText::new("loading…").weak());
+            return;
+        };
+        if reply.is_default {
+            ui.label(RichText::new("Using the default trust headers.").weak());
+        }
+        ui.add_space(crate::panes::z(4.0));
+        ui.label(RichText::new("Trust headers (one per line)").strong());
+        ui.add(
+            egui::TextEdit::multiline(&mut c.headers)
+                .desired_rows(4)
+                .desired_width(f32::INFINITY)
+                .hint_text("X-Forwarded-Host"),
+        );
+        ui.add_space(crate::panes::z(4.0));
+        ui.label(RichText::new("Hosts to inject into (one per line)").strong());
+        ui.add(
+            egui::TextEdit::multiline(&mut c.hosts)
+                .desired_rows(2)
+                .desired_width(f32::INFINITY)
+                .hint_text("empty = every in-scope host"),
+        );
+        if c.headers.trim().is_empty() {
+            ui.label(RichText::new("No headers: nothing is injected.").color(super::AMBER));
+        }
+        let dirty = c.dirty();
+        let mut save = false;
+        ui.horizontal(|ui| {
+            save = ui.add_enabled(dirty, egui::Button::new("Save")).clicked();
+            if ui.add_enabled(dirty, egui::Button::new("Revert")).clicked() {
+                c.headers = c.saved.headers.join("\n");
+                c.hosts = c.saved.hosts.join("\n");
+            }
+            if ui
+                .button("Defaults")
+                .on_hover_text("Put the default trust headers in the editor (Save to keep them)")
+                .clicked()
+            {
+                c.headers = reply.default_headers.join("\n");
+            }
+            if dirty {
+                ui.label(RichText::new("unsaved changes").color(super::AMBER));
+            }
+        });
+        if save {
+            let d = c.draft();
+            self.backend.set_collab_everywhere(d.headers, d.hosts);
         }
     }
 

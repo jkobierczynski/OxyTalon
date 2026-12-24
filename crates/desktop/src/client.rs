@@ -950,6 +950,8 @@ pub enum Reply {
     /// HTTP version and connection settings (read or just saved).
     ProxyConnection(pb::ProxyConnection),
     PwnFox(pb::PwnFox),
+    /// Collaborator Everywhere settings (read or just saved).
+    CollabEverywhere(pb::CollabEverywhere),
     /// The user's defaults for new projects (read, saved or cleared).
     ProjectDefaults(pb::ProjectDefaults),
     /// The Highlighter's rules (read or just saved).
@@ -1478,6 +1480,28 @@ impl Backend {
                 .await?
                 .into_inner();
             Ok(Reply::PwnFox(r))
+        });
+    }
+
+    /// The Collaborator Everywhere settings (injected headers and host globs).
+    pub fn collab_everywhere(&self) {
+        self.call("GetCollabEverywhere", |mut c| async move {
+            let r = c
+                .get_collab_everywhere(pb::GetCollabEverywhereRequest {})
+                .await?
+                .into_inner();
+            Ok(Reply::CollabEverywhere(r))
+        });
+    }
+
+    /// Replace the Collaborator Everywhere headers and host globs.
+    pub fn set_collab_everywhere(&self, headers: Vec<String>, hosts: Vec<String>) {
+        self.call("SetCollabEverywhere", move |mut c| async move {
+            let r = c
+                .set_collab_everywhere(pb::CollabEverywhereSettings { headers, hosts })
+                .await?
+                .into_inner();
+            Ok(Reply::CollabEverywhere(r))
         });
     }
 
