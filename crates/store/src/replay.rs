@@ -298,12 +298,15 @@ impl Store {
         self.replay_session(&SessionRef::Id(id))
     }
 
-    /// All sessions, oldest first, without their request bytes.
+    /// All sessions without their request bytes, the one last sent or changed
+    /// first.
     pub fn replay_sessions(&self) -> Result<Vec<ReplaySession>, Error> {
         let mut stmt = self
             .conn
             .prepare(&format!(
-                "SELECT {COLS} FROM replay_sessions s ORDER BY s.id"
+                "SELECT {COLS} FROM replay_sessions s \
+                 ORDER BY max(s.updated_ms, coalesce((SELECT max(r.sent_ms) \
+                     FROM replay_sends r WHERE r.session_id = s.id), 0)) DESC, s.id DESC"
             ))
             .map_err(db_err)?;
         let rows = stmt.query_map([], session).map_err(db_err)?;
@@ -666,7 +669,11 @@ mod tests {
         };
         assert_eq!(set(&mut s, Some(own.clone())).unwrap().settings, Some(own));
         assert_eq!(
-            s.replay_sessions().unwrap()[0]
+            s.replay_sessions()
+                .unwrap()
+                .iter()
+                .find(|x| x.id == 1)
+                .unwrap()
                 .settings
                 .as_ref()
                 .map(|x| x.http2_reuse),
@@ -704,8 +711,11 @@ mod tests {
         assert_eq!(sends[0].error.as_deref(), Some("refused"));
         let list = s.replay_sessions().unwrap();
         assert_eq!(list.len(), 2);
-        assert_eq!(list[0].send_count, 1);
-        assert!(list[0].request.is_empty(), "listings leave out the bytes");
+        assert_eq!(list.iter().find(|x| x.id == 1).unwrap().send_count, 1);
+        assert!(
+            list.iter().all(|x| x.request.is_empty()),
+            "listings leave out the bytes"
+        );
 
         // Delete drops the session and its links, not the flow.
         let d = s
@@ -740,5 +750,36 @@ mod tests {
             ]
         );
         s.verify_audit().unwrap();
+    }
+
+    #[test]
+    fn the_session_last_sent_or_changed_is_listed_first() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut s = Store::create(dir.path()).unwrap();
+        let me = Origin::User("local".into());
+        for n in ["a", "b", "c"] {
+            s.create_replay_session(&me, n, &target(), b"x", None)
+                .unwrap();
+        }
+        let at = |s: &Store, id: i64, ms: i64| {
+            s.conn
+                .execute(
+                    "UPDATE replay_sessions SET updated_ms = ?1 WHERE id = ?2",
+                    [ms, id],
+                )
+                .unwrap();
+        };
+        let order =
+            |s: &Store| -> Vec<i64> { s.replay_sessions().unwrap().iter().map(|x| x.id).collect() };
+        for id in 1..=3 {
+            at(&s, id, 10);
+        }
+        assert_eq!(order(&s), [3, 2, 1], "the newest first when used alike");
+        at(&s, 2, 20);
+        assert_eq!(order(&s), [2, 3, 1], "a change brings it up");
+        let a = s.replay_session(&SessionRef::Id(1)).unwrap();
+        let f = s.insert_flow(&flow()).unwrap();
+        s.record_replay_send(&me, &a, f.0, "ok").unwrap();
+        assert_eq!(order(&s), [1, 2, 3], "and so does a send");
     }
 }

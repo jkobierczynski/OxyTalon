@@ -186,8 +186,13 @@ impl Versions {
     /// Clone the editor's current bytes into a new version tab and switch to
     /// it. Returns the bytes to load into the editor (the same bytes).
     pub fn new_version(&mut self, current: &[u8]) -> Option<Vec<u8>> {
-        let label = next_label(&self.items);
-        self.items.push(Version::new(label, current.to_vec()));
+        self.add(current, next_label(&self.items), current.to_vec())
+    }
+
+    /// Put `bytes` into a new version tab and switch to it, parking the
+    /// editor's current bytes. Returns the bytes to load into the editor.
+    pub fn add(&mut self, current: &[u8], label: String, bytes: Vec<u8>) -> Option<Vec<u8>> {
+        self.items.push(Version::new(label, bytes));
         self.switch(current, self.items.len() - 1)
     }
 

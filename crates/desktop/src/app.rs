@@ -66,6 +66,7 @@ mod pools;
 mod proxy_settings;
 mod render_view;
 mod replay_options;
+mod replay_sends;
 mod rule_dialog;
 mod scope;
 mod search;
@@ -496,7 +497,10 @@ pub struct App {
     sessions: Vec<pb::ReplaySession>,
     replay_selected: Option<i64>,
     replay: Option<pb::GetReplaySessionReply>,
+    /// The draft: the request being edited, the one Send sends.
     replay_editor: ByteEditor,
+    /// The past send looked at instead of the draft.
+    replay_sends: replay_sends::Sends,
     /// The Inspector beside Replay's request and response.
     replay_inspector: flow_view::EditorInspector,
     /// Edit as JSON for a gRPC request, and the session it was opened on.
@@ -697,6 +701,7 @@ impl App {
                 .with_pipes()
                 .with_tags_button()
                 .with_method_change(),
+            replay_sends: Default::default(),
             replay_inspector: Default::default(),
             replay_grpc: Default::default(),
             replay_grpc_for: None,
@@ -867,6 +872,7 @@ impl App {
         self.replay_confirm_delete = None;
         self.replay_selected = None;
         self.replay = None;
+        self.replay_sends.clear();
         self.response_shown = None;
         self.diff_rows.clear();
         self.agent = agent::AgentUi::default();
@@ -1112,6 +1118,7 @@ impl App {
             }
             Reply::Flow(FlowPurpose::ReplayResponse, f) => {
                 if Some(f.id) == self.response_shown {
+                    self.replay_sends.arrived(&f);
                     self.response_title = flow_title(&f);
                     let unpack = self.replay_options().unpack_compressed;
                     let bytes = f
@@ -1180,7 +1187,9 @@ impl App {
                 {
                     // Keep unsaved edits when only the send list changed.
                     self.replay_versions.ensure(&s.request);
-                    if !(same && self.replay_editor.is_modified()) {
+                    if same && self.replay_editor.is_modified() {
+                        self.replay_editor.set_saved(&s.request);
+                    } else if !same || self.replay_editor.bytes() != s.request {
                         self.replay_editor.set(s.request.clone());
                     }
                     self.replay = Some(*r);
@@ -1188,7 +1197,7 @@ impl App {
             }
             Reply::ReplaySaved(s) => {
                 if Some(s.id) == self.replay_selected {
-                    self.replay_editor.mark_saved();
+                    self.replay_editor.set_saved(&s.request);
                 }
                 self.log.info(format!("saved replay session {}", s.name));
             }
@@ -1197,12 +1206,15 @@ impl App {
                 if self.replay_selected == Some(id) {
                     self.replay_selected = None;
                     self.replay = None;
+                    self.replay_sends.clear();
                 }
                 self.backend.list_replay();
             }
             Reply::ReplaySent(r) => {
                 self.replay_sending = false;
-                self.replay_editor.mark_saved();
+                // The new send's response goes with the draft. What was saved
+                // comes with the session below: edits made meanwhile stay.
+                self.replay_sends.clear();
                 let flow = r.flow.clone().unwrap_or_default();
                 self.log.info(format!(
                     "sent: flow #{} {}",
@@ -1621,7 +1633,7 @@ impl App {
             .replay_versions
             .navigate(self.replay_editor.bytes(), back)
         {
-            self.replay_editor.set(restore);
+            self.replay_editor.load(restore);
         }
     }
 
@@ -1629,14 +1641,14 @@ impl App {
     /// version `k`.
     fn replay_switch_version(&mut self, k: usize) {
         if let Some(restore) = self.replay_versions.switch(self.replay_editor.bytes(), k) {
-            self.replay_editor.set(restore);
+            self.replay_editor.load(restore);
         }
     }
 
     /// Clone the current request into a new version tab and switch to it.
     fn replay_new_version(&mut self) {
         if let Some(restore) = self.replay_versions.new_version(self.replay_editor.bytes()) {
-            self.replay_editor.set(restore);
+            self.replay_editor.load(restore);
         }
     }
 
@@ -1645,7 +1657,7 @@ impl App {
     fn replay_delete_version(&mut self, k: usize) {
         if let Some(d) = self.replay_versions.delete(k) {
             if let Some(restore) = d.restore {
-                self.replay_editor.set(restore);
+                self.replay_editor.load(restore);
             }
             self.log
                 .info(format!("deleted request version {}", d.label));
@@ -1738,6 +1750,10 @@ impl App {
         if self.replay_sending || self.replay.is_none() {
             return;
         }
+        // Never send a request that is not the one on screen.
+        if self.replay_draft_hidden("send") {
+            return;
+        }
         self.replay_snapshot();
         let req = self
             .replay_editor
@@ -1756,12 +1772,24 @@ impl App {
         );
     }
 
+    /// A past send is on view, so what acts on the draft waits (and says so).
+    fn replay_draft_hidden(&mut self, what: &str) -> bool {
+        let past = self.replay_sends.flow();
+        if let Some(flow) = past {
+            self.log.info(format!(
+                "nothing to {what}: this is the past send #{flow}. Go back to the draft, or edit a copy"
+            ));
+        }
+        past.is_some()
+    }
+
     fn select_session(&mut self, id: i64) {
         if self.replay_selected != Some(id) {
             self.replay_selected = Some(id);
             self.replay = None;
             self.replay_note = None;
             self.replay_editor.set(Vec::new());
+            self.replay_sends.clear();
             self.replay_versions.clear();
             self.response_shown = None;
             self.response_view.set(Vec::new());
@@ -4380,7 +4408,12 @@ impl App {
                     .map(|(c, _)| c.to_string())
                     .collect();
                 let mut list = ui.available_rect_before_wrap();
-                list.set_height(ui.available_height() * 0.45);
+                // As tall as it was drawn last, so that a short list leaves the
+                // keys to the sends below it.
+                let drawn = egui::Id::unique("replay-sessions-drawn");
+                let most = ui.available_height() * 0.45;
+                let last = ui.data(|d| d.get_temp::<f32>(drawn));
+                list.set_height(last.map_or(most, |h| h.min(most)));
                 let keys = crate::nav::ListNav::begin_in(
                     ui,
                     list,
@@ -4394,7 +4427,7 @@ impl App {
                 }
                 egui::ScrollArea::vertical()
                     .id_salt("sessions")
-                    .max_height(ui.available_height() * 0.45)
+                    .max_height(most)
                     .auto_shrink([false, true])
                     .show(ui, |ui| {
                         if sessions.is_empty() {
@@ -4423,6 +4456,8 @@ impl App {
                             self.replay_collection_header(&h, name, in_it);
                         }
                     });
+                let end = ui.cursor().top();
+                ui.data_mut(|d| d.insert_temp(drawn, end - list.top()));
                 drop(groups);
                 self.sessions = sessions;
                 if let Some(id) = pick {
@@ -4437,67 +4472,7 @@ impl App {
                     }
                 }
                 ui.separator();
-                ui.strong("Sends");
-                let mut view = None;
-                egui::ScrollArea::vertical()
-                    .id_salt("sends")
-                    .auto_shrink(false)
-                    .show(ui, |ui| {
-                        let Some(r) = &self.replay else { return };
-                        if r.sends.is_empty() {
-                            ui.label(RichText::new("Not sent yet.").weak());
-                        }
-                        for s in r.sends.iter().rev() {
-                            ui.horizontal(|ui| {
-                                let outcome = match (s.status, &s.error) {
-                                    (Some(st), _) => RichText::new(st.to_string()).color(
-                                        status_color(Some(st), false, ui.visuals().text_color()),
-                                    ),
-                                    (None, Some(e)) => RichText::new(format!("ERR {e}")).color(RED),
-                                    _ => RichText::new("—"),
-                                };
-                                if ui
-                                    .selectable_label(
-                                        self.response_shown == Some(s.flow_id),
-                                        RichText::new(format!(
-                                            "#{} {}",
-                                            s.flow_id,
-                                            state::clock(s.sent_ms)
-                                        ))
-                                        .monospace(),
-                                    )
-                                    .clicked()
-                                {
-                                    view = Some(s.flow_id);
-                                }
-                                ui.label(outcome);
-                                if let Some(d) = s.duration_ms {
-                                    ui.label(RichText::new(format!("{d} ms")).weak());
-                                }
-                                if ui
-                                    .small_button("A")
-                                    .on_hover_text("Diff: left side")
-                                    .clicked()
-                                {
-                                    self.diff_a = s.flow_id.to_string();
-                                }
-                                if ui
-                                    .small_button("B")
-                                    .on_hover_text("Diff: right side")
-                                    .clicked()
-                                {
-                                    self.diff_b = s.flow_id.to_string();
-                                }
-                            });
-                        }
-                    });
-                if let Some(fid) = view {
-                    self.replay_note = None;
-                    self.response_shown = Some(fid);
-                    self.replay_tab = ReplayTab::Response;
-                    self.backend
-                        .get_flow(fid, 0, VIEW_BYTES, FlowPurpose::ReplayResponse);
-                }
+                self.replay_sends_ui(ui);
             });
         let Some(r) = self.replay.clone() else {
             ui.label(
@@ -4535,6 +4510,7 @@ impl App {
         });
         self.session_note_field(ui, &s);
         self.notes_line(ui, Ref::replay(s.id));
+        let past = self.replay_sends.flow();
         ui.horizontal(|ui| {
             let label = if self.replay_sending {
                 "Sending…"
@@ -4543,9 +4519,14 @@ impl App {
             };
             if ui
                 .add_enabled(
-                    !self.replay_sending,
+                    !self.replay_sending && past.is_none(),
                     egui::Button::new(RichText::new(label).strong()),
                 )
+                .on_disabled_hover_text(if past.is_some() {
+                    "This is a past send. Go back to the draft, or edit a copy of this request, to send."
+                } else {
+                    "Waiting for the response"
+                })
                 .on_hover_text(self.keymap.tip(
                     "Saves edits first, then sends the bytes as shown, with the session's options (⚙ Options).",
                     "replay.send",
@@ -4570,7 +4551,10 @@ impl App {
                     .suffix(" s"),
             );
             if ui
-                .add_enabled(self.replay_editor.is_modified(), egui::Button::new("Save"))
+                .add_enabled(
+                    past.is_none() && self.replay_editor.is_modified(),
+                    egui::Button::new("Save"),
+                )
                 .on_hover_text(self.keymap.tip("Save the edits", "replay.save"))
                 .clicked()
             {
@@ -4580,18 +4564,21 @@ impl App {
             }
             if ui
                 .button("Fuzz")
-                .on_hover_text("Load this request, as edited, into Intruder")
+                .on_hover_text("Load the request shown into Intruder")
                 .clicked()
             {
                 let t = s.target.clone().unwrap_or_default();
                 self.fuzz_bytes(
-                    format!("replay session {} (#{})", s.name, s.id),
+                    match past {
+                        Some(flow) => format!("replay send #{flow} of {}", s.name),
+                        None => format!("replay session {} (#{})", s.name, s.id),
+                    },
                     crate::client::FuzzBase {
                         label: String::new(),
                         url: format!("{}://{}:{}", t.scheme, t.host, t.port),
                         sni: t.sni,
                         http_version: t.http_version,
-                        request: self.replay_editor.bytes().to_vec(),
+                        request: self.replay_request_shown().bytes().to_vec(),
                     },
                 );
             }
@@ -4620,12 +4607,12 @@ impl App {
             let response = (self.replay_tab == ReplayTab::Response
                 && self.response_shown.is_some())
             .then_some(&mut self.response_view);
-            self.replay_inspector.show(
-                ui,
-                "replay-inspector",
-                Some(&mut self.replay_editor),
-                response,
-            );
+            let request = match past {
+                Some(_) => &mut self.replay_sends.view,
+                None => &mut self.replay_editor,
+            };
+            self.replay_inspector
+                .show(ui, "replay-inspector", Some(request), response);
         }
         if self.config.replay_columns {
             // Request left, response right, split by a handle the person
@@ -4771,10 +4758,22 @@ impl App {
         }
     }
 
-    /// Replay's request side: versions, edit history and the editor.
+    /// The request on view: the past send's, or the draft.
+    fn replay_request_shown(&self) -> &ByteEditor {
+        match self.replay_sends.flow() {
+            Some(_) => &self.replay_sends.view,
+            None => &self.replay_editor,
+        }
+    }
+
+    /// Replay's request side: versions, edit history and the editor, or the
+    /// past send picked in the list.
     fn replay_request_ui(&mut self, ui: &mut egui::Ui) {
+        if self.replay_sends.flow().is_some() {
+            return self.replay_sent_ui(ui);
+        }
         ui.label(
-            RichText::new("Request (sent as written, with the session's options; HTTP/2 targets: a rendered header block)")
+            RichText::new("Draft (sent as written, with the session's options; HTTP/2 targets: a rendered header block)")
                 .weak(),
         );
         // Request versions (Repeater-style tabs) and the edit history.
@@ -4822,10 +4821,17 @@ impl App {
         let with_response = self.response_shown.is_some();
         let ident = msg_panes::hash_of((
             self.replay_selected,
-            self.replay_editor.generation(),
+            self.replay_sends.flow(),
+            self.replay_request_shown().generation(),
             with_response.then(|| self.response_view.generation()),
         ));
-        let (req, resp) = (&self.replay_editor, &self.response_view);
+        let (req, resp) = (
+            match self.replay_sends.flow() {
+                Some(_) => &self.replay_sends.view,
+                None => &self.replay_editor,
+            },
+            &self.response_view,
+        );
         self.replay_panes.for_bytes(
             ctx,
             ident,

@@ -377,7 +377,9 @@ impl App {
                 self.hist.selection = self.history.rows.iter().map(|r| r.id).collect();
             }
             "replay.save" => {
-                if let Some(id) = self.replay_selected {
+                if let Some(id) = self.replay_selected
+                    && !self.replay_draft_hidden("save")
+                {
                     self.backend
                         .save_replay(id, self.replay_editor.bytes().to_vec());
                 }

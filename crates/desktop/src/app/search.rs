@@ -702,6 +702,8 @@ impl App {
             Goto::Replay(id) => {
                 self.view = View::Replay;
                 self.select_session(id);
+                // The search looked in the saved request.
+                self.replay_to_draft();
                 self.replay_editor.set_search(&find);
             }
             Goto::Js(hash) => {
