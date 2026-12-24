@@ -389,6 +389,21 @@ fn text(b: &[u8]) -> String {
     String::from_utf8_lossy(b).into_owned()
 }
 
+/// Let go of the engine and wait until it is gone. Its background workers
+/// hold it for a moment while they look for work, and the project stays
+/// locked until the last one lets go.
+async fn closed(e: Arc<Engine>) {
+    let weak = Arc::downgrade(&e);
+    drop(e);
+    for _ in 0..1000 {
+        if weak.strong_count() == 0 {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    panic!("the engine is still in use");
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn rules_rewrite_http1_request_header_and_response_body() {
     let (origin, seen) = plain_origin().await;
@@ -978,7 +993,7 @@ async fn interception_rules_persist_and_restore_intercept_at_start() {
     // Off at start by default, even after it was on.
     let e = open();
     e.set_intercept(&me(), on.clone()).unwrap();
-    drop(e);
+    closed(e).await;
     let e = open();
     assert!(!e.intercept_settings().enabled);
 
@@ -988,7 +1003,7 @@ async fn interception_rules_persist_and_restore_intercept_at_start() {
     rules.request.truncate(1);
     e.set_intercept_rules(&me(), rules.clone()).unwrap();
     e.set_intercept(&me(), on.clone()).unwrap();
-    drop(e);
+    closed(e).await;
     let e = open();
     assert_eq!(e.intercept_settings(), on);
     let stored = e.intercept_rules().unwrap();
