@@ -78,6 +78,77 @@ pub struct RuleSpec {
     /// After the rule changed the message, set `Content-Length` to the body length.
     #[serde(default)]
     pub update_content_length: bool,
+    /// Transform the match instead of replacing it with text.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub transform: Option<RuleTransform>,
+}
+
+/// Most steps in a rule's transform.
+pub const RULE_TRANSFORM_STEPS_MAX: usize = 16;
+
+/// What a rule does to its match instead of putting text in its place: a
+/// chain of transform tags, such as `d_url`, `d_base64` or
+/// `workflow(app-decrypt)`. The engine checks the steps themselves.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RuleTransform {
+    /// Tag names (with arguments in brackets), applied in order.
+    pub steps: Vec<String>,
+    /// The capture group to transform, 0 for the whole match; the rest of
+    /// the match stays as it is.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub group: u32,
+    /// A round trip: the later stages and the intercept queue see the
+    /// result, and what goes out carries it encoded again.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub restore: bool,
+    /// With `restore`: how to encode again. Empty: the opposite of `steps`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub back: Vec<String>,
+}
+
+fn is_zero(n: &u32) -> bool {
+    *n == 0
+}
+
+impl RuleTransform {
+    /// `d_url, d_base64 of group 1, encoded again on the way out`.
+    pub fn describe(&self) -> String {
+        let mut out = self.steps.join(", ");
+        if self.group > 0 {
+            out.push_str(&format!(" of group {}", self.group));
+        }
+        if self.restore {
+            out.push_str(", encoded again on the way out");
+            if !self.back.is_empty() {
+                out.push_str(&format!(" with {}", self.back.join(", ")));
+            }
+        }
+        out
+    }
+
+    fn validate(&mut self) -> Result<(), Error> {
+        for list in [&mut self.steps, &mut self.back] {
+            for s in list.iter_mut() {
+                *s = s.trim().to_string();
+            }
+            if list.len() > RULE_TRANSFORM_STEPS_MAX {
+                return Err(Error::invalid(format!(
+                    "a rule's transform takes at most {RULE_TRANSFORM_STEPS_MAX} steps"
+                )));
+            }
+        }
+        if self.steps.is_empty() {
+            return Err(Error::invalid(
+                "a rule's transform needs at least one step, such as d_base64",
+            ));
+        }
+        if !self.back.is_empty() && !self.restore {
+            return Err(Error::invalid(
+                "steps to encode again are only used when the rule restores",
+            ));
+        }
+        Ok(())
+    }
 }
 
 /// A stored rule. `position` is 1-based; rules apply in that order.
@@ -120,6 +191,19 @@ impl RuleSpec {
                 return Err(Error::invalid(
                     "an empty pattern adds the replacement as a header line: \
                      it must be `Name: value` (a name without spaces, one line)",
+                ));
+            }
+        }
+        if let Some(t) = &mut self.transform {
+            t.validate()?;
+            if self.pattern.is_empty() {
+                return Err(Error::invalid(
+                    "a transform needs a pattern: what to transform",
+                ));
+            }
+            if !self.replacement.is_empty() {
+                return Err(Error::invalid(
+                    "a rule either replaces its match with text or transforms it, not both",
                 ));
             }
         }
@@ -605,6 +689,7 @@ mod tests {
             replacement: "oxytalon".into(),
             filter: Some("host:*.acme.test".into()),
             update_content_length: false,
+            transform: None,
         }
     }
 

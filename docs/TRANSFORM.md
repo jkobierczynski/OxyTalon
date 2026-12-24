@@ -149,6 +149,7 @@ invalid is a tag error, so that request is not sent.
 | `from_charcodes` |  | decimal code points (any separator) to text | `<@from_charcodes>97,98</@from_charcodes>` | `ab` |
 | `fromcharcode` |  | a JavaScript String.fromCharCode(...) expression | `<@fromcharcode>ab</@fromcharcode>` | `String.fromCharCode(97,98)` |
 | `sql_char` | [dialect] = `'mysql'` | the text as a SQL character expression: mysql, mssql, oracle, postgres or sqlite | `<@sql_char(mssql)>ab</@sql_char>` | `CHAR(97)+CHAR(98)` |
+| `workflow` | name | run a saved workflow on the content (its payload) and take its output: for an application's own encoding; it must not send or run commands | `<@workflow(app-encode)>abc</@workflow>` | `cba` |
 
 ### string
 

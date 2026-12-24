@@ -156,6 +156,21 @@ fn set(e: &Engine, f: impl FnOnce(&mut HistoryLogging)) {
     e.set_proxy_logging(&me(), s).unwrap();
 }
 
+/// Let go of the engine and wait until it is gone. Its background workers
+/// hold it for a moment while they look for work, and the project stays
+/// locked until the last one lets go.
+async fn closed(e: Arc<Engine>) {
+    let weak = Arc::downgrade(&e);
+    drop(e);
+    for _ in 0..1000 {
+        if weak.strong_count() == 0 {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    panic!("the engine is still in use");
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn history_logging_follows_its_settings() {
     let dir = tempfile::tempdir().unwrap();
@@ -254,7 +269,7 @@ async fn history_logging_follows_its_settings() {
     );
     assert_eq!(e.proxy_logging().unwrap().settings, before);
     e.shutting_down(&Origin::System);
-    drop(e);
+    closed(e).await;
     let e = Engine::open(
         dir.path(),
         SystemScopeSource::Fixed(SystemScope::Absent),

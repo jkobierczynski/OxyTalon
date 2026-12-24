@@ -5,7 +5,7 @@
 //! path of its own.
 
 use oxytalon_model::Error;
-use oxytalon_store::{MatchKind, RuleDirection, RulePart, RuleSpec};
+use oxytalon_store::{MatchKind, RuleDirection, RulePart, RuleSpec, RuleTransform};
 use serde::Serialize;
 
 use crate::Engine;
@@ -44,6 +44,29 @@ fn line_rule(
         replacement: replacement.into(),
         filter: None,
         update_content_length: false,
+        transform: None,
+    }
+}
+
+/// Base64 decoded for the later stages and encoded again on the way out.
+fn decode_rule(name: &str, part: RulePart, pattern: &str, group: u32) -> RuleSpec {
+    RuleSpec {
+        enabled: false,
+        name: name.into(),
+        direction: RuleDirection::Request,
+        part,
+        header_name: None,
+        match_kind: MatchKind::Regex,
+        pattern: pattern.into(),
+        replacement: String::new(),
+        filter: None,
+        update_content_length: true,
+        transform: Some(RuleTransform {
+            steps: vec!["d_base64".into()],
+            group,
+            restore: true,
+            back: Vec::new(),
+        }),
     }
 }
 
@@ -129,6 +152,33 @@ pub fn presets() -> Vec<Preset> {
                 Regex,
                 r"(?i)^strict-transport-security\s*:.*$",
                 "",
+            ),
+        },
+        Preset {
+            id: "decode-base64-params",
+            title: "Decode base64 JSON in parameters",
+            description: "Query and form parameters holding base64 JSON are plain text for \
+                          the other rules and in Intercept, and are encoded again before \
+                          they are sent.",
+            rule: decode_rule(
+                "Decode base64 JSON in parameters",
+                RulePart::ParamValue,
+                // `{"`, `[{` and `["` in base64.
+                r"^(?:eyJ|W3s|WyJ)[A-Za-z0-9+/]+={0,2}$",
+                0,
+            ),
+        },
+        Preset {
+            id: "decode-base64-json-fields",
+            title: "Decode base64 JSON in JSON bodies",
+            description: "String fields of a request body holding base64 JSON are plain \
+                          text for the other rules and in Intercept, and are encoded again \
+                          before they are sent.",
+            rule: decode_rule(
+                "Decode base64 JSON in JSON bodies",
+                RulePart::Body,
+                r#""((?:eyJ|W3s|WyJ)[A-Za-z0-9+/]+={0,2})""#,
+                1,
             ),
         },
     ]

@@ -301,6 +301,8 @@ service OxyTalon {
   rpc DeleteMatchReplaceRule(DeleteMatchReplaceRuleRequest) returns (DeleteMatchReplaceRuleReply);
   // Starter rules (switched off); add one with AddMatchReplaceRule.
   rpc ListMatchReplacePresets(ListMatchReplacePresetsRequest) returns (MatchReplacePresets);
+  // What a rule, saved or not, does to a stored flow. A read.
+  rpc TestMatchReplaceRule(TestMatchReplaceRuleRequest) returns (TestMatchReplaceRuleReply);
 
   // WebSocket match-and-replace rules, applied in order to every relayed
   // WebSocket data message.
@@ -3916,6 +3918,41 @@ message MatchReplaceRuleSpec {
   optional string filter = 9;
   // After a change, set Content-Length to the body length.
   bool update_content_length = 10;
+  // Transform the match instead of replacing it with text (`replacement`
+  // must be empty).
+  optional RuleTransform transform = 11;
+}
+message RuleTransform {
+  // Transform tags without their brackets, applied in order: "d_url",
+  // "d_base64", "workflow(app-decrypt)" (see ListTransformTags).
+  repeated string steps = 1;
+  // The capture group to transform; 0 is the whole match.
+  uint32 group = 2;
+  // A round trip: the later rules, the extension hooks and Intercept work on
+  // the result, and it is encoded again before the message is sent on. A
+  // value nobody changed goes out with the bytes it came with.
+  bool restore = 3;
+  // With `restore`: the steps that encode again. Empty: the opposite of
+  // `steps`.
+  repeated string back = 4;
+}
+message TestMatchReplaceRuleRequest {
+  MatchReplaceRuleSpec spec = 1;
+  int64 flow_id = 2;
+}
+message TestMatchReplaceRuleReply {
+  // Whether the rule changed the message, taken as it was received.
+  bool changed = 1;
+  // Values decoded for a round trip.
+  uint32 decoded = 2;
+  // Whether encoding them again gives the bytes received. Unset when nothing
+  // was decoded or it cannot be encoded.
+  optional bool encodes_the_same = 3;
+  // Head and body after the rule, as Intercept would show them.
+  bytes head = 4;
+  bytes body = 5;
+  // Why something was left alone, and other remarks.
+  repeated string notes = 6;
 }
 message MatchReplaceRule {
   int64 id = 1;

@@ -759,6 +759,7 @@ mod tests {
             body: Some(body.as_bytes().to_vec()),
             request_hooks: Vec::new(),
             request_modified: false,
+            handoff: Default::default(),
         }
     }
 
