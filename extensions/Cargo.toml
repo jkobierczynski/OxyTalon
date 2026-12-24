@@ -18,6 +18,8 @@ members = [
     "examples/minimizer-core",
     "examples/modern-stack",
     "examples/modern-stack-core",
+    "examples/content-type",
+    "examples/content-type-core",
     "examples/wsdl",
     "examples/wsdl-core",
     "examples/bypass403",

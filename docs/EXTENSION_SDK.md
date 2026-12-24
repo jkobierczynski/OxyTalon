@@ -398,6 +398,25 @@ projects, Firebase databases and Next.js Server Actions in traffic with a
 passive check, and has two commands that send (`probe-supabase`,
 `probe-firebase`) to see which tables and paths are publicly readable.
 
+[`examples/content-type`](../extensions/examples/content-type) writes a
+request's body in another format: JSON, XML, a URL-encoded form, multipart, or
+the same bytes as `text/plain`, with the `Content-Type` and `Content-Length` to
+match. An endpoint that also reads a format it was not meant to often checks it
+less: XML where JSON was expected may allow external entities, and a form or
+plain text can be sent cross-site. There is a **Content types tab** to paste a
+request into, a **Convert body tab** on captured requests with a body, and it is
+the example of **Decoder steps** (`[[transform]]`): in Replay send the request to
+the Decoder, add **Body to JSON**, **Body to XML** or **Body to form**, and write
+it back. It needs no capabilities and sends nothing.
+
+XML attributes become members named `@name` and an element that repeats a list;
+nested names in forms use brackets (`user[name]`, `tags[]`). A list with one
+entry comes back from XML as a single value, and values from XML and forms are
+text unless you ask for numbers and booleans (`typed`). A DTD is left out and
+its entities are not expanded. The logic is in
+[`content-type-core`](../extensions/examples/content-type-core), unit-tested on
+the host.
+
 [`examples/wsdl`](../extensions/examples/wsdl) turns a WSDL into ready SOAP
 requests. Give its **WSDL tab** the address of one; it fetches it with the
 documents it imports, lists the operations, and writes the request for the one

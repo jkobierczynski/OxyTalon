@@ -1461,14 +1461,23 @@ async fn an_unknown_pool_is_refused_before_anything_is_sent() {
 
 #[tokio::test]
 async fn a_pool_caps_concurrency_below_the_jobs_own_limits() {
-    let (port, _seen) = origin().await;
+    let (port, seen) = origin().await;
     let dir = tempfile::tempdir().unwrap();
     let engine = engine(dir.path(), port);
     // Two slow (2 s) requests. The job's own limits allow four in flight.
+    // Judged by when they reached the origin, not by how long the job took:
+    // starting and finishing a job on a busy machine can take over a second.
     let template = "GET /slow?x=§p§ HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n";
 
-    // Unpooled control: both run at once, ~2 s.
-    let start = Instant::now();
+    let gap = || {
+        let mut seen = seen.lock().unwrap();
+        assert_eq!(seen.len(), 2);
+        let gap = seen[1].1.duration_since(seen[0].1);
+        seen.clear();
+        gap
+    };
+
+    // Unpooled control: the second is sent before the first is answered.
     let job = engine
         .start_fuzz(
             &me(),
@@ -1476,27 +1485,27 @@ async fn a_pool_caps_concurrency_below_the_jobs_own_limits() {
         )
         .unwrap();
     let done = wait_done(&engine, job.id).await;
-    let unpooled = start.elapsed();
     assert_eq!(done.sent, 2);
+    let unpooled = gap();
     assert!(
-        unpooled < Duration::from_secs(3),
-        "unpooled took {unpooled:?}"
+        unpooled < Duration::from_secs(2),
+        "unpooled requests arrived {unpooled:?} apart"
     );
 
-    // A pool of one serialises them even though the job allows four: ~4 s.
+    // A pool of one serialises them even though the job allows four: the
+    // second waits for the first one's answer.
     engine
         .set_resource_pools(&me(), vec![pool("one", 1)])
         .unwrap();
     let mut s = spec(raw(port, template), Attack::Sniper, vec![set(&["1", "2"])]);
     s.pool = Some("one".into());
-    let start = Instant::now();
     let job = engine.start_fuzz(&me(), s).unwrap();
     let done = wait_done(&engine, job.id).await;
-    let pooled = start.elapsed();
     assert_eq!(done.sent, 2);
+    let pooled = gap();
     assert!(
-        pooled >= Duration::from_millis(3500),
-        "pooled took {pooled:?}, expected the pool of one to serialise two 2 s requests"
+        pooled >= Duration::from_secs(2),
+        "pooled requests arrived {pooled:?} apart, expected the pool of one to serialise them"
     );
 }
 

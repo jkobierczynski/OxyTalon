@@ -19,6 +19,10 @@ name = "bypass403-core"
 version = "0.1.0"
 
 [[package]]
+name = "content-type-core"
+version = "0.1.0"
+
+[[package]]
 name = "csrf-core"
 version = "0.1.0"
 dependencies = [
@@ -114,6 +118,14 @@ name = "oxytalon-ext-bypass403"
 version = "0.1.0"
 dependencies = [
  "bypass403-core",
+ "oxytalon-extension-sdk",
+]
+
+[[package]]
+name = "oxytalon-ext-content-type"
+version = "0.1.0"
+dependencies = [
+ "content-type-core",
  "oxytalon-extension-sdk",
 ]
 
