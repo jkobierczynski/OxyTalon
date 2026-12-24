@@ -22,7 +22,7 @@ Every feature is available from the CLI, the desktop app and (where it makes sen
 4. [Scanning and attacks](#scanning-and-attacks)
    [Fuzzer and race mode](#fuzzer-and-race-mode) · [Active scanning](#active-scanning) · [Templates (Nuclei format)](#templates-nuclei-format) · [Request smuggling](#request-smuggling) · [DOM security](#dom-security) · [Access-control comparison](#access-control-comparison) · [Out-of-band testing (OAST)](#out-of-band-testing-oast)
 5. [Discovery and attack surface](#discovery-and-attack-surface)
-   [Crawler](#crawler) · [Content discovery](#content-discovery) · [Param Miner (hidden inputs)](#param-miner-hidden-inputs) · [API import (OpenAPI, Swagger, HAR, Postman, GraphQL)](#api-import-openapi-swagger-har-postman-graphql) · [API security workbench](#api-security-workbench) · [JS Miner](#js-miner)
+   [Crawler](#crawler) · [Content discovery](#content-discovery) · [Param Miner (hidden inputs)](#param-miner-hidden-inputs) · [API import (OpenAPI, Swagger, HAR, Postman, GraphQL)](#api-import-openapi-swagger-har-postman-graphql) · [API security workbench](#api-security-workbench) · [JS Miner](#js-miner) · [Components and CVEs](#components-and-cves)
 6. [Findings and evidence](#findings-and-evidence)
    [Passive checks, findings and reports](#passive-checks-findings-and-reports) · [Verification, suppression and retest](#verification-suppression-and-retest) · [Highlighter & Extractor](#highlighter--extractor) · [Organizer (structured investigation)](#organizer-structured-investigation) · [Logger (traffic observability)](#logger-traffic-observability)
 7. [AI agents](#ai-agents)
@@ -388,7 +388,7 @@ Agents get the same through the read-only MCP tool `sitemap`. In the desktop app
 
 ### Project search
 
-`oxytalon search` and the desktop's **Search** view (Ctrl+Shift+F) look for one thing everywhere the project keeps anything: URLs, headers, parameters, cookies and tokens, request and response bodies (decoded), WebSocket messages, JavaScript assets and what JS Miner found in them, extracted secrets, findings with their evidence, comments, workflow definitions, jobs and their results, Organizer items and their notes, and Replay sessions.
+`oxytalon search` and the desktop's **Search** view (Ctrl+Shift+F) look for one thing everywhere the project keeps anything: URLs, headers, parameters, cookies and tokens, request and response bodies (decoded), WebSocket messages, JavaScript assets and what JS Miner found in them, extracted secrets, components and their CVEs, findings with their evidence, comments, workflow definitions, jobs and their results, Organizer items and their notes, and Replay sessions.
 
 ```
 oxytalon search find acme-staging                      # everywhere
@@ -1048,6 +1048,21 @@ oxytalon js fetch-maps --guess --dry-run                      # the one sending 
 
 Values are kept whole in the project and redacted in findings and reports. The desktop's **JS Miner** view lists assets and items; **Show in JS Miner** on a flow analyses it on demand.
 
+### Components and CVEs
+
+The module `vuln` (on by default, nothing is sent) recognises JavaScript libraries, frameworks and server software in every in-scope response, from file contents, headers, cookies, URLs, lock files and source maps, and compares each version with the advisories that ship with OxyTalon: every npm and Composer package and the PyPI, Maven, RubyGems and NuGet packages it can recognise (GitHub's and PyPA's advisories), and server products (Bitnami's), all through OSV.dev, plus Retire.js and the Apache, nginx and PHP lists.
+
+**A vulnerable version is not a confirmed vulnerability.** A component with known advisories gives one finding per host, not one per CVE, of Low severity at most (Informational when only part of the version is shown, or when it is a distribution's build that may hold the fixes) and never of the tier confirmed. The CVSS scores are listed and do not set the severity. A version that cannot be compared is counted as undecided, never as affected. Components without advisories are only listed.
+
+```
+oxytalon vuln components --affected            # also --host, --contains, --cve
+oxytalon vuln show 3                           # the text that showed it, and each advisory
+oxytalon vuln lookup jquery 1.8.1              # what the data says about any product
+oxytalon findings list --source vuln
+```
+
+Reports list these findings in a section of their own, **Components with known advisories**, outside the severity totals. Project search has the kind `component`, which also finds a CVE id. While the module is on, the passive check `server-version-vulnerable` is skipped and `vulnerable-js-library` reports only libraries without an npm package; `oxytalon modules disable vuln` brings both back. The data is as old as the release: a later version will be able to update it.
+
 ## Findings and evidence
 
 What the tools found, and the record of how.
@@ -1199,7 +1214,7 @@ Any other MCP client (Claude Desktop, Cursor, Codex, ...), in the usual `mcpServ
 
 The server speaks MCP 2026-07-28 (stateless: each request names its protocol version in `_meta`; `server/discover`) and the earlier revisions back to 2024-11-05 (the `initialize` handshake), newline-delimited JSON-RPC 2.0. Requests run concurrently and `notifications/cancelled` stops one. Logs go to stderr.
 
-**Tools.** 183 built in (plus one per command of each loaded extension), grouped by what they work on (all reads unless marked; *send* = puts traffic on the wire and passes the agent policy; *change* = changes project state and passes the policy):
+**Tools.** 187 built in (plus one per command of each loaded extension), grouped by what they work on (all reads unless marked; *send* = puts traffic on the wire and passes the agent policy; *change* = changes project state and passes the policy):
 
 | Area | Tools |
 |---|---|
@@ -1222,10 +1237,11 @@ The server speaks MCP 2026-07-28 (stateless: each request names its protocol ver
 | Discovery | `discover_start`, `mine_start` (sends); `miner_inputs_list`, `miner_words_list`, `miner_auto_show`, `wordlists_show` |
 | Highlighter | `highlight_rules_list`, `extracts_list`, `highlight_rule_test`, `highlight_rules_set` (change) |
 | Auth workbench | `auth_inspect_token`, `auth_analyze_oauth`, `auth_check_pkce`, `auth_inspect_saml`, `auth_verify_saml`, `auth_saml_replay`, `auth_mint_token`, `auth_redirect_mutations`; `oauth_redirect_start` (send) |
+| Components and CVEs | `components_list`, `component_get`, `vulnerability_lookup` (read-only) |
 | JS Miner | `js_assets_list`, `js_asset_get`, `js_items_list`, `js_analyze`; `js_map_fetch_start` (send) |
 | Request smuggling | `smuggle_techniques_list`; `smuggle_scan_start` (send) |
 | Transform tags | `transform_tags_list`, `transform_expand` |
-| Workflows | `workflows_list`, `workflow_get`, `workflow_check`, `workflow_hooks_list`, `workflows_builtins`; `workflow_save`, `workflow_copy`, `workflow_delete` (changes); `workflow_run` (send when it sends) |
+| Workflows | `workflows_list`, `workflow_get`, `workflow_check`, `workflow_hooks_list`, `workflows_builtins`, `workflow_from_flows`, `workflow_reading`; `workflow_save`, `workflow_copy`, `workflow_delete` (changes); `workflow_run` (send when it sends) |
 | Modules and extensions | `modules_list`, `module_set` (change); `extensions_list`, `extension_set` (change), `extension_generate`, `extension_view`, `extension_command`; `marketplace_search`, `marketplace_get`, `extension_updates`, `extension_settings` |
 | Proxy settings | `intercept_rules_list`, `intercept_rules_set` (change), `ca_info`, `proxy_listeners_list`, `proxy_logging_show`, `response_mods_show`, `proxy_connection_show`, `project_defaults_show`, `rule_presets_list`, `network_settings` |
 | Approvals | `approval_status` |
@@ -1310,6 +1326,13 @@ oxytalon fuzz start ... --payload-workflow wrap   # process every Fuzzer payload
 ```
 
 Every send goes through the scope-checked connector; an agent's sending run needs approval, with the definition fixed. Runs are jobs (cancellable, with progress and a report); an execution policy caps a workflow's requests, rate, hosts and methods, and event triggers can start a workflow in the background on new traffic, findings or jobs. Steps also include `javascript` (an embedded engine), `shell` and `console` (gated by `workflows.shell`, never for agents), `job` (chain a tool such as a crawl, scan or fuzz), `findings`/`endpoints` reads, and `color` to tag a flow. The desktop's **Workflows** view has a JSON editor with step templates and an outline, plus a visual graph editor with a live step debugger (breakpoints, variable and I/O inspection, import/export).
+
+**Stepper** chains requests that need each other: take a token from one answer, use it in the next request. Select requests in History, right-click, **Send N to Stepper**, and the values and cookies that link them are found; or select a value in an answer and insert it in a later request. A chain is saved as a workflow, so it runs everywhere workflows do ([Request chains](WORKFLOWS.md#request-chains-stepper)).
+
+```
+oxytalon workflow chain --flow 12 --flow 13 --flow 15 --name login --save
+oxytalon workflow run login --url https://shop.test
+```
 
 A **starter library** of forty-two read-only workflows ships built in: fourteen passive (stack traces, internal IPs, version banners, secrets in responses, missing security headers, insecure cookies, cacheable sensitive responses, directory listings, weak CSP, GraphQL introspection, 5xx errors, reflected open redirects, cleartext Basic auth, JWT inspection), fourteen active (verb tampering, debug parameters, CORS origin reflection, `X-Forwarded-Host` spoofing, JWT `alg:none`, 401/403 bypass, IDOR id swap, missing-authorization replay, TRACE/XST, sensitive files, backup-file probing, reflected values, `OPTIONS` allow, `security.txt`), ten console recon scripts (`dns-lookup`, `dns-mx`, `dns-txt`, `dns-ns`, `ping-host`, `traceroute`, `http-headers`, `http-fetch`, `tls-handshake`, `http-timing` — each runs a standard recon tool on the daemon's host and streams its output to the Console view, taking the host or URL as a single no-shell argument; gated by `workflows.shell`, never for agents) and the four playbooks rebuilt as workflows. Several passive ones (missing headers, insecure cookies, 5xx, `security.txt`) are written for monitoring a target's posture over time. Run one by name, or copy it into the project to change it. An `each` step loops over a list.
 
@@ -1485,6 +1508,7 @@ The full design and the reasons behind it are in [design.md](design.md).
 | `crates/highlight` | Highlighter & Extractor rules, no I/O: checking, compiling and running regex rules over an exchange, the default rule set. |
 | `crates/auth` | The Auth workbench, no I/O: JWT parsing, verification and attacks, PKCE, OAuth 2.0/OIDC flow checks, SAML decoding, XML-DSig verification with exclusive c14n and XSW templates, `redirect_uri` mutations. |
 | `crates/jsminer` | JS Miner, no I/O: a JavaScript lexer, endpoint, parameter, host, secret and weakness extraction, GraphQL operations, source maps. |
+| `crates/vuln` | Components and CVEs, no I/O: fingerprints, version comparison per ecosystem, the advisory database and the data that ships, CVSS, and what a result may claim. |
 | `crates/smuggle` | Request smuggling detection, no I/O: techniques and payloads, a minimal HTTP/2 frame and HPACK layer, the timing and differential stepper. The engine sends. |
 | `crates/transform` | Transform tags, no I/O: the tag syntax, the catalogue and expansion of text and requests. |
 | `crates/workflow` | Workflows, no I/O: the JSON step language, its checker and interpreter; sends go through a host the engine provides. |

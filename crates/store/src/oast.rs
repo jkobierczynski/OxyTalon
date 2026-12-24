@@ -63,6 +63,11 @@ CREATE INDEX oast_interactions_payload ON oast_interactions (payload_id, id);
 /// Where a payload came from.
 pub const OAST_SOURCE_MANUAL: &str = "manual";
 pub const OAST_SOURCE_ACTIVE: &str = "active";
+/// Payloads Collaborator Everywhere mints automatically per (host, header)
+/// as it rides proxied traffic. Like active-scan payloads they are not
+/// audited (one per host and header would be noise) and their callbacks are
+/// handled by the watcher (so marked `late`).
+pub const OAST_SOURCE_EVERYWHERE: &str = "everywhere";
 
 /// A payload to store.
 #[derive(Debug, Clone, Default)]
@@ -324,7 +329,7 @@ impl Store {
             ],
         )
         .map_err(db_err)?;
-        if p.source != OAST_SOURCE_ACTIVE {
+        if p.source != OAST_SOURCE_ACTIVE && p.source != OAST_SOURCE_EVERYWHERE {
             let args = serde_json::json!({
                 "id": p.id, "label": p.label, "flow_id": p.flow_id,
                 "job_id": p.job_id, "finding_id": p.finding_id,
@@ -426,6 +431,36 @@ impl Store {
         }
         tx.commit().map_err(db_err)?;
         Ok(pending)
+    }
+
+    /// Read the finding waiting for a payload's callback, without clearing
+    /// it (unlike [`Self::take_oast_pending`]). Collaborator Everywhere needs
+    /// to know a flow is recorded before it consumes the pending finding, so
+    /// a callback that arrives before its injecting flow is stored is not
+    /// lost.
+    pub fn oast_peek_pending(&self, id: &str) -> Result<Option<String>, Error> {
+        self.conn
+            .query_row(
+                "SELECT pending_json FROM oast_payloads WHERE id = ?1",
+                [id],
+                |r| r.get(0),
+            )
+            .optional()
+            .map_err(db_err)
+            .map(Option::flatten)
+    }
+
+    /// Link a payload to the flow that carried it, once (the first flow
+    /// Collaborator Everywhere injected it into). Leaves an existing link
+    /// alone.
+    pub fn set_oast_flow(&self, id: &str, flow_id: i64) -> Result<(), Error> {
+        self.conn
+            .execute(
+                "UPDATE oast_payloads SET flow_id = ?2 WHERE id = ?1 AND flow_id IS NULL",
+                params![id, flow_id],
+            )
+            .map_err(db_err)?;
+        Ok(())
     }
 
     /// Link a payload to the finding its callback confirmed.

@@ -2904,6 +2904,36 @@ impl OxyTalon for Service {
         })))
     }
 
+    async fn workflow_from_flows(
+        &self,
+        req: Request<pb::WorkflowDebugRequest>,
+    ) -> Result<Response<pb::OrganizerJsonReply>, Status> {
+        let r: oxytalon_core::workflow_chain::ChainReq =
+            serde_json::from_str(&req.into_inner().json).map_err(|e| {
+                to_status(oxytalon_model::Error::invalid(format!(
+                    "chain request: {e}"
+                )))
+            })?;
+        Ok(json_reply(
+            &blocking(&self.engine, move |e| e.chain_from_flows(&r)).await?,
+        ))
+    }
+
+    async fn workflow_reading(
+        &self,
+        req: Request<pb::WorkflowDebugRequest>,
+    ) -> Result<Response<pb::OrganizerJsonReply>, Status> {
+        let r: oxytalon_core::workflow_chain::ReadingReq =
+            serde_json::from_str(&req.into_inner().json).map_err(|e| {
+                to_status(oxytalon_model::Error::invalid(format!(
+                    "reading request: {e}"
+                )))
+            })?;
+        Ok(json_reply(
+            &blocking(&self.engine, move |e| e.chain_reading(&r)).await?,
+        ))
+    }
+
     async fn workflow_ports(
         &self,
         _req: Request<pb::WorkflowListRequest>,
@@ -3142,6 +3172,36 @@ impl OxyTalon for Service {
         let r = from_json(&req.into_inner().json, "redirect mutations")?;
         Ok(json_reply(
             &blocking(&self.engine, move |e| e.auth_redirect_mutations(r)).await?,
+        ))
+    }
+
+    async fn list_components(
+        &self,
+        req: Request<pb::VulnJsonRequest>,
+    ) -> Result<Response<pb::OrganizerJsonReply>, Status> {
+        let r = from_json(&req.into_inner().json, "component query")?;
+        Ok(json_reply(
+            &blocking(&self.engine, move |e| e.vuln_components_json(r)).await?,
+        ))
+    }
+
+    async fn get_component(
+        &self,
+        req: Request<pb::VulnJsonRequest>,
+    ) -> Result<Response<pb::OrganizerJsonReply>, Status> {
+        let r = from_json(&req.into_inner().json, "component query")?;
+        Ok(json_reply(
+            &blocking(&self.engine, move |e| e.vuln_component_json(r)).await?,
+        ))
+    }
+
+    async fn lookup_vulnerabilities(
+        &self,
+        req: Request<pb::VulnJsonRequest>,
+    ) -> Result<Response<pb::OrganizerJsonReply>, Status> {
+        let r = from_json(&req.into_inner().json, "vulnerability lookup")?;
+        Ok(json_reply(
+            &blocking(&self.engine, move |e| e.vuln_lookup_json(r)).await?,
         ))
     }
 

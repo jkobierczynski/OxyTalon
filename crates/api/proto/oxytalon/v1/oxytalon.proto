@@ -808,6 +808,16 @@ service OxyTalon {
   // or an invalid-argument error naming the step. A bad data-flow
   // connection fails here, naming the step and port.
   rpc WorkflowCheck(WorkflowSaveRequest) returns (OrganizerJsonReply);
+  // Build a chain from captured flows: `{"flows": [12, 13], "name"?}` in
+  // `json`. The requests are sent again in that order, each value one took
+  // from an earlier answer read from that answer. Returns
+  // `{"workflow": definition, "links": [...], "notes": [...]}`; nothing is
+  // sent or saved.
+  rpc WorkflowFromFlows(WorkflowDebugRequest) returns (OrganizerJsonReply);
+  // How to read a value from an answer: `{"flow": 12, "value": "abc"}` in
+  // `json`. Returns `{"extract": step, "place", "name", "url_encoded"}`, an
+  // extract step for the same place in the next answer. A read.
+  rpc WorkflowReading(WorkflowDebugRequest) returns (OrganizerJsonReply);
   // The port-schema catalogue: every op's typed input and output ports and
   // the type lattice, for wiring data-flow connections. A static read.
   rpc WorkflowPorts(WorkflowListRequest) returns (OrganizerJsonReply);
@@ -880,6 +890,20 @@ service OxyTalon {
   rpc ListTransformTags(ListTransformTagsRequest)
       returns (ListTransformTagsReply);
   rpc ExpandTransform(ExpandTransformRequest) returns (ExpandTransformReply);
+
+  // Known vulnerabilities (module `vuln`): the libraries and server software
+  // captured traffic shows and the published advisories for their versions.
+  // Nothing is sent, stored or audited. A match is by version only: it is
+  // not a confirmed vulnerability. The request is a JSON string (see
+  // crates/core/src/vuln.rs: ComponentsReq, ComponentReq, LookupReq); the
+  // reply is JSON.
+  //
+  // The components found, by host.
+  rpc ListComponents(VulnJsonRequest) returns (OrganizerJsonReply);
+  // One component with its advisories and its finding.
+  rpc GetComponent(VulnJsonRequest) returns (OrganizerJsonReply);
+  // What the data says about a product and version, on a target or not.
+  rpc LookupVulnerabilities(VulnJsonRequest) returns (OrganizerJsonReply);
 
   // JS Miner (module `jsminer`): reads of what the passive analysis of
   // captured JavaScript stored, and an on-demand analysis. Nothing is sent,
@@ -2335,6 +2359,9 @@ message GenerateReportReply {
   string content = 4;
   // Findings below min_tier (in the appendix).
   uint32 below_min_tier = 5;
+  // Components whose version has known advisories: a section of their own,
+  // not counted in `findings`.
+  uint32 components = 6;
 }
 // The passive scanner created a finding, or one marked fixed was seen
 // again (`reopened`). Not sent for further occurrences.
@@ -4806,6 +4833,10 @@ message AuthJsonRequest { string json = 1; }
 // Every JS Miner read takes its parameters as one JSON object; the RPC name
 // says which (see crates/core/src/jsminer.rs for each shape).
 message JsJsonRequest { string json = 1; }
+
+// Every read of components and known vulnerabilities takes its parameters as
+// one JSON object (see crates/core/src/vuln.rs for each shape).
+message VulnJsonRequest { string json = 1; }
 
 message DomJsonRequest { string json = 1; }
 message PanesJsonRequest { string json = 1; }

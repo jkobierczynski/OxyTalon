@@ -358,6 +358,7 @@ fn builtin_requires(id: &str) -> &'static [&'static str] {
         "api" => &["import"],
         "crawl.browser" => &["crawl"],
         "dom" => &["crawl.browser"],
+        "collaborator-everywhere" => &["oast"],
         _ => &[],
     }
 }
@@ -523,8 +524,14 @@ const BUILTINS: &[Builtin] = &[
                 216,
                 "Streaming shell consoles on the daemon's host (person-only, off by default)",
             ),
+            (
+                "stepper",
+                "Stepper",
+                217,
+                "Chains of requests that use values from earlier answers",
+            ),
         ],
-        actions: &[],
+        actions: &[("stepper.send_to", "Send to Stepper", Flows, Some("stepper"))],
     },
     Builtin {
         id: "logger",
@@ -595,6 +602,14 @@ const BUILTINS: &[Builtin] = &[
         ],
     },
     Builtin {
+        id: "vuln",
+        name: "Components and CVEs",
+        kind: B,
+        description: "Names the libraries, frameworks and server software in captured traffic and lists the published vulnerabilities of their versions; a version match is never a confirmed vulnerability",
+        views: &[],
+        actions: &[],
+    },
+    Builtin {
         id: "scanner.active",
         name: "Active scanner",
         kind: B,
@@ -624,6 +639,14 @@ const BUILTINS: &[Builtin] = &[
             160,
             "Out-of-band payloads and callbacks",
         )],
+        actions: &[],
+    },
+    Builtin {
+        id: "collaborator-everywhere",
+        name: "Collaborator Everywhere",
+        kind: B,
+        description: "Inject a unique OAST payload into trust headers (X-Forwarded-Host, Referer, X-Forwarded-For, ...) of in-scope proxied traffic and correlate any callback back to the flow and header (requires Collaborator)",
+        views: &[],
         actions: &[],
     },
     Builtin {
@@ -825,7 +848,7 @@ fn builtin_modules() -> Vec<Box<dyn Module>> {
 
 /// Built-in modules a new project starts with switched off: a person
 /// enables them during setup or later (decided 2026-12-08).
-pub const DEFAULT_OFF: [&str; 7] = [
+pub const DEFAULT_OFF: [&str; 8] = [
     "scanner.active",
     "oast",
     "discover",
@@ -833,6 +856,7 @@ pub const DEFAULT_OFF: [&str; 7] = [
     "smuggler",
     "crawl.browser",
     "dom",
+    "collaborator-everywhere",
 ];
 
 const SETTING_ENABLED: &str = "modules.enabled";
@@ -1189,6 +1213,7 @@ mod tests {
             "highlighter",
             "auth",
             "jsminer",
+            "vuln",
             "smuggler",
             "api",
         ] {
@@ -1208,6 +1233,12 @@ mod tests {
         // DOM security runs pages in the browser crawler, so it needs it.
         assert_eq!(r.module("dom").unwrap().requires, ["crawl.browser"]);
         assert!(DEFAULT_OFF.contains(&"dom"));
+        // Collaborator Everywhere rides proxied traffic and needs OAST.
+        assert_eq!(
+            r.module("collaborator-everywhere").unwrap().requires,
+            ["oast"]
+        );
+        assert!(DEFAULT_OFF.contains(&"collaborator-everywhere"));
         // The attack-surface view moved to the new module, so the Mine
         // actions and the view no longer belong to Discovery.
         assert!(r.has_action("mine.flows"));

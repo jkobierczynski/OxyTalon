@@ -26,11 +26,12 @@ use oxytalon_model::{
 use oxytalon_scan::report::{AuditCheck, Format, ReportInput};
 use oxytalon_scan::{Check, CheckInfo, Exchange, Message};
 use oxytalon_store::{
-    Finding, FindingCounts, FindingDetail, FindingFilter, FindingFlow, FlowReader, now_ms,
+    Finding, FindingCounts, FindingDetail, FindingFilter, FindingFlow, FlowReader, SOURCE_VULN,
+    now_ms,
 };
 use serde::Serialize;
 
-use crate::{Engine, EventKind};
+use crate::{Engine, EventKind, vuln};
 
 /// Flow ids waiting for the passive scanner, at most.
 pub const PASSIVE_QUEUE: usize = 4096;
@@ -100,6 +101,8 @@ pub struct Report {
     pub findings: usize,
     /// Findings below the report's lowest tier, listed in its appendix.
     pub below_min_tier: usize,
+    /// Components with known advisories, listed in a section of their own.
+    pub components: usize,
     #[serde(skip)]
     pub content: String,
 }
@@ -191,6 +194,9 @@ pub(crate) fn start(engine: &Arc<Engine>) -> Result<(), Error> {
 }
 
 fn worker(engine: Weak<Engine>, rx: Receiver<i64>, reader: FlowReader) {
+    if let Err(e) = vuln::rematch_components(&engine, &reader) {
+        tracing::warn!(error = %e, "components not compared with the newer vulnerability data");
+    }
     while let Ok(first) = rx.recv() {
         let mut batch = vec![first];
         while batch.len() < 64 {
@@ -422,6 +428,28 @@ impl Engine {
                 body: &resp_decoded.body,
             });
         }
+        // Libraries, frameworks and server software, and the published
+        // vulnerabilities of their versions: in browser traffic and in what
+        // a person sent, never in the tools' own probes.
+        let fingerprint = (browser || component.is_none()) && self.module_enabled(vuln::MODULE);
+        let mut known = crate::jsminer::Mined::default();
+        if fingerprint {
+            self.fingerprint_response(
+                &FindingFlow {
+                    id,
+                    scheme: flow.scheme,
+                    host: &flow.host,
+                    port: flow.port,
+                    path: flow.path.split(';').next().unwrap_or("/"),
+                    started_ms: flow.started_ms,
+                },
+                &crate::jsminer::asset_url(flow.scheme, &flow.host, flow.port, &flow.target),
+                flow.status.unwrap_or(0),
+                &resp.head,
+                &resp_decoded.body,
+                &mut known,
+            );
+        }
         // The Highlighter's rules: colours, extracted values and the
         // findings of rules that raise them.
         let mut highlight_new = 0;
@@ -509,12 +537,21 @@ impl Engine {
                 .checks
                 .iter()
                 .filter(|c| !disabled.contains(&c.info().id))
+                .filter(|c| !(fingerprint && c.info().id == vuln::SERVER_CHECK))
                 .map(|c| &**c);
-            oxytalon_scan::run_checks(enabled, &ex)
+            let mut issues = oxytalon_scan::run_checks(enabled, &ex);
+            if fingerprint {
+                // The library check is left with what is in no registry.
+                issues.retain(|i| {
+                    i.check_id != vuln::LIBRARY_CHECK
+                        || !i.param.as_deref().is_some_and(vuln::covers_library)
+                });
+            }
+            issues
         };
         let mut out = Scanned {
-            issues: issues.len() as u64 + highlight_issues + js.issues + api.issues,
-            new_findings: highlight_new + js.new_findings + api.new_findings,
+            issues: issues.len() as u64 + highlight_issues + js.issues + known.issues + api.issues,
+            new_findings: highlight_new + js.new_findings + known.new_findings + api.new_findings,
         };
         // Workflow hooks see the same exchange: the request and what the
         // target sent, both with decoded bodies.
@@ -883,6 +920,11 @@ impl Engine {
             .findings(filter)?
             .into_iter()
             .partition(|f| f.tier >= min_tier);
+        // A version match is listed apart from the vulnerabilities.
+        let (components, findings): (Vec<_>, Vec<_>) = findings
+            .into_iter()
+            .partition(|f| f.source == SOURCE_VULN && f.check_id == crate::vuln::CHECK);
+        let components = self.component_summaries(components)?;
         let reproduce = self.reproductions(&findings)?;
         let api_coverage = self.api_coverage_summaries();
         let store = self.store();
@@ -914,6 +956,7 @@ impl Engine {
             appendix,
             reproduce,
             api_coverage,
+            components,
         };
         let content = oxytalon_scan::report::render(&input, format);
         store.append_audit(
@@ -924,6 +967,7 @@ impl Engine {
                 "findings": input.findings.len(),
                 "min_tier": min_tier.as_str(),
                 "below_min_tier": input.appendix.len(),
+                "components": input.components.len(),
                 "filters": input.filters,
                 "audit_ok": input.audit.ok,
                 "bytes": content.len(),
@@ -935,6 +979,7 @@ impl Engine {
             media_type: format.media_type(),
             findings: input.findings.len(),
             below_min_tier: input.appendix.len(),
+            components: input.components.len(),
             content,
         })
     }

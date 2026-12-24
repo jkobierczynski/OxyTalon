@@ -132,6 +132,11 @@ pub const KNOWN_VIEWS: &[(&str, &str, &str)] = &[
         "Run a shell command on the daemon's host and watch its output live (person-only, off by default)",
     ),
     (
+        "stepper",
+        "Stepper",
+        "Send requests one after the other, using a value from one answer in the next (a token, an id)",
+    ),
+    (
         "logger",
         "Logger",
         "One timeline of requests, findings, callbacks, jobs and actions; trace a request to its findings",

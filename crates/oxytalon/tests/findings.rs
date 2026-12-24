@@ -261,16 +261,19 @@ async fn findings_checks_rescan_and_reports_from_the_cli() {
             "off-site-redirect",
             "pii",
             "polyfill-cdn",
-            "server-version-vulnerable",
             "session-id-in-url",
             "suspicious-comments",
             "user-controlled-html-attribute",
-            "vulnerable-js-library",
+            "vuln/component",
             "x-aspnet-version",
             "x-debug-token",
             "x-powered-by",
         ] {
             assert!(ids.contains(&want.to_string()), "{want} missing: {ids:?}");
+        }
+        // The components' findings stand in for the version checks.
+        for not in ["server-version-vulnerable", "vulnerable-js-library"] {
+            assert!(!ids.contains(&not.to_string()), "{not}: {ids:?}");
         }
         // No check reports the same thing twice: one finding per check,
         // place, parameter and ZAP alert.
@@ -599,7 +602,8 @@ async fn findings_checks_rescan_and_reports_from_the_cli() {
                 ],
             );
             assert_eq!(code, 0, "{v}");
-            assert_eq!(v["data"]["findings"].as_u64().unwrap(), total);
+            let components = v["data"]["components"].as_u64().unwrap();
+            assert_eq!(v["data"]["findings"].as_u64().unwrap() + components, total);
             let content = std::fs::read_to_string(&path).unwrap();
             assert!(content.contains("findings e2e"), "{format}");
             assert!(!content.contains(TOKEN), "{format}: secret redacted");
@@ -641,7 +645,22 @@ async fn findings_checks_rescan_and_reports_from_the_cli() {
         assert_eq!(code, 0, "{v}");
         let body = v["data"]["findings"].as_u64().unwrap();
         let below = v["data"]["below_min_tier"].as_u64().unwrap();
-        assert_eq!(body + below, total, "{v}");
+        let components = v["data"]["components"].as_u64().unwrap();
+        assert_eq!(
+            components, 2,
+            "nginx and PHP; jQuery by its file name only: {v}"
+        );
+        assert_eq!(body + below + components, total, "{v}");
+        let text = std::fs::read_to_string(&path).unwrap();
+        assert!(
+            text.contains("## Components with known advisories"),
+            "{text}"
+        );
+        assert!(
+            !text.contains("has known advisories (version only)"),
+            "{text}"
+        );
+        components_from_the_cli(p);
         assert_eq!(
             std::fs::read_to_string(&path).unwrap().contains("Appendix"),
             below > 0
@@ -695,4 +714,36 @@ fn whoami() -> String {
     std::env::var("USER")
         .or_else(|_| std::env::var("USERNAME"))
         .unwrap_or_else(|_| "local".into())
+}
+
+/// `oxytalon vuln` on the project of the end-to-end test.
+fn components_from_the_cli(p: &std::path::Path) {
+    let (code, v) = oxy(p, &["vuln", "components", "--affected"]);
+    assert_eq!(code, 0, "{v}");
+    let list = v["data"]["components"].as_array().unwrap();
+    assert_eq!(list.len(), 3, "{v}");
+    let nginx = list.iter().find(|c| c["name"] == "nginx").unwrap();
+    assert_eq!(nginx["version"], "1.18.0");
+    let id = nginx["id"].to_string();
+    let (code, v) = oxy(p, &["vuln", "show", &id]);
+    assert_eq!(code, 0, "{v}");
+    assert_eq!(v["data"]["finding"]["severity"], "low", "{v}");
+    let first = v["data"]["advisories"][0]["id"].as_str().unwrap();
+    let (_, v) = oxy(p, &["vuln", "components", "--cve", first]);
+    assert_eq!(v["data"]["components"][0]["name"], "nginx", "{v}");
+    let (_, v) = oxy(p, &["findings", "list", "--source", "vuln"]);
+    assert_eq!(check_ids(&v), ["vuln/component"]);
+    let (_, v) = oxy(p, &["search", "find", first, "--kind", "component"]);
+    assert_eq!(v["data"]["items"][0]["title"], "nginx 1.18.0", "{v}");
+
+    let (code, v) = oxy(p, &["vuln", "lookup", "pkg:npm/lodash@4.17.20"]);
+    assert_eq!(code, 0, "{v}");
+    let found = v["data"]["results"][0]["advisories"].to_string();
+    assert!(found.contains("CVE-2021-23337"), "{v}");
+    let (code, v) = oxy(p, &["vuln", "lookup", "nothing-known", "1.0"]);
+    assert_eq!(
+        (code, v["error"]["code"].as_str()),
+        (3, Some("not_found")),
+        "{v}"
+    );
 }

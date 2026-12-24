@@ -154,6 +154,48 @@ async fn workflows_from_the_cli() {
         wired.to_str().unwrap().to_string(),
         badwire.to_str().unwrap().to_string(),
     );
+    // Two captured requests: the second carries the token the first got.
+    let chain_flows = [
+        ("/token", ""),
+        ("/use", "Authorization: Bearer tok-4f1c9a77\r\n"),
+    ]
+    .map(|(path, extra)| {
+        engine
+            .record_flow(oxytalon_model::NewFlow {
+                origin: Origin::Proxy,
+                scheme: oxytalon_model::Scheme::Http,
+                host: "127.0.0.1".into(),
+                port,
+                ip: Some(std::net::Ipv4Addr::LOCALHOST.into()),
+                http_version: oxytalon_model::HttpVersion::Http11,
+                method: "GET".into(),
+                target: path.into(),
+                request: oxytalon_model::CapturedMessage {
+                    head: format!("GET {path} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\n{extra}\r\n")
+                        .into_bytes(),
+                    body: Vec::new(),
+                    body_truncated: false,
+                    trailers: Vec::new(),
+                },
+                response: Some(oxytalon_model::CapturedMessage {
+                    head: b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n\r\n".to_vec(),
+                    body: br#"{"token":"tok-4f1c9a77"}"#.to_vec(),
+                    body_truncated: false,
+                    trailers: Vec::new(),
+                }),
+                status: Some(200),
+                started_ms: 1,
+                ttfb_ms: None,
+                duration_ms: None,
+                tls: None,
+                error: None,
+                original_request: None,
+                original_response: None,
+                hooks: Vec::new(),
+            })
+            .unwrap()
+            .0
+    });
     blocking(move || {
         let ok = |args: &[&str]| {
             let mut all = vec!["--json"];
@@ -162,6 +204,31 @@ async fn workflows_from_the_cli() {
             assert_eq!(code, 0, "{args:?}: {v}");
             v["data"].clone()
         };
+
+        // A chain from the two flows: printed, then saved.
+        let [a, b] = chain_flows.map(|f| f.to_string());
+        let v = ok(&["workflow", "chain", "--flow", &a, "--flow", &b]);
+        assert_eq!(v["links"][0]["from"], 1, "{v}");
+        assert_eq!(v["workflow"]["cookies"], true, "{v}");
+        assert_eq!(v["saved"], false, "{v}");
+        assert_eq!(ok(&["workflow", "list"]).as_array().map(Vec::len), Some(0));
+        let v = ok(&[
+            "workflow",
+            "chain",
+            "--flow",
+            &a,
+            "--flow",
+            &b,
+            "--name",
+            "use-token",
+            "--save",
+        ]);
+        assert_eq!(v["saved"], true, "{v}");
+        assert_eq!(ok(&["workflow", "list"])[0]["name"], "use-token");
+        ok(&["workflow", "rm", "use-token"]);
+        let v = ok(&["workflow", "reading", "--flow", &a, "tok-4f1c9a77"]);
+        assert_eq!(v["extract"]["json"], "token", "{v}");
+        assert_eq!(v["name"], "token", "{v}");
 
         let v = ok(&["workflow", "check", &file]);
         assert_eq!(v["sends"], true, "{v}");

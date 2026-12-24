@@ -2451,6 +2451,48 @@ async fn an_agent_runs_a_workflow_under_supervision() {
         ]
     });
 
+    // Two captured requests: the second carries the token the first got.
+    let chain_flows = [
+        ("/token", ""),
+        ("/use", "Authorization: Bearer tok-4f1c9a77\r\n"),
+    ]
+    .map(|(path, extra)| {
+        engine
+            .record_flow(oxytalon_model::NewFlow {
+                origin: Origin::Proxy,
+                scheme: oxytalon_model::Scheme::Http,
+                host: "127.0.0.1".into(),
+                port,
+                ip: Some(std::net::Ipv4Addr::LOCALHOST.into()),
+                http_version: oxytalon_model::HttpVersion::Http11,
+                method: "GET".into(),
+                target: path.into(),
+                request: oxytalon_model::CapturedMessage {
+                    head: format!("GET {path} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\n{extra}\r\n")
+                        .into_bytes(),
+                    body: Vec::new(),
+                    body_truncated: false,
+                    trailers: Vec::new(),
+                },
+                response: Some(oxytalon_model::CapturedMessage {
+                    head: b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n\r\n".to_vec(),
+                    body: br#"{"token":"tok-4f1c9a77"}"#.to_vec(),
+                    body_truncated: false,
+                    trailers: Vec::new(),
+                }),
+                status: Some(200),
+                started_ms: 1,
+                ttfb_ms: None,
+                duration_ms: None,
+                tls: None,
+                error: None,
+                original_request: None,
+                original_response: None,
+                hooks: Vec::new(),
+            })
+            .unwrap()
+            .0
+    });
     let (m, call) = blocking({
         let (p, d, def, url) = (p.clone(), d.clone(), def.clone(), url.clone());
         move || {
@@ -2487,6 +2529,16 @@ async fn an_agent_runs_a_workflow_under_supervision() {
                             .any(|pt| pt["name"] == "endpoints")),
                 "{ports}"
             );
+            // A chain built from flows: a read that links the token.
+            let chain = m.ok("workflow_from_flows", json!({ "flow_ids": chain_flows }));
+            assert_eq!(chain["links"][0]["to"], 2, "{chain}");
+            assert_eq!(chain["workflow"]["max_sends"], 2, "{chain}");
+            m.ok("workflow_check", json!({ "definition": chain["workflow"] }));
+            let reading = m.ok(
+                "workflow_reading",
+                json!({ "flow_id": chain_flows[0], "value": "tok-4f1c9a77" }),
+            );
+            assert_eq!(reading["extract"]["json"], "token", "{reading}");
             let bad = m.err(
                 "workflow_check",
                 json!({ "definition": { "name": "x", "steps": [{ "op": "nope" }] } }),
@@ -2914,8 +2966,12 @@ async fn an_agent_reads_what_js_miner_found() {
     f.ip = Some("93.184.216.34".parse().unwrap());
     f.response.as_mut().unwrap().head =
         b"HTTP/1.1 200 OK\r\nContent-Type: application/javascript\r\n\r\n".to_vec();
+    let mut lib = f.clone();
+    lib.target = "/static/jquery.js".into();
+    lib.response.as_mut().unwrap().body = b"/*! jQuery v1.8.3 jquery.com */".to_vec();
+    engine.record_flow(lib).unwrap();
     let flow = engine.record_flow(f).unwrap().0;
-    assert!(engine.passive_idle(Duration::from_secs(10)).await);
+    assert!(engine.passive_idle(Duration::from_secs(30)).await);
     serve(engine.clone(), &p).await;
     let d = dir.path().to_path_buf();
 
@@ -2926,7 +2982,23 @@ async fn an_agent_reads_what_js_miner_found() {
             json!({ "protocolVersion": "2025-11-25", "capabilities": {}, "clientInfo": { "name": "t", "version": "1" } }),
         );
         m.send(&json!({ "jsonrpc": "2.0", "method": "notifications/initialized" }));
-        let a = m.ok("js_assets_list", json!({ "kind": "script" }));
+        // Components: a version match, said not to be more than that.
+        let c = m.ok("components_list", json!({ "with_advisories": true }));
+        assert_eq!(c["components"][0]["name"], "jquery", "{c}");
+        assert!(c["note"].as_str().unwrap().contains("not a confirmed"), "{c}");
+        let one = m.ok("component_get", json!({ "id": c["components"][0]["id"] }));
+        let cve = one["advisories"].as_array().unwrap();
+        let cve = cve.iter().find(|a| a["id"] == "CVE-2020-11023").unwrap();
+        assert_eq!(cve["state"], "version_affected", "{one}");
+        let v = m.ok(
+            "vulnerability_lookup",
+            json!({ "product": "jquery", "version": "3.7.1" }),
+        );
+        assert_eq!(v["results"][0]["advisories_total"], 0, "{v}");
+        let a = m.ok(
+            "js_assets_list",
+            json!({ "kind": "script", "contains": "app.js" }),
+        );
         assert_eq!(a["assets"][0]["url"], "https://shop.test/static/app.js", "{a}");
         let hash = a["assets"][0]["hash"].as_str().unwrap().to_string();
         let one = m.ok("js_asset_get", json!({ "hash": &hash[..10] }));

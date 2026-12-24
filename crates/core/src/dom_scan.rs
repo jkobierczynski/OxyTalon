@@ -651,6 +651,14 @@ impl Net {
     fn busy(&self) -> usize {
         self.inflight.values().filter(|c| **c).count()
     }
+
+    /// A new page is loading. Requests of the page before it are gone, also
+    /// when the browser never said how they ended: one left here would make
+    /// every later page wait out its whole timeout.
+    fn new_page(&mut self, now: Instant) {
+        self.inflight.clear();
+        self.last = Some(now);
+    }
 }
 
 fn pump(page: Page, mut events: Events, net: Arc<Mutex<Net>>) {
@@ -1163,7 +1171,9 @@ async fn run_probe(
         .map_err(|e| e.to_string())?;
     set_window_name(page, &window_name).await?;
     let started = Instant::now();
-    net.lock().unwrap_or_else(|p| p.into_inner()).last = Some(started);
+    net.lock()
+        .unwrap_or_else(|p| p.into_inner())
+        .new_page(started);
     let r = page.navigate(&url).await.map_err(|e| e.to_string())?;
     if let Some(err) = r["errorText"].as_str().filter(|e| !e.is_empty()) {
         return Err(format!("navigation failed: {err}"));
@@ -1593,6 +1603,19 @@ fn source_label(source: Source, name: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn a_request_that_never_ended_does_not_hold_up_the_next_page() {
+        let net = Mutex::new(Net::default());
+        net.lock().unwrap().inflight.insert("lost".into(), true);
+        let quiet = Duration::from_millis(50);
+        let timeout = Duration::from_secs(20);
+
+        let started = Instant::now();
+        net.lock().unwrap().new_page(started);
+        settle(&net, started, quiet, timeout).await;
+        assert!(started.elapsed() < Duration::from_secs(10));
+    }
 
     #[test]
     fn plants_build_the_seeded_url() {
