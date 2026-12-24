@@ -171,6 +171,11 @@ pub const KNOWN_VIEWS: &[(&str, &str, &str)] = &[
         "API",
         "API workbench: coverage of imported API models, undocumented routes and schemas",
     ),
+    (
+        "components",
+        "Components",
+        "Software found in traffic and the published vulnerabilities of its versions",
+    ),
 ];
 
 /// The registry as the daemon reported it, or not yet known.
