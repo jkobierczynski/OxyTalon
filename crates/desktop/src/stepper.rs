@@ -448,9 +448,11 @@ impl Chain {
     }
 
     /// What is wrong with step `i`, in words the view shows. The daemon
-    /// checks the whole definition again.
+    /// checks the whole definition again. Nothing for a step that is gone.
     pub fn problems(&self, i: usize) -> Vec<String> {
-        let s = &self.steps[i];
+        let Some(s) = self.steps.get(i) else {
+            return Vec::new();
+        };
         let mut out = Vec::new();
         if s.target.trim().is_empty() {
             out.push("no target (https://host)".into());
