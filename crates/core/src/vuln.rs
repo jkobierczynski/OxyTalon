@@ -15,6 +15,7 @@
 //! of it was seen, the finding is Medium at most and still not confirmed.
 //! Whatever is new on a host has its other components compared again.
 
+use std::collections::BTreeMap;
 use std::fmt::Write as _;
 use std::sync::Weak;
 
@@ -30,7 +31,7 @@ use oxytalon_store::{
 };
 use oxytalon_vuln::conditions::{Host, Sighting};
 use oxytalon_vuln::fingerprint::{Found, Page, Rules, Source};
-use oxytalon_vuln::state::{Conditions, CveState, Evidence, Judged, Strength, grade, judge};
+use oxytalon_vuln::state::{Conditions, CveState, Evidence, Judged, Strength, Test, grade, judge};
 use oxytalon_vuln::{Observed, Package, Precision, ScoreSource, Verdict};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -116,7 +117,13 @@ struct Matched {
     undecided: usize,
 }
 
-fn compare(k: &Knowledge, package: &Package, seen: &Observed, host: &Host) -> Matched {
+fn compare(
+    k: &Knowledge,
+    package: &Package,
+    seen: &Observed,
+    host: &Host,
+    tests: &BTreeMap<String, Test>,
+) -> Matched {
     let mut out = Matched {
         advisories: Vec::new(),
         verdicts: Vec::new(),
@@ -127,7 +134,8 @@ fn compare(k: &Knowledge, package: &Package, seen: &Observed, host: &Host) -> Ma
         let conditions = answer
             .as_ref()
             .map_or(Conditions::Unknown, |a| a.conditions);
-        let Some(state) = judge(&m.verdict, conditions, None) else {
+        let test = m.ids.iter().find_map(|id| tests.get(*id));
+        let Some(state) = judge(&m.verdict, conditions, test) else {
             out.undecided += 1;
             continue;
         };
@@ -136,9 +144,11 @@ fn compare(k: &Knowledge, package: &Package, seen: &Observed, host: &Host) -> Ma
             id: m.id.to_owned(),
             ids: m.ids.iter().map(|i| (*i).to_owned()).collect(),
             title: m.advisories.first().map_or("", |a| &a.title).to_owned(),
-            state: match state {
+            state: match &state {
+                CveState::Confirmed { .. } => "confirmed",
+                CveState::NotReproduced { .. } => "not_reproduced",
                 CveState::ConditionsSeen => "conditions_seen",
-                _ => "version_affected",
+                CveState::VersionAffected => "version_affected",
             }
             .into(),
             conditions: word(&conditions),
@@ -157,7 +167,10 @@ fn compare(k: &Knowledge, package: &Package, seen: &Observed, host: &Host) -> Ma
                 _ => None,
             },
             data: k.name.clone(),
-            finding_id: None,
+            finding_id: match &state {
+                CveState::Confirmed { finding } => Some(*finding),
+                _ => None,
+            },
             note: answer.as_ref().map(|a| a.note.clone()).unwrap_or_default(),
             needs: answer.map_or_else(Vec::new, |a| {
                 a.needs
@@ -516,7 +529,7 @@ impl Engine {
 
     /// Compare the components of a host and port that something new there
     /// made due. Those this misses are compared at the next start.
-    fn rematch_host(&self, host: &str, port: u16) -> Result<(), Error> {
+    pub(crate) fn rematch_host(&self, host: &str, port: u16) -> Result<(), Error> {
         let due = {
             let name = self.knowledge().name.clone();
             let reader = self.reader();
@@ -549,6 +562,26 @@ impl Engine {
                 evidence: String::new(),
             };
             out.packages.insert(Package::from_purl(&purl)?.0, at);
+        }
+        Ok(out)
+    }
+
+    /// The confirm-job test results for a host and port, by CVE id, so that
+    /// `compare` can mark a demonstrated advisory confirmed and a failed one
+    /// not reproduced. **This is the only input that confirms a CVE.**
+    fn tests_on(&self, host: &str, port: u16) -> Result<BTreeMap<String, Test>, Error> {
+        let mut out = BTreeMap::new();
+        for t in self.reader().advisory_tests(host, port)? {
+            let test = match t.outcome.as_str() {
+                "demonstrated" => Test::Demonstrated {
+                    finding: t.finding.unwrap_or_default(),
+                },
+                _ => Test::Failed {
+                    check: t.check_id.unwrap_or_default(),
+                    at_ms: t.at_ms,
+                },
+            };
+            out.insert(t.vuln_id, test);
         }
         Ok(out)
     }
@@ -645,6 +678,7 @@ impl Engine {
                 &package,
                 &Observed::new(package.ecosystem(), v),
                 &self.seen_on(&c.host, c.port)?,
+                &self.tests_on(&c.host, c.port)?,
             ),
             None => Matched {
                 advisories: Vec::new(),
@@ -894,7 +928,7 @@ impl Engine {
             .iter()
             .map(|p| {
                 let seen = Observed::new(p.ecosystem(), &version);
-                let m = compare(&k, p, &seen, &Host::default());
+                let m = compare(&k, p, &seen, &Host::default(), &BTreeMap::new());
                 json!({
                     "package": p.purl(None),
                     "name": p.name(),

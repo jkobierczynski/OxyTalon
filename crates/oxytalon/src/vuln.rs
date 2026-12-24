@@ -44,6 +44,46 @@ pub(crate) enum VulnCmd {
         /// Not needed when the package URL has it.
         version: Option<String>,
     },
+    /// Confirm chosen CVEs by running the checks linked to them against the
+    /// target (active rules the feed names, templates in your folders whose
+    /// classification names the CVE). A CVE with no check stays version-level.
+    Confirm {
+        /// One component (its id) to confirm. Or use --host.
+        #[arg(long)]
+        component: Option<i64>,
+        /// The host to confirm every component of.
+        #[arg(long)]
+        host: Option<String>,
+        /// The port (default: the busiest one seen on the host).
+        #[arg(long)]
+        port: Option<u16>,
+        /// Only these CVEs (repeatable); default every advisory of the target.
+        #[arg(long = "cve")]
+        cve: Vec<String>,
+        /// Extra template folders to look in (repeatable).
+        #[arg(long = "dir")]
+        dir: Vec<String>,
+        /// Verification level: off, standard (default) or thorough.
+        #[arg(long)]
+        verify: Option<String>,
+        #[arg(long)]
+        rate: Option<f64>,
+        #[arg(long)]
+        max_requests: Option<u64>,
+        #[arg(long)]
+        timeout_ms: Option<u64>,
+        #[arg(long)]
+        max_duration_ms: Option<u64>,
+        /// Send through this session profile.
+        #[arg(long)]
+        session_profile: Option<String>,
+        /// Show the plan without sending anything.
+        #[arg(long)]
+        dry_run: bool,
+        /// Start the job and return without waiting for it.
+        #[arg(long)]
+        no_wait: bool,
+    },
     /// The signed feed that brings newer vulnerability data.
     #[command(subcommand)]
     Feed(FeedCmd),
@@ -84,6 +124,46 @@ pub(crate) async fn vuln(cmd: VulnCmd, c: &mut Client, out: &Output) -> Result<(
             let req = json!({ "product": product, "version": version.unwrap_or_default() });
             let v = read(c.lookup_vulnerabilities(body(req)).await)?;
             out.ok(&v, || lookup_text(&v));
+        }
+        VulnCmd::Confirm {
+            component,
+            host,
+            port,
+            cve,
+            dir,
+            verify,
+            rate,
+            max_requests,
+            timeout_ms,
+            max_duration_ms,
+            session_profile,
+            dry_run,
+            no_wait,
+        } => {
+            let req = json!({
+                "component": component,
+                "host": host,
+                "port": port,
+                "vulnerabilities": cve,
+                "dirs": dir,
+                "verification": verify,
+                "rate": rate,
+                "max_requests": max_requests,
+                "timeout_ms": timeout_ms,
+                "max_duration_ms": max_duration_ms,
+                "session_profile": session_profile,
+                "dry_run": dry_run,
+            });
+            let v = read(c.start_vuln_confirm(body(req)).await)?;
+            if dry_run || no_wait {
+                out.ok(&v, || super::api::job_value_text(&v));
+                return Ok(());
+            }
+            let id = v["id"]
+                .as_i64()
+                .ok_or_else(|| Error::internal("start reply has no job id"))?;
+            let job = super::api::wait_job(c, id).await?;
+            out.ok(&job, || super::api::job_text(&job));
         }
         VulnCmd::Feed(cmd) => super::vuln_feed::run(cmd, c, out).await?,
     }

@@ -284,6 +284,8 @@ pub enum Action {
     GrpcReflectStart(Box<crate::grpc_reflect::GrpcReflectSpec>),
     /// Run the authorization matrix of a stored API.
     ApiAuthzStart(Box<crate::api_authz::ApiAuthzSpec>),
+    /// Confirm chosen CVEs against the target with the checks linked to them.
+    VulnConfirmStart(Box<crate::vuln_confirm::ConfirmReq>),
     /// Set or clear the authorization policy of a stored API.
     ApiAuthzPolicySet {
         api: i64,
@@ -436,6 +438,7 @@ impl Action {
             | Action::GraphqlScanStart(_)
             | Action::GrpcReflectStart(_)
             | Action::ApiAuthzStart(_)
+            | Action::VulnConfirmStart(_)
             | Action::SmuggleScanStart(_)
             | Action::JsMapFetch(_)
             | Action::RetestStart(_)
@@ -477,6 +480,7 @@ impl Action {
             Action::GraphqlScanStart(_) => crate::apis::MODULE,
             Action::GrpcReflectStart(_) => crate::apis::MODULE,
             Action::ApiAuthzStart(_) => crate::apis::MODULE,
+            Action::VulnConfirmStart(_) => crate::vuln::MODULE,
             Action::ApiAuthzPolicySet { .. } => crate::apis::MODULE,
             Action::SmuggleScanStart(_) => crate::smuggle::MODULE,
             Action::JsMapFetch(_) => crate::jsminer::MODULE,
@@ -523,6 +527,7 @@ impl Action {
             Action::GraphqlScanStart(_) => "graphql_scan.start",
             Action::GrpcReflectStart(_) => "grpc_reflect.start",
             Action::ApiAuthzStart(_) => "api_authz.start",
+            Action::VulnConfirmStart(_) => "confirm.start",
             Action::ApiAuthzPolicySet { .. } => "api.authz.policy.set",
             Action::SmuggleScanStart(_) => "smuggle.start",
             Action::JsMapFetch(_) => "jsmap.fetch.start",
@@ -1182,6 +1187,7 @@ impl Engine {
                 planned.saturating_add(extra)
             }
             Action::ApiAuthzStart(spec) => self.api_authz_planned(spec)?,
+            Action::VulnConfirmStart(req) => self.confirm_planned(req)?,
             Action::SmuggleScanStart(spec) => self.smuggle_planned(spec)?,
             Action::CrawlStart(spec) => {
                 let planned = spec.max_pages.min(crate::crawl::MAX_PAGES) as u64;
@@ -1788,6 +1794,16 @@ impl Engine {
                     preview
                         .message
                         .unwrap_or_else(|| "authorization matrix".into()),
+                    preview.config,
+                )
+            }
+            Action::VulnConfirmStart(req) => {
+                let preview = self.preview_confirm(actor, req)?;
+                target = Some(preview.target.clone());
+                (
+                    preview
+                        .message
+                        .unwrap_or_else(|| "confirm CVEs with their checks".into()),
                     preview.config,
                 )
             }
@@ -2888,6 +2904,9 @@ impl Engine {
                 .map(|j| Outcome::Job(Box::new(j))),
             Action::ApiAuthzStart(spec) => self
                 .start_api_authz(&a, *spec)
+                .map(|j| Outcome::Job(Box::new(j))),
+            Action::VulnConfirmStart(req) => self
+                .start_confirm(&a, *req)
                 .map(|j| Outcome::Job(Box::new(j))),
             Action::ApiAuthzPolicySet { api, policy } => {
                 blocking(Box::new(move |e| {
