@@ -1259,6 +1259,7 @@ impl Engine {
                 host: host.clone(),
                 port,
                 path: path.clone(),
+                source: oxytalon_store::OAST_SOURCE_ACTIVE.to_string(),
             };
             let (new, first) = self.record_pending_finding(&pending)?;
             if let (Some(fid), Some(v)) = (first, v) {
