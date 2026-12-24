@@ -144,6 +144,10 @@ pub struct Config {
     /// (`crate::palette::touch`).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub palette_recent: Vec<String>,
+    /// The person's keyboard shortcuts, where they differ from the defaults:
+    /// an action's id and its key, empty for none (`crate::keymap`).
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub shortcuts: BTreeMap<String, String>,
 }
 
 /// How a flow's request and response share the detail pane.

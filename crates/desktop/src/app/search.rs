@@ -505,7 +505,7 @@ impl App {
         self.search = SearchUi::default();
     }
 
-    /// Ctrl+Shift+F and the palette: the view with the query field focused.
+    /// Its shortcut and the palette: the view with the query field focused.
     pub(super) fn search_open(&mut self) {
         self.view = View::Search;
         self.search.focus = true;

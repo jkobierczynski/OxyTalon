@@ -2,7 +2,7 @@
 //! reject, the agent policy and budget, the kill switch, and a live feed of
 //! what agents did. Every action is one call on the backend.
 
-use egui::{Color32, Key, KeyboardShortcut, Modifiers, RichText};
+use egui::{Color32, Key, RichText};
 use oxytalon_api::pb;
 
 use super::{AMBER, App, GREEN, RED};
@@ -17,7 +17,7 @@ pub struct AgentUi {
     /// Which approval the byte view shows.
     shown: Option<u64>,
     reject_reason: String,
-    focus_reason: bool,
+    pub(super) focus_reason: bool,
     budget_input: String,
     stop_reason: String,
     /// An approve or reject is on its way for this id.
@@ -158,14 +158,14 @@ impl App {
             .filter(|_| self.agent.deciding.is_none())
     }
 
-    fn approve_selected(&mut self) {
+    pub(super) fn approve_selected(&mut self) {
         if let Some(id) = self.selected_pending() {
             self.agent.deciding = Some(id);
             self.backend.approve(id);
         }
     }
 
-    fn reject_selected(&mut self) {
+    pub(super) fn reject_selected(&mut self) {
         if let Some(id) = self.selected_pending() {
             self.agent.deciding = Some(id);
             let reason = std::mem::take(&mut self.agent.reject_reason);
@@ -176,33 +176,6 @@ impl App {
     pub(super) fn stop_agents(&mut self) {
         let reason = std::mem::take(&mut self.agent.stop_reason);
         self.backend.stop_agents(reason.trim().to_string());
-    }
-
-    /// Ctrl+Shift+K stops every agent from any view.
-    pub(super) fn agent_global_shortcuts(&mut self, ctx: &egui::Context) {
-        let k = KeyboardShortcut::new(Modifiers::COMMAND | Modifiers::SHIFT, Key::K);
-        if ctx.input_mut(|i| i.consume_shortcut(&k)) {
-            let stopped = self.agent.state.policy.as_ref().is_some_and(|p| p.stopped);
-            if !stopped {
-                self.stop_agents();
-            }
-        }
-    }
-
-    /// In the Agent view: Ctrl+Enter approves, Ctrl+D rejects (with the
-    /// reason typed), Ctrl+R focuses the reason.
-    pub(super) fn agent_shortcuts(&mut self, ctx: &egui::Context) {
-        let cmd = |k| KeyboardShortcut::new(Modifiers::COMMAND, k);
-        let pressed = |s: KeyboardShortcut| ctx.input_mut(|i| i.consume_shortcut(&s));
-        if pressed(cmd(Key::Enter)) {
-            self.approve_selected();
-        }
-        if pressed(cmd(Key::D)) {
-            self.reject_selected();
-        }
-        if pressed(cmd(Key::R)) {
-            self.agent.focus_reason = true;
-        }
     }
 
     /// The tab label: pending count, and a warning when agents are stopped.
@@ -250,7 +223,9 @@ impl App {
             let mut mode = p.mode.clone();
             let ask = ui
                 .radio_value(&mut mode, "ask".to_string(), "Ask")
-                .on_hover_text("Every agent action that sends traffic or changes state waits here for you");
+                .on_hover_text(
+                    "Every agent action that sends traffic or changes state waits here for you",
+                );
             let auto = ui
                 .radio_value(&mut mode, "auto".to_string(), "Auto")
                 .on_hover_text("Agents may send and change within scope and budget without asking");
@@ -314,7 +289,10 @@ impl App {
                             )
                             .fill(RED),
                         )
-                        .on_hover_text("Kill switch (Ctrl+Shift+K): refuse every agent call and reject everything pending")
+                        .on_hover_text(self.keymap.tip(
+                            "Kill switch: refuse every agent call and reject everything pending",
+                            "agents.stop",
+                        ))
                         .clicked()
                     {
                         self.stop_agents();
@@ -442,14 +420,17 @@ impl App {
                             !busy,
                             egui::Button::new(RichText::new("Approve").strong().color(GREEN)),
                         )
-                        .on_hover_text("Run it exactly as shown (Ctrl+Enter). Scope still applies.")
+                        .on_hover_text(self.keymap.tip(
+                            "Run it exactly as shown. Scope still applies.",
+                            "agent.approve",
+                        ))
                         .clicked()
                     {
                         self.approve_selected();
                     }
                     if ui
                         .add_enabled(!busy, egui::Button::new(RichText::new("Reject").color(RED)))
-                        .on_hover_text("Ctrl+D; the agent sees the reason")
+                        .on_hover_text(self.keymap.tip("The agent sees the reason", "agent.reject"))
                         .clicked()
                     {
                         self.reject_selected();
@@ -458,7 +439,7 @@ impl App {
                         egui::TextEdit::singleline(&mut self.agent.reject_reason)
                             .id_salt("reject-reason")
                             .desired_width(crate::panes::z(360.0))
-                            .hint_text("reason for the agent (Ctrl+R)"),
+                            .hint_text(self.keymap.tip("reason for the agent", "agent.reason")),
                     );
                     if self.agent.focus_reason {
                         r.request_focus();

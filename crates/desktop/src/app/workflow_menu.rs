@@ -12,6 +12,8 @@ use std::collections::BTreeMap;
 
 use serde_json::Value;
 
+use crate::keymap::{Keymap, WORKFLOW};
+
 /// The folder all un-pinned (custom) workflows nest under, so they never
 /// clutter the top level or collide with a pinned folder of the same name.
 const CUSTOM_FOLDER: &str = "Custom workflows";
@@ -106,7 +108,7 @@ impl Entry {
         })
     }
 
-    fn applies(&self, target: Kind) -> bool {
+    pub fn applies(&self, target: Kind) -> bool {
         self.on.iter().any(|o| o == target.as_str())
     }
 
@@ -176,7 +178,7 @@ pub enum Target {
 }
 
 impl Target {
-    fn kind(&self) -> Kind {
+    pub fn kind(&self) -> Kind {
         match self {
             Target::Flow(_) => Kind::Request,
             Target::Finding(_) => Kind::Finding,
@@ -228,6 +230,8 @@ pub enum Pick {
     Run { name: String, label: String },
     /// Open the Workflows view.
     Open,
+    /// Open the keyboard shortcuts, at the workflows.
+    Shortcuts,
 }
 
 /// A clickable entry at a node of the menu tree.
@@ -284,6 +288,14 @@ impl Menu {
         }
     }
 
+    /// Every entry for `target`, the pinned ones first.
+    pub fn for_target(&self, target: &Target) -> impl Iterator<Item = &Entry> {
+        let kind = target.kind();
+        let mut all = self.pinned_for(kind);
+        all.extend(self.custom_for(kind));
+        all.into_iter()
+    }
+
     /// The pinned (named) entries for a target, in catalogue order.
     pub fn pinned_for(&self, target: Kind) -> Vec<&Entry> {
         self.entries
@@ -333,8 +345,8 @@ impl Menu {
 
     /// Draw the "Run workflow ▸" submenu for `target`. Returns a pick when
     /// the person clicks an entry. The caller has already checked the
-    /// `workflows` module is on.
-    pub fn submenu(&self, ui: &mut egui::Ui, target: Target) -> Option<Pick> {
+    /// `workflows` module is on. Entries show their shortcut from `keys`.
+    pub fn submenu(&self, ui: &mut egui::Ui, target: Target, keys: &Keymap) -> Option<Pick> {
         let kind = target.kind();
         let mut pick = None;
         ui.menu_button("Run workflow", |ui| {
@@ -346,11 +358,19 @@ impl Menu {
             if tree.is_empty() {
                 ui.add_enabled(false, egui::Button::new("no workflows"));
             } else {
-                draw_node(ui, &tree, &mut pick);
+                draw_node(ui, &tree, keys, &mut pick);
             }
             ui.separator();
             if ui.button("Open Workflows…").clicked() {
                 pick = Some(Pick::Open);
+                ui.close();
+            }
+            if ui
+                .button("Set shortcuts…")
+                .on_hover_text("Give workflows a key that runs them on what is selected")
+                .clicked()
+            {
+                pick = Some(Pick::Shortcuts);
                 ui.close();
             }
         });
@@ -361,9 +381,11 @@ impl Menu {
 /// Draw a node's leaves (in order), then its subfolders sorted by name with
 /// the "Custom workflows" folder last. Recurses into each folder as a nested
 /// `menu_button`.
-fn draw_node(ui: &mut egui::Ui, node: &MenuNode, pick: &mut Option<Pick>) {
+fn draw_node(ui: &mut egui::Ui, node: &MenuNode, keys: &Keymap, pick: &mut Option<Pick>) {
     for leaf in &node.leaves {
-        if ui.button(&leaf.text).on_hover_text(&leaf.hover).clicked() {
+        let key = keys.label(&format!("{WORKFLOW}{}", leaf.name));
+        let button = egui::Button::new(&leaf.text).shortcut_text(key);
+        if ui.add(button).on_hover_text(&leaf.hover).clicked() {
             *pick = Some(Pick::Run {
                 name: leaf.name.clone(),
                 label: leaf.label.clone(),
@@ -381,7 +403,7 @@ fn draw_node(ui: &mut egui::Ui, node: &MenuNode, pick: &mut Option<Pick>) {
         }
         first_folder = false;
         let child = &node.folders[name];
-        ui.menu_button(name, |ui| draw_node(ui, child, pick));
+        ui.menu_button(name, |ui| draw_node(ui, child, keys, pick));
     }
 }
 

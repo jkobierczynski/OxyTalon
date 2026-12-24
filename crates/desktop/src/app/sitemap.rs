@@ -761,6 +761,13 @@ impl App {
         (shown, hidden, checking)
     }
 
+    /// The URL of the node selected in the tree.
+    pub(super) fn sitemap_selected_url(&self) -> Option<String> {
+        let selected = self.sitemap.selected.as_ref()?;
+        let rows = self.sitemap_rows(&self.sitemap.hosts);
+        rows.iter().find(|n| key(n) == *selected).map(node_url)
+    }
+
     /// Every row of the tree as drawn (open nodes' children included), in
     /// order: what the arrow keys move through.
     fn sitemap_rows(&self, hosts: &[pb::SiteNode]) -> Vec<pb::SiteNode> {

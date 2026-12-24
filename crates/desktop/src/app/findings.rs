@@ -52,7 +52,7 @@ pub struct FindingsUi {
     job: Option<i64>,
     /// The job field as typed.
     job_text: String,
-    selected: Option<i64>,
+    pub(super) selected: Option<i64>,
     detail: Option<pb::GetFindingReply>,
     note: String,
     passive: Option<pb::PassiveScanStatusReply>,

@@ -329,12 +329,12 @@ pub struct ByteEditor {
     /// The text pane's share of the width beside the hex pane, set by
     /// dragging the line between them (`None`: the default split).
     text_frac: Option<f32>,
-    /// Find in the bytes: a search bar under the panes (Ctrl+F focuses it).
+    /// Find in the bytes: a search bar under the panes (the `find` shortcut focuses it).
     pub find: FindBar,
     /// Changes whenever the bytes may have changed (for the Find bar).
     generation: u64,
     /// One of the editor's widgets (text, hex, Find field) had focus last
-    /// frame: Ctrl+F opens this editor's Find bar.
+    /// frame: the `find` shortcut opens this editor's Find bar.
     had_focus: bool,
     focused: bool,
 }
@@ -636,14 +636,7 @@ impl ByteEditor {
 
     pub fn show(&mut self, ui: &mut egui::Ui) -> bool {
         self.had_focus = std::mem::take(&mut self.focused);
-        if self.had_focus
-            && ui.input_mut(|i| {
-                i.consume_shortcut(&egui::KeyboardShortcut::new(
-                    egui::Modifiers::COMMAND,
-                    Key::F,
-                ))
-            })
-        {
+        if self.had_focus && crate::keymap::take_find(ui.ctx()) {
             self.find.open = true;
             self.find.focus = true;
         }

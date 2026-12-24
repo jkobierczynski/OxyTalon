@@ -17,6 +17,7 @@ pub mod find;
 pub mod fonts;
 pub mod history_filter;
 pub mod inspector;
+pub mod keymap;
 pub mod layout;
 pub mod logo;
 pub mod method;

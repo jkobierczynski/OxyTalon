@@ -478,12 +478,12 @@ impl App {
         if !self.modules.enabled("workflows") {
             return;
         }
-        if let Some(pick) = self.workflow_menu.submenu(ui, target.clone()) {
+        if let Some(pick) = self.workflow_menu.submenu(ui, target.clone(), &self.keymap) {
             self.workflow_run_pick(pick, target);
         }
     }
 
-    fn workflow_run_pick(
+    pub(super) fn workflow_run_pick(
         &mut self,
         pick: super::workflow_menu::Pick,
         target: super::workflow_menu::Target,
@@ -491,6 +491,7 @@ impl App {
         use super::workflow_menu::Pick;
         match pick {
             Pick::Open => self.view = super::View::Workflows,
+            Pick::Shortcuts => self.open_workflow_shortcuts(),
             Pick::Run { name, label } => {
                 // Open the live feedback panel first, so the run is never
                 // silent, then start the detached run.
@@ -679,6 +680,13 @@ impl App {
             if ui.button("⟳").on_hover_text("Reload").clicked() {
                 self.backend.workflow_list();
                 self.backend.workflow_hooks();
+            }
+            if ui
+                .button("⌨")
+                .on_hover_text("Keyboard shortcuts that run workflows")
+                .clicked()
+            {
+                self.open_workflow_shortcuts();
             }
         });
         ui.separator();
@@ -949,7 +957,34 @@ impl App {
         });
     }
 
+    /// Run the workflow in the editor on the flow or URL given beside it.
+    pub(super) fn workflows_run_now(&mut self) {
+        let w = &mut self.workflows;
+        if w.running {
+            return;
+        }
+        let saved = (!w.dirty).then(|| w.selected.clone()).flatten();
+        match run_spec(
+            saved.as_deref(),
+            Some(&w.text),
+            &w.run_flow,
+            &w.run_url,
+            &w.run_vars,
+            &w.run_payload,
+        ) {
+            Ok(mut spec) => {
+                spec["trace"] = json!(true);
+                w.graph.session = None;
+                w.running = true;
+                w.error = None;
+                self.backend.workflow_run(spec);
+            }
+            Err(e) => w.error = Some(e),
+        }
+    }
+
     fn workflows_run_panel(&mut self, ui: &mut egui::Ui) {
+        let mut run = false;
         ui.heading("Active workflow")
             .on_hover_text("Run the workflow now, on a flow or against a URL");
         let w = &mut self.workflows;
@@ -985,35 +1020,22 @@ impl App {
             let busy = w.running;
             if ui
                 .add_enabled(!busy, egui::Button::new(label))
-                .on_hover_text(
+                .on_hover_text(self.keymap.tip(
                     "Sends go through scope like replay and are recorded as flows; findings are \
                      stored with source workflow",
-                )
+                    "workflows.run-now",
+                ))
                 .clicked()
             {
-                let saved = (!w.dirty).then(|| w.selected.clone()).flatten();
-                match run_spec(
-                    saved.as_deref(),
-                    Some(&w.text),
-                    &w.run_flow,
-                    &w.run_url,
-                    &w.run_vars,
-                    &w.run_payload,
-                ) {
-                    Ok(mut spec) => {
-                        spec["trace"] = json!(true);
-                        w.graph.session = None;
-                        w.running = true;
-                        w.error = None;
-                        self.backend.workflow_run(spec);
-                    }
-                    Err(e) => w.error = Some(e),
-                }
+                run = true;
             }
             if busy {
                 ui.spinner();
             }
         });
+        if run {
+            self.workflows_run_now();
+        }
         let w = &self.workflows;
         if let Some(e) = &w.error {
             ui.colored_label(RED, e);
