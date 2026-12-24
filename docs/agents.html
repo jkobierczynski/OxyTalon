@@ -189,6 +189,7 @@ mcp_servers:
 <tr><td><code>components_list</code></td><td>read</td><td>Software recognised in captured responses, with versions and how many known advisories each version has.</td></tr>
 <tr><td><code>component_get</code></td><td>read</td><td>One component: the text that showed it, where it was seen, and its advisories with CVSS, CWE and fixed version.</td></tr>
 <tr><td><code>vulnerability_lookup</code></td><td>read</td><td>The advisories known for a product and version; nothing is contacted.</td></tr>
+<tr><td><code>vulnerability_feed_status</code></td><td>read</td><td>Which vulnerability data is in use, how old it is, and the feed it came from; only a person can add or update a feed.</td></tr>
 <tr><th colspan="3">JS Miner</th></tr>
 <tr><td><code>js_assets_list</code></td><td>read</td><td>Scripts, inline scripts, source maps and map sources analysed from proxied traffic, with their source-map state.</td></tr>
 <tr><td><code>js_asset_get</code></td><td>read</td><td>One asset: its flows, item counts and the assets derived from it.</td></tr>

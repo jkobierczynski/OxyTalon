@@ -62,3 +62,6 @@ after writing to you. Renewing the certificate in time also prevents that.
 `OXYTALON_VERSION` in `.github/workflows/feed.yml` is both the program that signs
 and the version whose builder, product patterns, and ZAP and Retire.js lists
 are used. New patterns reach this feed when you raise it.
+
+Raising it does not shut out people on an older OxyTalon: a data format they
+cannot read is published as a new kind of file, which they pass over.

@@ -195,8 +195,11 @@ async fn a_feed_brings_newer_advisories_and_components_are_compared_again() {
     e.use_vuln_feed_dir(dir.path().join("feed"));
     assert_eq!(using(&e), "feed 4 (2099-01-04)");
 
+    // How many it compares is not certain: the worker that starts with the
+    // engine may have compared with the shipped data before the feed's
+    // directory was set above. What the finding says is.
     let v = e.remove_vuln_feed(&me()).await.unwrap();
-    assert_eq!((&v["feed"], &v["compared"]), (&Value::Null, &json!(1)));
+    assert!(v["feed"].is_null());
     assert_eq!(using(&e), shipped);
     let f = e.finding(before.id).unwrap().finding;
     assert!(f.description.contains("CVE-2020-11023"));
