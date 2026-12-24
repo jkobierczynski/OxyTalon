@@ -25,6 +25,7 @@ pub mod api_undocumented;
 pub mod apis;
 pub mod auth;
 pub mod browser_crawl;
+pub mod collab_everywhere;
 pub mod collaborator;
 pub mod compare;
 pub mod connection;
@@ -545,6 +546,7 @@ pub struct Engine {
     connection: connection::ConnectionState,
     /// PwnFox container colours, live.
     pwnfox: pwnfox::PwnFoxState,
+    collab_ew: collab_everywhere::CollabEverywhereState,
     /// Session profiles in use: live state and tracked hosts.
     sessions: Mutex<session::Sessions>,
     /// Connections replay sessions keep open for reuse.
@@ -731,6 +733,7 @@ impl Engine {
             response_mods: response_mods::ModsState::default(),
             connection: connection::ConnectionState::default(),
             pwnfox: pwnfox::PwnFoxState::default(),
+            collab_ew: collab_everywhere::CollabEverywhereState::default(),
             registry: modules::Registry::builtin(),
             module_state: Mutex::new(module_state),
             extensions: Mutex::new(extensions::ExtRuntime::default()),
@@ -752,6 +755,7 @@ impl Engine {
         engine.load_response_mods()?;
         engine.load_connection()?;
         engine.load_pwnfox()?;
+        engine.load_collab_everywhere()?;
         engine.sync_extensions();
         scan::start(&engine)?;
         engine.load_miner_auto()?;
@@ -913,6 +917,7 @@ impl Engine {
             tracing::warn!(flow = id.0, error = %e.message, "flow not tagged");
         }
         self.pwnfox_highlight(id.0, &flow.hooks);
+        self.collab_everywhere_link(id.0, &flow.hooks);
         self.after_hooks(Some(id.0), &flow);
         self.track_session_cookies(&flow);
         // After storage, off this thread: never slows the producer.

@@ -1458,6 +1458,11 @@ impl Engine {
             // First, so no other stage (and no queue) sees PwnFox's header.
             Arc::new(crate::pwnfox::PwnFoxStage(Arc::downgrade(self))),
             Arc::new(MatchReplaceStage(Arc::downgrade(self))),
+            // After match-and-replace, before intercept: the tester sees and
+            // can edit the injected trust headers in the queue.
+            Arc::new(crate::collab_everywhere::CollabEverywhereStage(
+                Arc::downgrade(self),
+            )),
             Arc::new(crate::response_mods::ResponseModStage(Arc::downgrade(self))),
             Arc::new(crate::ext_hooks::ExtHookStage(Arc::downgrade(self))),
             Arc::new(InterceptStage(Arc::downgrade(self))),

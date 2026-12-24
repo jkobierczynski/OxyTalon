@@ -1689,6 +1689,7 @@ pub const FINDING_SOURCES: &[&str] = &[
     "smuggle",
     "api",
     "dom",
+    "everywhere",
 ];
 
 pub fn finding_filter_from_pb(
@@ -4124,6 +4125,7 @@ mod tests {
             s::SOURCE_SMUGGLE,
             s::SOURCE_API,
             s::SOURCE_DOM,
+            s::SOURCE_EVERYWHERE,
         ];
         assert_eq!(stored.len(), super::FINDING_SOURCES.len());
         for src in stored {
