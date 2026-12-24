@@ -4322,6 +4322,7 @@ dependencies = [
  "flate2",
  "oxytalon-model",
  "oxytalon-store",
+ "oxytalon-vuln",
  "regex",
  "serde",
  "serde_json",
@@ -4406,6 +4407,7 @@ name = "oxytalon-vuln"
 version = "0.8.0"
 dependencies = [
  "oxytalon-model",
+ "regex",
  "serde",
  "serde_json",
 ]

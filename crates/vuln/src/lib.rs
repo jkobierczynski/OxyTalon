@@ -6,6 +6,8 @@
 //! - [`Observed`] is a version as seen on a target, exact or partial.
 //!   [`Database::lookup`] compares it with the affected ranges and gives a
 //!   [`Verdict`] per vulnerability.
+//! - [`fingerprint`] recognises products and their versions in captured
+//!   responses.
 //! - [`cvss`] scores vectors. A [`cvss::Rating`] says what could be at
 //!   stake; it is a type of its own so that it cannot become a finding's
 //!   severity by accident.
@@ -19,8 +21,10 @@
 mod advisory;
 mod cpe;
 pub mod cvss;
+pub mod fingerprint;
 mod package;
 mod range;
+mod sha1;
 pub mod state;
 pub mod version;
 
@@ -33,4 +37,5 @@ pub use advisory::{
 pub use cpe::Cpe;
 pub use package::{Ecosystem, Package};
 pub use range::{Event, Observed, Precision, Range, Verdict};
+pub use sha1::sha1_hex;
 pub use version::Version;

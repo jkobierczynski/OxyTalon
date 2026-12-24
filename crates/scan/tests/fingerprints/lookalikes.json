@@ -1,0 +1,326 @@
+[
+ {
+  "name": "An article about server versions",
+  "how": "written by hand",
+  "url": "http://shop.example/",
+  "status": 200,
+  "headers": [
+   [
+    "Content-Type",
+    "text/html"
+   ]
+  ],
+  "body": "<article><h1>Upgrade Apache/2.4.49 now</h1><p>nginx/1.18.0, PHP/7.4.3 and Apache Tomcat/9.0.30 are old. Jetty 9.4.1 too.</p><pre>Server: Apache/2.4.49 (Unix)</pre><p>WordPress 5.8.1 and Drupal 7.58 need an update.</p></article>",
+  "expect": []
+ },
+ {
+  "name": "The same article as a missing page",
+  "how": "written by hand",
+  "url": "http://shop.example/",
+  "status": 404,
+  "headers": [
+   [
+    "Content-Type",
+    "text/html"
+   ]
+  ],
+  "body": "<h1>Not found</h1><p>See: Apache/2.4.49 fixed, nginx/1.18.0 released, Apache Tomcat/9.0.30 out.</p>",
+  "expect": []
+ },
+ {
+  "name": "A changelog in a page",
+  "how": "written by hand",
+  "url": "http://shop.example/",
+  "status": 200,
+  "headers": [
+   [
+    "Content-Type",
+    "text/html"
+   ]
+  ],
+  "body": "<pre>jQuery 3.5.0 released\nBootstrap v4.3.1\nlodash 4.17.15 (security)</pre>",
+  "expect": []
+ },
+ {
+  "name": "A changelog as text",
+  "how": "written by hand",
+  "url": "http://shop.example/CHANGELOG.txt",
+  "status": 200,
+  "headers": [
+   [
+    "Content-Type",
+    "text/plain"
+   ]
+  ],
+  "body": "# Changelog\n* jQuery v3.4.1 -> v3.5.0\n* lodash 4.17.15\n",
+  "expect": []
+ },
+ {
+  "name": "Comments about a library",
+  "how": "written by hand",
+  "url": "http://shop.example/js/shim.js",
+  "status": 200,
+  "headers": [
+   [
+    "Content-Type",
+    "text/javascript"
+   ]
+  ],
+  "body": "/* jQuery 1.9 removed $.browser, so this is a shim */\n/* Bootstrap 3.3.7 is no longer supported by us */\n// lodash 4.17.4 had a bug here\nfunction shim(){return 1}\n",
+  "expect": []
+ },
+ {
+  "name": "A site's own script with a banner",
+  "how": "written by hand",
+  "url": "http://shop.example/js/theme.js",
+  "status": 200,
+  "headers": [
+   [
+    "Content-Type",
+    "text/javascript"
+   ]
+  ],
+  "body": "/*! Shop Theme v2.3.1 | (c) Shop */\nvar VERSION=\"2.3.1\";app.version=\"2.3.1\";exports.version=\"2.3.1\";\n",
+  "expect": []
+ },
+ {
+  "name": "A plugin that names jQuery",
+  "how": "written by hand",
+  "url": "http://shop.example/js/slider.js",
+  "status": 200,
+  "headers": [
+   [
+    "Content-Type",
+    "text/javascript"
+   ]
+  ],
+  "body": "/*! Shop Slider v1.0.4 for jQuery (c) Shop */\n!function(t){t.fn.shopSlider=function(){}}(jQuery);\n",
+  "expect": []
+ },
+ {
+  "name": "A library name with a cache buster",
+  "how": "written by hand",
+  "url": "http://shop.example/",
+  "status": 200,
+  "headers": [
+   [
+    "Content-Type",
+    "text/html"
+   ]
+  ],
+  "body": "<script src=\"/js/bootstrap.min.js?v=1698765432\"></script><script src=\"/js/app-3.2.1.js\"></script>",
+  "expect": []
+ },
+ {
+  "name": "A missing library answered with a page",
+  "how": "written by hand",
+  "url": "http://shop.example/js/jquery-1.7.2.min.js",
+  "status": 404,
+  "headers": [
+   [
+    "Content-Type",
+    "text/html"
+   ]
+  ],
+  "body": "<h1>Oops</h1>",
+  "expect": []
+ },
+ {
+  "name": "A missing library answered as script",
+  "how": "written by hand",
+  "url": "http://shop.example/js/jquery-1.7.2.min.js",
+  "status": 404,
+  "headers": [
+   [
+    "Content-Type",
+    "text/javascript"
+   ]
+  ],
+  "body": "not found",
+  "expect": []
+ },
+ {
+  "name": "A server that is not Apache httpd",
+  "how": "written by hand",
+  "url": "http://shop.example/",
+  "status": 200,
+  "headers": [
+   [
+    "Content-Type",
+    "text/html"
+   ],
+   [
+    "Server",
+    "ApacheBench-Mirror/2.0"
+   ]
+  ],
+  "body": "ok",
+  "expect": []
+ },
+ {
+  "name": "A header with a sentence",
+  "how": "written by hand",
+  "url": "http://shop.example/",
+  "status": 200,
+  "headers": [
+   [
+    "Content-Type",
+    "text/html"
+   ],
+   [
+    "Server",
+    "My Server 1.0 like nginx/1.18.0"
+   ]
+  ],
+  "body": "ok",
+  "expect": []
+ },
+ {
+  "name": "A CDN's request id",
+  "how": "written by hand",
+  "url": "http://shop.example/",
+  "status": 200,
+  "headers": [
+   [
+    "Content-Type",
+    "text/html"
+   ],
+   [
+    "X-Varnishish",
+    "123"
+   ],
+   [
+    "Via",
+    "1.1 shop-cache/4.1"
+   ]
+  ],
+  "body": "ok",
+  "expect": []
+ },
+ {
+  "name": "A generator nobody knows",
+  "how": "written by hand",
+  "url": "http://shop.example/",
+  "status": 200,
+  "headers": [
+   [
+    "Content-Type",
+    "text/html"
+   ]
+  ],
+  "body": "<meta name=\"generator\" content=\"Shop Builder 6.4.2\"><meta name=\"description\" content=\"Made with WordPress 6.4.2\">",
+  "expect": []
+ },
+ {
+  "name": "An API with a version",
+  "how": "written by hand",
+  "url": "http://shop.example/",
+  "status": 200,
+  "headers": [
+   [
+    "Content-Type",
+    "application/json"
+   ]
+  ],
+  "body": "{\"name\":\"shop\",\"version\":{\"number\":\"7.10.2\"},\"status\":\"ok\"}",
+  "expect": []
+ },
+ {
+  "name": "An API with a build",
+  "how": "written by hand",
+  "url": "http://shop.example/",
+  "status": 200,
+  "headers": [
+   [
+    "Content-Type",
+    "application/json"
+   ]
+  ],
+  "body": "{\"version\":\"9.1.0\",\"buildInfo\":\"x\"}",
+  "expect": []
+ },
+ {
+  "name": "The site's own package.json",
+  "how": "written by hand",
+  "url": "http://shop.example/package.json",
+  "status": 200,
+  "headers": [
+   [
+    "Content-Type",
+    "application/json"
+   ]
+  ],
+  "body": "{\"name\":\"lodash-shop\",\"version\":\"4.17.15\",\"dependencies\":{\"lodash\":\"^4.0.0\",\"jquery\":\"1.12.4\"}}",
+  "expect": []
+ },
+ {
+  "name": "A lock file's name on a page",
+  "how": "written by hand",
+  "url": "http://shop.example/package-lock.json",
+  "status": 200,
+  "headers": [
+   [
+    "Content-Type",
+    "text/html"
+   ]
+  ],
+  "body": "<h1>package-lock.json</h1><p>\"lodash\": {\"version\": \"4.17.15\"}</p>",
+  "expect": []
+ },
+ {
+  "name": "A picture whose name is a library's",
+  "how": "written by hand",
+  "url": "http://shop.example/img/jquery-1.7.2.png",
+  "status": 200,
+  "headers": [
+   [
+    "Content-Type",
+    "image/png"
+   ]
+  ],
+  "body": "PNG",
+  "expect": []
+ },
+ {
+  "name": "A host that imitates a CDN",
+  "how": "written by hand",
+  "url": "http://shop.example/",
+  "status": 200,
+  "headers": [
+   [
+    "Content-Type",
+    "text/html"
+   ]
+  ],
+  "body": "<script src=\"https://unpkg.com.shop.example/react@16.0.0/index.js\"></script>",
+  "expect": []
+ },
+ {
+  "name": "A page for a link to a library",
+  "how": "written by hand",
+  "url": "http://shop.example/",
+  "status": 200,
+  "headers": [
+   [
+    "Content-Type",
+    "text/html"
+   ]
+  ],
+  "body": "<a href=\"https://code.jquery.com/jquery-1.12.4.min.js\">download jQuery</a>",
+  "expect": []
+ },
+ {
+  "name": "A Python version in an article",
+  "how": "written by hand",
+  "url": "http://shop.example/",
+  "status": 500,
+  "headers": [
+   [
+    "Content-Type",
+    "text/html"
+   ]
+  ],
+  "body": "<p>Django Version: ask your administrator. Python Version: 3.8 is old.</p>",
+  "expect": []
+ }
+]
