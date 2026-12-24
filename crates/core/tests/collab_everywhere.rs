@@ -218,19 +218,23 @@ async fn a_callback_on_an_injected_trust_header_raises_a_confirmed_finding() {
     // follows it, the callback arrives and the watcher correlates it.
     browse(proxy, &get(vuln.port(), "/page")).await;
 
+    // The finding is raised at its initial tier and then the callback's
+    // verification bumps it to Confirmed (FindingRaised then FindingChanged):
+    // wait for the settled state, not the first glimpse.
     let mut found = None;
     for _ in 0..600 {
-        let f = ce_findings(&engine);
-        if let Some(f) = f.into_iter().next() {
-            found = Some(f);
-            break;
+        if let Some(f) = ce_findings(&engine).into_iter().next() {
+            found = Some(f.clone());
+            if f.tier == Tier::Confirmed {
+                break;
+            }
         }
         tokio::time::sleep(Duration::from_millis(10)).await;
     }
     let f = found.expect("a Collaborator Everywhere finding");
     assert_eq!(f.check_id, "collaborator-everywhere/out-of-band-header");
     assert_eq!(f.severity, Severity::High, "an HTTP callback is High");
-    assert_eq!(f.tier, Tier::Confirmed);
+    assert_eq!(f.tier, Tier::Confirmed, "the HTTP callback confirms it");
     assert_eq!(f.param.as_deref(), Some("Referer"));
     let flow_id = f.evidence.flow_id.expect("linked to its flow");
 
