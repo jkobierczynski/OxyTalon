@@ -614,7 +614,12 @@ const BUILTINS: &[Builtin] = &[
         name: "Components and CVEs",
         kind: B,
         description: "Names the libraries, frameworks and server software in captured traffic and lists the published vulnerabilities of their versions; a version match is never a confirmed vulnerability",
-        views: &[],
+        views: &[(
+            "components",
+            "Components",
+            127,
+            "Software found in traffic and the published vulnerabilities of its versions",
+        )],
         actions: &[],
     },
     Builtin {

@@ -79,6 +79,7 @@ mod stepper;
 mod toolbar;
 mod transform;
 pub mod verification;
+mod vuln;
 mod websockets;
 mod workflow_canvas;
 pub mod workflow_menu;
@@ -154,6 +155,9 @@ pub enum View {
     /// The API workbench: coverage of stored API models, undocumented
     /// routes, schemas.
     Api,
+    /// Components and CVEs: software found in traffic and the published
+    /// vulnerabilities of its versions.
+    Components,
     /// The extension marketplace: search, review, install, update.
     Marketplace,
     /// An extension's tool view (which one: `ExtViews::current`).
@@ -198,6 +202,7 @@ impl View {
             "dom" => View::Dom,
             "transform" | "tags" => View::Transform,
             "api" | "apis" => View::Api,
+            "components" | "component" | "vuln" => View::Components,
             "marketplace" | "market" => View::Marketplace,
             _ => return None,
         })
@@ -575,6 +580,8 @@ pub struct App {
     network: network::NetworkUi,
     auth: auth::AuthUi,
     js: jsminer::JsUi,
+    /// The Components (vuln) view's state.
+    vuln: vuln::VulnUi,
     /// The payload library for the "Insert payload" menu (built-in groups
     /// and loaded extensions'), loaded once from the daemon.
     payload_library: std::rc::Rc<crate::editor::PayloadLibrary>,
@@ -756,6 +763,7 @@ impl App {
             proxy_settings: proxy_settings::ProxySettingsUi::default(),
             auth: auth::AuthUi::default(),
             js: jsminer::JsUi::default(),
+            vuln: vuln::VulnUi::default(),
             payload_library: std::rc::Rc::new(crate::editor::PayloadLibrary::default()),
             payload_library_asked: false,
         };
@@ -1408,6 +1416,7 @@ impl App {
             Reply::Flow(FlowPurpose::DomScan, f) => self.dom_from_flow(*f),
             Reply::GraphqlScan(j) => self.graphql_scan_reply(*j),
             r @ (Reply::Js(..) | Reply::JsMapFetch(_)) => self.jsminer_reply(r),
+            Reply::Vuln(kind, v) => self.vuln_reply(kind, *v),
             Reply::ModuleLoadable(l) => self.modules.loadable = Some(l),
             Reply::Network(s) => self.network_reply(s),
             Reply::Extensions(l) => {
@@ -1521,6 +1530,9 @@ impl App {
             return;
         }
         if self.jsminer_error(op, &err) {
+            return;
+        }
+        if self.vuln_error(op, &err) {
             return;
         }
         if self.fuzzer_error(op, &err) {
@@ -5411,6 +5423,7 @@ impl App {
             View::Smuggler => self.smuggler_view(ui),
             View::Dom => self.dom_view(ui),
             View::Api => self.api_view(ui),
+            View::Components => self.vuln_view(ui),
             View::Transform => self.transform_view(ui),
             View::Marketplace => self.marketplace_view(ui),
             View::Extension => self.ext_tool_view(ui),
@@ -5428,6 +5441,7 @@ impl App {
         self.active_dialog(&ctx);
         self.smuggle_dialog(&ctx);
         self.dom_dialog(&ctx);
+        self.vuln_confirm_dialog(&ctx);
         self.graphql_scan_dialog(&ctx);
         self.mine_dialog(&ctx);
         self.rule_dialog(&ctx);
