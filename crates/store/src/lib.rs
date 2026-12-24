@@ -54,9 +54,9 @@ pub use components::{
 pub use findings::{
     Finding, FindingCounts, FindingDetail, FindingDiff, FindingFilter, FindingFlow, LastRetest,
     NewVerification, Occurrence, Recorded, SOURCE_ACCESS, SOURCE_ACTIVE, SOURCE_API, SOURCE_AUTH,
-    SOURCE_DOM, SOURCE_EXTENSION, SOURCE_HIGHLIGHT, SOURCE_JSMINER, SOURCE_MINER, SOURCE_PASSIVE,
-    SOURCE_SEQUENCER, SOURCE_SMUGGLE, SOURCE_TEMPLATE, SOURCE_VULN, SOURCE_WORKFLOW,
-    VERIFICATIONS_SHOWN, Verification, VerifyOutcome, VerifyTrigger, initial_tier,
+    SOURCE_DOM, SOURCE_EVERYWHERE, SOURCE_EXTENSION, SOURCE_HIGHLIGHT, SOURCE_JSMINER,
+    SOURCE_MINER, SOURCE_PASSIVE, SOURCE_SEQUENCER, SOURCE_SMUGGLE, SOURCE_TEMPLATE, SOURCE_VULN,
+    SOURCE_WORKFLOW, VERIFICATIONS_SHOWN, Verification, VerifyOutcome, VerifyTrigger, initial_tier,
 };
 pub use flows::{
     FTS_BODY_MAX, FlowReader, FlowRecord, FlowSummary, Page, ReindexProgress, SUMMARY_TEXT_MAX,
@@ -88,8 +88,9 @@ pub use miner::{
     MinerWord, MinerWordQuery, NewMinerInput,
 };
 pub use oast::{
-    MAX_OAST_LIST, NewOastInteraction, NewOastPayload, OAST_SOURCE_ACTIVE, OAST_SOURCE_MANUAL,
-    OastInteraction, OastInteractionFilter, OastPayload, OastPayloadFilter, StoredOast,
+    MAX_OAST_LIST, NewOastInteraction, NewOastPayload, OAST_SOURCE_ACTIVE, OAST_SOURCE_EVERYWHERE,
+    OAST_SOURCE_MANUAL, OastInteraction, OastInteractionFilter, OastPayload, OastPayloadFilter,
+    StoredOast,
 };
 pub use organizer::{
     MAX_ORGANIZER_LIST, NewOrganizerItem, ORGANIZER_HIGHLIGHTS, ORGANIZER_LINK_KINDS,
