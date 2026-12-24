@@ -95,6 +95,7 @@ pub mod transform;
 pub mod vuln;
 pub mod vuln_confirm;
 pub mod vuln_feed;
+pub mod vuln_probe;
 pub mod vuln_publish;
 pub mod wordlists;
 pub mod workflow_chain;

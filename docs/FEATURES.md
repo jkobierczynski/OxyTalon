@@ -1103,6 +1103,14 @@ oxytalon vuln lookup jquery 1.8.1              # what the data says about any pr
 oxytalon findings list --source vuln
 ```
 
+**Asking a host for its version.** The passive side names only what your traffic already shows. The optional **version probe** asks a host for a short list of files that commonly give a version away: the home page, a path that does not exist (whose error page often carries the server's version footer), `/CHANGELOG.txt`, `/readme.html`, and lock files sometimes left in the web root such as `/composer.lock` or `/package-lock.json`. Each request goes through the scope-checked connector and each answer through the same fingerprint engine as your proxied traffic, so a version it pins down is recorded as a component and compared with the data. A version match is Low at most and never confirmed; `oxytalon vuln confirm` is what demonstrates a CVE. Agents need approval (one request per probe counts against the budget).
+
+```
+oxytalon vuln probe shop.example                 # the built-in list; --port, --scheme to pin them
+oxytalon vuln probe shop.example --path /VERSION # add paths; --only-given for just yours
+oxytalon vuln probe shop.example --dry-run       # the plan, sends nothing
+```
+
 Reports list these findings in a section of their own, **Components with known advisories**, outside the severity totals. Project search has the kind `component`, which also finds a CVE id. While the module is on, the passive check `server-version-vulnerable` is skipped and `vulnerable-js-library` reports only libraries without an npm package; `oxytalon modules disable vuln` brings both back. The data is as old as the release, unless you add a feed.
 
 **Newer data from a signed feed.** A feed brings newer advisories, fingerprint rules and condition rules without a new release. There is none by default and OxyTalon fetches nothing until you add one, by its address or folder and the public key its keeper gives you. Without `--key` nothing is added, and you are shown the key the feed claims, to compare. The daily update is a switch of its own, off by default.

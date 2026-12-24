@@ -22,6 +22,9 @@ mod feed;
 #[path = "vuln/confirm.rs"]
 mod confirm;
 
+#[path = "vuln/probe.rs"]
+mod probe;
+
 const JQUERY: &str = "/*! jQuery v1.8.3 jquery.com | jquery.org/license */\n(function(e,t){})();";
 
 fn flow(host: &str, target: &str, headers: &str, body: &str) -> NewFlow {
