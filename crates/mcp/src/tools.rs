@@ -32,6 +32,7 @@ mod sessions;
 mod suppress;
 mod templates;
 mod transform;
+mod vuln;
 
 pub(crate) use transform::TRANSFORM;
 mod workflows;
@@ -133,6 +134,7 @@ pub fn tools() -> Vec<Tool> {
     all.extend(intercept_rules::tools());
     all.extend(auth::tools());
     all.extend(js::tools());
+    all.extend(vuln::tools());
     all.extend(apis::tools());
     all.extend(dom::tools());
     all.extend(market::tools());
@@ -1435,12 +1437,14 @@ pub async fn call(ctx: &Ctx, name: &str, args: &Map<String, Value>) -> R {
  Some(r) => r,
  None => match panes::call(ctx, other, &a).await {
 Some(r) => r,
+None => match vuln::call(ctx, other, &a).await {
+Some(r) => r,
 None => search::call(ctx, other, &a).await.unwrap_or_else(|| Err(ToolError::invalid(
                                                                                 format!(
                                                                                     "unknown tool {other}"
                                                                                 ),
                                                                             )))
-} }
+} } }
                                                                         }
                                                                         }
                                                                     }

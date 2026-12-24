@@ -596,6 +596,14 @@ const BUILTINS: &[Builtin] = &[
         ],
     },
     Builtin {
+        id: "vuln",
+        name: "Components and CVEs",
+        kind: B,
+        description: "Names the libraries, frameworks and server software in captured traffic and lists the published vulnerabilities of their versions; a version match is never a confirmed vulnerability",
+        views: &[],
+        actions: &[],
+    },
+    Builtin {
         id: "scanner.active",
         name: "Active scanner",
         kind: B,
@@ -1199,6 +1207,7 @@ mod tests {
             "highlighter",
             "auth",
             "jsminer",
+            "vuln",
             "smuggler",
             "api",
         ] {

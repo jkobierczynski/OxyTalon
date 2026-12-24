@@ -1,0 +1,791 @@
+//! Known vulnerabilities of what the targets run (module `vuln`): the
+//! passive worker hands over the responses a person's browser or a crawl
+//! fetched, `oxytalon_vuln` names the libraries, frameworks and server
+//! software in them, and each version is compared with the vulnerability
+//! data that ships with OxyTalon. Nothing is sent.
+//!
+//! **A vulnerable version is not a confirmed vulnerability.** A component
+//! with known advisories gets one finding per host, Low at most and never
+//! confirmed (`oxytalon_vuln::state`), that lists them. A component without
+//! any is only listed.
+
+use std::fmt::Write as _;
+use std::sync::Weak;
+
+use oxytalon_model::{
+    Confidence, Dedup, Error, ErrorCode, Evidence as Shown, Issue, Location, Origin, Taxonomy,
+    Tier, clip,
+};
+use oxytalon_scan::report::ComponentSummary;
+use oxytalon_store::{
+    COMPONENT_PAGE, Component, ComponentAdvisory, ComponentQuery, Finding, FindingFlow, FlowReader,
+    NewComponent, NewVerification, VerifyOutcome, VerifyTrigger,
+};
+use oxytalon_vuln::data::{self, Data};
+use oxytalon_vuln::fingerprint::{Found, Page, Source};
+use oxytalon_vuln::state::{Conditions, CveState, Evidence, Judged, Strength, grade, judge};
+use oxytalon_vuln::{Database, Observed, Package, Precision, ScoreSource, Verdict};
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+
+use crate::jsminer::Mined;
+use crate::{Engine, EventKind};
+
+/// The module that gates everything here.
+pub const MODULE: &str = "vuln";
+/// The check id of a component's finding.
+pub const CHECK: &str = "vuln/component";
+/// The passive check this module replaces while it is on.
+pub(crate) const SERVER_CHECK: &str = "server-version-vulnerable";
+/// The passive check it replaces for libraries it knows a package for.
+pub(crate) const LIBRARY_CHECK: &str = "vulnerable-js-library";
+
+/// Bytes of a body looked at: large application bundles, not archives.
+const MAX_BODY: usize = 4 << 20;
+/// Longest name and version kept; both come from the target.
+const MAX_NAME: usize = 200;
+/// Longest text kept that showed a component.
+const MAX_EVIDENCE: usize = 300;
+/// Vulnerabilities a finding's description lists; `vuln show` has them all.
+const LISTED: usize = 20;
+/// Components listed when the caller names no limit.
+const DEFAULT_LIMIT: usize = 200;
+
+/// The data versions are compared with.
+fn current() -> &'static Data {
+    data::baseline()
+}
+
+/// How the data is named in what was matched with it.
+fn data_name(d: &Data) -> String {
+    format!("baseline {}", d.date)
+}
+
+/// Whether a library of the Retire.js database is one the module compares
+/// itself, so the passive check need not.
+pub(crate) fn covers_library(name: &str) -> bool {
+    matches!(
+        oxytalon_scan::fingerprints().rules().library(name),
+        Some(Some(_))
+    )
+}
+
+/// The word serde writes for a unit variant.
+fn word(v: &impl Serialize) -> String {
+    match serde_json::to_value(v) {
+        Ok(Value::String(s)) => s,
+        _ => String::new(),
+    }
+}
+
+/// The variant a word stored by [`word`] names.
+fn unword<T: serde::de::DeserializeOwned>(s: &str) -> Option<T> {
+    serde_json::from_value(Value::String(s.to_owned())).ok()
+}
+
+fn evidence_of(c: &Component) -> Evidence {
+    Evidence {
+        precision: unword(&c.precision).unwrap_or(Precision::None),
+        strength: unword(&c.strength).unwrap_or(Strength::Weak),
+        backportable: c.backportable,
+    }
+}
+
+fn location_of(source: &str) -> Location {
+    match source {
+        "header" | "cookie" => Location::ResponseHead,
+        "url" => Location::Url,
+        _ => Location::ResponseBody,
+    }
+}
+
+fn source_label(s: ScoreSource) -> &'static str {
+    match s {
+        ScoreSource::Vendor => "vendor",
+        ScoreSource::GitHub => "GitHub",
+        ScoreSource::Cisa => "CISA",
+        ScoreSource::Nvd => "NVD",
+        ScoreSource::Database => "database",
+    }
+}
+
+/// What the data says about one version.
+struct Matched {
+    advisories: Vec<ComponentAdvisory>,
+    verdicts: Vec<(CveState, Verdict, bool)>,
+    /// Ranges that could not be compared with this version.
+    undecided: usize,
+}
+
+fn compare(db: &Database, data: &str, package: &Package, seen: &Observed) -> Matched {
+    let mut out = Matched {
+        advisories: Vec::new(),
+        verdicts: Vec::new(),
+        undecided: 0,
+    };
+    for m in db.lookup(package, seen) {
+        // What a vulnerability needs besides the version is not known yet.
+        let conditions = Conditions::Unknown;
+        let Some(state) = judge(&m.verdict, conditions, None) else {
+            out.undecided += 1;
+            continue;
+        };
+        let score = m.score();
+        out.advisories.push(ComponentAdvisory {
+            id: m.id.to_owned(),
+            ids: m.ids.iter().map(|i| (*i).to_owned()).collect(),
+            title: m.advisories.first().map_or("", |a| &a.title).to_owned(),
+            state: "version_affected".into(),
+            conditions: word(&conditions),
+            partial: matches!(m.verdict, Verdict::Possible { .. }),
+            disputed: m.disputed,
+            cvss_vector: score.map(|(s, _)| s.vector.clone()),
+            cvss_version: score.map(|(_, v)| v.version().as_str().to_owned()),
+            cvss_score: score.map(|(_, v)| f64::from(v.tenths()) / 10.0),
+            cvss_source: score.map(|(s, _)| source_label(s.source).to_owned()),
+            cwe: m.cwe(),
+            exploited: m.exploited().map(str::to_owned),
+            fixed: match &m.verdict {
+                Verdict::Affected { fixed, .. } | Verdict::Possible { fixed } => {
+                    fixed.as_ref().map(ToString::to_string)
+                }
+                _ => None,
+            },
+            data: data.to_owned(),
+            finding_id: None,
+        });
+        out.verdicts.push((state, m.verdict, m.disputed));
+    }
+    out
+}
+
+/// One vulnerability on one line: id, score, CWE, fixed version, title.
+fn advisory_line(a: &ComponentAdvisory) -> String {
+    let mut facts = Vec::new();
+    if let Some(score) = a.cvss_score {
+        let source = a.cvss_source.as_deref().unwrap_or("database");
+        facts.push(format!("CVSS {score:.1} by {source}"));
+    }
+    if !a.cwe.is_empty() {
+        let cwe: Vec<String> = a.cwe.iter().take(3).map(|c| format!("CWE-{c}")).collect();
+        facts.push(cwe.join(", "));
+    }
+    if let Some(f) = &a.fixed {
+        facts.push(format!("fixed in {f}"));
+    }
+    if let Some(day) = &a.exploited {
+        facts.push(format!("exploited in the wild since {day}"));
+    }
+    if a.partial {
+        facts.push("affects only some versions this may be".into());
+    }
+    if a.disputed {
+        facts.push("sources disagree about this version".into());
+    }
+    let facts = if facts.is_empty() {
+        String::new()
+    } else {
+        format!(" ({})", facts.join("; "))
+    };
+    format!("{}{facts}: {}", a.id, clip(&a.title, 200))
+}
+
+fn reference(id: &str) -> String {
+    if id.starts_with("CVE-") {
+        format!("https://nvd.nist.gov/vuln/detail/{id}")
+    } else {
+        format!("https://osv.dev/vulnerability/{id}")
+    }
+}
+
+/// A URL without what may be secret in it: user information, path parameters
+/// (`;jsessionid=...`), the fragment, and the query but for the values that
+/// name `version`.
+fn bare_url(url: &str, version: Option<&str>) -> String {
+    let url = url.split('#').next().unwrap_or(url);
+    let (path, query) = url.split_once('?').unwrap_or((url, ""));
+    let (origin, path) = match path.split_once("://") {
+        Some((scheme, rest)) => {
+            let (host, path) = rest.split_at(rest.find('/').unwrap_or(rest.len()));
+            let host = host.rsplit('@').next().unwrap_or(host);
+            (format!("{scheme}://{host}"), path)
+        }
+        None => (String::new(), path),
+    };
+    let segments: Vec<&str> = path
+        .split('/')
+        .map(|s| s.split(';').next().unwrap_or(s))
+        .collect();
+    let mut out = format!("{origin}{}", segments.join("/"));
+    let kept: Vec<&str> = query
+        .split('&')
+        .filter(|pair| version.is_some_and(|v| pair.contains(v)))
+        .collect();
+    if !kept.is_empty() {
+        out.push('?');
+        out.push_str(&kept.join("&"));
+    }
+    out
+}
+
+/// What tells one component's finding from another's on the host.
+fn param_of(c: &Component) -> String {
+    let product = c.package.as_deref().unwrap_or(&c.name);
+    match &c.version {
+        Some(v) => format!("{product}@{v}"),
+        None => product.to_owned(),
+    }
+}
+
+fn shown_as(c: &Component) -> String {
+    match &c.version {
+        Some(v) => format!("{} {v}", c.name),
+        None => c.name.clone(),
+    }
+}
+
+/// The finding of a component, `None` when it has no known advisories.
+fn issue_of(c: &Component, m: &Matched) -> Option<Issue> {
+    let evidence = evidence_of(c);
+    let judged: Vec<Judged<'_>> = m
+        .verdicts
+        .iter()
+        .map(|(state, verdict, disputed)| Judged {
+            state,
+            verdict,
+            disputed: *disputed,
+        })
+        .collect();
+    let g = grade(evidence, &judged)?;
+    let n = m.advisories.len();
+    let shown = shown_as(c);
+    let mut text = format!(
+        "Going by its version alone, {shown} is affected by {n} published {}. None of them was \
+         tried on this target: a vulnerable version is not a confirmed vulnerability. It may not \
+         be reachable, or may need a feature or setting that is not in use here.",
+        if n == 1 {
+            "vulnerability"
+        } else {
+            "vulnerabilities"
+        }
+    );
+    if evidence.precision == Precision::Partial {
+        text.push_str(" The exact version is not shown, so some may not apply.");
+    }
+    if c.backportable {
+        text.push_str(
+            " This is a distribution's build, which often holds the fixes under the old version \
+             number.",
+        );
+    }
+    if evidence.strength == Strength::Weak {
+        text.push_str(" The version was read from a file name or URL, which can be wrong.");
+    }
+    let _ = write!(text, "\n\nSeen in: {}\n", c.urls.join(", "));
+    for a in m.advisories.iter().take(LISTED) {
+        let _ = write!(text, "\n- {}", advisory_line(a));
+    }
+    if n > LISTED {
+        let _ = write!(
+            text,
+            "\n- and {} more (`oxytalon vuln show {}`)",
+            n - LISTED,
+            c.id
+        );
+    }
+    let data = &m.advisories[0].data;
+    let _ = write!(text, "\n\nVulnerability data: {data}.");
+    Some(Issue {
+        check_id: CHECK.into(),
+        title: format!("{shown} {}", g.title),
+        severity: g.severity,
+        // The store starts a finding of high confidence as likely, one of
+        // low confidence as tentative.
+        confidence: if g.tier >= Tier::Likely {
+            Confidence::High
+        } else {
+            Confidence::Low
+        },
+        dedup: Dedup::Host,
+        param: Some(param_of(c)),
+        description: text,
+        remediation: format!(
+            "Update {} to a supported version without these advisories, or remove it when it is \
+             not used. Until then, check for each whether the affected feature is in use.",
+            c.name
+        ),
+        evidence: Shown {
+            flow_id: None,
+            location: location_of(&c.source),
+            start: None,
+            end: None,
+            excerpt: c.evidence.clone(),
+        },
+        taxonomy: Taxonomy {
+            // Dependency on a vulnerable third-party component.
+            cwe: Some(1395),
+            references: m
+                .advisories
+                .iter()
+                .take(5)
+                .map(|a| reference(&a.id))
+                .collect(),
+            ..Default::default()
+        },
+    })
+}
+
+/// Compare the stored components again when they were compared with other
+/// data than this OxyTalon has. Sends nothing. It runs as the scan worker
+/// starts, so it holds the engine for one page at a time and not at all when
+/// there is nothing to compare: an engine closed meanwhile lets go of its
+/// project.
+pub(crate) fn rematch_components(
+    engine: &Weak<Engine>,
+    reader: &FlowReader,
+) -> Result<usize, Error> {
+    // The data takes a moment to read: not for a project without any.
+    if reader.component_counts()?.0 == 0 {
+        return Ok(0);
+    }
+    let name = data_name(current());
+    let (mut after, mut done) = (0, 0);
+    loop {
+        let page = reader.components_to_match(&name, after, 50)?;
+        let Some(last) = page.last() else {
+            return Ok(done);
+        };
+        after = last.id;
+        let Some(engine) = engine.upgrade() else {
+            return Ok(done);
+        };
+        if !engine.module_enabled(MODULE) {
+            return Ok(done);
+        }
+        for c in &page {
+            if let Err(e) = engine.rematch_component(reader, c) {
+                tracing::warn!(component = c.id, error = %e, "component not compared again");
+            } else {
+                done += 1;
+            }
+        }
+    }
+}
+
+impl Engine {
+    /// Record the components a response shows, and a finding for each with
+    /// known advisories. Failures are logged, never stop the scan.
+    pub(crate) fn fingerprint_response(
+        &self,
+        flow: &FindingFlow<'_>,
+        url: &str,
+        status: u16,
+        head: &[u8],
+        body: &[u8],
+        out: &mut Mined,
+    ) {
+        let headers = oxytalon_apimodel::observe::headers(head);
+        let headers: Vec<(&str, &str)> = headers
+            .iter()
+            .map(|(n, v)| (n.as_str(), v.as_str()))
+            .collect();
+        let found = oxytalon_scan::fingerprints().identify(&Page {
+            url,
+            status,
+            headers: &headers,
+            body: &body[..body.len().min(MAX_BODY)],
+        });
+        for f in &found {
+            if let Err(e) = self.record_found(flow, url, f, out) {
+                tracing::warn!(flow = flow.id, error = %e, "component not stored");
+            }
+        }
+    }
+
+    fn record_found(
+        &self,
+        flow: &FindingFlow<'_>,
+        url: &str,
+        f: &Found,
+        out: &mut Mined,
+    ) -> Result<(), Error> {
+        let package = f.package.as_ref().map(|p| p.purl(None));
+        let key = package
+            .clone()
+            .unwrap_or_else(|| format!("name:{}", f.name.to_lowercase()));
+        if key.len() > MAX_NAME * 2 {
+            return Ok(());
+        }
+        let cpe = f.cpe.as_ref().map(ToString::to_string);
+        let version = f.version.as_deref().filter(|v| v.len() <= MAX_NAME);
+        let precision = version
+            .and_then(|_| f.observed())
+            .map_or(Precision::None, |o| o.precision());
+        // Findings and reports show both, so neither may carry a credential.
+        let evidence = match f.source {
+            Source::Url => bare_url(f.evidence.trim(), version),
+            _ => f.evidence.trim().to_owned(),
+        };
+        let evidence = oxytalon_scan::redact::redact_secrets(&evidence);
+        let recorded = self.store().record_component(&NewComponent {
+            flow: flow.id,
+            host: flow.host,
+            port: flow.port,
+            key: &key,
+            name: &clip(&f.name, MAX_NAME),
+            package: package.as_deref(),
+            cpe: cpe.as_deref(),
+            version: version.unwrap_or(""),
+            precision: &word(&precision),
+            strength: &word(&f.strength),
+            strength_rank: f.strength as u8,
+            source: &word(&f.source),
+            evidence: &clip(&evidence, MAX_EVIDENCE),
+            backportable: f.backportable,
+            url: &clip(
+                &bare_url(f.loaded_from.as_deref().unwrap_or(url), None),
+                2048,
+            ),
+        })?;
+        let Some(recorded) = recorded else {
+            return Ok(());
+        };
+        let c = recorded.component;
+        // Seen before and nothing changed: only count the flow.
+        let known = !recorded.new && !recorded.stronger && c.data.is_some();
+        if known && c.advisories == 0 {
+            return Ok(());
+        }
+        self.match_component(&c, flow, recorded.stronger, out)
+    }
+
+    /// Compare a component's version with the data, store the result and
+    /// raise or refresh its finding on `flow`.
+    fn match_component(
+        &self,
+        c: &Component,
+        flow: &FindingFlow<'_>,
+        refresh: bool,
+        out: &mut Mined,
+    ) -> Result<(), Error> {
+        let d = current();
+        let name = data_name(d);
+        let package = match &c.package {
+            Some(p) => Package::from_purl(p)?.0,
+            None => {
+                return self.store().set_component_advisories(c.id, &name, 0, &[]);
+            }
+        };
+        let m = match &c.version {
+            Some(v) => compare(
+                &d.database,
+                &name,
+                &package,
+                &Observed::new(package.ecosystem(), v),
+            ),
+            None => Matched {
+                advisories: Vec::new(),
+                verdicts: Vec::new(),
+                undecided: 0,
+            },
+        };
+        let changed = c.data.as_deref() != Some(name.as_str());
+        if changed {
+            self.store()
+                .set_component_advisories(c.id, &name, m.undecided, &m.advisories)?;
+        }
+        let Some(issue) = issue_of(c, &m) else {
+            return match c.finding_id {
+                Some(id) => self.withdraw_component_finding(id, &name),
+                None => Ok(()),
+            };
+        };
+        out.issues += 1;
+        let recorded =
+            self.store()
+                .record_vuln_issues(flow, std::slice::from_ref(&issue), &Origin::System)?;
+        let Some(r) = recorded.first() else {
+            return Ok(());
+        };
+        if c.finding_id != Some(r.finding_id) {
+            self.store().set_component_finding(c.id, r.finding_id)?;
+        }
+        if r.new {
+            out.new_findings += 1;
+        } else if (changed || refresh) && self.store().update_vuln_finding(r.finding_id, &issue)? {
+            self.publish(
+                &Origin::System,
+                EventKind::FindingChanged {
+                    id: r.finding_id,
+                    status: self
+                        .finding(r.finding_id)?
+                        .finding
+                        .status
+                        .as_str()
+                        .to_string(),
+                },
+            );
+        }
+        if r.new || r.reopened {
+            self.publish(
+                &Origin::System,
+                EventKind::FindingRaised {
+                    id: r.finding_id,
+                    check_id: issue.check_id.clone(),
+                    title: crate::cut(issue.title.clone()),
+                    severity: issue.severity.as_str().to_string(),
+                    host: crate::cut(flow.host.to_string()),
+                    flow_id: flow.id,
+                    reopened: r.reopened,
+                },
+            );
+        }
+        Ok(())
+    }
+
+    /// Newer data lists nothing for a version it listed something for.
+    fn withdraw_component_finding(&self, id: i64, data: &str) -> Result<(), Error> {
+        self.store().record_verification(&NewVerification {
+            finding_id: id,
+            actor: &Origin::System,
+            job_id: None,
+            trigger: VerifyTrigger::Scan,
+            verifier: "vuln-data",
+            outcome: VerifyOutcome::Refuted,
+            tier: None,
+            flows: &[],
+            note: Some(&format!("{data} lists no advisory for this version")),
+        })?;
+        Ok(())
+    }
+
+    fn rematch_component(&self, reader: &FlowReader, c: &Component) -> Result<(), Error> {
+        let flow = reader.flow(c.last_flow)?;
+        self.match_component(
+            c,
+            &FindingFlow {
+                id: c.last_flow,
+                scheme: flow.scheme,
+                host: &c.host,
+                port: c.port,
+                path: flow.path.split(';').next().unwrap_or("/"),
+                started_ms: flow.started_ms,
+            },
+            true,
+            &mut Mined::default(),
+        )
+    }
+
+    /// `ListComponents` as JSON.
+    pub fn vuln_components_json(&self, r: ComponentsReq) -> Result<Value, Error> {
+        self.require_module(MODULE)?;
+        let opt = |s: &'_ Option<String>| s.as_deref().map(str::trim).map(str::to_owned);
+        let (host, contains, vulnerability) =
+            (opt(&r.host), opt(&r.contains), opt(&r.vulnerability));
+        let limit = match r.limit {
+            0 => DEFAULT_LIMIT,
+            n => n.min(COMPONENT_PAGE),
+        };
+        let reader = self.reader();
+        let components = reader.components(&ComponentQuery {
+            host: host.as_deref(),
+            contains: contains.as_deref(),
+            with_advisories: r.with_advisories,
+            vulnerability: vulnerability.as_deref(),
+            after: r.after,
+            limit,
+        })?;
+        let (total, with_advisories) = reader.component_counts()?;
+        let next = (components.len() == limit)
+            .then(|| components.last().map(|c| c.id))
+            .flatten();
+        Ok(json!({
+            "components": components,
+            "total": total,
+            "total_with_advisories": with_advisories,
+            "next_after": next,
+            "data": current().info(),
+            "note": NOTE,
+        }))
+    }
+
+    /// `GetComponent` as JSON: the component, what is known about its
+    /// version, and its finding.
+    pub fn vuln_component_json(&self, r: ComponentReq) -> Result<Value, Error> {
+        self.require_module(MODULE)?;
+        let (c, advisories) = {
+            let reader = self.reader();
+            let c = reader.component(r.id)?.ok_or_else(|| {
+                Error::new(
+                    ErrorCode::NotFound,
+                    format!("no component with id {}", r.id),
+                )
+            })?;
+            let advisories = reader.component_advisories(c.id)?;
+            (c, advisories)
+        };
+        let finding = match c.finding_id {
+            Some(id) => {
+                let f = self.finding(id)?.finding;
+                json!({
+                    "id": f.id, "title": f.title, "severity": f.severity, "tier": f.tier,
+                    "status": f.status,
+                })
+            }
+            None => Value::Null,
+        };
+        Ok(json!({
+            "component": c, "advisories": advisories, "finding": finding, "note": NOTE,
+        }))
+    }
+
+    /// Component findings with what they stand on, for a report.
+    pub(crate) fn component_summaries(
+        &self,
+        findings: Vec<Finding>,
+    ) -> Result<Vec<ComponentSummary>, Error> {
+        let reader = self.reader();
+        findings
+            .into_iter()
+            .map(|finding| {
+                let component = reader.component_of_finding(finding.id)?;
+                let advisories = match &component {
+                    Some(c) => reader.component_advisories(c.id)?,
+                    None => Vec::new(),
+                };
+                Ok(ComponentSummary {
+                    finding,
+                    component,
+                    advisories,
+                })
+            })
+            .collect()
+    }
+
+    /// `LookupVulnerabilities` as JSON: what the data says about a product
+    /// and version, whether or not a target runs it.
+    pub fn vuln_lookup_json(&self, r: LookupReq) -> Result<Value, Error> {
+        self.require_module(MODULE)?;
+        let product = r.product.trim();
+        let (packages, version) = packages_of(product, r.version.trim())?;
+        let d = current();
+        let name = data_name(d);
+        let results: Vec<Value> = packages
+            .iter()
+            .map(|p| {
+                let seen = Observed::new(p.ecosystem(), &version);
+                let m = compare(&d.database, &name, p, &seen);
+                json!({
+                    "package": p.purl(None),
+                    "name": p.name(),
+                    "ecosystem": p.ecosystem().as_str(),
+                    "version": version,
+                    "precision": seen.precision(),
+                    "advisories": m.advisories,
+                    "undecided": m.undecided,
+                })
+            })
+            .collect();
+        Ok(json!({ "results": results, "data": d.info(), "note": NOTE }))
+    }
+}
+
+/// Goes with every read, so that no client shows a match as more than it is.
+const NOTE: &str = "Matches are by version only: a vulnerable version is not a confirmed \
+                    vulnerability.";
+
+/// The packages a person means: a package URL, or a product OxyTalon knows
+/// by name (one name can be a package in several registries).
+fn packages_of(product: &str, version: &str) -> Result<(Vec<Package>, String), Error> {
+    let need = |v: Option<String>| {
+        v.filter(|v| !v.is_empty())
+            .ok_or_else(|| Error::invalid("a version is needed, such as 1.24.0"))
+    };
+    let given = (!version.is_empty()).then(|| version.to_owned());
+    if product.starts_with("pkg:") {
+        let (p, v) = Package::from_purl(product)?;
+        return Ok((vec![p], need(given.or(v))?));
+    }
+    if product.is_empty() {
+        return Err(Error::invalid(
+            "name a product, such as nginx or pkg:npm/jquery",
+        ));
+    }
+    let rules = oxytalon_scan::fingerprints().rules();
+    let mut out: Vec<Package> = Vec::new();
+    let named = rules.products().iter().filter_map(|p| {
+        let package = p.package.as_ref()?;
+        (p.name.eq_ignore_ascii_case(product) || package.name().eq_ignore_ascii_case(product))
+            .then_some(package)
+    });
+    for p in named.chain(rules.library(product).flatten()) {
+        if !out.contains(p) {
+            out.push(p.clone());
+        }
+    }
+    if out.is_empty() {
+        return Err(Error::new(
+            ErrorCode::NotFound,
+            format!(
+                "OxyTalon knows no product named {product:?}; give its package URL, such as \
+                 pkg:npm/{}",
+                product.to_lowercase().replace(' ', "-")
+            ),
+        ));
+    }
+    Ok((out, need(given)?))
+}
+
+/// Which components to list.
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct ComponentsReq {
+    pub host: Option<String>,
+    /// Part of the name, package or CPE.
+    pub contains: Option<String>,
+    pub with_advisories: bool,
+    /// Only components with this vulnerability (a CVE or another id of it).
+    pub vulnerability: Option<String>,
+    /// Ids after this one (`next_after` of the page before).
+    pub after: i64,
+    pub limit: usize,
+}
+
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct ComponentReq {
+    pub id: i64,
+}
+
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct LookupReq {
+    /// A product's name or a package URL (which may hold the version).
+    pub product: String,
+    pub version: String,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::bare_url;
+
+    #[test]
+    fn stored_urls_carry_no_credentials() {
+        assert_eq!(
+            bare_url(
+                "https://me:pw@a.test:8443/x;jsessionid=1F/y?token=s3cret#t=2",
+                None
+            ),
+            "https://a.test:8443/x/y"
+        );
+        assert_eq!(
+            bare_url("/js/jquery.js?key=s3cret&ver=1.8.1", Some("1.8.1")),
+            "/js/jquery.js?ver=1.8.1"
+        );
+        assert_eq!(
+            bare_url("//cdn.test/a@1.2.3/b.js", None),
+            "//cdn.test/a@1.2.3/b.js"
+        );
+        assert_eq!(bare_url("https://a.test?k=v", None), "https://a.test");
+    }
+}

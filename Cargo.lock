@@ -4021,6 +4021,7 @@ dependencies = [
  "oxytalon-store",
  "oxytalon-transform",
  "oxytalon-verify",
+ "oxytalon-vuln",
  "oxytalon-winsec",
  "oxytalon-workflow",
  "prost",
@@ -4406,6 +4407,7 @@ dependencies = [
 name = "oxytalon-vuln"
 version = "0.8.0"
 dependencies = [
+ "flate2",
  "oxytalon-model",
  "regex",
  "serde",

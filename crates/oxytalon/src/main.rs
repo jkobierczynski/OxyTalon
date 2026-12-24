@@ -62,6 +62,7 @@ mod smuggle;
 mod suppress;
 mod templates;
 mod transform;
+mod vuln;
 mod wordlists;
 mod workflow;
 mod ws;
@@ -422,6 +423,11 @@ enum Command {
     /// on-demand analysis. Reads only.
     #[command(subcommand)]
     Js(js::JsCmd),
+    /// Known vulnerabilities: the libraries and server software captured
+    /// traffic shows, and the published advisories for their versions. A
+    /// match is by version only, not a confirmed vulnerability. Reads only.
+    #[command(subcommand)]
+    Vuln(vuln::VulnCmd),
     /// API workbench: the API models OpenAPI and Swagger imports stored
     /// (operations, servers, security). Scans take one with `--api ID`.
     #[command(subcommand)]
@@ -532,8 +538,8 @@ struct FindingFilterArgs {
     #[arg(long)]
     check: Option<String>,
     /// Only findings from this source: passive, template, active, access,
-    /// sequencer, workflow, extension, miner, highlight, auth, jsminer or
-    /// smuggle.
+    /// sequencer, workflow, extension, miner, highlight, auth, jsminer,
+    /// smuggle, api, dom or vuln (components with known advisories).
     #[arg(long, value_parser = clap::builder::PossibleValuesParser::new(oxytalon_api::convert::FINDING_SOURCES.iter().copied()))]
     source: Option<String>,
     /// Only these verification tiers (confirmed, likely, tentative, refuted;
@@ -2391,6 +2397,7 @@ waiting for the browser to exit..."
         Command::Logger(cmd) => logger::logger(cmd, &mut client().await?, out).await?,
         Command::Workflow(cmd) => workflow::workflow(cmd, &mut client().await?, out).await?,
         Command::Auth(cmd) => auth::auth(cmd, &mut client().await?, out).await?,
+        Command::Vuln(cmd) => vuln::vuln(cmd, &mut client().await?, out).await?,
         Command::Js(cmd) => js::js(cmd, &mut client().await?, out).await?,
         Command::Api(cmd) => api::api(cmd, &mut client().await?, out).await?,
         Command::Grpc(cmd) => grpc::grpc(cmd, &mut client().await?, out).await?,
@@ -3239,6 +3246,7 @@ async fn report(
         "media_type": r.media_type,
         "findings": r.findings,
         "below_min_tier": r.below_min_tier,
+        "components": r.components,
         "bytes": r.content.len(),
         "out": file,
     });
@@ -3249,6 +3257,12 @@ async fn report(
             r.findings,
             file.display()
         );
+        if r.components > 0 {
+            s.push_str(&format!(
+                ", and {} components with known advisories in a section of their own",
+                r.components
+            ));
+        }
         if r.below_min_tier > 0 {
             s.push_str(&format!(
                 " ({} below --min-tier {min_tier} in the appendix)",

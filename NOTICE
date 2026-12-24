@@ -53,6 +53,22 @@ Copyright the Retire.js authors, licensed under the Apache License, Version 2.0:
 - crates/scan/data/jsrepository.json: the Retire.js vulnerable JavaScript
   library database, as ZAP's retire add-on ships it.
 
+Vulnerability data (crates/vuln/data/baseline.json.gz, built by
+scripts/vuln_baseline.py). Records are shortened: identifiers, title, affected
+versions, CVSS vectors and CWE numbers are kept, the rest is left out.
+- GitHub Advisory Database (https://github.com/advisories), through OSV.dev:
+  Copyright GitHub, Inc. and contributors, licensed under the Creative Commons
+  Attribution 4.0 International licence
+  (https://creativecommons.org/licenses/by/4.0/).
+- PyPA Advisory Database (https://github.com/pypa/advisory-database), through
+  OSV.dev: Copyright its contributors, licensed under the Creative Commons
+  Attribution 4.0 International licence.
+- Bitnami Vulnerability Database (https://github.com/bitnami/vulndb), through
+  OSV.dev: licensed under the Apache License, Version 2.0.
+- The Apache HTTP Server, nginx and PHP advisories that OWASP ZAP collected and
+  the Retire.js database, both named elsewhere in this file (Apache-2.0).
+OxyTalon is not endorsed or certified by any of them.
+
 JavaScript libraries published on npm
 - crates/scan/tests/fingerprints/libraries.json: excerpts of their builds, used
   as test data only and not shipped. Every one is under a permissive licence

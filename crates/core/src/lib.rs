@@ -89,6 +89,7 @@ pub mod smuggle;
 pub mod suppress;
 pub mod templates;
 pub mod transform;
+pub mod vuln;
 pub mod wordlists;
 pub mod workflow_debug;
 pub(crate) mod workflow_evidence;

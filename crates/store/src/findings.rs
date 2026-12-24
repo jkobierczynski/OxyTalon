@@ -106,6 +106,9 @@ pub const SOURCE_API: &str = "api";
 /// The `source` of findings the DOM security scanner raises (DOM XSS and the
 /// other client-side classes).
 pub const SOURCE_DOM: &str = "dom";
+/// A component with known advisories: its version is affected, which is no
+/// confirmed vulnerability (`oxytalon_vuln`).
+pub const SOURCE_VULN: &str = "vuln";
 /// The `source` of findings Collaborator Everywhere raises (an out-of-band
 /// callback for a payload it injected into a trust header of proxied
 /// traffic).
@@ -890,6 +893,50 @@ impl Store {
         raised_by: &Origin,
     ) -> Result<Vec<Recorded>, Error> {
         self.record_issues_from(flow, issues, &[], payloads, Some(SOURCE_DOM), raised_by)
+    }
+
+    /// Record a component's known advisories for one flow; `source` is
+    /// [`SOURCE_VULN`].
+    pub fn record_vuln_issues(
+        &mut self,
+        flow: &FindingFlow<'_>,
+        issues: &[Issue],
+        raised_by: &Origin,
+    ) -> Result<Vec<Recorded>, Error> {
+        self.record_issues_from(flow, issues, &[], &[], Some(SOURCE_VULN), raised_by)
+    }
+
+    /// Gives a component's finding what newer vulnerability data, or a
+    /// stronger sign of its version, says. Its status and tier stay: those
+    /// are the person's and the verifications'. Says whether it changed.
+    pub fn update_vuln_finding(&mut self, id: i64, issue: &Issue) -> Result<bool, Error> {
+        let n = self
+            .conn
+            .execute(
+                "UPDATE findings SET title = ?2, severity = ?3, severity_rank = ?4,
+                    confidence = ?5, description = ?6, remediation = ?7, cwe = ?8,
+                    references_json = ?9, updated_ms = ?10
+                  WHERE id = ?1 AND source = ?11
+                    AND (title <> ?2 OR severity <> ?3 OR confidence <> ?5
+                         OR description <> ?6 OR remediation <> ?7)",
+                params![
+                    id,
+                    issue.title,
+                    issue.severity.as_str(),
+                    issue.severity.rank(),
+                    issue.confidence.as_str(),
+                    issue.description,
+                    issue.remediation,
+                    issue.taxonomy.cwe,
+                    (!issue.taxonomy.references.is_empty())
+                        .then(|| to_json(&issue.taxonomy.references))
+                        .transpose()?,
+                    now_ms(),
+                    SOURCE_VULN,
+                ],
+            )
+            .map_err(db_err)?;
+        Ok(n == 1)
     }
 
     /// [`Self::record_issues`] for the request-smuggling scanner: `source` is

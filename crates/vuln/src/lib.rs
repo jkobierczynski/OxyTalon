@@ -6,6 +6,7 @@
 //! - [`Observed`] is a version as seen on a target, exact or partial.
 //!   [`Database::lookup`] compares it with the affected ranges and gives a
 //!   [`Verdict`] per vulnerability.
+//! - [`data`] reads the data files; [`data::baseline`] is the one shipped.
 //! - [`fingerprint`] recognises products and their versions in captured
 //!   responses.
 //! - [`cvss`] scores vectors. A [`cvss::Rating`] says what could be at
@@ -21,6 +22,7 @@
 mod advisory;
 mod cpe;
 pub mod cvss;
+pub mod data;
 pub mod fingerprint;
 mod package;
 mod range;

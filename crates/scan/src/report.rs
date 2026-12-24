@@ -8,7 +8,7 @@ use std::collections::BTreeMap;
 use std::fmt::Write as _;
 
 use oxytalon_model::{FindingStatus, Severity, Tier};
-use oxytalon_store::Finding;
+use oxytalon_store::{Component, ComponentAdvisory, Finding};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 
@@ -91,6 +91,68 @@ pub struct ReportInput {
     pub reproduce: BTreeMap<i64, Reproduction>,
     /// Coverage of the stored API models (API workbench), when any.
     pub api_coverage: Vec<ApiCoverageSummary>,
+    /// Components whose version has known advisories, at `min_tier` or
+    /// above: a section of their own, counted with no severity, because a
+    /// version match is not a confirmed vulnerability.
+    pub components: Vec<ComponentSummary>,
+}
+
+/// One component finding, with what it stands on.
+#[derive(Debug, Clone, Serialize)]
+pub struct ComponentSummary {
+    pub finding: Finding,
+    pub component: Option<Component>,
+    pub advisories: Vec<ComponentAdvisory>,
+}
+
+/// Most advisories a report names per component (JSON holds them all).
+pub const MAX_ADVISORIES_LISTED: usize = 20;
+
+const COMPONENTS_NOTE: &str = "Software found in the traffic whose version has published advisories. \
+     These are version matches, not confirmed vulnerabilities: whether one can be exploited here \
+     depends on how the software is built, configured and used. They are not part of the severity \
+     totals above.";
+
+impl ComponentSummary {
+    fn name(&self) -> String {
+        match &self.component {
+            Some(c) => match &c.version {
+                Some(v) => format!("{} {v}", c.name),
+                None => c.name.clone(),
+            },
+            None => self.finding.title.clone(),
+        }
+    }
+
+    /// `CVE-2020-11023 (CVSS 6.1), ... and 3 more`.
+    fn advisories(&self) -> String {
+        let mut line = self
+            .advisories
+            .iter()
+            .take(MAX_ADVISORIES_LISTED)
+            .map(|a| match (a.cvss_score, &a.exploited) {
+                (Some(s), Some(_)) => format!("{} (CVSS {s:.1}, known exploited)", a.id),
+                (None, Some(_)) => format!("{} (known exploited)", a.id),
+                (Some(s), None) => format!("{} (CVSS {s:.1})", a.id),
+                (None, None) => a.id.clone(),
+            })
+            .collect::<Vec<_>>()
+            .join(", ");
+        if self.advisories.len() > MAX_ADVISORIES_LISTED {
+            let more = self.advisories.len() - MAX_ADVISORIES_LISTED;
+            let _ = write!(line, " and {more} more");
+        }
+        line
+    }
+
+    /// What the version was read from.
+    fn seen(&self) -> String {
+        redact_secrets(match &self.component {
+            Some(c) => &c.evidence,
+            None => &self.finding.evidence.excerpt,
+        })
+        .into_owned()
+    }
 }
 
 /// How to reproduce a finding by hand: the request, what to look for, the
@@ -496,6 +558,29 @@ fn markdown(r: &ReportInput) -> String {
             }
             let _ = writeln!(o);
         }
+    }
+    if !r.components.is_empty() {
+        let _ = writeln!(
+            o,
+            "## Components with known advisories\n\n{}\n\n| # | Component | Host | Verified | Status | Seen in | Advisories |\n| --- | --- | --- | --- | --- | --- | --- |",
+            escape_md(COMPONENTS_NOTE)
+        );
+        for c in &r.components {
+            let f = &c.finding;
+            let _ = writeln!(
+                o,
+                "| {} | {} | {} | {} | {} | {}: {} | {} |",
+                f.id,
+                escape_md(&c.name()),
+                escape_md(&f.host),
+                f.tier.as_str(),
+                status_label(f.status),
+                escape_md(&f.url),
+                escape_md(&c.seen()),
+                escape_md(&c.advisories())
+            );
+        }
+        let _ = writeln!(o);
     }
     if !r.appendix.is_empty() {
         let _ = writeln!(
@@ -903,6 +988,29 @@ fn html(r: &ReportInput) -> String {
         }
         let _ = writeln!(o, "</div>");
     }
+    if !r.components.is_empty() {
+        let _ = writeln!(
+            o,
+            "<h2>Components with known advisories</h2>\n<p>{}</p>\n<table>\n<tr><th>#</th><th>Component</th><th>Host</th><th>Verified</th><th>Status</th><th>Seen in</th><th>Advisories</th></tr>",
+            e(COMPONENTS_NOTE)
+        );
+        for c in &r.components {
+            let f = &c.finding;
+            let _ = writeln!(
+                o,
+                "<tr><td>{}</td><td>{}</td><td>{}</td><td>{}</td><td>{}</td><td>{}: {}</td><td>{}</td></tr>",
+                f.id,
+                e(&c.name()),
+                e(&f.host),
+                e(f.tier.as_str()),
+                e(status_label(f.status)),
+                e(&f.url),
+                e(&c.seen()),
+                e(&c.advisories())
+            );
+        }
+        let _ = writeln!(o, "</table>");
+    }
     if !r.appendix.is_empty() {
         let _ = writeln!(
             o,
@@ -972,6 +1080,15 @@ fn json_report(r: &ReportInput) -> serde_json::Value {
         "findings": r.findings.iter().map(|f| finding_json(f, r.reproduce.get(&f.id))).collect::<Vec<_>>(),
         "appendix": r.appendix.iter().map(|f| finding_json(f, None)).collect::<Vec<_>>(),
         "api_coverage": r.api_coverage,
+        "components": r.components.iter().map(|c| json!({
+            "finding": finding_json(&c.finding, None),
+            "component": c.component.as_ref().map(|x| {
+                let mut v = json!(x);
+                v["evidence"] = json!(c.seen());
+                v
+            }),
+            "advisories": c.advisories,
+        })).collect::<Vec<_>>(),
     })
 }
 
@@ -1010,7 +1127,13 @@ fn security_severity(s: Severity) -> &'static str {
 fn sarif(r: &ReportInput) -> serde_json::Value {
     // One rule per check, in order of first appearance.
     let mut rules: Vec<&Finding> = Vec::new();
-    for f in &r.findings {
+    // Components are version matches: Low at most, so never above a note.
+    let all = || {
+        r.findings
+            .iter()
+            .chain(r.components.iter().map(|c| &c.finding))
+    };
+    for f in all() {
         if !rules.iter().any(|x| x.check_id == f.check_id) {
             rules.push(f);
         }
@@ -1039,9 +1162,7 @@ fn sarif(r: &ReportInput) -> serde_json::Value {
             rule
         })
         .collect();
-    let results: Vec<_> = r
-        .findings
-        .iter()
+    let results: Vec<_> = all()
         .map(|f| {
             let mut result = json!({
                 "ruleId": f.check_id,
@@ -1266,7 +1387,98 @@ mod tests {
                 nonconforming: 1,
                 untested: vec!["GET /pets/{id}".into()],
             }],
+            components: vec![component()],
         }
+    }
+
+    fn component() -> ComponentSummary {
+        let mut found = finding(5, Severity::Low, "vuln/component");
+        found.source = "vuln".into();
+        let advisory = |n: usize| ComponentAdvisory {
+            id: format!("CVE-2020-{n}"),
+            ids: vec![format!("CVE-2020-{n}")],
+            title: format!("Bad {XSS}"),
+            state: "version_affected".into(),
+            conditions: "none".into(),
+            partial: false,
+            disputed: false,
+            cvss_vector: None,
+            cvss_version: Some("3.1".into()),
+            cvss_score: Some(9.8),
+            cvss_source: None,
+            cwe: vec![79],
+            exploited: None,
+            fixed: Some("3.5.0".into()),
+            data: "test".into(),
+            finding_id: None,
+        };
+        ComponentSummary {
+            finding: found,
+            component: Some(Component {
+                id: 1,
+                host: "a.test".into(),
+                port: 443,
+                name: format!("lib {XSS}"),
+                package: Some("pkg:npm/lib".into()),
+                cpe: None,
+                version: Some("1.8.3".into()),
+                precision: "exact".into(),
+                strength: "banner".into(),
+                source: "script".into(),
+                evidence: format!("lib v1.8.3 AKIAIOSFODNN7EXAMPLE {XSS}"),
+                backportable: false,
+                urls: vec!["https://a.test/lib.js".into()],
+                first_flow: 1,
+                last_flow: 1,
+                first_ms: 0,
+                last_ms: 0,
+                data: Some("test".into()),
+                advisories: 21,
+                undecided: 0,
+                finding_id: Some(5),
+            }),
+            advisories: (0..21).map(advisory).collect(),
+        }
+    }
+
+    #[test]
+    fn components_are_told_apart_from_vulnerabilities() {
+        let i = input();
+        for f in [Format::Markdown, Format::Html] {
+            let out = render(&i, f);
+            assert!(out.contains("Components with known advisories"), "{f:?}");
+            assert!(out.contains("not confirmed vulnerabilities"), "{f:?}");
+            assert!(out.contains("and 1 more"), "{f:?}");
+            assert!(!out.contains("AKIAIOSFODNN7EXAMPLE"), "{f:?}");
+        }
+        // Not in the totals, whatever the advisories' scores are.
+        let m = render(&i, Format::Markdown);
+        assert!(
+            m.contains("| Findings | 3 (0 critical, 1 high, 0 medium, 1 low, 1 info) |"),
+            "{m}"
+        );
+        assert!(m.contains("CVE-2020-0 \\(CVSS 9.8\\)"), "{m}");
+        let v: serde_json::Value = serde_json::from_str(&render(&i, Format::Json)).unwrap();
+        assert_eq!(v["report"]["counts"]["critical"], 0);
+        assert_eq!(v["report"]["counts"]["low"], 1);
+        assert_eq!(v["findings"].as_array().unwrap().len(), 3);
+        assert_eq!(v["components"][0]["finding"]["id"], 5);
+        assert_eq!(
+            v["components"][0]["advisories"].as_array().unwrap().len(),
+            21
+        );
+        let v: serde_json::Value = serde_json::from_str(&render(&i, Format::Sarif)).unwrap();
+        let results = v["runs"][0]["results"].as_array().unwrap();
+        let c = results
+            .iter()
+            .find(|r| r["ruleId"] == "vuln/component")
+            .unwrap();
+        assert_eq!(c["level"], "note");
+        let none = ReportInput {
+            components: Vec::new(),
+            ..i
+        };
+        assert!(!render(&none, Format::Markdown).contains("Components with"));
     }
 
     #[test]
@@ -1452,7 +1664,8 @@ mod tests {
         assert!(v["findings"][1].get("reproduce").is_none());
         let sarif: serde_json::Value = serde_json::from_str(&render(&i, Format::Sarif)).unwrap();
         let run = &sarif["runs"][0];
-        assert_eq!(run["results"].as_array().unwrap().len(), 3);
+        // Three findings and a component.
+        assert_eq!(run["results"].as_array().unwrap().len(), 4);
         assert_eq!(run["properties"]["belowMinTier"], 1);
         // Tentative and refuted findings, when a report includes them,
         // are capped at note and none.
@@ -1492,7 +1705,7 @@ mod tests {
         let driver = &run["tool"]["driver"];
         assert!(driver["name"].is_string(), "toolComponent.name is required");
         let rules = driver["rules"].as_array().unwrap();
-        assert_eq!(rules.len(), 2, "one rule per check");
+        assert_eq!(rules.len(), 3, "one rule per check, components included");
         for r in rules {
             assert!(r["id"].is_string(), "reportingDescriptor.id is required");
             assert!(
@@ -1502,7 +1715,7 @@ mod tests {
             assert!(r["shortDescription"]["text"].is_string());
         }
         let results = run["results"].as_array().unwrap();
-        assert_eq!(results.len(), 3);
+        assert_eq!(results.len(), 4, "three findings and a component");
         for res in results {
             assert!(
                 res["message"]["text"].is_string(),
