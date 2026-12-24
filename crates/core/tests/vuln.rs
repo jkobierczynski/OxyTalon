@@ -333,6 +333,53 @@ async fn stored_components_follow_the_data() {
     assert!(note.contains("lists no advisory"), "{note}");
 }
 
+/// A component whose finding could not be brought up to date does not count
+/// as compared, so the next start tries it again.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_component_counts_as_compared_only_after_its_finding() {
+    let dir = tempfile::tempdir().unwrap();
+    let e = engine(dir.path());
+    let current = JQUERY.replace("1.8.3", "3.7.1");
+    for host in ["a.acme.test", "b.acme.test"] {
+        e.record_flow(script(host, "/jquery.js", &current)).unwrap();
+    }
+    scanned(&e).await;
+    let mut ids: Vec<i64> = components(&e, ComponentsReq::default())
+        .iter()
+        .map(|c| c["id"].as_i64().unwrap())
+        .collect();
+    ids.sort_unstable();
+    let [first, second] = ids[..] else {
+        panic!("{ids:?}")
+    };
+    closed(e).await;
+
+    // The first one's finding is not there, so withdrawing it fails.
+    let old = "baseline 2020-01-01";
+    let mut s = Store::open(dir.path()).unwrap();
+    for id in [first, second] {
+        s.set_component_advisories(id, old, 0, &[]).unwrap();
+    }
+    s.set_component_finding(first, 999_999).unwrap();
+    drop(s);
+
+    // They are compared in the order of their ids.
+    let e = open(dir.path());
+    let data = |id: i64| {
+        let all = components(&e, ComponentsReq::default());
+        let c = all.iter().find(|c| c["id"] == id).unwrap();
+        c["data"].as_str().unwrap().to_owned()
+    };
+    for _ in 0..600 {
+        if data(second) != old {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    assert_ne!(data(second), old, "not compared again");
+    assert_eq!(data(first), old, "its finding was not updated");
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_lookup_answers_for_any_product_and_version() {
     let dir = tempfile::tempdir().unwrap();

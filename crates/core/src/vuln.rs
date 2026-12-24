@@ -455,8 +455,11 @@ impl Engine {
         self.match_component(&c, flow, recorded.stronger, out)
     }
 
-    /// Compare a component's version with the data, store the result and
-    /// raise or refresh its finding on `flow`.
+    /// Compare a component's version with the data, raise or refresh its
+    /// finding on `flow` and store the result. The result comes last: it says
+    /// that the component was compared with this data, so one whose finding
+    /// was not brought up to date (an error, or OxyTalon stopped) is compared
+    /// again at the next start.
     fn match_component(
         &self,
         c: &Component,
@@ -481,11 +484,25 @@ impl Engine {
             },
         };
         let changed = c.data.as_deref() != Some(name);
+        self.update_component_finding(c, &m, name, flow, changed || refresh, out)?;
         if changed {
             self.store()
                 .set_component_advisories(c.id, name, m.undecided, &m.advisories)?;
         }
-        let Some((issue, tier)) = issue_of(c, &m) else {
+        Ok(())
+    }
+
+    /// Raise, refresh or withdraw a component's finding after a comparison.
+    fn update_component_finding(
+        &self,
+        c: &Component,
+        m: &Matched,
+        name: &str,
+        flow: &FindingFlow<'_>,
+        refresh: bool,
+        out: &mut Mined,
+    ) -> Result<(), Error> {
+        let Some((issue, tier)) = issue_of(c, m) else {
             return match c.finding_id {
                 Some(id) => self.withdraw_component_finding(id, name),
                 None => Ok(()),
@@ -504,7 +521,7 @@ impl Engine {
         let mut updated = false;
         if r.new {
             out.new_findings += 1;
-        } else if changed || refresh {
+        } else if refresh {
             updated = self.store().update_vuln_finding(r.finding_id, &issue)?;
             updated |= self.revive_component_finding(r.finding_id, tier, name)?;
         }
