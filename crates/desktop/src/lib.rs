@@ -23,6 +23,7 @@ pub mod logo;
 pub mod method;
 pub mod modules;
 pub mod nav;
+pub mod notebook;
 pub mod palette;
 pub mod panes;
 pub mod places;

@@ -276,6 +276,7 @@ const FIXED: &[Row] = &[
     ("browser.open", "Open browser", GROUP_GENERAL, ANY, ""),
     ("engagement.new", "New engagement", GROUP_GENERAL, ANY, ""),
     ("intruder.new", "New Intruder attack", GROUP_GENERAL, ANY, ""),
+    ("notes.new", "New note", GROUP_GENERAL, ANY, ""),
     ("findings.suppress", "Suppression rules", GROUP_GENERAL, ANY, ""),
     ("intercept", "Turn intercept on or off", "Proxy", ANY, "Ctrl+I"),
     ("held.forward", "Forward the held message, from any view", "Proxy", ANY, ""),
@@ -298,6 +299,7 @@ const FIXED: &[Row] = &[
     ("replay.send", "Send", "Replay", &["replay"], "Ctrl+Enter"),
     ("replay.save", "Save", "Replay", &["replay"], "Ctrl+S"),
     ("replay.delete", "Delete the marked sessions", "Replay", &["replay"], "Delete"),
+    ("notes.save", "Save the note", "Notes", &["notes"], "Ctrl+S"),
     ("agent.approve", "Approve", "Agent", &["agent"], "Ctrl+Enter"),
     ("agent.reject", "Reject, with the reason typed", "Agent", &["agent"], "Ctrl+D"),
     ("agent.reason", "Go to the reason", "Agent", &["agent"], "Ctrl+R"),
@@ -840,7 +842,10 @@ mod tests {
     fn the_same_key_in_views_apart_is_no_conflict() {
         let k = Keymap::default();
         assert!(k.users(chord("Ctrl+S"), "agent.approve").is_empty());
-        assert_eq!(k.users(chord("Ctrl+S"), "log"), ["replay.save"]);
+        assert_eq!(
+            k.users(chord("Ctrl+S"), "log"),
+            ["notes.save", "replay.save"]
+        );
         assert_eq!(
             k.users(chord("Ctrl+D"), "log"),
             ["agent.reject", "queue.drop"]

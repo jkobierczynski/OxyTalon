@@ -75,6 +75,7 @@ pub enum SearchGroup {
     Organizer,
     Workflows,
     Comments,
+    Notes,
     ApiOperations,
     Replay,
     JsAssets,
@@ -89,11 +90,12 @@ pub enum SearchGroup {
 
 impl SearchGroup {
     /// In the order a search walks them: small tables first, traffic last.
-    pub const ALL: [SearchGroup; 14] = [
+    pub const ALL: [SearchGroup; 15] = [
         SearchGroup::Findings,
         SearchGroup::Organizer,
         SearchGroup::Workflows,
         SearchGroup::Comments,
+        SearchGroup::Notes,
         SearchGroup::ApiOperations,
         SearchGroup::Replay,
         SearchGroup::JsAssets,
@@ -112,6 +114,7 @@ impl SearchGroup {
             SearchGroup::Organizer => "organizer",
             SearchGroup::Workflows => "workflows",
             SearchGroup::Comments => "comments",
+            SearchGroup::Notes => "notes",
             SearchGroup::ApiOperations => "api_operations",
             SearchGroup::Replay => "replay",
             SearchGroup::JsAssets => "js_assets",
@@ -132,6 +135,7 @@ impl SearchGroup {
             SearchGroup::Organizer => ("organizer_items", "id", "1"),
             SearchGroup::Workflows => ("workflows", "id", "1"),
             SearchGroup::Comments => ("flows", "id", "comment IS NOT NULL"),
+            SearchGroup::Notes => ("notes", "id", "1"),
             SearchGroup::ApiOperations => ("api_operations", "rowid", "1"),
             SearchGroup::Replay => ("replay_sessions", "id", "1"),
             SearchGroup::JsAssets => ("js_assets", "rowid", "1"),
@@ -366,6 +370,33 @@ impl FlowReader {
                     Ok(d)
                 },
             ),
+            SearchGroup::Notes => self.docs(
+                &format!(
+                    "SELECT id, title, folder, body, updated_ms FROM notes WHERE {}",
+                    span.sql("id")
+                ),
+                |r| {
+                    let (id, title): (i64, String) = (r.get(0)?, r.get(1)?);
+                    let folder: String = r.get(2)?;
+                    let mut d = SearchDoc {
+                        at: id,
+                        ts_ms: r.get(4)?,
+                        key: format!("note:{id}"),
+                        target: json!({"type": "note", "id": id}),
+                        title: title.clone(),
+                        detail: if folder.is_empty() {
+                            "Note".into()
+                        } else {
+                            format!("Note in {folder}")
+                        },
+                        ..Default::default()
+                    };
+                    d.field("title", Some(title));
+                    d.field("folder", Some(folder));
+                    d.field("text", r.get(3)?);
+                    Ok(d)
+                },
+            ),
             SearchGroup::ApiOperations => self.docs(
                 &format!(
                     "SELECT o.rowid, o.api_id, o.key, o.operation_id, o.tags_json, a.title, \
@@ -392,7 +423,7 @@ impl FlowReader {
             ),
             SearchGroup::Replay => self.docs(
                 &format!(
-                    "SELECT id, name, scheme, host, port, request, updated_ms \
+                    "SELECT id, name, scheme, host, port, request, updated_ms, collection, note \
                      FROM replay_sessions WHERE {}",
                     span.sql("id")
                 ),
@@ -415,6 +446,8 @@ impl FlowReader {
                         ..Default::default()
                     };
                     d.field("name", Some(name));
+                    d.field("collection", r.get(7)?);
+                    d.field("note", r.get(8)?);
                     d.fields.push(("request".into(), request));
                     Ok(d)
                 },

@@ -147,6 +147,7 @@ Each module links to its section in **[docs/FEATURES.md](docs/FEATURES.md)**, wh
 | [**Passive checks & reports**](docs/FEATURES.md#passive-checks-findings-and-reports) | 70 passive checks (ZAP ports and OxyTalon's own), deduplicated findings, scan-to-scan diff, HTML, Markdown, JSON and SARIF reports. |
 | [**Verification & retest**](docs/FEATURES.md#verification-suppression-and-retest) | Every finding tiered confirmed, likely, tentative or refuted; suppression rules; retest jobs; proofs to reproduce by hand; reports by tier. |
 | [**Highlighter & Extractor**](docs/FEATURES.md#highlighter--extractor) | Regex rules colour History and keep the values they match. |
+| [**Notes**](docs/FEATURES.md#notes) | A notebook in folders whose notes link to requests, Replay sessions and findings, and show beside them; Markdown export. |
 | [**Organizer**](docs/FEATURES.md#organizer-structured-investigation) | Collections, tags, notes and links for evidence; export to Markdown or JSON. |
 | [**Logger**](docs/FEATURES.md#logger-traffic-observability) | One timeline of everything the daemon did, with a trace from request to finding. |
 | [**Project search**](docs/FEATURES.md#project-search) | One search over traffic, findings, workflows, jobs and more, with saved searches and alerts. |
@@ -155,7 +156,7 @@ Each module links to its section in **[docs/FEATURES.md](docs/FEATURES.md)**, wh
 
 | Module | What it does |
 | --- | --- |
-| [**MCP server**](docs/FEATURES.md#ai-agents-mcp) | 194 tools for Claude Code, Codex, Cursor or any MCP client, with bounded results. |
+| [**MCP server**](docs/FEATURES.md#ai-agents-mcp) | 200 tools for Claude Code, Codex, Cursor or any MCP client, with bounded results. |
 | [**Agent policy**](docs/FEATURES.md#approvals-and-agent-policy) | Ask or auto mode, approval queue with exact bytes, hourly budgets, kill switch; every action attributed and audited. |
 
 ### 🧩 Modules and extensibility

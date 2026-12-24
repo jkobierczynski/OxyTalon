@@ -24,7 +24,7 @@ Every feature is available from the CLI, the desktop app and (where it makes sen
 5. [Discovery and attack surface](#discovery-and-attack-surface)
    [Crawler](#crawler) · [Content discovery](#content-discovery) · [Param Miner (hidden inputs)](#param-miner-hidden-inputs) · [API import (OpenAPI, Swagger, HAR, Postman, GraphQL)](#api-import-openapi-swagger-har-postman-graphql) · [API security workbench](#api-security-workbench) · [JS Miner](#js-miner) · [Components and CVEs](#components-and-cves)
 6. [Findings and evidence](#findings-and-evidence)
-   [Passive checks, findings and reports](#passive-checks-findings-and-reports) · [Verification, suppression and retest](#verification-suppression-and-retest) · [Highlighter & Extractor](#highlighter--extractor) · [Organizer (structured investigation)](#organizer-structured-investigation) · [Logger (traffic observability)](#logger-traffic-observability)
+   [Passive checks, findings and reports](#passive-checks-findings-and-reports) · [Verification, suppression and retest](#verification-suppression-and-retest) · [Highlighter & Extractor](#highlighter--extractor) · [Organizer (structured investigation)](#organizer-structured-investigation) · [Notes](#notes) · [Logger (traffic observability)](#logger-traffic-observability)
 7. [AI agents](#ai-agents)
    [AI agents (MCP)](#ai-agents-mcp) · [Approvals and agent policy](#approvals-and-agent-policy)
 8. [Modules, workflows and extensions](#modules-workflows-and-extensions)
@@ -399,7 +399,7 @@ Agents get the same through the read-only MCP tool `sitemap`. In the desktop app
 
 ### Project search
 
-`oxytalon search` and the desktop's **Search** view (Ctrl+Shift+F) look for one thing everywhere the project keeps anything: URLs, headers, parameters, cookies and tokens, request and response bodies (decoded), WebSocket messages, JavaScript assets and what JS Miner found in them, extracted secrets, components and their CVEs, findings with their evidence, comments, workflow definitions, jobs and their results, Organizer items and their notes, and Replay sessions.
+`oxytalon search` and the desktop's **Search** view (Ctrl+Shift+F) look for one thing everywhere the project keeps anything: URLs, headers, parameters, cookies and tokens, request and response bodies (decoded), WebSocket messages, JavaScript assets and what JS Miner found in them, extracted secrets, components and their CVEs, findings with their evidence, comments, notes, workflow definitions, jobs and their results, Organizer items and their notes, and Replay sessions.
 
 ```
 oxytalon search find acme-staging                      # everywhere
@@ -418,7 +418,7 @@ oxytalon search alerts --unseen                        # what came in since
 - **What is not searched**: the credentials the project keeps for its own use (session profile secrets, proxy passwords, client keys) and settings. Tokens and secrets in captured traffic are shown in full.
 - **Agents** search with the read-only MCP tool `project_search` and read `saved_searches_list` and `search_alerts_list`. Saving, alerts and clearing are for a person and are audited; agents' searches stay out of your history.
 
-In the desktop view, pick a kind on the left, move with the arrow keys and press Enter or double-click: the result opens where it lives (History, Replay, WebSockets, Findings, JS Miner, Workflows, the Organizer...), with the same text in the message's Find bar and its first match selected. The tab shows how many alerts are new.
+In the desktop view, pick a kind on the left, move with the arrow keys and press Enter or double-click: the result opens where it lives (History, Replay, WebSockets, Findings, JS Miner, Workflows, Notes, the Organizer...), with the same text in the message's Find bar and its first match selected. The tab shows how many alerts are new.
 
 ## Manual testing
 
@@ -446,6 +446,17 @@ oxytalon replay rm login                              # the sent flows stay in h
 oxytalon diff 1234 1240                               # responses of any two flows, line by line
 oxytalon diff 1234 1240 --request
 ```
+
+**Collections** group the sessions of one piece of work. A collection is a name that sessions carry: it exists while a session is in it. A session can also hold a **note** of its own, on what it is for and what came out.
+
+```
+oxytalon replay new --from-flow 1234 --name login --collection auth
+oxytalon replay move login 7 9 --to auth                  # by name or id
+oxytalon replay move --from auth --to "auth v2"           # rename a collection; --to "" ungroups it
+oxytalon replay edit login --note "needs a fresh CSRF token"
+```
+
+In the desktop's Replay view the collections fold in the session list. Drag a session onto one, or right-click it (or the marked ones): **Move to**. Right-click a collection to rename it, ungroup it or delete its sessions. The session's note is under its name. Screenshot: `docs/screenshots/desktop/replay-collections.png`.
 
 - `--update-content-length` rewrites only the value of existing `Content-Length` headers to the body length; it adds nothing.
 - **Request options** (Burp Repeater's per-tab settings) are kept per session, with project defaults for sessions without their own. The keys are `update_content_length`, `unpack_compressed`, `follow_redirects` (`never`, `on_site`, `in_scope`), `redirect_cookies`, `enforce_protocol`, `normalize_line_endings`, `http1_reuse`, `http2_reuse`, `strip_http2_connection`, `http2_alpn_override` and `stream_timeout_ms`. The defaults are Burp Repeater's: `update_content_length`, `unpack_compressed`, `normalize_line_endings`, `http2_reuse` and `strip_http2_connection` on, the rest off. Turn off `update_content_length` and `normalize_line_endings` for byte-exact sends. Each redirect hop is a scope-checked, recorded and audited send, up to 10 hops. A reused connection is checked against the live scope again for every request. In the desktop app they are under **⚙ Options** next to Send.
@@ -1197,6 +1208,30 @@ Saving and annotating send nothing and are audited (`organizer.save`, `organizer
 
 The desktop app's **Organizer** view lists collections (create, rename, delete, add the marked items), tags, identities, vulnerabilities and endpoints with their counts on the left; the items they select in the middle, filtered by status, kind and text; and the selected item on the right, where you edit its title, status, highlight, tags, collections, links and notes, open its flow, trace it in the Logger or send it to Replay. Mark items with their checkbox and **Compare marked** opens the Comparer (the first marked is the baseline). **Export** writes what the filters select as Markdown or JSON. **Save to Organizer…** in History's right-click menu, a finding's detail, a Fuzzer result and a Logger trace files the flow, finding or result with a collection, tags, a highlight and a note. Deleting asks first. Screenshot: `docs/screenshots/desktop/organizer.png`.
 
+### Notes
+
+The Organizer files evidence; **Notes** is where you think. A project has one notebook: Markdown notes, in folders if you like (`acme/login`), that refer to what they are about. `[[flow:12]]`, `[[replay:3]]`, `[[finding:7]]` and `[[note:4]]` in a text are links, and `[[flow:12|the login]]` gives one a label. The link works both ways: a request, a Replay session, a finding or a note shows which notes mention it.
+
+```
+oxytalon notes add "Login" --folder acme --text "The token is not checked in [[flow:1432]]"
+oxytalon notes append 1 --text "Same on the mobile API" --on flow:1507      # adds the reference as a line
+oxytalon notes list [--folder acme] [--find token] [--on flow:1432]         # --on: the notes about this request
+oxytalon notes show 1 [--raw]                                               # with what it refers to and who refers to it
+oxytalon notes edit 1 [--title T] [--folder F] [--text T | --file F] [--revision N]
+oxytalon notes rm 1
+oxytalon notes export --out notes.md [--folder acme]                        # one Markdown file, references written out
+```
+
+Every note has a revision, so two writers never overwrite each other unseen: a new text based on an older revision is refused. Notes are saved, changed and deleted with an audit entry (`note.create`, `note.append`, `note.update`, `note.delete`) that never holds the text. Agents read notes, write new ones and add to existing ones freely; changing or deleting one goes through the agent policy, so under `ask` a person approves it.
+
+In the desktop app:
+
+- The **Notes** view lists the notes by folder, with **Read** (formatted, with links to click) and **Write**. A note saves itself when you pause, go elsewhere or press Ctrl+S. When an agent or the CLI adds to the note you are writing, both texts are kept; when both changed the same part, you choose.
+- **Every request, Replay session and finding has a line of its own** with the notes that mention it and **Add to note…**. For a request it also shows and edits its comment and highlight. **Add to note…** is in the message's right-click menu too, where it can take the selected text along as a quote, and in History's row menu and the Command Palette.
+- **Export…** writes all notes, or one folder, to a Markdown file.
+
+Screenshot: `docs/screenshots/desktop/notes.png`. Limits: 10,000 notes, 256 KiB each; no pictures in a note.
+
 ### Logger (traffic observability)
 
 Everything that talks to a target goes through the daemon, so the daemon can say who sent what. Every flow records the **component** that sent it (`proxy`, `replay`, `fuzz`, `race`, `active`, `template`, `crawl`, `discover`, `sequencer`, `access`, `compare`, `websocket`, `macro`, `import`), its **job**, the **identity** (session profile or user) it was sent as and its **test** case (`#7 1'` for a job result, the replay session, `login step 1`, the imported operation). Flows from older versions are filled in when the project is opened, from the job results, replay sends, macros and imports that link them. The four are query-language fields: `component:fuzz AND job=12 AND status>=500`.
@@ -1276,6 +1311,7 @@ The server speaks MCP 2026-07-28 (stateless: each request names its protocol ver
 | OAST | `oast_new_payload` (change; sends nothing), `oast_payloads`, `oast_interactions` |
 | Collaborator Everywhere | `collab_everywhere_show` (read-only; a person changes it) |
 | Organizer | `organizer_save`, `organizer_update`, `organizer_collection` (changes; send nothing, not held), `organizer_delete` (change), `organizer_list`, `organizer_get`, `organizer_overview`, `organizer_compare`, `organizer_export` |
+| Notes | `notes_list`, `note_get`; `note_add` (writes a new note or adds to one; not held), `note_edit`, `note_delete` (changes) |
 | Logger | `logger_timeline` (requests with component, job, identity and test; findings, callbacks, jobs and audited actions; filtered and paged), `logger_trace` (a flow from request to finding, or a finding back to its flows), `logger_table` (every request in chosen columns: fields, headers, values a regex captures), `logger_views_list` |
 | Discovery | `discover_start`, `mine_start` (sends); `miner_inputs_list`, `miner_words_list`, `miner_auto_show`, `wordlists_show` |
 | Highlighter | `highlight_rules_list`, `extracts_list`, `highlight_rule_test`, `highlight_rules_set` (change) |
@@ -1531,7 +1567,7 @@ Limits are enforced by the host: fuel per call, memory, output sizes. A faulting
 - **Syntax colours** in every message editor: the HTTP head, and HTML, JavaScript, JSON and CSS bodies, with 18 colour schemes (or the theme's own).
 - **Layout**: request and response side by side, stacked or in tabs, with a split you drag (Replay has its own Rows/Columns switch); Normal, Compact or Dense rows in History and the Site map; the Intercept switch, Forward/Drop and Back/Forward at the top left and the view menu as a left column with the proxy button, Command Palette and Appearance at its foot (or everything in a top row), each group movable by its grip, with or without icons; resizable Decoder panes.
 - **Pane zoom**: Ctrl+wheel over a pane zooms only that pane (50% to 300%); Ctrl+middle-click resets it.
-- **Project search** (Ctrl+Shift+F): one search over traffic, scripts, secrets, findings, comments, workflows, jobs, the Organizer and Replay, with history, saved searches and alerts ([Project search](#project-search)).
+- **Project search** (Ctrl+Shift+F): one search over traffic, scripts, secrets, findings, comments, notes, workflows, jobs, the Organizer and Replay, with history, saved searches and alerts ([Project search](#project-search)).
 - **Proxy button** (at the foot of the view menu): green with the port while the proxy runs; a click stops or starts it (the saved listeners that start with the project, else one on the default address), a right-click opens the proxy settings.
 - **Command Palette** (Ctrl+Shift+P, Cmd+Shift+P on macOS, or the dictionary button beside **Aa**): type to find and run a view, an action on the selected flow, a setting, a theme, a workflow on what is selected, a Replay session, a job or a recent project; a number opens that flow, and other text can be searched for in History or in the whole project.
 - **Your own keyboard shortcuts** (**⌨ Shortcuts** in the status bar, the Appearance window or the Command Palette): every action in one list, each with a key you can change, clear or reset. Click a key and press the new one; a key that something else uses is only taken over when you say so. Workflows and extension views can have a key too: a workflow's key runs it on the request, finding, endpoint or Intruder result selected in the view on screen, under the workflow's own policy. Menus, tooltips and the palette show the keys in use. The keys are kept with the desktop settings, for every project.

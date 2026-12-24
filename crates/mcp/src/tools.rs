@@ -24,6 +24,7 @@ mod jobs;
 mod js;
 mod logger;
 mod market;
+mod notes;
 mod oast;
 mod organizer;
 mod panes;
@@ -130,6 +131,7 @@ pub fn tools() -> Vec<Tool> {
     all.extend(oast::tools());
     all.extend(organizer::tools());
     all.extend(logger::tools());
+    all.extend(notes::tools());
     all.extend(workflows::tools());
     all.extend(highlight::tools());
     all.extend(intercept_rules::tools());
@@ -327,6 +329,7 @@ fn base_tools() -> Vec<Tool> {
                         "from_flow": { "type": "integer", "description": "Copy this flow's target and request." },
                         "url": { "type": "string", "description": "Target for a raw request: http(s)://host[:port] (the path comes from the request line)." },
                         "name": { "type": "string", "description": "1-64 of A-Z a-z 0-9 . _ - (default flow-ID or replay, made unique)." },
+                        "collection": { "type": "string", "description": "Put it into this collection (made when it is new)." },
                         "sni": { "type": "string", "description": "TLS server name to send instead of the host." },
                         "http_version": { "type": "string", "enum": ["HTTP/1.1", "HTTP/1.0", "HTTP/2"] }
                     }),
@@ -342,7 +345,7 @@ fn base_tools() -> Vec<Tool> {
         ro(
             "replay_list",
             "List replay sessions",
-            "Replay sessions: id, name, target, request size, number of sends.",
+            "Replay sessions: id, name, collection, note, target, request size, number of sends.",
             obj(json!({}), &[]),
         ),
         ro(
@@ -361,7 +364,7 @@ fn base_tools() -> Vec<Tool> {
         Tool {
             name: "replay_edit",
             title: "Edit a replay session",
-            description: "Replace a replay session's request bytes, target, SNI, HTTP version or name. Fields left out stay as they are. Nothing is sent.",
+            description: "Replace a replay session's request bytes, target, SNI, HTTP version, name, collection or note. Fields left out stay as they are. Nothing is sent.",
             input_schema: obj(
                 merge(
                     json!({
@@ -369,7 +372,9 @@ fn base_tools() -> Vec<Tool> {
                         "url": { "type": "string", "description": "New target: http(s)://host[:port]." },
                         "sni": { "type": "string", "description": "TLS server name override; empty clears it." },
                         "http_version": { "type": "string", "enum": ["HTTP/1.1", "HTTP/1.0", "HTTP/2"] },
-                        "name": { "type": "string", "description": "Rename the session." }
+                        "name": { "type": "string", "description": "Rename the session." },
+                        "collection": { "type": "string", "description": "The collection to put it into; empty takes it out." },
+                        "note": { "type": "string", "description": "Words about the session, such as what it tests and what came out; empty clears them." }
                     }),
                     request_props(),
                 ),
@@ -1119,6 +1124,8 @@ fn session_json(s: &pb::ReplaySession) -> Value {
     json!({
         "id": s.id,
         "name": s.name,
+        "collection": (!s.collection.is_empty()).then_some(&s.collection),
+        "note": (!s.note.is_empty()).then(|| clip(&s.note, MAX_FIELD)),
         "target": url_of(&t.scheme, &t.host, t.port, ""),
         "http_version": t.http_version,
         "sni": t.sni,
@@ -1436,6 +1443,7 @@ pub async fn call(ctx: &Ctx, name: &str, args: &Map<String, Value>) -> R {
         n if transform::handles(n) => transform::call(ctx, n, &a).await,
         n if grep::handles(n) => grep::call(ctx, n, &a).await,
         n if suppress::handles(n) => suppress::call(ctx, n, &a).await,
+        n if notes::handles(n) => notes::call(ctx, n, &a).await,
         other => match access::call(ctx, other, &a).await {
             Some(r) => r,
             None => match jobs::call(ctx, other, &a).await {
@@ -2108,6 +2116,7 @@ async fn replay_create(ctx: &Ctx, a: &Args<'_>) -> R {
         .create_replay_session(ctx.req(pb::CreateReplaySessionRequest {
             name: a.str("name")?.unwrap_or_default(),
             source: Some(source),
+            collection: a.str("collection")?.unwrap_or_default(),
         }))
         .await?
         .into_inner()
@@ -2174,6 +2183,8 @@ async fn replay_edit(ctx: &Ctx, a: &Args<'_>) -> R {
             url: a.str("url")?,
             sni: a.str("sni")?,
             http_version: http_version(a.str("http_version")?)?,
+            collection: a.str("collection")?,
+            note: a.str("note")?,
             ..Default::default()
         }))
         .await?
@@ -3374,6 +3385,8 @@ mod tests {
             "logger_trace",
             "logger_table",
             "logger_views_list",
+            "notes_list",
+            "note_get",
             "workflows_list",
             "workflow_hooks_list",
             "workflow_triggers_list",
@@ -3450,6 +3463,13 @@ mod tests {
             let t = get(n);
             assert!(!t.read_only && !t.destructive && !t.open_world, "{n}");
         }
+        // An addition loses nothing; a change and a deletion can.
+        let add = get("note_add");
+        assert!(!add.read_only && !add.destructive && !add.idempotent && !add.open_world);
+        for n in ["note_edit", "note_delete"] {
+            let t = get(n);
+            assert!(!t.read_only && t.destructive && !t.open_world, "{n}");
+        }
         let del = get("organizer_delete");
         assert!(!del.read_only && del.destructive && !del.open_world);
         // Tools that can be held for approval say how long they wait.
@@ -3472,6 +3492,8 @@ mod tests {
             "session_update",
             "session_delete",
             "organizer_delete",
+            "note_edit",
+            "note_delete",
         ] {
             assert!(
                 get(n).input_schema["properties"].get("wait_s").is_some(),

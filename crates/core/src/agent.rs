@@ -354,6 +354,15 @@ pub enum Action {
     OrganizerDeleteCollection {
         name: String,
     },
+    /// Change what a note says, is called or is filed under. Writing a new
+    /// note and adding to one are not actions: they lose nothing.
+    NoteEdit {
+        id: i64,
+        edit: oxytalon_store::notes::NoteEdit,
+    },
+    NoteDelete {
+        id: i64,
+    },
     /// Replace the Highlighter's rules.
     HighlightRulesSet(Vec<oxytalon_highlight::Rule>),
     /// Replace the findings' suppression rules (applied to every stored
@@ -558,6 +567,8 @@ impl Action {
             Action::JobsDelete { .. } => "job.delete",
             Action::OrganizerDelete { .. } => "organizer.delete",
             Action::OrganizerDeleteCollection { .. } => "organizer.collection.delete",
+            Action::NoteEdit { .. } => "note.update",
+            Action::NoteDelete { .. } => "note.delete",
             Action::HighlightRulesSet(_) => "highlight.rules.set",
             Action::SuppressRulesSet(_) => "findings.suppress.set",
             Action::InterceptRulesSet(_) => "intercept.rules.set",
@@ -634,6 +645,8 @@ pub enum Outcome {
         item: Option<i64>,
         collection: Option<String>,
     },
+    Note(Box<oxytalon_store::notes::Note>),
+    NoteDeleted(Box<oxytalon_store::notes::NoteSummary>),
     Workflow(Box<oxytalon_store::StoredWorkflow>),
     WorkflowDeleted(Box<oxytalon_store::StoredWorkflow>),
     ApiDeleted(Box<oxytalon_store::ApiSummary>),
@@ -2081,6 +2094,34 @@ impl Engine {
                     serde_json::json!({ "name": c.name, "items": c.items }),
                 )
             }
+            Action::NoteEdit { id, edit } => {
+                let n = self.store().note(*id)?.summary;
+                let mut what = Vec::new();
+                if let Some(b) = &edit.body {
+                    what.push(format!(
+                        "replace its text ({} bytes now, {} after)",
+                        n.body_len,
+                        b.len()
+                    ));
+                }
+                if let Some(t) = &edit.title {
+                    what.push(format!("call it {t:?}"));
+                }
+                if let Some(f) = &edit.folder {
+                    what.push(format!("file it under {f:?}"));
+                }
+                (
+                    format!("change note {id} ({}): {}", n.title, what.join(", ")),
+                    serde_json::json!({ "id": id, "note": n.title, "change": edit }),
+                )
+            }
+            Action::NoteDelete { id } => {
+                let n = self.store().note(*id)?.summary;
+                (
+                    format!("delete note {id} ({}, {} bytes)", n.title, n.body_len),
+                    serde_json::json!({ "id": id, "title": n.title, "folder": n.folder }),
+                )
+            }
             Action::FindingSetStatus { id, status, note } => {
                 let f = self.finding(*id)?.finding;
                 (
@@ -2995,6 +3036,20 @@ impl Engine {
                             item: None,
                             collection: Some(name),
                         })
+                }))
+                .await
+            }
+            Action::NoteEdit { id, edit } => {
+                blocking(Box::new(move |e| {
+                    e.edit_note(&a, id, &edit)
+                        .map(|n| Outcome::Note(Box::new(n)))
+                }))
+                .await
+            }
+            Action::NoteDelete { id } => {
+                blocking(Box::new(move |e| {
+                    e.delete_note(&a, id)
+                        .map(|n| Outcome::NoteDeleted(Box::new(n)))
                 }))
                 .await
             }

@@ -141,6 +141,16 @@ pub(super) struct Shown {
 }
 
 impl FlowView {
+    /// The text selected in the side last used.
+    pub fn selected(&self) -> Option<&[u8]> {
+        let (req, resp) = (self.req.view.selected(), self.resp.view.selected());
+        if self.selection.response {
+            resp.or(req)
+        } else {
+            req.or(resp)
+        }
+    }
+
     pub fn new(req_salt: &'static str, resp_salt: &'static str) -> Self {
         Self {
             req: DetailPane::new(req_salt, crate::theme::MessagePane::Request),

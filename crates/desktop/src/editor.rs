@@ -159,6 +159,7 @@ pub enum MessageAction {
     ActiveScan,
     Comparer,
     Organizer,
+    Note,
     CopyUrl,
     CopyCurl,
 }
@@ -171,6 +172,7 @@ impl MessageAction {
             MessageAction::ActiveScan => "Active scan…",
             MessageAction::Comparer => "Send to Comparer",
             MessageAction::Organizer => "Save to Organizer…",
+            MessageAction::Note => "Add to note…",
             MessageAction::CopyUrl => "Copy URL",
             MessageAction::CopyCurl => "Copy as curl command (bash)",
         }

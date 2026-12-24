@@ -48,6 +48,10 @@ pub struct ReplayEdit {
     pub http_version: Option<HttpVersion>,
     /// `Some(None)` returns the session to the project defaults.
     pub settings: Option<Option<ReplaySettings>>,
+    /// Empty takes the session out of its collection.
+    pub collection: Option<String>,
+    /// Empty clears it.
+    pub note: Option<String>,
 }
 
 /// A session with its request bytes and send history.
@@ -200,6 +204,26 @@ impl Engine {
         store.create_replay_session(actor, &name, &target, &request, source_flow)
     }
 
+    /// The same, into a collection (empty: none).
+    pub fn create_replay_session_in(
+        &self,
+        actor: &Origin,
+        name: Option<&str>,
+        source: ReplaySource,
+        collection: &str,
+    ) -> Result<ReplaySession, Error> {
+        let collection = oxytalon_store::notes::replay_collection(collection)?;
+        let s = self.create_replay_session(actor, name, source)?;
+        if collection.is_empty() {
+            return Ok(s);
+        }
+        let edit = ReplayEdit {
+            collection: Some(collection),
+            ..Default::default()
+        };
+        self.update_replay_session(actor, &s.id.to_string(), edit)
+    }
+
     /// The target and request bytes of a source, the flow it came from and
     /// a default name.
     #[allow(clippy::type_complexity)]
@@ -305,6 +329,8 @@ impl Engine {
             && edit.request.is_none()
             && target.is_none()
             && edit.settings.is_none()
+            && edit.collection.is_none()
+            && edit.note.is_none()
         {
             return Err(Error::invalid("nothing to change"));
         }
@@ -316,6 +342,8 @@ impl Engine {
                 request: edit.request,
                 target,
                 settings: edit.settings,
+                collection: edit.collection,
+                note: edit.note,
             },
         )
     }
