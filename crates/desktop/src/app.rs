@@ -4470,7 +4470,7 @@ impl App {
                 let mut list = ui.available_rect_before_wrap();
                 // As tall as it was drawn last, so that a short list leaves the
                 // keys to the sends below it.
-                let drawn = ui.id().with("sessions-drawn");
+                let drawn = egui::Id::unique("replay-sessions-drawn");
                 let most = ui.available_height() * 0.45;
                 let last = ui.data(|d| d.get_temp::<f32>(drawn));
                 list.set_height(last.map_or(most, |h| h.min(most)));
@@ -4485,7 +4485,7 @@ impl App {
                     // A key moves the selection alone, like a plain click.
                     self.replay_marked.clear();
                 }
-                let area = egui::ScrollArea::vertical()
+                egui::ScrollArea::vertical()
                     .id_salt("sessions")
                     .max_height(most)
                     .auto_shrink([false, true])
@@ -4516,7 +4516,8 @@ impl App {
                             self.replay_collection_header(&h, name, in_it);
                         }
                     });
-                ui.data_mut(|d| d.insert_temp(drawn, area.inner_rect.height()));
+                let end = ui.cursor().top();
+                ui.data_mut(|d| d.insert_temp(drawn, end - list.top()));
                 drop(groups);
                 self.sessions = sessions;
                 if let Some(id) = pick {
