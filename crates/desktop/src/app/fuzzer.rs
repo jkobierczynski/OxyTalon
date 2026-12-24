@@ -1244,7 +1244,7 @@ impl App {
         }
     }
 
-    pub(super) fn fuzzer_tab_label(&self) -> RichText {
+    pub(super) fn fuzzer_tab_label(&self, title: &str) -> RichText {
         let live = self
             .fuzzer
             .jobs
@@ -1252,9 +1252,9 @@ impl App {
             .filter(|j| is_live(&j.state))
             .count();
         if live > 0 {
-            RichText::new(format!("Intruder ({live})")).color(BLUE)
+            RichText::new(format!("{title} ({live})")).color(BLUE)
         } else {
-            RichText::new("Intruder")
+            RichText::new(title)
         }
     }
 

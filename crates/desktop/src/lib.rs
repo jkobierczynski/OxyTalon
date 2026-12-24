@@ -20,6 +20,7 @@ pub mod inspector;
 pub mod keymap;
 pub mod layout;
 pub mod logo;
+pub mod menu;
 pub mod method;
 pub mod modules;
 pub mod nav;

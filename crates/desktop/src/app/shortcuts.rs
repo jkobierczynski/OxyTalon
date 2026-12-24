@@ -345,6 +345,7 @@ impl App {
         match id {
             "palette" => self.toggle_palette(ctx),
             "shortcuts" => self.open_shortcuts(),
+            "menu.customise" => self.open_customise(),
             "appearance" => self.toggle_appearance(),
             "find" => {
                 if self.view == View::Proxy {

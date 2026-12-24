@@ -271,6 +271,7 @@ const FIXED: &[Row] = &[
     ("nav.forward", "Forward", GROUP_GENERAL, ANY, "Alt+Right"),
     ("appearance", "Appearance", GROUP_GENERAL, ANY, "Ctrl+Comma"),
     ("shortcuts", "Keyboard shortcuts", GROUP_GENERAL, ANY, ""),
+    ("menu.customise", "Customise menu", GROUP_GENERAL, ANY, ""),
     ("log", "Show or hide the log", GROUP_GENERAL, ANY, ""),
     ("agents.stop", "Stop all agents (kill switch)", GROUP_GENERAL, ANY, "Ctrl+Shift+K"),
     ("browser.open", "Open browser", GROUP_GENERAL, ANY, ""),

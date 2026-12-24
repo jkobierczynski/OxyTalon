@@ -73,40 +73,11 @@ impl Density {
     }
 }
 
-/// Where the view menu (the tabs) is drawn.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub enum MenuPlacement {
-    /// A row along the top, beside the status.
-    Top,
-    /// A column on the left.
-    #[default]
-    Left,
-}
-
-impl MenuPlacement {
-    pub fn as_str(self) -> &'static str {
-        match self {
-            MenuPlacement::Top => "top",
-            MenuPlacement::Left => "left",
-        }
-    }
-
-    pub fn from_config(s: &str) -> Self {
-        if s == "top" {
-            MenuPlacement::Top
-        } else {
-            MenuPlacement::Left
-        }
-    }
-}
-
 /// Everything this module sets, as kept in `desktop.json`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct Layout {
     pub history_rows: Density,
     pub sitemap_rows: Density,
-    pub menu: MenuPlacement,
-    pub menu_icons: bool,
 }
 
 impl Layout {
@@ -114,19 +85,12 @@ impl Layout {
         Layout {
             history_rows: Density::from_config(&c.history_rows),
             sitemap_rows: Density::from_config(&c.sitemap_rows),
-            menu: MenuPlacement::from_config(&c.menu_placement),
-            menu_icons: c.menu_icons,
         }
     }
 
     pub fn store(&self, c: &mut crate::config::Config) {
         c.history_rows = self.history_rows.to_config();
         c.sitemap_rows = self.sitemap_rows.to_config();
-        c.menu_placement = match self.menu {
-            MenuPlacement::Top => "top".into(),
-            MenuPlacement::Left => String::new(),
-        };
-        c.menu_icons = self.menu_icons;
     }
 }
 
@@ -207,8 +171,6 @@ mod tests {
         let l = Layout {
             history_rows: Density::Dense,
             sitemap_rows: Density::Compact,
-            menu: MenuPlacement::Top,
-            menu_icons: true,
         };
         let mut c = crate::config::Config::default();
         l.store(&mut c);
@@ -218,16 +180,10 @@ mod tests {
         let mut c = crate::config::Config::default();
         Layout::default().store(&mut c);
         let json = serde_json::to_string(&c).unwrap();
-        for key in [
-            "history_rows",
-            "sitemap_rows",
-            "menu_placement",
-            "menu_icons",
-        ] {
+        for key in ["history_rows", "sitemap_rows"] {
             assert!(!json.contains(key), "{json}");
         }
         assert_eq!(Density::from_config("bogus"), Density::Normal);
-        assert_eq!(MenuPlacement::from_config(""), MenuPlacement::Left);
     }
 
     #[test]

@@ -179,13 +179,13 @@ impl App {
     }
 
     /// The tab label: pending count, and a warning when agents are stopped.
-    pub(super) fn agent_tab_label(&self) -> RichText {
+    pub(super) fn agent_tab_label(&self, title: &str) -> RichText {
         let n = self.agent.state.pending_count();
         let stopped = self.agent.state.policy.as_ref().is_some_and(|p| p.stopped);
         let text = if n > 0 {
-            format!("Agent ({n})")
+            format!("{title} ({n})")
         } else {
-            "Agent".into()
+            title.to_string()
         };
         if stopped {
             RichText::new(format!("{text} ■")).color(RED)

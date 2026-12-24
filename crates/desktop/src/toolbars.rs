@@ -2,6 +2,7 @@
 //! (Intercept switch, Forward/Drop, Back/Forward, status, tabs) and which
 //! bar holds each, in what order. There are two bars, one along the top
 //! and a sidebar on the left; each is shown only when it holds a group.
+//! Both can have tabs, each its own (`crate::menu`).
 //! People rearrange them by dragging a group's grip (`crate::app`);
 //! `desktop.json` keeps the result (`toolbar_top`, `toolbar_side`).
 
@@ -51,7 +52,7 @@ impl Group {
             Group::Held => "Forward / Drop",
             Group::Nav => "Back / Forward",
             Group::Status => "Status",
-            Group::Tabs => "Tabs",
+            Group::Tabs => "Views",
         }
     }
 }
@@ -63,88 +64,95 @@ pub enum Bar {
     Side,
 }
 
-/// Which bar holds each group, in order. Every group is in exactly one.
+/// Which bar holds each group, in order. Every group is in exactly one,
+/// but the tabs: each bar has a list of its own (`crate::menu`), drawn
+/// when it has items.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Toolbars {
     pub top: Vec<Group>,
     pub side: Vec<Group>,
 }
 
+/// The Intercept switch, Forward/Drop, Back/Forward and the buttons of the
+/// views along the top; the views down the side and the status at its foot.
 impl Default for Toolbars {
     fn default() -> Self {
-        Self::default_for(Bar::Side)
+        Toolbars {
+            top: vec![Group::Intercept, Group::Held, Group::Nav, Group::Tabs],
+            side: vec![Group::Tabs, Group::Status],
+        }
+    }
+}
+
+/// Whether `desktop.json` is from before both bars had tabs and has them on
+/// top.
+pub fn was_row_on_top(c: &crate::config::Config) -> bool {
+    let has = |l: &[String]| l.iter().any(|g| g == Group::Tabs.id());
+    if c.toolbar_top.is_empty() && c.toolbar_side.is_empty() {
+        c.menu_placement == "top"
+    } else {
+        has(&c.toolbar_top) && !has(&c.toolbar_side)
     }
 }
 
 impl Toolbars {
-    /// The default arrangement with the tabs in `tabs`. In the sidebar
-    /// (the default): the Intercept switch, Forward/Drop and Back/Forward
-    /// along the top, the tabs down the side and the status at its foot.
-    /// On top: everything there, the status before the tabs (under the
-    /// buttons when the tabs wrap).
-    pub fn default_for(tabs: Bar) -> Self {
-        let mut top = vec![Group::Intercept, Group::Held, Group::Nav];
-        match tabs {
-            Bar::Top => {
-                top.extend([Group::Status, Group::Tabs]);
-                Toolbars {
-                    top,
-                    side: Vec::new(),
-                }
+    /// From `desktop.json`: nothing kept means the default arrangement.
+    /// Unknown ids and repeats are dropped; a group not named is added to
+    /// the bar it has by default.
+    pub fn from_config(c: &crate::config::Config) -> Self {
+        if c.toolbar_top.is_empty() && c.toolbar_side.is_empty() {
+            let mut t = Self::default();
+            if was_row_on_top(c) {
+                // The status was there too, before the tabs.
+                t.move_to(Group::Status, Bar::Top, Some(Group::Tabs));
             }
-            Bar::Side => Toolbars {
-                top,
-                side: vec![Group::Tabs, Group::Status],
-            },
-        }
-    }
-
-    /// From `desktop.json`: nothing kept means the default arrangement
-    /// with the tabs in `tabs` (the bar the menu placement names). Unknown
-    /// ids and repeats are dropped; a group not named is added to the bar
-    /// it has by default.
-    pub fn from_config(top: &[String], side: &[String], tabs: Bar) -> Self {
-        if top.is_empty() && side.is_empty() {
-            return Self::default_for(tabs);
+            return t;
         }
         let mut seen = Vec::new();
         let mut take = |ids: &[String]| -> Vec<Group> {
             let mut out = Vec::new();
             for g in ids.iter().filter_map(|s| Group::parse(s)) {
-                if !seen.contains(&g) {
-                    seen.push(g);
+                if !out.contains(&g) && !seen.contains(&g) {
                     out.push(g);
                 }
             }
+            seen.extend(out.iter().copied().filter(|g| *g != Group::Tabs));
             out
         };
         let mut t = Toolbars {
-            top: take(top),
-            side: take(side),
+            top: take(&c.toolbar_top),
+            side: take(&c.toolbar_side),
         };
         for g in ALL {
-            if !t.top.contains(&g) && !t.side.contains(&g) {
-                t.list_mut(Self::default_for(tabs).bar_of(g)).push(g);
+            if g != Group::Tabs && !t.top.contains(&g) && !t.side.contains(&g) {
+                let default = Self::default();
+                let bar = if default.side.contains(&g) {
+                    Bar::Side
+                } else {
+                    Bar::Top
+                };
+                t.list_mut(bar).push(g);
             }
+        }
+        if !t.top.contains(&Group::Tabs) {
+            t.top.push(Group::Tabs);
+        }
+        if !t.side.contains(&Group::Tabs) {
+            t.side.insert(0, Group::Tabs);
         }
         t
     }
 
-    /// For `desktop.json`: nothing for the default arrangement, so the
-    /// menu placement alone says where the groups are.
-    pub fn to_config(&self, tabs: Bar) -> (Vec<String>, Vec<String>) {
-        if *self == Self::default_for(tabs) {
-            return (Vec::new(), Vec::new());
-        }
-        let ids = |l: &[Group]| l.iter().map(|g| g.id().to_string()).collect();
-        (ids(&self.top), ids(&self.side))
-    }
-
-    pub fn list(&self, bar: Bar) -> &[Group] {
-        match bar {
-            Bar::Top => &self.top,
-            Bar::Side => &self.side,
-        }
+    /// Into `desktop.json`: nothing for the default arrangement.
+    pub fn store(&self, c: &mut crate::config::Config) {
+        let ids = |l: &[Group]| -> Vec<String> {
+            if *self == Self::default() {
+                return Vec::new();
+            }
+            l.iter().map(|g| g.id().to_string()).collect()
+        };
+        c.toolbar_top = ids(&self.top);
+        c.toolbar_side = ids(&self.side);
     }
 
     fn list_mut(&mut self, bar: Bar) -> &mut Vec<Group> {
@@ -154,41 +162,43 @@ impl Toolbars {
         }
     }
 
-    pub fn bar_of(&self, g: Group) -> Bar {
-        if self.side.contains(&g) {
-            Bar::Side
+    /// The groups to draw in `bar`: the tabs only when it has any.
+    pub fn shown(&self, bar: Bar, tabs: bool) -> Vec<Group> {
+        let l = match bar {
+            Bar::Top => &self.top,
+            Bar::Side => &self.side,
+        };
+        let drawn = l.iter().copied();
+        drawn.filter(|g| tabs || *g != Group::Tabs).collect()
+    }
+
+    /// Put `g` in `bar` before the group `before` there, or last. The tabs
+    /// only move within a bar (their items go to the other one with
+    /// `Menu::move_all`). Returns whether anything changed.
+    pub fn move_to(&mut self, g: Group, bar: Bar, before: Option<Group>) -> bool {
+        if before == Some(g) {
+            return false;
+        }
+        let old = self.clone();
+        if g == Group::Tabs {
+            self.list_mut(bar).retain(|x| *x != g);
         } else {
-            Bar::Top
+            self.top.retain(|x| *x != g);
+            self.side.retain(|x| *x != g);
         }
-    }
-
-    /// The groups of `bar` before the tabs and after them; without tabs
-    /// in that bar, all of them come before.
-    pub fn split(&self, bar: Bar) -> (Vec<Group>, bool, Vec<Group>) {
-        let l = self.list(bar);
-        match l.iter().position(|g| *g == Group::Tabs) {
-            Some(i) => (l[..i].to_vec(), true, l[i + 1..].to_vec()),
-            None => (l.to_vec(), false, Vec::new()),
-        }
-    }
-
-    /// Put `g` in `bar` before the group now at `index` there (counted
-    /// with `g` still in place; past the end puts it last). Returns
-    /// whether anything changed.
-    pub fn move_to(&mut self, g: Group, bar: Bar, index: usize) -> bool {
-        let before = self.clone();
-        let mut index = index.min(self.list(bar).len());
-        if let Some(i) = self.list(bar).iter().position(|x| *x == g)
-            && i < index
-        {
-            index -= 1;
-        }
-        self.top.retain(|x| *x != g);
-        self.side.retain(|x| *x != g);
         let l = self.list_mut(bar);
-        let index = index.min(l.len());
-        l.insert(index, g);
-        *self != before
+        let at = before.and_then(|b| l.iter().position(|x| *x == b));
+        l.insert(at.unwrap_or(l.len()), g);
+        *self != old
+    }
+}
+
+/// `groups` before the tabs and after them; without tabs, all of them come
+/// before.
+pub fn split(groups: &[Group]) -> (&[Group], bool, &[Group]) {
+    match groups.iter().position(|g| *g == Group::Tabs) {
+        Some(i) => (&groups[..i], true, &groups[i + 1..]),
+        None => (groups, false, &[]),
     }
 }
 
@@ -260,49 +270,78 @@ mod tests {
         l.iter().map(|g| g.id()).collect()
     }
 
+    fn config(top: &[&str], side: &[&str]) -> crate::config::Config {
+        let ids = |l: &[&str]| l.iter().map(|s| s.to_string()).collect();
+        crate::config::Config {
+            toolbar_top: ids(top),
+            toolbar_side: ids(side),
+            ..Default::default()
+        }
+    }
+
     #[test]
     fn nothing_kept_gives_the_default_arrangement() {
-        let t = Toolbars::from_config(&[], &[], Bar::Side);
+        let mut c = config(&[], &[]);
+        let t = Toolbars::from_config(&c);
         assert_eq!(t, Toolbars::default());
-        assert_eq!(ids(&t.top), ["intercept", "held", "nav"]);
+        assert_eq!(ids(&t.top), ["intercept", "held", "nav", "tabs"]);
         assert_eq!(ids(&t.side), ["tabs", "status"]);
-        let on_top = Toolbars::from_config(&[], &[], Bar::Top);
-        assert!(on_top.side.is_empty());
-        assert_eq!(on_top.to_config(Bar::Top), (vec![], vec![]));
-        assert_eq!(t.to_config(Bar::Side), (vec![], vec![]));
+        t.store(&mut c);
+        assert_eq!(c, config(&[], &[]));
+        // The older row on top: everything there.
+        c.menu_placement = "top".into();
+        assert!(was_row_on_top(&c));
+        let t = Toolbars::from_config(&c);
+        assert_eq!(ids(&t.top), ["intercept", "held", "nav", "status", "tabs"]);
+        assert!(t.shown(Bar::Side, false).is_empty());
+        // Stored, it is no longer one: the items say where they are.
+        t.store(&mut c);
+        assert!(!was_row_on_top(&c));
+        assert_eq!(Toolbars::from_config(&c), t);
     }
 
     #[test]
     fn kept_bars_are_read_back_and_missing_groups_added() {
-        let top = vec!["tabs".into(), "bogus".into(), "tabs".into()];
-        let side = vec!["status".into(), "nav".into()];
-        let t = Toolbars::from_config(&top, &side, Bar::Top);
+        // From before both bars had tabs.
+        let mut c = config(&["tabs", "bogus", "tabs"], &["status", "nav"]);
+        assert!(was_row_on_top(&c));
+        let t = Toolbars::from_config(&c);
         assert_eq!(ids(&t.top), ["tabs", "intercept", "held"]);
-        assert_eq!(ids(&t.side), ["status", "nav"]);
-        let (a, b) = t.to_config(Bar::Top);
-        assert_eq!(Toolbars::from_config(&a, &b, Bar::Top), t);
+        assert_eq!(ids(&t.side), ["tabs", "status", "nav"]);
+        t.store(&mut c);
+        assert_eq!(Toolbars::from_config(&c), t);
+        // A group is in one bar only.
+        let c = config(&["nav"], &["intercept", "nav", "tabs", "status"]);
+        assert!(!was_row_on_top(&c));
+        let t = Toolbars::from_config(&c);
+        assert_eq!(ids(&t.top), ["nav", "held", "tabs"]);
+        assert_eq!(ids(&t.side), ["intercept", "tabs", "status"]);
     }
 
     #[test]
     fn groups_move_within_and_between_bars() {
-        let mut t = Toolbars::default_for(Bar::Top);
-        assert_eq!(ids(&t.top), ["intercept", "held", "nav", "status", "tabs"]);
-        // Status before the Intercept switch.
-        assert!(t.move_to(Group::Status, Bar::Top, 0));
+        let mut t = Toolbars::default();
+        // The status to the top, before the Intercept switch.
+        assert!(t.move_to(Group::Status, Bar::Top, Some(Group::Intercept)));
         assert_eq!(ids(&t.top), ["status", "intercept", "held", "nav", "tabs"]);
-        // Intercept after Nav: index counted with it still in place.
-        assert!(t.move_to(Group::Intercept, Bar::Top, 4));
+        assert_eq!(ids(&t.side), ["tabs"]);
+        assert!(t.move_to(Group::Intercept, Bar::Top, Some(Group::Tabs)));
         assert_eq!(ids(&t.top), ["status", "held", "nav", "intercept", "tabs"]);
         // Dropping a group where it is changes nothing.
-        assert!(!t.move_to(Group::Held, Bar::Top, 1));
-        assert!(!t.move_to(Group::Held, Bar::Top, 2));
-        // The tabs to the sidebar, which was empty.
-        assert!(t.move_to(Group::Tabs, Bar::Side, 0));
+        assert!(!t.move_to(Group::Held, Bar::Top, Some(Group::Held)));
+        assert!(!t.move_to(Group::Held, Bar::Top, Some(Group::Nav)));
+        // The tabs move in one bar and stay in the other.
+        assert!(t.move_to(Group::Tabs, Bar::Top, Some(Group::Status)));
         assert_eq!(ids(&t.side), ["tabs"]);
-        assert_eq!(t.bar_of(Group::Tabs), Bar::Side);
-        assert!(!t.split(Bar::Top).1);
-        let (before, tabs, after) = t.split(Bar::Side);
-        assert!(before.is_empty() && tabs && after.is_empty());
+        assert!(t.move_to(Group::Nav, Bar::Side, None));
+        assert_eq!(ids(&t.side), ["tabs", "nav"]);
+        let top = t.shown(Bar::Top, true);
+        let (before, tabs, after) = split(&top);
+        assert!(before.is_empty() && tabs);
+        assert_eq!(ids(after), ["status", "held", "intercept"]);
+        // A bar without items draws no tabs.
+        let side = t.shown(Bar::Side, false);
+        assert_eq!(split(&side), (&[Group::Nav][..], false, &[][..]));
     }
 
     #[test]
