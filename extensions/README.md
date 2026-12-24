@@ -26,6 +26,8 @@ extensions/
     wsdl/                  the WSDL request builder component (sends; uses the SDK + wsdl-core)
     bypass403-core/        pure request-variation logic for the 403 bypasser, unit-tested on the host
     bypass403/             the 403 bypasser component (sends; uses the SDK + bypass403-core)
+    csp-auditor-core/      pure Content-Security-Policy and security-header analysis, unit-tested on the host
+    csp-auditor/           the CSP auditor component (uses the SDK + csp-auditor-core)
   registry-template/       the files of a registry kept on GitHub (see its KEEPING.md)
   scripts/build.sh         builds every example into an installable bundle under dist/
 ```
@@ -67,7 +69,7 @@ short, an extension is a `#![no_std]` crate that:
 
 ## Tests
 
-* `cargo test -p oxytalon-extension-sdk -p jwt-core -p csrf-core -p session-cookie-core -p minimizer-core -p modern-stack-core -p wsdl-core -p content-type-core` —
+* `cargo test -p oxytalon-extension-sdk -p jwt-core -p csrf-core -p session-cookie-core -p minimizer-core -p modern-stack-core -p wsdl-core -p content-type-core -p bypass403-core -p csp-auditor-core` —
   the SDK's JSON/UI helpers and the examples' logic, on the host.
 * `crates/ext/tests/examples.rs` (in the main workspace) loads the built
   components through the real host and exercises them. It skips when

@@ -81,6 +81,11 @@ Copyright (c) 2025 ProjectDiscovery, Inc., licensed under the MIT License:
   used as test fixtures only (LICENSE.md and SOURCE.md there give the licence
   and the upstream commit). OxyTalon does not ship the template library.
 
+CSP Evaluator (https://github.com/google/csp-evaluator)
+Copyright Google LLC, licensed under the Apache License, Version 2.0:
+- extensions/examples/csp-auditor-core/src/hosts.rs: a selection of the host
+  names in its lists of JSONP and AngularJS bypasses.
+
 CVSS v4.0 calculator (https://github.com/FIRSTdotorg/cvss-v4-calculator)
 Copyright (c) 2023 FIRST.ORG, Inc., Red Hat, and contributors, licensed under the
 BSD 2-Clause License:
