@@ -819,6 +819,16 @@ service OxyTalon {
   // or an invalid-argument error naming the step. A bad data-flow
   // connection fails here, naming the step and port.
   rpc WorkflowCheck(WorkflowSaveRequest) returns (OrganizerJsonReply);
+  // Build a chain from captured flows: `{"flows": [12, 13], "name"?}` in
+  // `json`. The requests are sent again in that order, each value one took
+  // from an earlier answer read from that answer. Returns
+  // `{"workflow": definition, "links": [...], "notes": [...]}`; nothing is
+  // sent or saved.
+  rpc WorkflowFromFlows(WorkflowDebugRequest) returns (OrganizerJsonReply);
+  // How to read a value from an answer: `{"flow": 12, "value": "abc"}` in
+  // `json`. Returns `{"extract": step, "place", "name", "url_encoded"}`, an
+  // extract step for the same place in the next answer. A read.
+  rpc WorkflowReading(WorkflowDebugRequest) returns (OrganizerJsonReply);
   // The port-schema catalogue: every op's typed input and output ports and
   // the type lattice, for wiring data-flow connections. A static read.
   rpc WorkflowPorts(WorkflowListRequest) returns (OrganizerJsonReply);

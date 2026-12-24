@@ -162,6 +162,7 @@ Each module links to its section in **[docs/FEATURES.md](docs/FEATURES.md)**, wh
 | --- | --- |
 | [**Modules**](docs/FEATURES.md#modules) | Every feature switched per project; intrusive ones start off. |
 | [**Workflows**](docs/FEATURES.md#workflows) | JSON step programs: send, extract, decode, branch, loop, raise findings, run tools and shell commands; a visual graph editor, a step debugger, a starter library of 42, and event-triggered background runs. |
+| [**Stepper**](docs/WORKFLOWS.md#request-chains-stepper) | Chain requests: read a token from one answer, use it in the next; saved as a workflow. |
 | [**Console**](docs/FEATURES.md#workflows) | Stream a shell command's output live in the app or from a workflow step (person-only, off by default). |
 | [**Playbooks**](docs/FEATURES.md#playbooks) | Chains of jobs (crawl, discovery, mining, scans, API tests, report) under one approval, with four built in. |
 | [**Extensions & marketplace**](docs/FEATURES.md#extensions-webassembly) | Sandboxed WebAssembly components: checks, hooks, active rules, commands and views; signed bundles from a registry with a desktop marketplace; Rust SDK and three examples. |

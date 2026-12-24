@@ -1214,7 +1214,7 @@ Any other MCP client (Claude Desktop, Cursor, Codex, ...), in the usual `mcpServ
 
 The server speaks MCP 2026-07-28 (stateless: each request names its protocol version in `_meta`; `server/discover`) and the earlier revisions back to 2024-11-05 (the `initialize` handshake), newline-delimited JSON-RPC 2.0. Requests run concurrently and `notifications/cancelled` stops one. Logs go to stderr.
 
-**Tools.** 183 built in (plus one per command of each loaded extension), grouped by what they work on (all reads unless marked; *send* = puts traffic on the wire and passes the agent policy; *change* = changes project state and passes the policy):
+**Tools.** 187 built in (plus one per command of each loaded extension), grouped by what they work on (all reads unless marked; *send* = puts traffic on the wire and passes the agent policy; *change* = changes project state and passes the policy):
 
 | Area | Tools |
 |---|---|
@@ -1242,7 +1242,7 @@ The server speaks MCP 2026-07-28 (stateless: each request names its protocol ver
 | Request smuggling | `smuggle_techniques_list`; `smuggle_scan_start` (send) |
 | Transform tags | `transform_tags_list`, `transform_expand` |
 | External tools | `pipes_list` (running one is for people) |
-| Workflows | `workflows_list`, `workflow_get`, `workflow_check`, `workflow_hooks_list`, `workflows_builtins`; `workflow_save`, `workflow_copy`, `workflow_delete` (changes); `workflow_run` (send when it sends) |
+| Workflows | `workflows_list`, `workflow_get`, `workflow_check`, `workflow_hooks_list`, `workflows_builtins`, `workflow_from_flows`, `workflow_reading`; `workflow_save`, `workflow_copy`, `workflow_delete` (changes); `workflow_run` (send when it sends) |
 | Modules and extensions | `modules_list`, `module_set` (change); `extensions_list`, `extension_set` (change), `extension_generate`, `extension_view`, `extension_command`; `marketplace_search`, `marketplace_get`, `extension_updates`, `extension_settings` |
 | Proxy settings | `intercept_rules_list`, `intercept_rules_set` (change), `ca_info`, `proxy_listeners_list`, `proxy_logging_show`, `response_mods_show`, `proxy_connection_show`, `project_defaults_show`, `rule_presets_list`, `network_settings` |
 | Approvals | `approval_status` |
@@ -1327,6 +1327,13 @@ oxytalon fuzz start ... --payload-workflow wrap   # process every Fuzzer payload
 ```
 
 Every send goes through the scope-checked connector; an agent's sending run needs approval, with the definition fixed. Runs are jobs (cancellable, with progress and a report); an execution policy caps a workflow's requests, rate, hosts and methods, and event triggers can start a workflow in the background on new traffic, findings or jobs. Steps also include `javascript` (an embedded engine), `shell` and `console` (gated by `workflows.shell`, never for agents), `pipe` (a saved [external tool](#external-tools), never for agents), `job` (chain a tool such as a crawl, scan or fuzz), `findings`/`endpoints` reads, and `color` to tag a flow. The desktop's **Workflows** view has a JSON editor with step templates and an outline, plus a visual graph editor with a live step debugger (breakpoints, variable and I/O inspection, import/export).
+
+**Stepper** chains requests that need each other: take a token from one answer, use it in the next request. Select requests in History, right-click, **Send N to Stepper**, and the values and cookies that link them are found; or select a value in an answer and insert it in a later request. A chain is saved as a workflow, so it runs everywhere workflows do ([Request chains](WORKFLOWS.md#request-chains-stepper)).
+
+```
+oxytalon workflow chain --flow 12 --flow 13 --flow 15 --name login --save
+oxytalon workflow run login --url https://shop.test
+```
 
 A **starter library** of forty-two read-only workflows ships built in: fourteen passive (stack traces, internal IPs, version banners, secrets in responses, missing security headers, insecure cookies, cacheable sensitive responses, directory listings, weak CSP, GraphQL introspection, 5xx errors, reflected open redirects, cleartext Basic auth, JWT inspection), fourteen active (verb tampering, debug parameters, CORS origin reflection, `X-Forwarded-Host` spoofing, JWT `alg:none`, 401/403 bypass, IDOR id swap, missing-authorization replay, TRACE/XST, sensitive files, backup-file probing, reflected values, `OPTIONS` allow, `security.txt`), ten console recon scripts (`dns-lookup`, `dns-mx`, `dns-txt`, `dns-ns`, `ping-host`, `traceroute`, `http-headers`, `http-fetch`, `tls-handshake`, `http-timing` — each runs a standard recon tool on the daemon's host and streams its output to the Console view, taking the host or URL as a single no-shell argument; gated by `workflows.shell`, never for agents) and the four playbooks rebuilt as workflows. Several passive ones (missing headers, insecure cookies, 5xx, `security.txt`) are written for monitoring a target's posture over time. Run one by name, or copy it into the project to change it. An `each` step loops over a list.
 

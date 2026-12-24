@@ -71,6 +71,7 @@ mod session_check;
 mod sessions;
 mod sitemap;
 mod smuggler;
+mod stepper;
 mod toolbar;
 mod transform;
 pub mod verification;
@@ -124,6 +125,8 @@ pub enum View {
     Playbooks,
     /// Console: streaming shell commands on the daemon's host.
     Console,
+    /// Stepper: requests that use values from the answers before them.
+    Stepper,
     /// Access control: identity, IDOR and vertical checks, and their results.
     Access,
     /// The attack-surface inventory: hidden inputs Param Miner found, and
@@ -177,6 +180,7 @@ impl View {
             "workflows" | "workflow" => View::Workflows,
             "playbooks" | "playbook" => View::Playbooks,
             "console" => View::Console,
+            "stepper" => View::Stepper,
             "access" | "access-control" => View::Access,
             "attack-surface" | "attack_surface" => View::AttackSurface,
             "highlighter" | "highlight" => View::Highlighter,
@@ -625,6 +629,7 @@ pub struct App {
     access: access::AccessUi,
     playbooks: playbooks::PlaybooksUi,
     console: console::ConsoleUi,
+    stepper: stepper::StepperUi,
     decoder: decoder::DecoderUi,
     ws: websockets::WsUi,
     imports: imports::ImportsUi,
@@ -807,6 +812,7 @@ impl App {
             access: access::AccessUi::default(),
             playbooks: playbooks::PlaybooksUi::default(),
             console: console::ConsoleUi::default(),
+            stepper: stepper::StepperUi::default(),
             decoder: decoder::DecoderUi::default(),
             ws: websockets::WsUi::default(),
             imports: imports::ImportsUi::default(),
@@ -944,6 +950,7 @@ impl App {
         self.logger_reset();
         self.organizer_reset();
         self.workflows_reset();
+        self.stepper_reset();
         self.search_reset();
         self.extensions_reset();
         self.market = marketplace::MarketUi::default();
@@ -1988,6 +1995,7 @@ impl App {
             | View::Workflows
             | View::Playbooks
             | View::Console
+            | View::Stepper
             | View::Access
             | View::AttackSurface
             | View::Highlighter
@@ -3041,6 +3049,14 @@ impl App {
                 {
                     self.fuzz_flow(id);
                 }
+                if self.modules.has_action("stepper.send_to")
+                    && ui
+                        .button("Send to Stepper")
+                        .on_hover_text("Add this request to a chain of requests that use values from earlier answers")
+                        .clicked()
+                {
+                    self.stepper_from_flows(&[id]);
+                }
                 if self.modules.has_action("active.scan_flows")
                     && ui
                         .button("Active scan…")
@@ -3510,6 +3526,17 @@ impl App {
                         .clicked()
                     {
                         self.fuzz_flow(id);
+                        ui.close();
+                    }
+                    if self.modules.has_action("stepper.send_to")
+                        && ui
+                            .button(format!("Send #{id} to Stepper"))
+                            .on_hover_text(
+                                "Add it to a chain of requests; select several requests first to link their values",
+                            )
+                            .clicked()
+                    {
+                        self.stepper_from_flows(&[id]);
                         ui.close();
                     }
                     if self.modules.has_action("active.scan_flows")
@@ -5627,6 +5654,7 @@ impl App {
             View::Workflows => self.workflows_view(ui),
             View::Playbooks => self.playbooks_view(ui),
             View::Console => self.console_view(ui),
+            View::Stepper => self.stepper_view(ui),
             View::Access => self.access_view(ui),
             View::AttackSurface => self.attack_surface_view(ui),
             View::Highlighter => self.highlighter_view(ui),

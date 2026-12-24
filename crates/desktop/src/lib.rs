@@ -28,6 +28,7 @@ pub mod places;
 pub mod scope;
 pub mod selection;
 pub mod state;
+pub mod stepper;
 pub mod syntax;
 pub mod tags;
 pub mod text_color;

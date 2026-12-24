@@ -39,6 +39,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use oxytalon_model::{Confidence, Error, Severity};
 use serde::{Deserialize, Serialize};
 
+pub mod chain;
 pub mod cond;
 pub mod library;
 pub mod policy;
@@ -160,6 +161,11 @@ pub struct Workflow {
     /// Absent: clients list it under "Custom workflows".
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub menu: Option<Menu>,
+    /// Keep the cookies responses set, for the rest of the run: a send gets
+    /// the ones its URL takes, in place of a cookie of the same name written
+    /// in the request.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub cookies: bool,
     pub steps: Vec<Step>,
     /// Typed data-flow wires between step ports (the graph editor). Each is
     /// lowered to a template at [`Workflow::compile`] time, so an empty list

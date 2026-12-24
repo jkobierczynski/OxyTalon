@@ -7,6 +7,7 @@ use std::collections::BTreeMap;
 use std::future::Future;
 
 use oxytalon_model::{Confidence, Severity};
+use oxytalon_session::cookies::{CookieJar, CookieUrl};
 use oxytalon_session::extract::{PathSeg, form_input, json_value, meta_content};
 use oxytalon_session::message::Message;
 use regex::bytes::Regex;
@@ -927,6 +928,7 @@ pub async fn run_with<H: Host>(
         r.status = RunStatus::Failed { step, error };
         return r;
     }
+    let mut jar = wf.def.cookies.then(CookieJar::default);
     let mut last_sent_flow: Option<i64> = None;
     // The items left of each `each` step that is part way through.
     let mut walks: BTreeMap<usize, (Vec<Vec<u8>>, usize)> = BTreeMap::new();
@@ -1106,7 +1108,7 @@ pub async fn run_with<H: Host>(
                     ));
                     break;
                 }
-                let raw = match request.render(&get) {
+                let mut raw = match request.render(&get) {
                     Ok(v) => v,
                     Err(e) => {
                         r.status = fail(e);
@@ -1133,6 +1135,11 @@ pub async fn run_with<H: Host>(
                     },
                 };
                 sends += 1;
+                if let Some(jar) = &jar {
+                    raw = with_cookies(jar, raw, &target);
+                }
+                // What the answer's cookies are scoped to.
+                let asked = jar.is_some().then(|| Message::parse(&raw).head().to_vec());
                 let req = SendRequest {
                     step: step.label.clone(),
                     target: target.clone(),
@@ -1141,7 +1148,24 @@ pub async fn run_with<H: Host>(
                 };
                 match host.send(req).await {
                     Ok(sent) => {
-                        let status = Message::parse(&sent.response).status();
+                        let answer = Message::parse(&sent.response);
+                        let status = answer.status();
+                        if let (Some(jar), Some(asked)) = (&mut jar, &asked) {
+                            let (host, https) = host_of(&target);
+                            let notes = oxytalon_session::learn_cookies(
+                                jar,
+                                asked,
+                                &host,
+                                https,
+                                answer.head(),
+                                now_ms(),
+                            );
+                            for n in notes {
+                                if r.log.len() < MAX_LOG {
+                                    r.log.push(format!("{}: {n}", step.label));
+                                }
+                            }
+                        }
                         r.sends.push(SendRecord {
                             step: step.label.clone(),
                             target,
@@ -1878,6 +1902,21 @@ fn seed(wf: &Compiled, input: RunInput, vars: &mut Vars) -> Result<(), (String, 
     Ok(())
 }
 
+/// What an `extract` step reads from `msg`, outside a run.
+pub(crate) fn extract_once(msg: &[u8], op: &crate::Op) -> Option<Vec<u8>> {
+    let crate::Op::Extract { from, .. } = op else {
+        return None;
+    };
+    let known = std::collections::BTreeSet::from([from.clone()]);
+    let none = |_: usize, _: &Option<String>| Ok(None);
+    match op.compile(&known, &none, 0).ok()? {
+        COp::Extract {
+            loc, regex, group, ..
+        } => extract(msg, &loc, regex.as_ref(), group),
+        _ => None,
+    }
+}
+
 fn extract(msg: &[u8], loc: &Loc, regex: Option<&Regex>, group: usize) -> Option<Vec<u8>> {
     let m = Message::parse(msg);
     let base: Vec<u8> = match loc {
@@ -1900,6 +1939,48 @@ fn extract(msg: &[u8], loc: &Loc, regex: Option<&Regex>, group: usize) -> Option
             Some(c.get(group)?.as_bytes().to_vec())
         }
     }
+}
+
+fn now_ms() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_millis() as i64)
+}
+
+/// The host of a target URL (lower case, no port, no brackets) and whether
+/// it is https: what cookies fall back to when a request names no host.
+fn host_of(target: &str) -> (String, bool) {
+    let (scheme, rest) = target.split_once("://").unwrap_or(("http", target));
+    let end = rest.find(['/', '?', '#']).unwrap_or(rest.len());
+    let auth = &rest[..end];
+    let host = match auth.strip_prefix('[') {
+        Some(v6) => v6.split(']').next().unwrap_or(v6),
+        None => auth.split(':').next().unwrap_or(auth),
+    };
+    (
+        host.to_ascii_lowercase(),
+        scheme.eq_ignore_ascii_case("https"),
+    )
+}
+
+/// The request with the run's cookies for its URL.
+fn with_cookies(jar: &CookieJar, raw: Vec<u8>, target: &str) -> Vec<u8> {
+    let (fallback, https) = host_of(target);
+    let (host, path) = oxytalon_session::message::request_host_path(&raw, &fallback);
+    let url = CookieUrl {
+        host: &host,
+        path: &path,
+        https,
+    };
+    let cookies: Vec<(String, String)> = jar
+        .matching(&url, now_ms())
+        .into_iter()
+        .map(|c| (c.name.clone(), c.value.clone()))
+        .collect();
+    if cookies.is_empty() {
+        return raw;
+    }
+    oxytalon_session::inject::set_cookies(&raw, &cookies).bytes
 }
 
 /// A cookie: from `Set-Cookie` in a response, else from `Cookie` in a
