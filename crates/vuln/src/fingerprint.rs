@@ -26,7 +26,7 @@ mod rules;
 mod tests;
 
 use std::collections::BTreeMap;
-use std::sync::LazyLock;
+use std::sync::{Arc, LazyLock};
 
 use regex::Regex;
 use serde::{Deserialize, Serialize};
@@ -178,7 +178,7 @@ impl Found {
 
 /// The compiled patterns.
 pub struct Fingerprints {
-    retire: retire::Repo,
+    retire: Arc<retire::Repo>,
     rules: Rules,
 }
 
@@ -234,7 +234,15 @@ impl Fingerprints {
     /// Reads Retire.js's database and OxyTalon's rules.
     pub fn new(retire: &str, rules: &str) -> Result<Fingerprints, String> {
         Ok(Fingerprints {
-            retire: retire::parse(retire)?,
+            retire: Arc::new(retire::parse(retire)?),
+            rules: Rules::parse(rules)?,
+        })
+    }
+
+    /// The same Retire.js database with other rules.
+    pub fn with_rules(&self, rules: &str) -> Result<Fingerprints, String> {
+        Ok(Fingerprints {
+            retire: self.retire.clone(),
             rules: Rules::parse(rules)?,
         })
     }

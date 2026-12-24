@@ -1,0 +1,129 @@
+name: Feed
+
+# Builds the vulnerability data every day, signs it and puts it on the branch
+# `feed`. What is downloaded is read in a job that has no key.
+
+on:
+  schedule:
+    - cron: "41 4 * * *"
+  workflow_dispatch:
+    inputs:
+      max_drop:
+        description: The most advisories a file may lose, in percent
+        default: "20"
+
+permissions:
+  contents: read
+
+concurrency: feed
+
+env:
+  # An OxyTalon release that has `vuln feed sign`; v0.8.0 does not.
+  OXYTALON_VERSION: v0.9.0
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@v5
+        with:
+          repository: jkobierczynski/oxytalon
+          ref: ${{ env.OXYTALON_VERSION }}
+          path: oxytalon
+          persist-credentials: false
+      - name: Get the feed of the day before
+        run: |
+          set -eu
+          mkdir -p out/data
+          # 2: there is no such branch yet. Anything else is a real failure.
+          found=0
+          git ls-remote --exit-code --heads origin feed > /dev/null || found=$?
+          if [ "$found" = 0 ]; then
+            git fetch --depth 1 origin feed
+            git archive FETCH_HEAD data | tar -x -C out
+          elif [ "$found" != 2 ]; then
+            exit "$found"
+          fi
+      - name: Build
+        run: python3 -I oxytalon/scripts/vuln_baseline.py "$RUNNER_TEMP/osv" --feed out
+      - uses: actions/upload-artifact@v4
+        with:
+          name: feed
+          path: out
+          retention-days: 3
+
+  sign:
+    needs: build
+    runs-on: ubuntu-latest
+    environment: feed
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/download-artifact@v4
+        with:
+          name: feed
+          path: out
+      - name: Get OxyTalon
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -eu
+          mkdir "$RUNNER_TEMP/oxy"
+          cd "$RUNNER_TEMP/oxy"
+          name="oxytalon-${OXYTALON_VERSION#v}-linux-x86_64"
+          gh release download "$OXYTALON_VERSION" -R jkobierczynski/oxytalon -p "$name.tar.gz"
+          gh attestation verify "$name.tar.gz" -R jkobierczynski/oxytalon
+          tar -xzf "$name.tar.gz"
+          echo "$PWD/$name" >> "$GITHUB_PATH"
+      - name: Sign
+        env:
+          FEED_KEY: ${{ secrets.FEED_KEY }}
+          MAX_DROP: ${{ inputs.max_drop || '20' }}
+        run: |
+          set -eu
+          # The index of the day before gives the next serial.
+          rm -f out/oxytalon-vuln.index
+          found=0
+          git ls-remote --exit-code --heads origin feed > /dev/null || found=$?
+          if [ "$found" = 0 ]; then
+            git fetch --depth 1 origin feed
+            git show FETCH_HEAD:oxytalon-vuln.index > out/oxytalon-vuln.index
+          elif [ "$found" != 2 ]; then
+            exit "$found"
+          fi
+          umask 077
+          printf '%s\n' "$FEED_KEY" > "$RUNNER_TEMP/feed.pem"
+          status=0
+          oxytalon --json vuln feed sign out --key "$RUNNER_TEMP/feed.pem" --cert feed.cert \
+            --max-drop "$MAX_DROP" > "$RUNNER_TEMP/signed.json" || status=$?
+          rm -f "$RUNNER_TEMP/feed.pem"
+          jq -r 'if .ok then .data.text else "FAILED: " + .error.message end' \
+            "$RUNNER_TEMP/signed.json" | tee "$RUNNER_TEMP/text"
+          { echo "### Feed"; echo; sed 's/^/    /' "$RUNNER_TEMP/text"; } >> "$GITHUB_STEP_SUMMARY"
+          exit "$status"
+      - name: Put it on the branch `feed`
+        run: |
+          set -eu
+          cp README.md NOTICE.md out/
+          cd out
+          git init -q -b feed
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add .
+          git commit -qm "Feed"
+          # One commit, always: the history of the data would only grow.
+          git -C "$GITHUB_WORKSPACE" fetch -q "$PWD" feed
+          git -C "$GITHUB_WORKSPACE" push -qf origin FETCH_HEAD:refs/heads/feed
+      - name: Is the certificate about to end?
+        run: |
+          set -eu
+          # An index is valid for 14 days, or until its certificate ends.
+          left=$(jq '(.data.expires_ms / 1000 - now) / 86400 | floor' "$RUNNER_TEMP/signed.json")
+          if [ "$left" -lt 13 ]; then
+            echo "::error::The feed was published, but its certificate ends in $left day(s): see KEEPING.md, Every 90 days"
+            exit 1
+          fi

@@ -2,7 +2,8 @@
 //! passive worker hands over the responses a person's browser or a crawl
 //! fetched, `oxytalon_vuln` names the libraries, frameworks and server
 //! software in them, and each version is compared with the vulnerability
-//! data that ships with OxyTalon. Nothing is sent.
+//! data that ships with OxyTalon, or that of a feed ([`crate::vuln_feed`]).
+//! Nothing is sent.
 //!
 //! **A vulnerable version is not a confirmed vulnerability.** A component
 //! with known advisories gets one finding per host, Low at most and never
@@ -21,8 +22,7 @@ use oxytalon_store::{
     COMPONENT_PAGE, Component, ComponentAdvisory, ComponentQuery, Finding, FindingFlow, FlowReader,
     NewComponent, NewVerification, VerifyOutcome, VerifyTrigger,
 };
-use oxytalon_vuln::data::{self, Data};
-use oxytalon_vuln::fingerprint::{Found, Page, Source};
+use oxytalon_vuln::fingerprint::{Found, Page, Rules, Source};
 use oxytalon_vuln::state::{Conditions, CveState, Evidence, Judged, Strength, grade, judge};
 use oxytalon_vuln::{Database, Observed, Package, Precision, ScoreSource, Verdict};
 use serde::{Deserialize, Serialize};
@@ -51,23 +51,13 @@ const LISTED: usize = 20;
 /// Components listed when the caller names no limit.
 const DEFAULT_LIMIT: usize = 200;
 
-/// The data versions are compared with.
-fn current() -> &'static Data {
-    data::baseline()
-}
-
-/// How the data is named in what was matched with it.
-fn data_name(d: &Data) -> String {
-    format!("baseline {}", d.date)
-}
+/// The verifier that refutes a finding newer data no longer supports.
+const DATA_VERIFIER: &str = "vuln-data";
 
 /// Whether a library of the Retire.js database is one the module compares
 /// itself, so the passive check need not.
-pub(crate) fn covers_library(name: &str) -> bool {
-    matches!(
-        oxytalon_scan::fingerprints().rules().library(name),
-        Some(Some(_))
-    )
+pub(crate) fn covers_library(rules: &Rules, name: &str) -> bool {
+    matches!(rules.library(name), Some(Some(_)))
 }
 
 /// The word serde writes for a unit variant.
@@ -244,8 +234,9 @@ fn shown_as(c: &Component) -> String {
     }
 }
 
-/// The finding of a component, `None` when it has no known advisories.
-fn issue_of(c: &Component, m: &Matched) -> Option<Issue> {
+/// The finding of a component and its tier, `None` when it has no known
+/// advisories.
+fn issue_of(c: &Component, m: &Matched) -> Option<(Issue, Tier)> {
     let evidence = evidence_of(c);
     let judged: Vec<Judged<'_>> = m
         .verdicts
@@ -295,7 +286,7 @@ fn issue_of(c: &Component, m: &Matched) -> Option<Issue> {
     }
     let data = &m.advisories[0].data;
     let _ = write!(text, "\n\nVulnerability data: {data}.");
-    Some(Issue {
+    let issue = Issue {
         check_id: CHECK.into(),
         title: format!("{shown} {}", g.title),
         severity: g.severity,
@@ -332,14 +323,15 @@ fn issue_of(c: &Component, m: &Matched) -> Option<Issue> {
                 .collect(),
             ..Default::default()
         },
-    })
+    };
+    Some((issue, g.tier))
 }
 
 /// Compare the stored components again when they were compared with other
-/// data than this OxyTalon has. Sends nothing. It runs as the scan worker
-/// starts, so it holds the engine for one page at a time and not at all when
-/// there is nothing to compare: an engine closed meanwhile lets go of its
-/// project.
+/// data than is in use. Sends nothing. It runs as the scan worker starts and
+/// after the feed changed, so it holds the engine for one page at a time and
+/// not at all when there is nothing to compare: an engine closed meanwhile
+/// lets go of its project.
 pub(crate) fn rematch_components(
     engine: &Weak<Engine>,
     reader: &FlowReader,
@@ -348,7 +340,9 @@ pub(crate) fn rematch_components(
     if reader.component_counts()?.0 == 0 {
         return Ok(0);
     }
-    let name = data_name(current());
+    let Some(name) = engine.upgrade().map(|e| e.knowledge().name.clone()) else {
+        return Ok(0);
+    };
     let (mut after, mut done) = (0, 0);
     loop {
         let page = reader.components_to_match(&name, after, 50)?;
@@ -389,7 +383,7 @@ impl Engine {
             .iter()
             .map(|(n, v)| (n.as_str(), v.as_str()))
             .collect();
-        let found = oxytalon_scan::fingerprints().identify(&Page {
+        let found = self.knowledge().fingerprints().identify(&Page {
             url,
             status,
             headers: &headers,
@@ -452,7 +446,9 @@ impl Engine {
         };
         let c = recorded.component;
         // Seen before and nothing changed: only count the flow.
-        let known = !recorded.new && !recorded.stronger && c.data.is_some();
+        let known = !recorded.new
+            && !recorded.stronger
+            && c.data.as_deref() == Some(self.knowledge().name.as_str());
         if known && c.advisories == 0 {
             return Ok(());
         }
@@ -468,35 +464,30 @@ impl Engine {
         refresh: bool,
         out: &mut Mined,
     ) -> Result<(), Error> {
-        let d = current();
-        let name = data_name(d);
+        let k = self.knowledge();
+        let (db, name) = (&k.data().database, k.name.as_str());
         let package = match &c.package {
             Some(p) => Package::from_purl(p)?.0,
             None => {
-                return self.store().set_component_advisories(c.id, &name, 0, &[]);
+                return self.store().set_component_advisories(c.id, name, 0, &[]);
             }
         };
         let m = match &c.version {
-            Some(v) => compare(
-                &d.database,
-                &name,
-                &package,
-                &Observed::new(package.ecosystem(), v),
-            ),
+            Some(v) => compare(db, name, &package, &Observed::new(package.ecosystem(), v)),
             None => Matched {
                 advisories: Vec::new(),
                 verdicts: Vec::new(),
                 undecided: 0,
             },
         };
-        let changed = c.data.as_deref() != Some(name.as_str());
+        let changed = c.data.as_deref() != Some(name);
         if changed {
             self.store()
-                .set_component_advisories(c.id, &name, m.undecided, &m.advisories)?;
+                .set_component_advisories(c.id, name, m.undecided, &m.advisories)?;
         }
-        let Some(issue) = issue_of(c, &m) else {
+        let Some((issue, tier)) = issue_of(c, &m) else {
             return match c.finding_id {
-                Some(id) => self.withdraw_component_finding(id, &name),
+                Some(id) => self.withdraw_component_finding(id, name),
                 None => Ok(()),
             };
         };
@@ -510,9 +501,14 @@ impl Engine {
         if c.finding_id != Some(r.finding_id) {
             self.store().set_component_finding(c.id, r.finding_id)?;
         }
+        let mut updated = false;
         if r.new {
             out.new_findings += 1;
-        } else if (changed || refresh) && self.store().update_vuln_finding(r.finding_id, &issue)? {
+        } else if changed || refresh {
+            updated = self.store().update_vuln_finding(r.finding_id, &issue)?;
+            updated |= self.revive_component_finding(r.finding_id, tier, name)?;
+        }
+        if updated {
             self.publish(
                 &Origin::System,
                 EventKind::FindingChanged {
@@ -545,18 +541,58 @@ impl Engine {
 
     /// Newer data lists nothing for a version it listed something for.
     fn withdraw_component_finding(&self, id: i64, data: &str) -> Result<(), Error> {
+        if self.refuted_by_data(id)? {
+            return Ok(());
+        }
         self.store().record_verification(&NewVerification {
             finding_id: id,
             actor: &Origin::System,
             job_id: None,
             trigger: VerifyTrigger::Scan,
-            verifier: "vuln-data",
+            verifier: DATA_VERIFIER,
             outcome: VerifyOutcome::Refuted,
             tier: None,
             flows: &[],
             note: Some(&format!("{data} lists no advisory for this version")),
         })?;
         Ok(())
+    }
+
+    /// Whether the last word on a finding, suppression apart, was newer
+    /// data's.
+    fn refuted_by_data(&self, id: i64) -> Result<bool, Error> {
+        let detail = self.finding(id)?;
+        let last = detail
+            .verifications
+            .iter()
+            .find(|v| v.trigger != VerifyTrigger::Suppress);
+        Ok(
+            last.is_some_and(|v| {
+                v.verifier == DATA_VERIFIER && v.outcome == VerifyOutcome::Refuted
+            }),
+        )
+    }
+
+    /// Data that lists something again takes back only what
+    /// [`Self::withdraw_component_finding`] did: a refutation by a person or
+    /// a check stays.
+    fn revive_component_finding(&self, id: i64, tier: Tier, data: &str) -> Result<bool, Error> {
+        if !self.refuted_by_data(id)? {
+            return Ok(false);
+        }
+        self.store().record_verification(&NewVerification {
+            finding_id: id,
+            actor: &Origin::System,
+            job_id: None,
+            trigger: VerifyTrigger::Scan,
+            verifier: DATA_VERIFIER,
+            // The version matches again, which proves nothing.
+            outcome: VerifyOutcome::Inconclusive,
+            tier: Some(tier),
+            flows: &[],
+            note: Some(&format!("{data} lists advisories for this version again")),
+        })?;
+        Ok(true)
     }
 
     fn rematch_component(&self, reader: &FlowReader, c: &Component) -> Result<(), Error> {
@@ -604,7 +640,7 @@ impl Engine {
             "total": total,
             "total_with_advisories": with_advisories,
             "next_after": next,
-            "data": current().info(),
+            "data": self.knowledge().info(),
             "note": NOTE,
         }))
     }
@@ -667,14 +703,13 @@ impl Engine {
     pub fn vuln_lookup_json(&self, r: LookupReq) -> Result<Value, Error> {
         self.require_module(MODULE)?;
         let product = r.product.trim();
-        let (packages, version) = packages_of(product, r.version.trim())?;
-        let d = current();
-        let name = data_name(d);
+        let k = self.knowledge();
+        let (packages, version) = packages_of(k.fingerprints().rules(), product, r.version.trim())?;
         let results: Vec<Value> = packages
             .iter()
             .map(|p| {
                 let seen = Observed::new(p.ecosystem(), &version);
-                let m = compare(&d.database, &name, p, &seen);
+                let m = compare(&k.data().database, &k.name, p, &seen);
                 json!({
                     "package": p.purl(None),
                     "name": p.name(),
@@ -686,7 +721,7 @@ impl Engine {
                 })
             })
             .collect();
-        Ok(json!({ "results": results, "data": d.info(), "note": NOTE }))
+        Ok(json!({ "results": results, "data": k.info(), "note": NOTE }))
     }
 }
 
@@ -696,7 +731,11 @@ const NOTE: &str = "Matches are by version only: a vulnerable version is not a c
 
 /// The packages a person means: a package URL, or a product OxyTalon knows
 /// by name (one name can be a package in several registries).
-fn packages_of(product: &str, version: &str) -> Result<(Vec<Package>, String), Error> {
+fn packages_of(
+    rules: &Rules,
+    product: &str,
+    version: &str,
+) -> Result<(Vec<Package>, String), Error> {
     let need = |v: Option<String>| {
         v.filter(|v| !v.is_empty())
             .ok_or_else(|| Error::invalid("a version is needed, such as 1.24.0"))
@@ -711,7 +750,6 @@ fn packages_of(product: &str, version: &str) -> Result<(Vec<Package>, String), E
             "name a product, such as nginx or pkg:npm/jquery",
         ));
     }
-    let rules = oxytalon_scan::fingerprints().rules();
     let mut out: Vec<Package> = Vec::new();
     let named = rules.products().iter().filter_map(|p| {
         let package = p.package.as_ref()?;

@@ -16,6 +16,9 @@ use oxytalon_net::Resolver;
 use oxytalon_store::{Finding, SOURCE_VULN, Store};
 use serde_json::Value;
 
+#[path = "vuln/feed.rs"]
+mod feed;
+
 const JQUERY: &str = "/*! jQuery v1.8.3 jquery.com | jquery.org/license */\n(function(e,t){})();";
 
 fn flow(host: &str, target: &str, headers: &str, body: &str) -> NewFlow {

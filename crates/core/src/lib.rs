@@ -90,6 +90,8 @@ pub mod suppress;
 pub mod templates;
 pub mod transform;
 pub mod vuln;
+pub mod vuln_feed;
+pub mod vuln_publish;
 pub mod wordlists;
 pub mod workflow_debug;
 pub(crate) mod workflow_evidence;
@@ -554,6 +556,7 @@ pub struct Engine {
     /// Automatic Param Miner: settings, daily count and the running job.
     auto: mine_auto::AutoState,
     ext_updates: ext_updates::State,
+    vuln_feed: vuln_feed::State,
     /// Running shell consoles (see [`console`]).
     consoles: Mutex<console::Consoles>,
     /// Who holds `store` and `reader` now (see [`lockwatch`]).
@@ -741,6 +744,7 @@ impl Engine {
             replay_pool: Arc::new(oxytalon_replay::Pool::new()),
             auto: mine_auto::AutoState::default(),
             ext_updates: ext_updates::State::default(),
+            vuln_feed: vuln_feed::State::default(),
             consoles: Mutex::new(console::Consoles::default()),
             store_held: lockwatch::Holder::default(),
             reader_held: lockwatch::Holder::default(),
@@ -762,6 +766,7 @@ impl Engine {
         mine_auto::start(&engine);
         workflow_triggers::start(&engine);
         ext_updates::start(&engine);
+        vuln_feed::start(&engine);
         search::start(&engine);
         engine.store().append_audit(
             &Origin::System,

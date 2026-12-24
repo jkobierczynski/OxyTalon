@@ -1,6 +1,7 @@
 //! Extension marketplace, the pure part: who published a bundle, whether
 //! its signature holds, which of two versions is newer, and what a registry
-//! lists. No I/O.
+//! lists. Also the signed index of a vulnerability-data feed ([`feed`]). No
+//! I/O.
 //!
 //! A bundle is an extension's manifest and component. A publisher signs
 //! both, together with the id and version, with an Ed25519 key; the
@@ -9,6 +10,7 @@
 //! key is trusted is the project's decision (`oxytalon-core`), and what the
 //! extension may do is still what a person grants it.
 
+pub mod feed;
 pub mod index;
 pub mod keys;
 pub mod requires;

@@ -894,6 +894,19 @@ service OxyTalon {
   rpc GetComponent(VulnJsonRequest) returns (OrganizerJsonReply);
   // What the data says about a product and version, on a target or not.
   rpc LookupVulnerabilities(VulnJsonRequest) returns (OrganizerJsonReply);
+  // The feed of newer vulnerability data: which one, how old, and what the
+  // last update said. The request is empty.
+  rpc GetVulnFeed(VulnJsonRequest) returns (OrganizerJsonReply);
+  // Person only, audited, like every change below. `{"location", "key"}`:
+  // without the feed's root key nothing is added and the reply shows the key
+  // the feed names.
+  rpc AddVulnFeed(VulnJsonRequest) returns (OrganizerJsonReply);
+  // Read the feed now; take it in when it is newer and as signed.
+  rpc RefreshVulnFeed(VulnJsonRequest) returns (OrganizerJsonReply);
+  // `{"daily": bool}`: read it once a day (off by default).
+  rpc SetVulnFeedUpdates(VulnJsonRequest) returns (OrganizerJsonReply);
+  // Back to the data OxyTalon ships.
+  rpc RemoveVulnFeed(VulnJsonRequest) returns (OrganizerJsonReply);
 
   // JS Miner (module `jsminer`): reads of what the passive analysis of
   // captured JavaScript stored, and an on-demand analysis. Nothing is sent,
@@ -4824,8 +4837,9 @@ message AuthJsonRequest { string json = 1; }
 // says which (see crates/core/src/jsminer.rs for each shape).
 message JsJsonRequest { string json = 1; }
 
-// Every read of components and known vulnerabilities takes its parameters as
-// one JSON object (see crates/core/src/vuln.rs for each shape).
+// Every call about components and known vulnerabilities takes its parameters
+// as one JSON object (see crates/core/src/vuln.rs and vuln_feed.rs for each
+// shape); a call without parameters takes an empty string.
 message VulnJsonRequest { string json = 1; }
 
 message DomJsonRequest { string json = 1; }

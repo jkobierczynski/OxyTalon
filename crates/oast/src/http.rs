@@ -1,9 +1,10 @@
 //! A minimal HTTP/1.1 client (hyper) for infrastructure: an interactsh
-//! server, and the extension registries a person added.
+//! server, and the extension registries and the vulnerability feed a person
+//! added.
 //!
 //! **Deliberately not scope-checked.** Every target-bound request in
 //! OxyTalon leaves through `oxytalon-net`'s connector, which checks scope on
-//! the resolved address. An OAST server or a registry is not a target: it
+//! the resolved address. An OAST server, a registry or the feed is no target: it
 //! is infrastructure a person chose, like the managed browser's own
 //! connections, so traffic to it goes straight out with the system
 //! resolver. Callers pass only configured servers, never an address from

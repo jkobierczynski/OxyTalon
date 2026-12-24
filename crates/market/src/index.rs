@@ -429,7 +429,7 @@ pub fn check_categories(list: &[String]) -> Result<(), Error> {
 
 /// A relative path with `/` that stays below where it starts, and reads the
 /// same in a URL and on every file system.
-fn safe_path(p: &str) -> bool {
+pub(crate) fn safe_path(p: &str) -> bool {
     p.len() <= 300
         && p.split('/').all(|part| {
             !part.is_empty()

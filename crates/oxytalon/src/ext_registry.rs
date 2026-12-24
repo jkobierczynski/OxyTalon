@@ -38,7 +38,7 @@ pub(super) fn rows(v: &Value) -> &[Value] {
     v.as_array().map_or(&[], Vec::as_slice)
 }
 
-fn days_left(expires_ms: i64) -> String {
+pub(crate) fn days_left(expires_ms: i64) -> String {
     let left = expires_ms - now_ms();
     match left / 86_400_000 {
         _ if left <= 0 => "EXPIRED".into(),
@@ -47,7 +47,7 @@ fn days_left(expires_ms: i64) -> String {
     }
 }
 
-fn now_ms() -> i64 {
+pub(crate) fn now_ms() -> i64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |d| d.as_millis() as i64)
