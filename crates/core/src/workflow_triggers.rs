@@ -703,6 +703,12 @@ fn background_ok(def: &Workflow) -> Result<(), String> {
             def.name
         ));
     }
+    if !def.pipes().is_empty() {
+        return Err(format!(
+            "workflow {:?} has pipe steps: background runs never run external tools",
+            def.name
+        ));
+    }
     if def.acts() && def.policy.is_none() {
         return Err(format!(
             "workflow {:?} sends or starts tools but has no `policy` block: a background run needs a policy saved with the workflow",

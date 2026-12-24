@@ -57,6 +57,7 @@ mod network;
 mod organizer;
 mod palette;
 mod panes_settings;
+mod pipes;
 mod playbooks;
 mod pools;
 mod proxy_settings;
@@ -444,6 +445,7 @@ pub struct App {
     held_panes: msg_panes::PaneRuns,
     held_pane_tabs: msg_panes::PaneTabs,
     panes_settings: panes_settings::PanesSettings,
+    pipes: pipes::Pipes,
     /// Replay's message panes (request and response).
     replay_panes: msg_panes::PaneRuns,
     replay_req_tabs: msg_panes::PaneTabs,
@@ -634,10 +636,13 @@ impl App {
             icpt_websockets: false,
             held_selected: None,
             held_item: None,
-            held_editor: ByteEditor::new("held", false).with_decoder_button(),
+            held_editor: ByteEditor::new("held", false)
+                .with_decoder_button()
+                .with_pipes(),
             held_panes: Default::default(),
             held_pane_tabs: msg_panes::PaneTabs::new("held-pane"),
             panes_settings: Default::default(),
+            pipes: Default::default(),
             replay_panes: Default::default(),
             replay_req_tabs: msg_panes::PaneTabs::new("replay-req-pane"),
             replay_resp_tabs: msg_panes::PaneTabs::new("replay-resp-pane"),
@@ -661,6 +666,7 @@ impl App {
             replay_editor: ByteEditor::new("replay", false)
                 .with_pane(crate::theme::MessagePane::Request)
                 .with_decoder_button()
+                .with_pipes()
                 .with_tags_button()
                 .with_method_change(),
             replay_inspector: Default::default(),
@@ -678,7 +684,8 @@ impl App {
             replay_tab: ReplayTab::Response,
             response_view: ByteEditor::new("replay-response", true)
                 .with_pane(crate::theme::MessagePane::Response)
-                .with_decoder_button(),
+                .with_decoder_button()
+                .with_pipes(),
             response_title: String::new(),
             response_shown: None,
             diff_a: String::new(),
@@ -1397,6 +1404,8 @@ impl App {
                 // Extensions may have changed, so their payload groups may
                 // have too: load the library again the next time it is shown.
                 self.payload_library_asked = false;
+                // A new connection sends this too: its own external tools.
+                self.pipes.forget();
             }
             r @ (Reply::OrgList(..)
             | Reply::OrgOverview(_)
@@ -5388,6 +5397,7 @@ impl App {
         // First, so a dialog a command opens is drawn in this frame.
         self.palette_window(&ctx);
         self.decoder_pickup();
+        self.pipes_update(&ctx);
         self.verify_poll();
         self.verify_dialogs(&ctx);
         self.active_dialog(&ctx);

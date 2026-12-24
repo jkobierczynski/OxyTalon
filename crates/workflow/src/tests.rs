@@ -1061,6 +1061,86 @@ fn color_steps_mark_the_input_flow_or_a_named_one() {
     }
 }
 
+/// A host with one external tool, `upper`; anything else fails.
+struct Pipes(Vec<PipeRequest>);
+
+impl Host for Pipes {
+    async fn send(&mut self, _req: SendRequest) -> Result<Sent, HostError> {
+        Err(HostError::Failed("no sends".into()))
+    }
+    async fn command(&mut self, _req: CommandRequest) -> Result<CommandDone, HostError> {
+        Err(HostError::Failed("no commands".into()))
+    }
+    async fn pipe(&mut self, req: PipeRequest) -> Result<Result<Vec<u8>, String>, HostError> {
+        let out = match req.tool.as_str() {
+            "upper" => Ok(req.input.to_ascii_uppercase()),
+            _ => Err("exited with exit status: 1".to_string()),
+        };
+        self.0.push(req);
+        Ok(out)
+    }
+}
+
+#[test]
+fn pipe_steps_go_through_the_host_and_are_refused_by_default() {
+    let c = wf(r#"{"name":"p","steps":[
+        {"op":"pipe","tool":"upper","input":"{{payload}}","into":"up"},
+        {"op":"pipe","tool":"nope","input":"{{payload}}","into":"x","error":"why"},
+        {"op":"output","value":"{{up}}|{{why}}"}
+    ]}"#);
+    assert_eq!(c.def.pipes(), ["nope", "upper"]);
+    assert!(!c.def.shells() && !c.def.acts());
+    let input = || RunInput {
+        payload: Some(b"abc".to_vec()),
+        target: Some("https://a.test:443".into()),
+        ..Default::default()
+    };
+    let mut host = Pipes(Vec::new());
+    let r = run_sync(&c, input(), &mut host);
+    assert_eq!(r.status, RunStatus::Completed, "{r:?}");
+    assert_eq!(
+        r.output.as_deref(),
+        Some(&b"ABC|exited with exit status: 1"[..])
+    );
+    assert_eq!(host.0[0].target.as_deref(), Some("https://a.test:443"));
+    // Without an error variable a failing tool fails the run, by name.
+    let c2 = wf(
+        r#"{"name":"p","steps":[{"op":"pipe","tool":"nope","input":"{{payload}}","into":"x"}]}"#,
+    );
+    let r = run_sync(&c2, input(), &mut Pipes(Vec::new()));
+    assert!(
+        matches!(&r.status, RunStatus::Failed { error, .. } if error.contains("pipe nope")),
+        "{r:?}"
+    );
+    // A host that does not allow pipes refuses them.
+    let r = run_offline(&c, input());
+    assert!(
+        matches!(&r.status, RunStatus::Failed { error, .. } if error.contains("pipe steps")),
+        "{r:?}"
+    );
+    for bad in [
+        r#"{"op":"pipe","tool":"","input":"a","into":"a"}"#,
+        r#"{"op":"pipe","tool":"jq .a","input":"a","into":"a"}"#,
+        r#"{"op":"pipe","tool":"{{payload}}","input":"a","into":"a"}"#,
+        r#"{"op":"pipe","tool":"jq","input":"","into":"a"}"#,
+        r#"{"op":"pipe","tool":"jq","input":"a","into":"a","error":"a"}"#,
+    ] {
+        let text = format!(r#"{{"name":"x","steps":[{bad}]}}"#);
+        assert!(Workflow::from_json(text.as_bytes()).is_err(), "{bad}");
+    }
+}
+
+#[test]
+fn a_connection_feeds_a_pipe_step() {
+    let c = wf(r#"{"name":"p","steps":[
+        {"id":"a","op":"set","var":"v","value":"abc"},
+        {"id":"b","op":"pipe","tool":"upper","input":"","into":"up"},
+        {"id":"c","op":"output","value":"{{up}}"}
+    ],"connections":[{"from":{"step":"a","port":"value"},"to":{"step":"b","port":"input"}}]}"#);
+    let r = run_sync(&c, RunInput::default(), &mut Pipes(Vec::new()));
+    assert_eq!(r.output.as_deref(), Some(&b"ABC"[..]), "{r:?}");
+}
+
 /// A host that runs shell commands by echoing their input, upper-cased.
 struct Shell(Vec<ShellRequest>);
 
@@ -1646,6 +1726,7 @@ fn the_catalogue_lists_every_op_with_its_ports() {
         "each",
         "color",
         "shell",
+        "pipe",
         "console",
         "javascript",
         "log",
@@ -1654,7 +1735,7 @@ fn the_catalogue_lists_every_op_with_its_ports() {
     ] {
         assert!(names.contains(want), "catalogue is missing {want:?}");
     }
-    assert_eq!(names.len(), 19, "a new op needs a catalogue sample");
+    assert_eq!(names.len(), 20, "a new op needs a catalogue sample");
 
     // A discover job's outputs carry the typed endpoint list a scanner reads.
     let job = cat.iter().find(|o| o.op == "job").unwrap();

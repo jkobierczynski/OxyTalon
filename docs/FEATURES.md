@@ -1252,6 +1252,7 @@ The server speaks MCP 2026-07-28 (stateless: each request names its protocol ver
 | JS Miner | `js_assets_list`, `js_asset_get`, `js_items_list`, `js_analyze`; `js_map_fetch_start` (send) |
 | Request smuggling | `smuggle_techniques_list`; `smuggle_scan_start` (send) |
 | Transform tags | `transform_tags_list`, `transform_expand` |
+| External tools | `pipes_list` (running one is for people) |
 | Workflows | `workflows_list`, `workflow_get`, `workflow_check`, `workflow_hooks_list`, `workflows_builtins`, `workflow_from_flows`, `workflow_reading`; `workflow_save`, `workflow_copy`, `workflow_delete` (changes); `workflow_run` (send when it sends) |
 | Modules and extensions | `modules_list`, `module_set` (change); `extensions_list`, `extension_set` (change), `extension_generate`, `extension_view`, `extension_command`; `marketplace_search`, `marketplace_get`, `extension_updates`, `extension_settings` |
 | Proxy settings | `intercept_rules_list`, `intercept_rules_set` (change), `ca_info`, `proxy_listeners_list`, `proxy_logging_show`, `response_mods_show`, `proxy_connection_show`, `project_defaults_show`, `rule_presets_list`, `network_settings` |
@@ -1336,7 +1337,7 @@ oxytalon workflow passive add jwt-none          # run on every scanned flow (wor
 oxytalon fuzz start ... --payload-workflow wrap   # process every Fuzzer payload
 ```
 
-Every send goes through the scope-checked connector; an agent's sending run needs approval, with the definition fixed. Runs are jobs (cancellable, with progress and a report); an execution policy caps a workflow's requests, rate, hosts and methods, and event triggers can start a workflow in the background on new traffic, findings or jobs. Steps also include `javascript` (an embedded engine), `shell` and `console` (gated by `workflows.shell`, never for agents), `job` (chain a tool such as a crawl, scan or fuzz), `findings`/`endpoints` reads, and `color` to tag a flow. The desktop's **Workflows** view has a JSON editor with step templates and an outline, plus a visual graph editor with a live step debugger (breakpoints, variable and I/O inspection, import/export).
+Every send goes through the scope-checked connector; an agent's sending run needs approval, with the definition fixed. Runs are jobs (cancellable, with progress and a report); an execution policy caps a workflow's requests, rate, hosts and methods, and event triggers can start a workflow in the background on new traffic, findings or jobs. Steps also include `javascript` (an embedded engine), `shell` and `console` (gated by `workflows.shell`, never for agents), `pipe` (a saved [external tool](#external-tools), never for agents), `job` (chain a tool such as a crawl, scan or fuzz), `findings`/`endpoints` reads, and `color` to tag a flow. The desktop's **Workflows** view has a JSON editor with step templates and an outline, plus a visual graph editor with a live step debugger (breakpoints, variable and I/O inspection, import/export).
 
 **Stepper** chains requests that need each other: take a token from one answer, use it in the next request. Select requests in History, right-click, **Send N to Stepper**, and the values and cookies that link them are found; or select a value in an answer and insert it in a later request. A chain is saved as a workflow, so it runs everywhere workflows do ([Request chains](WORKFLOWS.md#request-chains-stepper)).
 
@@ -1354,6 +1355,27 @@ oxytalon workflow library
 oxytalon workflow run cors-origin-reflection --flow 42
 oxytalon workflow copy idor-id-swap --as idor-orders
 ```
+
+### External tools
+
+Pipe a message, or a selection of it, through a command-line program and get the output back, like Burp's Piper extension: `jq` on a JSON body, `protoc --decode_raw` on a protobuf one, a script of your own that decrypts or re-signs a request. A tool is saved in the project under a name:
+
+```
+oxytalon pipe add jq -- jq .data                       # a program and its arguments, no shell
+oxytalon pipe add exif --timeout 30 -- exiftool {file} # the input as a temporary file
+oxytalon pipe add upper --shell "tr a-z A-Z | rev"     # a command for the host's shell
+oxytalon pipe allow on                                 # tools are off until a person allows them
+oxytalon pipe run jq --flow 42 --response
+oxytalon pipe run upper --in req.txt --message --out new.txt   # the message with its body replaced
+```
+
+- **Input and output.** The tool reads the input on its standard input, or in a temporary file where an argument says `{file}` (owner-only, removed afterwards), and its standard output is the result. A newline that the tool adds at the end is left out when the input had none. A non-zero exit, or a run past the tool's time limit (10 seconds, at most 120), is an error, and nothing is replaced.
+- **A selection** goes to the tool as it is. Of **a whole message** the tool gets the part it was saved with: the decoded body (the default), the head, or both (`--part`). The message comes back rebuilt around the output, with `Content-Length` right and, when the body was compressed or chunked, without that coding.
+- **In the desktop app**, right-click a message and pick **Pipe through**. In Replay and Intercept the output replaces the selection or the message (in Replay, ◀ Back returns to what it was); in History, the Site map, the Intruder and Replay's response it opens in a window. The tools are edited in Proxy > Settings, **External tools**, where a draft can be tried on a flow.
+- **In workflows**, a [`pipe` step](WORKFLOWS.md) runs a saved tool by its id.
+- **What keeps it safe.** The daemon runs the tools on its own host with your rights, so running them is off until a person allows it (audited `pipes.allow`), and only people change them (`pipes.set`). **Agents never run one**, directly or through a workflow; they can list them (MCP `pipes_list`). Text from traffic never becomes part of a command: `{file}` and `{url}` (the message's URL, http or https only) work in a program's arguments, where each stays one argument, and are refused in a shell command. Each direct run is audited `pipe.run` with the command line and hashes of the input and output, not their bytes.
+
+With `--remote`, tools run on the remote host. They are not part of the defaults for new projects; `pipe export` and `pipe import` carry them over. Live proxy traffic is not piped automatically.
 
 ### Playbooks
 
@@ -1471,7 +1493,7 @@ Limits are enforced by the host: fuel per call, memory, output sizes. A faulting
 - **gRPC**: a gRPC tab in the flow detail for gRPC and gRPC-Web bodies (messages as JSON with a stored schema, numbered fields without one, the call's status); **Edit as JSON** in Replay and Intercept encodes edited messages back with the schema; the API view's gRPC tab lists services, methods and message types with example messages, and its **gRPC reflection** form fetches a server's schemas.
 - **Inspector**: request and response attributes, query, body and JSON parameters, cookies and headers as name/value rows, URL-decoded.
 - **History**: 27 columns to choose from plus header columns, highlights and comments, multi-select with a bulk menu, copy as curl, Python or PowerShell, follow at the live end; the **filter field** drops down the filters you used before (type to narrow them, ↑/↓ and Enter to apply one, ✕ to forget one), and the actions on the selected flow have a row of their own beneath it.
-- **Selection menu**: right-click a selection (or a whole message) to send it to Replay, the Intruder, the Comparer, the Decoder or an active scan, copy it as curl, hex or encoded, or, in Replay and Intercept, convert it in place (URL, HTML, Base64, hex, JavaScript) or wrap it in a transform tag. The Inspector's **Selection** section decodes what is selected (URL, HTML, Base64, hex, JavaScript escapes, JWT).
+- **Selection menu**: right-click a selection (or a whole message) to send it to Replay, the Intruder, the Comparer, the Decoder or an active scan, copy it as curl, hex or encoded, or, in Replay and Intercept, convert it in place (URL, HTML, Base64, hex, JavaScript) or wrap it in a transform tag. The Inspector's **Selection** section decodes what is selected (URL, HTML, Base64, hex, JavaScript escapes, JWT). **Pipe through** runs it through one of your saved [external tools](#external-tools).
 - **Filter window** (the funnel beside History's and the Site map's filter): request type, MIME types, status classes, methods, a search term, extensions, annotations and ports, turned into a flow query you can see; **Convert to query** moves it into the filter field to edit by hand.
 - **Appearance** (the **Aa** button, Ctrl+,): grouped themes, dark and light (Rosé Pine Dawn, Tokyo Night Light, Everforest light, Ayu light, Paper, Snow, Ivory, High contrast light and more), twelve **soft light** themes on dimmed backgrounds (Linen, Parchment, Oatmeal, Clay, Rose dust, Lavender grey, Dusk blue, Sea glass, Eucalyptus, Lichen, Fog, Pebble), **your own themes** (Save as…, rename, delete, copy and import as text), colour overrides per pane, separate request and response pane colours, a font, size and **colour** per kind of text (a colour too close to the background is not used), **text weight** (thin to bold, so light themes are not faint), whole-UI zoom; the Windows title bar follows the theme.
 - **Syntax colours** in every message editor: the HTTP head, and HTML, JavaScript, JSON and CSS bodies, with 18 colour schemes (or the theme's own).

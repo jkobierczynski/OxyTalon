@@ -42,7 +42,7 @@ pub struct MenuEntry {
     pub request_budget: u32,
     /// The job tools it may start.
     pub tools: Vec<String>,
-    /// Whether it runs shell commands.
+    /// Whether it runs shell commands or external tools (`pipe` steps).
     pub shell: bool,
     /// Parameters a caller must give per target (no default, and the
     /// target does not supply them): the name and its default.
@@ -263,7 +263,7 @@ fn entry(
         acts: def.acts(),
         request_budget: request_budget(def, &policy),
         tools: def.tools(),
-        shell: def.shells(),
+        shell: def.shells() || !def.pipes().is_empty(),
         asks,
     })
 }

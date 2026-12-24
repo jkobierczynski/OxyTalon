@@ -223,6 +223,52 @@ pub struct PayloadGroup {
     pub items: Vec<Vec<u8>>,
 }
 
+/// The project's external tools, as the right-click menu shows them. Kept in
+/// the context's memory (like the syntax colours) by `app/pipes.rs`.
+#[derive(Clone, Default, Debug)]
+pub struct PipeLibrary {
+    /// A person allowed running them.
+    pub allowed: bool,
+    pub tools: Vec<PipeEntry>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct PipeEntry {
+    pub id: String,
+    pub title: String,
+    /// The command line, on hover.
+    pub runs: String,
+}
+
+/// A tool picked in **Pipe through**, for the app to run.
+#[derive(Clone, Debug)]
+pub struct PipeAsk {
+    pub tool: String,
+    pub title: String,
+    pub bytes: Vec<u8>,
+    /// Where the bytes stand; the whole message when nothing was selected.
+    pub range: Range<usize>,
+    pub whole: bool,
+}
+
+fn pipes_key() -> egui::Id {
+    egui::Id::unique("oxytalon-pipes")
+}
+
+fn pipes_open_key() -> egui::Id {
+    egui::Id::unique("oxytalon-pipes-open")
+}
+
+pub fn set_pipes(ctx: &egui::Context, lib: std::sync::Arc<PipeLibrary>) {
+    ctx.data_mut(|d| d.insert_temp(pipes_key(), lib));
+}
+
+/// Whether a **Pipe through** menu was drawn since the last call: the time
+/// to look for tools another client changed.
+pub fn take_pipes_open(ctx: &egui::Context) -> bool {
+    ctx.data_mut(|d| std::mem::take(d.get_temp_mut_or_default::<bool>(pipes_open_key())))
+}
+
 pub struct ByteEditor {
     pub buf: ByteBuffer,
     /// The side of an exchange this editor shows: its background takes
@@ -264,6 +310,10 @@ pub struct ByteEditor {
     /// The payload library for the **Insert payload** menu (editable
     /// editors only). The app sets it each frame; `None` hides the menu.
     payloads: Option<std::rc::Rc<PayloadLibrary>>,
+    /// Offer **Pipe through** (external tools) in the right-click menu; the
+    /// app picks it up with [`ByteEditor::take_pipe`].
+    pub pipes: bool,
+    pipe: Option<PipeAsk>,
     /// The selection (or everything) and its range, when that button was
     /// pressed.
     to_decoder: Option<(Vec<u8>, Range<usize>)>,
@@ -323,6 +373,8 @@ impl ByteEditor {
             decoder_button: false,
             tags_button: false,
             payloads: None,
+            pipes: false,
+            pipe: None,
             to_decoder: None,
             actions: Vec::new(),
             action: None,
@@ -361,6 +413,66 @@ impl ByteEditor {
     pub fn with_decoder_button(mut self) -> Self {
         self.decoder_button = true;
         self
+    }
+
+    /// Offer **Pipe through** in the right-click menu.
+    pub fn with_pipes(mut self) -> Self {
+        self.pipes = true;
+        self
+    }
+
+    /// The external tool picked in the right-click menu, once.
+    pub fn take_pipe(&mut self) -> Option<PipeAsk> {
+        self.pipe.take()
+    }
+
+    /// The **Pipe through** submenu: the selection, or the whole message,
+    /// through an external tool.
+    fn pipe_menu(&mut self, ui: &mut egui::Ui) {
+        let n = self.buf.len();
+        let whole = self.sel.is_empty();
+        ui.menu_button("Pipe through", |ui| {
+            let lib: Option<std::sync::Arc<PipeLibrary>> = ui.data(|d| d.get_temp(pipes_key()));
+            ui.data_mut(|d| d.insert_temp(pipes_open_key(), true));
+            let lib = lib.unwrap_or_default();
+            ui.label(
+                egui::RichText::new(match (self.read_only, whole) {
+                    (true, true) => "The whole message; the output opens in a window",
+                    (true, false) => "The selection; the output opens in a window",
+                    (false, true) => "The output replaces the tool's part of the message",
+                    (false, false) => "The output replaces the selection",
+                })
+                .small()
+                .weak(),
+            );
+            for t in &lib.tools {
+                let b = ui
+                    .add_enabled(lib.allowed, egui::Button::new(&t.title))
+                    .on_hover_text(&t.runs);
+                if b.clicked() {
+                    self.pipe = Some(PipeAsk {
+                        tool: t.id.clone(),
+                        title: t.title.clone(),
+                        bytes: self.selected_bytes().to_vec(),
+                        range: if whole {
+                            0..n
+                        } else {
+                            self.sel.start.min(n)..self.sel.end.min(n)
+                        },
+                        whole,
+                    });
+                    ui.close();
+                }
+            }
+            let hint = if lib.tools.is_empty() {
+                "No tools yet: add them in Proxy > Settings, External tools"
+            } else if !lib.allowed {
+                "Switched off: allow them in Proxy > Settings, External tools"
+            } else {
+                return;
+            };
+            ui.label(egui::RichText::new(hint).small());
+        });
     }
 
     /// The bytes sent to the Decoder since the last call, with their range.
@@ -957,6 +1069,9 @@ impl ByteEditor {
         {
             self.send_to_decoder();
             ui.close();
+        }
+        if self.pipes {
+            self.pipe_menu(ui);
         }
         ui.separator();
         if !self.read_only && ui.add_enabled(has_sel, egui::Button::new("Cut")).clicked() {

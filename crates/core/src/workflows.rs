@@ -28,8 +28,8 @@ use oxytalon_replay::SendOptions;
 use oxytalon_store::{FlowReader, FlowSource, Query, StoredWorkflow};
 use oxytalon_workflow::{
     CommandDone, CommandRequest, Compiled, ConsoleRequest, FindingDone, Host, HostError, JobDone,
-    JobRequest, RaisedFinding, ReadRequest, Report, RunInput, RunStatus, SendRequest, Sent,
-    ShellRequest, Workflow,
+    JobRequest, PipeRequest, RaisedFinding, ReadRequest, Report, RunInput, RunStatus, SendRequest,
+    Sent, ShellRequest, Workflow,
 };
 
 use crate::extensions::ExtCommandSpec;
@@ -76,6 +76,12 @@ pub(crate) fn offline(def: Workflow, role: &str) -> Result<Compiled, Error> {
     if def.shells() {
         return Err(Error::invalid(format!(
             "workflow {:?} runs shell commands; a {role} must not",
+            def.name
+        )));
+    }
+    if !def.pipes().is_empty() {
+        return Err(Error::invalid(format!(
+            "workflow {:?} pipes through external tools; a {role} must not",
             def.name
         )));
     }
@@ -668,14 +674,32 @@ impl Engine {
         Ok(enabled)
     }
 
-    /// Refuse a workflow with shell steps for an agent, or while shell
-    /// steps are switched off.
+    /// Refuse a workflow with shell or pipe steps for an agent, or while
+    /// those steps are switched off. A pipe step's tool must exist, except
+    /// when the workflow is only saved.
     pub(crate) fn workflow_shell_gate(
         &self,
         actor: &Origin,
         def: &Workflow,
         what: &str,
     ) -> Result<(), Error> {
+        let pipes = def.pipes();
+        if !pipes.is_empty() {
+            if matches!(actor, Origin::Agent(_)) {
+                return Err(Error::permission_denied(format!(
+                    "workflow {:?} has pipe steps: agents cannot {what} workflows that run external tools",
+                    def.name
+                )));
+            }
+            if what != "save" {
+                self.pipe_gate(actor)?;
+                for tool in &pipes {
+                    self.pipe_tool(tool).map_err(|e| {
+                        Error::new(e.code, format!("workflow {:?}: {}", def.name, e.message))
+                    })?;
+                }
+            }
+        }
         if !def.shells() {
             return Ok(());
         }
@@ -936,6 +960,14 @@ impl Host for EngineHost {
             .map_err(|e| HostError::Failed(format!("the shell task failed: {e}")))
     }
 
+    async fn pipe(&mut self, req: PipeRequest) -> Result<Result<Vec<u8>, String>, HostError> {
+        let engine = self.engine.clone();
+        let actor = self.actor.clone();
+        tokio::task::spawn_blocking(move || engine.pipe_step(&actor, &req))
+            .await
+            .map_err(|e| HostError::Failed(format!("the pipe task failed: {e}")))?
+    }
+
     async fn console(&mut self, req: ConsoleRequest) -> Result<u64, HostError> {
         // `start_console` enforces the agent refusal and the console switch.
         self.engine
@@ -971,6 +1003,10 @@ impl Host for PassiveHost<'_> {
     async fn shell(&mut self, req: ShellRequest) -> Result<Result<Vec<u8>, String>, HostError> {
         shell_allowed(self.engine, &Origin::System)?;
         Ok(run_step_shell("workflow:passive", &req))
+    }
+
+    async fn pipe(&mut self, req: PipeRequest) -> Result<Result<Vec<u8>, String>, HostError> {
+        self.engine.pipe_step(&Origin::System, &req)
     }
 }
 

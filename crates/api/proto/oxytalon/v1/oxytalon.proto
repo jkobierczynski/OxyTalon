@@ -437,6 +437,17 @@ service OxyTalon {
   // sent or stored). JSON {"flow"? | "request" (base64), "response"?,
   // "location"?, "only"?, "panes"? (a draft), "include_empty"?}.
   rpc RunMessagePanes(PanesJsonRequest) returns (OrganizerJsonReply);
+
+  // Pipes: saved external command-line tools a message or a selection is
+  // run through, like Burp's Piper. {"allowed": bool, "tools": [...]}.
+  rpc GetPipes(PipesJsonRequest) returns (OrganizerJsonReply);
+  // {"tools": [...]} replaces the tools, {"allow": bool} switches running
+  // them on or off; either or both. Person-only, audited.
+  rpc SetPipes(PipesJsonRequest) returns (OrganizerJsonReply);
+  // {"tool": id} or {"draft": tool}, and one of "data" (base64, a
+  // selection), "message" (base64, comes back rebuilt around the output) or
+  // "flow" (with "response"); "url". Person-only: agents never run tools.
+  rpc RunPipe(PipesJsonRequest) returns (OrganizerJsonReply);
   // Streaming shell consoles: run a long command on the daemon's host and
   // watch its output live (person-only, off unless switched on, never for
   // agents). Every console and whether consoles are on (a read). JSON {}.
@@ -4899,6 +4910,7 @@ message VulnJsonRequest { string json = 1; }
 
 message DomJsonRequest { string json = 1; }
 message PanesJsonRequest { string json = 1; }
+message PipesJsonRequest { string json = 1; }
 
 message LoggerJsonRequest { string json = 1; }
 message ConsoleJsonRequest { string json = 1; }

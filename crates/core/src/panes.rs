@@ -10,7 +10,9 @@
 //! (audited `panes.set`), and run in the daemon, so every client shows the
 //! same tabs. Running a pane is a read: nothing is sent or stored. A
 //! workflow that sends or runs extension commands is refused (it runs
-//! offline). There is deliberately no shell-command transform.
+//! offline). Shell steps run only while a person allows them, never for
+//! agents. The runner under them ([`run_command`]) also runs the external
+//! tools of [`crate::pipes`].
 
 use oxytalon_codec::{Codec, Dir, Op};
 use oxytalon_model::{CapturedMessage, Error, HttpVersion, NewFlow, Origin, Scheme};
@@ -97,43 +99,63 @@ pub struct ShellRun {
     pub notes: Vec<String>,
 }
 
+/// The host's shell, about to run `command`.
+pub(crate) fn shell_command(command: &str) -> std::process::Command {
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        let mut c = std::process::Command::new("cmd");
+        c.arg("/C").raw_arg(command);
+        c
+    }
+    #[cfg(not(windows))]
+    {
+        let mut c = std::process::Command::new("/bin/sh");
+        c.arg("-c").arg(command);
+        c
+    }
+}
+
 /// Run `command` with the host's shell, `input` on its standard input.
-/// A non-zero exit is an error naming the first line of its standard
-/// error; past `timeout` the process is killed. A short-lived child that
-/// is always waited for or killed, so std's spawn is enough (as for the
-/// Render tab's browser); see `oxytalon_winsec::spawn_detached` for
-/// long-lived ones.
 pub fn run_shell(
     command: &str,
     pane: &str,
     input: &[u8],
     timeout: std::time::Duration,
 ) -> Result<ShellRun, String> {
+    let mut cmd = shell_command(command);
+    cmd.env("OXYTALON_PANE", pane);
+    run_command(cmd, "the shell", input, timeout)
+}
+
+/// Run a command (`what` names it in errors), `input` on its standard
+/// input. A non-zero exit is an error naming the first line of its standard
+/// error; past `timeout` the process is killed. A short-lived child that
+/// is always waited for or killed, so std's spawn is enough (as for the
+/// Render tab's browser); see `oxytalon_winsec::spawn_detached` for
+/// long-lived ones.
+pub(crate) fn run_command(
+    mut cmd: std::process::Command,
+    what: &str,
+    input: &[u8],
+    timeout: std::time::Duration,
+) -> Result<ShellRun, String> {
     use std::io::{Read, Write};
-    use std::process::{Command, Stdio};
+    use std::process::Stdio;
     use std::time::Instant;
 
     #[cfg(windows)]
-    let mut cmd = {
+    {
         use std::os::windows::process::CommandExt;
-        let mut c = Command::new("cmd");
         // CREATE_NO_WINDOW: no console window flashes up.
-        c.arg("/C").raw_arg(command).creation_flags(0x0800_0000);
-        c
-    };
-    #[cfg(not(windows))]
-    let mut cmd = {
-        let mut c = Command::new("/bin/sh");
-        c.arg("-c").arg(command);
-        c
-    };
+        cmd.creation_flags(0x0800_0000);
+    }
     let mut child = cmd
-        .env("OXYTALON_PANE", pane)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()
-        .map_err(|e| format!("cannot start the shell: {e}"))?;
+        .map_err(|e| format!("cannot start {what}: {e}"))?;
     let reader = |mut r: Box<dyn Read + Send>, cap: usize| {
         let (tx, rx) = std::sync::mpsc::channel();
         std::thread::spawn(move || {
@@ -176,7 +198,7 @@ pub fn run_shell(
                 break None;
             }
             Ok(None) => std::thread::sleep(std::time::Duration::from_millis(10)),
-            Err(e) => return Err(format!("waiting for the shell: {e}")),
+            Err(e) => return Err(format!("waiting for {what}: {e}")),
         }
     };
     // A process the command left running may hold the pipes open.
@@ -550,7 +572,7 @@ pub struct Side {
 }
 
 impl Side {
-    fn whole(&self) -> Vec<u8> {
+    pub(crate) fn whole(&self) -> Vec<u8> {
         let mut v = self.head.clone();
         v.extend_from_slice(&self.body);
         v
@@ -822,7 +844,7 @@ pub struct RunPanesReq {
     pub include_empty: bool,
 }
 
-fn b64(s: &str, what: &str) -> Result<Vec<u8>, Error> {
+pub(crate) fn b64(s: &str, what: &str) -> Result<Vec<u8>, Error> {
     let out = oxytalon_codec::run(
         Op {
             dir: Dir::Decode,
@@ -839,7 +861,7 @@ fn b64(s: &str, what: &str) -> Result<Vec<u8>, Error> {
     Ok(out.bytes)
 }
 
-fn b64_encode(b: &[u8]) -> String {
+pub(crate) fn b64_encode(b: &[u8]) -> String {
     oxytalon_codec::text::base64_encode(b, false)
         .into_iter()
         .map(char::from)

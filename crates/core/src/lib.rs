@@ -70,6 +70,7 @@ pub mod oauth_redirect;
 pub mod organizer;
 pub mod panes;
 pub mod payloads;
+pub mod pipes;
 pub mod playbook;
 pub mod pools;
 pub mod presets;

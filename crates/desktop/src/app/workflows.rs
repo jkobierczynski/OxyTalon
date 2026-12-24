@@ -14,7 +14,7 @@ use super::{AMBER, App, GREEN, RED};
 use crate::client::{ApiError, WorkflowReply};
 
 /// The step operations, in the order the insert menu shows them.
-pub const OPS: [&str; 19] = [
+pub const OPS: [&str; 20] = [
     "set",
     "extract",
     "codec",
@@ -28,6 +28,7 @@ pub const OPS: [&str; 19] = [
     "endpoints",
     "command",
     "shell",
+    "pipe",
     "console",
     "finding",
     "color",
@@ -98,6 +99,10 @@ pub fn step_template(op: &str) -> Value {
         "shell" => json!({
             "op": "shell", "command": "jq -r .token", "input": "{{response.body}}",
             "into": "token", "error": "failure"
+        }),
+        "pipe" => json!({
+            "op": "pipe", "tool": "jq", "input": "{{response.body}}",
+            "into": "piped", "error": "failure"
         }),
         "console" => json!({
             "op": "console", "args": ["nslookup", "{{host}}"], "into": "console_id"
@@ -212,8 +217,8 @@ pub fn outline(text: &str) -> Result<Vec<String>, String> {
                 ),
                 "each" => format!("each → {}", s["var"].as_str().unwrap_or("?")),
                 "finding" => s["check"].as_str().unwrap_or("?").to_string(),
-                "send" | "extract" | "codec" | "replace" | "javascript" | "shell" | "console"
-                | "findings" | "endpoints" => {
+                "send" | "extract" | "codec" | "replace" | "javascript" | "shell" | "pipe"
+                | "console" | "findings" | "endpoints" => {
                     format!("→ {}", s["into"].as_str().unwrap_or("?"))
                 }
                 "color" => s["color"].as_str().unwrap_or("?").to_string(),

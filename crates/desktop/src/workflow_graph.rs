@@ -618,6 +618,7 @@ pub fn summary(step: &Value) -> String {
         ),
         "send" => format!("{} ← send {}", s("into"), short(&step["request"], 18)),
         "command" => format!("{} ← {}/{}", s("into"), s("extension"), s("command")),
+        "pipe" => format!("{} ← {}", s("into"), short(&step["tool"], 18)),
         "shell" => format!("{} ← $ {}", s("into"), short(&step["command"], 18)),
         "console" => format!(
             "{} ← console {}",
@@ -940,6 +941,30 @@ pub fn fields(op: &str) -> &'static [Field] {
                     Text,
                     true,
                     "JSON: count, urls, flows, endpoints (nothing is sent)",
+                ),
+            ];
+            F
+        }
+        "pipe" => {
+            const F: &[Field] = &[
+                f(
+                    "tool",
+                    Text,
+                    true,
+                    "The id of a saved external tool (Proxy > Settings)",
+                ),
+                f(
+                    "input",
+                    Multiline,
+                    true,
+                    "A template, given to the tool: {{response.body}}",
+                ),
+                f("into", Text, false, "What the tool writes"),
+                f(
+                    "error",
+                    Text,
+                    false,
+                    "Holds why it failed; without it a failure ends the run",
                 ),
             ];
             F

@@ -50,6 +50,7 @@ mod oast;
 mod organizer;
 mod panes;
 mod payloads;
+mod pipe;
 mod playbook;
 mod pools;
 mod proof;
@@ -324,6 +325,12 @@ enum Command {
     /// import, export and run them on a flow.
     #[command(subcommand)]
     Panes(panes::PanesCmd),
+    /// Pipe a message or a selection through an external command-line tool
+    /// and back (like Burp's Piper): saved tools, run on a flow, a file or
+    /// stdin, and by a workflow's `pipe` step (person-only, off unless
+    /// switched on with `pipe allow on`, never for agents).
+    #[command(subcommand)]
+    Pipe(pipe::PipeCmd),
     /// Streaming shell consoles on the daemon's host: run a long command and
     /// watch its output live (person-only, off unless switched on with
     /// `console allow on`, never for agents). run, list, log, stop, allow.
@@ -2446,6 +2453,7 @@ waiting for the browser to exit..."
         Command::Discover(cmd) => discover::discover(cmd, &mut client().await?, out).await?,
         Command::Dom(cmd) => dom::dom(cmd, &mut client().await?, out).await?,
         Command::Panes(cmd) => panes::panes(cmd, &mut client().await?, out).await?,
+        Command::Pipe(cmd) => pipe::pipe(cmd, &mut client().await?, out).await?,
         Command::Console(cmd) => console::console(cmd, &mut client().await?, out).await?,
         Command::Search(cmd) => search::search(cmd, &mut client().await?, out).await?,
         Command::Mine(cmd) => mine::mine(cmd, &mut client().await?, out).await?,
