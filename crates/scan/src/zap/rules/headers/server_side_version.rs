@@ -26,14 +26,15 @@ use crate::zap::{AlertDef, Confidence, Finding, Message, PassiveRule, Risk};
 const DESC: &str = "The server disclosed the version of a server side technology it is running via an HTTP \
     response header, and that version is affected by known vulnerabilities. The version, header and \
     vulnerabilities, listed by severity, are given in the other info. See the references for the details of \
-    each.\nNote that some distributions backport security fixes without changing the version number, so check \
+    each.\nOnly the version was compared: none of the vulnerabilities was tested, and many need a certain \
+    module or setting.\nNote that some distributions backport security fixes without changing the version number, so check \
     whether the fixes have actually been applied before reporting these as confirmed.";
 
 const DESC_INCOMPLETE: &str = "The server disclosed the version of a server side technology it is running via \
     an HTTP response header, but only partially, e.g. the major and minor version without the patch level. Some \
     releases with that partial version are affected by known vulnerabilities, but the version does not include \
-    enough information to be certain that the server is running one of them, so this alert is raised at low \
-    risk and low confidence. The version, header and the vulnerabilities which affect any release with that \
+    enough information to be certain that the server is running one of them, so this alert is raised as \
+    informational with low confidence. The version, header and the vulnerabilities which affect any release with that \
     version, listed by severity, are given in the other info. See the references for the details of each.\nNote \
     that some distributions backport security fixes without changing the version number, so check whether the \
     fixes have actually been applied before reporting these as confirmed.";
@@ -92,7 +93,7 @@ macro_rules! alert {
 static PHP: AlertDef = alert!(
     "20020-1",
     "PHP Version with Known Vulnerabilities",
-    High,
+    Low,
     Medium,
     DESC,
     PHP_SOLN,
@@ -101,7 +102,7 @@ static PHP: AlertDef = alert!(
 static PHP_INCOMPLETE: AlertDef = alert!(
     "20020-2",
     "PHP Version with Possible Known Vulnerabilities",
-    Low,
+    Info,
     Low,
     DESC_INCOMPLETE,
     PHP_SOLN,
@@ -110,7 +111,7 @@ static PHP_INCOMPLETE: AlertDef = alert!(
 static APACHE: AlertDef = alert!(
     "20020-3",
     "Apache HTTP Server Version with Known Vulnerabilities",
-    High,
+    Low,
     Medium,
     DESC,
     APACHE_SOLN,
@@ -119,7 +120,7 @@ static APACHE: AlertDef = alert!(
 static APACHE_INCOMPLETE: AlertDef = alert!(
     "20020-4",
     "Apache HTTP Server Version with Possible Known Vulnerabilities",
-    Low,
+    Info,
     Low,
     DESC_INCOMPLETE,
     APACHE_SOLN,
@@ -128,7 +129,7 @@ static APACHE_INCOMPLETE: AlertDef = alert!(
 static NGINX: AlertDef = alert!(
     "20020-5",
     "nginx Version with Known Vulnerabilities",
-    High,
+    Low,
     Medium,
     DESC,
     NGINX_SOLN,
@@ -137,7 +138,7 @@ static NGINX: AlertDef = alert!(
 static NGINX_INCOMPLETE: AlertDef = alert!(
     "20020-6",
     "nginx Version with Possible Known Vulnerabilities",
-    Low,
+    Info,
     Low,
     DESC_INCOMPLETE,
     NGINX_SOLN,
@@ -255,14 +256,6 @@ impl Severity {
             Some("high") => Severity::High,
             Some("medium") => Severity::Medium,
             _ => Severity::Low,
-        }
-    }
-
-    fn risk(self) -> Risk {
-        match self {
-            Severity::Critical | Severity::High => Risk::High,
-            Severity::Medium => Risk::Medium,
-            Severity::Low => Risk::Low,
         }
     }
 
@@ -590,15 +583,18 @@ fn finding(d: &Detected<'_>, version: &[u64], vulns: &[&Vuln]) -> Finding {
         .iter()
         .all(|v| v.matching_range(version).is_some_and(|r| r.assumed));
     let incomplete = !complete(version);
-    let (def, risk) = if incomplete {
-        (tech.incomplete, Risk::Low)
+    let def = if incomplete {
+        tech.incomplete
     } else {
-        (tech.alert, vulns[0].severity.risk())
+        tech.alert
     };
-    let confidence = if incomplete || assumed_only || d.distribution.is_some() {
-        Confidence::Low
+    // Diverges from ZAP, whose risk is the most severe vulnerability's: a version match is
+    // not a tested vulnerability, so it is low at most, and informational when even the
+    // match is uncertain. The severities stay in the other info.
+    let (risk, confidence) = if incomplete || assumed_only || d.distribution.is_some() {
+        (Risk::Info, Confidence::Low)
     } else {
-        Confidence::Medium
+        (Risk::Low, Confidence::Medium)
     };
     def.raise(format!("{} {}", tech.display, d.version), d.evidence)
         .risk(risk)
@@ -931,7 +927,7 @@ mod tests {
         assert_eq!(f.len(), 1);
         assert_eq!(f[0].def.alert_ref, "20020-5");
         assert_eq!(f[0].def.name, "nginx Version with Known Vulnerabilities");
-        assert_eq!(f[0].risk, Risk::High);
+        assert_eq!(f[0].risk, Risk::Low);
         assert_eq!(f[0].evidence, "nginx/1.20.0");
         assert_eq!(f[0].param, "nginx 1.20.0");
         assert!(f[0].other_info.ends_with("High: CVE-2022-0001"));
@@ -949,7 +945,7 @@ mod tests {
         assert!(f[0].other_info.contains("only affect nginx on Windows"));
         assert!(f[0].other_info.ends_with("High: CORE-2010-0121"));
         let f = scan("Server", "nginx/1.23");
-        assert_eq!((f[0].def.alert_ref, f[0].risk), ("20020-6", Risk::Low));
+        assert_eq!((f[0].def.alert_ref, f[0].risk), ("20020-6", Risk::Info));
     }
 
     #[test]
@@ -963,7 +959,7 @@ mod tests {
         );
         assert_eq!(
             (f[0].risk, f[0].confidence),
-            (Risk::High, Confidence::Medium)
+            (Risk::Low, Confidence::Medium)
         );
         assert_eq!(f[0].evidence, "Apache/2.4.49");
         assert_eq!(
@@ -1025,12 +1021,12 @@ mod tests {
     }
 
     #[test]
-    fn raises_with_risk_of_most_severe_listing_all() {
+    fn a_version_match_is_low_whatever_the_cves_are_rated() {
         let f = scan("X-Powered-By", "PHP/8.1.2");
         assert_eq!(f.len(), 1);
         assert_eq!(
             (f[0].risk, f[0].confidence),
-            (Risk::High, Confidence::Medium)
+            (Risk::Low, Confidence::Medium)
         );
         assert_eq!(f[0].def.alert_ref, "20020-1");
         assert_eq!(f[0].def.name, "PHP Version with Known Vulnerabilities");
@@ -1069,14 +1065,14 @@ mod tests {
     }
 
     #[test]
-    fn risk_follows_the_most_severe_and_assumed_lowers_confidence() {
+    fn an_assumed_match_is_informational_with_low_confidence() {
         let f = scan("X-Powered-By", "PHP/8.1.4");
-        assert_eq!(f[0].risk, Risk::Medium);
+        assert_eq!(f[0].risk, Risk::Low);
         assert!(f[0].other_info.ends_with("\n\nMedium: CVE-2024-0001"));
         assert!(!f[0].other_info.contains("CVE-2024-0002"));
 
         let f = scan("X-Powered-By", "PHP/5.6.40");
-        assert_eq!((f[0].risk, f[0].confidence), (Risk::High, Confidence::Low));
+        assert_eq!((f[0].risk, f[0].confidence), (Risk::Info, Confidence::Low));
         assert!(f[0].other_info.ends_with(
             "assumed to be affected because older, end-of-life release branches rarely receive fixes.\n\n\
              Critical: CVE-2024-0002\n\n\
@@ -1085,7 +1081,7 @@ mod tests {
     }
 
     #[test]
-    fn incomplete_version_raises_low_risk_alert_type() {
+    fn incomplete_version_raises_an_informational_alert_type() {
         let f = scan("X-Powered-By", "PHP/8.1");
         assert_eq!(f.len(), 1);
         assert_eq!(f[0].def.alert_ref, "20020-2");
@@ -1093,7 +1089,7 @@ mod tests {
             f[0].def.name,
             "PHP Version with Possible Known Vulnerabilities"
         );
-        assert_eq!((f[0].risk, f[0].confidence), (Risk::Low, Confidence::Low));
+        assert_eq!((f[0].risk, f[0].confidence), (Risk::Info, Confidence::Low));
         assert!(
             f[0].def
                 .description
@@ -1193,7 +1189,7 @@ mod tests {
         assert_eq!(f.len(), 1);
         assert_eq!(
             (f[0].def.alert_ref, f[0].risk, f[0].param.as_str()),
-            ("20020-3", Risk::High, "Apache HTTP Server 2.4.49")
+            ("20020-3", Risk::Low, "Apache HTTP Server 2.4.49")
         );
         assert!(f[0].other_info.contains("CVE-2021-41773"));
         assert!(

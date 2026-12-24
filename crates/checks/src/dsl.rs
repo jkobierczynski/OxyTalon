@@ -669,6 +669,18 @@ impl Expr {
         }
     }
 
+    /// Whether the expression compares versions (`compare_versions`).
+    pub fn compares_versions(&self) -> bool {
+        match self {
+            Expr::Lit(_) | Expr::Var(_) => false,
+            Expr::Not(e) | Expr::Neg(e) => e.compares_versions(),
+            Expr::Bin(_, a, b) => a.compares_versions() || b.compares_versions(),
+            Expr::Call(f, args, _) => {
+                matches!(f, Func::CompareVersions) || args.iter().any(Expr::compares_versions)
+            }
+        }
+    }
+
     /// Every string literal in the expression.
     pub fn strings<'a>(&'a self, out: &mut Vec<&'a str>) {
         match self {

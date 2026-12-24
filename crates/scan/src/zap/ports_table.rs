@@ -122,13 +122,13 @@ pub const PORTS: &[Port] = &[
         "heartbleed",
         [10034],
         Host,
-        "Server headers naming an OpenSSL version vulnerable to Heartbleed (CVE-2014-0160: 1.0.1 to 1.0.1f, and the 1.0.1 and 1.0.2 betas). Indicative only: the version is not tested. One finding per host."
+        "Server headers naming an OpenSSL version vulnerable to Heartbleed (CVE-2014-0160: 1.0.1 to 1.0.1f, and the 1.0.1 and 1.0.2 betas). Low severity: only the version is read, Heartbleed itself is not tested. One finding per host."
     ),
     port!(
         "server-version-vulnerable",
         [20020],
         Host,
-        "PHP/, Apache/ and nginx/ version tokens in any response header (X-Powered-By, Server, ...) whose version has known vulnerabilities in ZAP's advisory data (`crates/scan/data/{php,apache,nginx}-known-vulnerabilities.json`). The issue names the product, version, header and CVEs by severity; risk is that of the most severe CVE, confidence medium, or low when the version is followed by a distribution (which may have backported fixes) or every match is only assumed. A partial version (`PHP/8.1`) gives a low-risk \"possible\" alert. Not raised for versions without known vulnerabilities or names without a version. One finding per host, technology and version."
+        "PHP/, Apache/ and nginx/ version tokens in any response header (X-Powered-By, Server, ...) whose version has known vulnerabilities in ZAP's advisory data (`crates/scan/data/{php,apache,nginx}-known-vulnerabilities.json`). The issue names the product, version, header and CVEs by severity. Only the version is compared, so the finding is low severity whatever the CVEs are rated, and informational when the version is followed by a distribution (which may have backported fixes), when every match is only assumed, or when the version is partial (`PHP/8.1`, a \"possible\" alert). Not raised for versions without known vulnerabilities or names without a version. One finding per host, technology and version."
     ),
     port!(
         "weak-authentication",
@@ -271,7 +271,7 @@ pub const PORTS: &[Port] = &[
         "vulnerable-js-library",
         [10003],
         Path,
-        "JavaScript libraries with known vulnerabilities, identified by file name, URL, content and hash using Retire.js's repository (`crates/scan/data/jsrepository.json`, the copy ZAP's retire add-on ships). The issue names the library, version and CVEs. One finding per path and library."
+        "JavaScript libraries with known vulnerabilities, identified by file name, URL, content and hash using Retire.js's repository (`crates/scan/data/jsrepository.json`, the copy ZAP's retire add-on ships). The issue names the library, version, CVEs and the most severe advisory's rating. Only the version is compared, so the finding is low severity. One finding per path and library."
     ),
     port!(
         "dangerous-js-functions",

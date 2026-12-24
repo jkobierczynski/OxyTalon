@@ -905,11 +905,24 @@ fn template_issue(
     if !extracted.is_empty() {
         description.push_str(&format!("\n\nExtracted: {}", extracted.join(", ")));
     }
+    // A version comparison shows which version runs, not that it can be
+    // exploited: never above Low, and it says so.
+    let (mut title, mut severity) = (t.name.clone(), template_severity(t.severity));
+    if m.version_only {
+        title.push_str(" (version only)");
+        severity = severity.min(Severity::Low);
+        description.push_str(&format!(
+            "\n\nThis template compared the version the target reports with the affected versions. \
+             It did not test the vulnerability, and a distribution may have backported the fix. The \
+             template rates the vulnerability itself {}.",
+            t.severity.as_str()
+        ));
+    }
     let param = (!m.matcher_names.is_empty()).then(|| m.matcher_names.join(", "));
     let issue = Issue {
         check_id: format!("template:{}", t.id),
-        title: t.name.clone(),
-        severity: template_severity(t.severity),
+        title,
+        severity,
         confidence: Confidence::Medium,
         dedup: Dedup::Path,
         param,
@@ -938,6 +951,7 @@ fn template_issue(
         "authors": t.authors,
         "classification": t.classification,
         "matcher_names": m.matcher_names,
+        "version_only": m.version_only,
         "extracted": extracted,
         "payloads": m.payloads.iter().map(|(k, v)| (k.clone(), redact_template_value(v))).collect::<Vec<_>>(),
         "method": m.request.method,
@@ -1203,7 +1217,8 @@ fn bare_path(url: &str) -> String {
 /// a random path that does not exist. Matching again and not on the
 /// control confirms it; matching on the control too (a catch-all that
 /// answers anything this way) refutes it; not matching again is
-/// inconclusive. A template whose matches are on the target's own URL (or
+/// inconclusive. (The caller caps a match that only compares versions at
+/// reproduced.) A template whose matches are on the target's own URL (or
 /// that names the host's root, so the control asks the same path) gets no
 /// control and is at best reproduced.
 async fn verify_template(
@@ -1291,6 +1306,18 @@ async fn verify_template(
     }
 }
 
+/// What a verification says about a match that only compared versions:
+/// comparing the same version again proves no more than the first time.
+fn version_outcome(outcome: VerifyOutcome, note: &str) -> (VerifyOutcome, String) {
+    match outcome {
+        VerifyOutcome::Confirmed => (
+            VerifyOutcome::Reproduced,
+            format!("{note}; it only compares versions, so the vulnerability itself is not tested"),
+        ),
+        other => (other, note.to_string()),
+    }
+}
+
 #[derive(Debug, Clone, Serialize)]
 struct MatchSummary {
     template: String,
@@ -1298,6 +1325,7 @@ struct MatchSummary {
     severity: String,
     url: String,
     matcher: Option<String>,
+    version_only: bool,
     flow_id: Option<i64>,
     finding_id: Option<i64>,
 }
@@ -1392,7 +1420,8 @@ async fn run_scan(
         set.spawn(async move {
             let transport = RunTransport::new(shared.clone(), &tpl.id, None);
             let report = oxytalon_checks::run::run(&tpl, &target, &transport).await;
-            let mut finding_ids: Vec<i64> = Vec::new();
+            // Each finding, and whether every match behind it is version only.
+            let mut finding_ids: Vec<(i64, bool)> = Vec::new();
             for m in &report.matches {
                 let finding = {
                     let (engine, actor, tpl2, m2) =
@@ -1409,13 +1438,15 @@ async fn run_scan(
                     severity: tpl.severity.as_str().to_string(),
                     url: redact_url_query(&m.request.url),
                     matcher: (!m.matcher_names.is_empty()).then(|| m.matcher_names.join(", ")),
+                    version_only: m.version_only,
                     flow_id: m.flow_id,
                     finding_id: finding,
                 };
-                if let Some(f) = finding
-                    && !finding_ids.contains(&f)
-                {
-                    finding_ids.push(f);
+                if let Some(f) = finding {
+                    match finding_ids.iter_mut().find(|(id, _)| *id == f) {
+                        Some((_, version_only)) => *version_only &= m.version_only,
+                        None => finding_ids.push((f, m.version_only)),
+                    }
                 }
                 let mut list = matches.lock().unwrap_or_else(|p| p.into_inner());
                 if list.len() < MATCHES_KEPT {
@@ -1429,7 +1460,12 @@ async fn run_scan(
                 let (engine, actor, verifier) =
                     (engine.clone(), shared.actor.clone(), "template-rerun");
                 let _ = tokio::task::spawn_blocking(move || {
-                    for f in finding_ids {
+                    for (f, version_only) in finding_ids {
+                        let (outcome, note) = if version_only {
+                            version_outcome(outcome, &note)
+                        } else {
+                            (outcome, note.clone())
+                        };
                         crate::scan_verify::note_verification(
                             &engine,
                             f,

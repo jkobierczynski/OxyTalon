@@ -19,16 +19,21 @@ use std::sync::LazyLock;
 use regex::Regex;
 use serde::Deserialize;
 
+use oxytalon_model::Severity;
+
 use crate::zap::{AlertDef, Confidence, Finding, Message, PassiveRule, Risk};
 
 static ALERT: AlertDef = AlertDef {
     alert_ref: "10003",
     name: "Vulnerable JS Library",
-    risk: Risk::Medium,
+    // Diverges from ZAP, whose risk is the most severe advisory's: a version match is not a
+    // tested vulnerability. The advisories' severity is in the other info.
+    risk: Risk::Low,
     confidence: Confidence::Medium,
     cwe: 1395,
     wasc: 0,
-    description: "The identified library appears to be vulnerable.",
+    description: "The identified library has known advisories for its version. Only the version was compared: \
+        whether the page uses the affected function, with input an attacker controls, was not tested.",
     solution: "Upgrade to the latest version of the affected library.",
     references: &["https://owasp.org/Top10/2021/A06_2021-Vulnerable_and_Outdated_Components/"],
     tags: &["OWASP_2025_A03", "OWASP_2021_A06", "OWASP_2017_A09"],
@@ -347,7 +352,8 @@ struct Hit<'a> {
     lib: &'a Library,
     version: String,
     evidence: String,
-    risk: Risk,
+    /// The most severe advisory's; `None` when the version has none.
+    severity: Option<Severity>,
     cves: Vec<&'a str>,
     info: Vec<&'a str>,
 }
@@ -360,7 +366,7 @@ fn vulnerable<'a>(lib: &'a Library, version: &str, evidence: &str) -> Option<Hit
         lib,
         version: version.to_string(),
         evidence: evidence.trim().to_string(),
-        risk: Risk::Info,
+        severity: None,
         cves: vec![],
         info: vec![],
     };
@@ -374,18 +380,18 @@ fn vulnerable<'a>(lib: &'a Library, version: &str, evidence: &str) -> Option<Hit
             (None, None) => false,
         };
         if affected {
-            let risk = match v
+            let severity = match v
                 .severity
                 .as_deref()
                 .map(str::to_ascii_lowercase)
                 .as_deref()
             {
-                // ZAP maps critical to high (retire add-on, Vulnerability.java).
-                Some("critical" | "high") => Risk::High,
-                Some("low") => Risk::Low,
-                _ => Risk::Medium,
+                Some("critical") => Severity::Critical,
+                Some("high") => Severity::High,
+                Some("low") => Severity::Low,
+                _ => Severity::Medium,
             };
-            hit.risk = hit.risk.max(risk);
+            hit.severity = hit.severity.max(Some(severity));
             for c in &v.identifiers.cve {
                 if !hit.cves.contains(&c.as_str()) {
                     hit.cves.push(c);
@@ -398,7 +404,7 @@ fn vulnerable<'a>(lib: &'a Library, version: &str, evidence: &str) -> Option<Hit
             }
         }
     }
-    (hit.risk != Risk::Info).then_some(hit)
+    hit.severity.is_some().then_some(hit)
 }
 
 /// `lib` at a vulnerable version, by the first of its `pick` patterns that matches `input`.
@@ -508,9 +514,12 @@ impl PassiveRule for VulnerableJs {
                 });
             let Some(h) = hit else { continue };
             let mut other = format!(
-                "The identified library {}, version {} is vulnerable.\n",
+                "The identified library {}, version {} has known advisories.\n",
                 h.lib.name, h.version
             );
+            if let Some(s) = h.severity {
+                other.push_str(&format!("Most severe advisory: {}.\n", s.as_str()));
+            }
             for line in h
                 .cves
                 .iter()
@@ -523,7 +532,6 @@ impl PassiveRule for VulnerableJs {
             out.push(
                 ALERT
                     .raise(h.lib.name.as_str(), h.evidence)
-                    .risk(h.risk)
                     .other_info(other.trim_end()),
             );
         }
@@ -569,7 +577,13 @@ mod tests {
             f[0].other_info
         );
         assert!(f[0].other_info.contains("CVE-"), "{}", f[0].other_info);
-        assert!(f[0].risk >= Risk::Medium);
+        // The version alone is never more than low; the advisory's own severity is said.
+        assert_eq!(f[0].risk, Risk::Low);
+        assert!(
+            f[0].other_info.contains("Most severe advisory: medium."),
+            "{}",
+            f[0].other_info
+        );
 
         let page = msg("https://a.test/")
             .html("<html><script>/*! jQuery v1.8.3 jquery.com | jquery.org/license */</script></html>")
