@@ -3268,6 +3268,10 @@ message ProxyStatusReply {
   string listen = 2;
   // Every running listener's address.
   repeated string listening = 3;
+  // The request header that labels a linked browser's requests. The proxy
+  // takes it out of every request it reads, so no target gets it. Empty
+  // (daemons before it): the proxy would pass it on, send none.
+  string page_label = 4;
 }
 message ProxyListener {
   // [a-z0-9-], 1 to 32 characters, unique.
@@ -3480,6 +3484,8 @@ message RecordBrowserLaunchRequest {
   string url = 4;
   // Process id on the client's machine; 0 when unknown.
   uint32 pid = 5;
+  // Whether the client is linked to it over a DevTools pipe.
+  bool linked = 6;
 }
 message RecordBrowserLaunchReply {}
 message Lagged { uint64 missed = 1; }

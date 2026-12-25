@@ -1766,6 +1766,11 @@ impl Backend {
     /// running), then wait for it on a thread of its own and remove its
     /// profile when it exits. For a remote endpoint the proxy is forwarded
     /// to a loopback port here over ssh for as long as the browser runs.
+    ///
+    /// The browser is linked (`oxytalon_browser::link`). For a local project
+    /// the `oxytalon` binary holds it, so it survives closing the app; with a
+    /// binary that cannot (an older one), it is opened without the link. For
+    /// a remote project the app holds the link and the forward itself.
     pub fn open_browser(
         &self,
         browser: Option<PathBuf>,
@@ -1780,20 +1785,48 @@ impl Backend {
             detach: false,
             daemon_is_local: endpoint.is_some_and(|e| e.local_project().is_some()),
             remote: endpoint.and_then(|e| e.remote_project()).cloned(),
+            link: true,
         };
+        let project = endpoint
+            .and_then(|e| e.local_project())
+            .map(Path::to_path_buf);
         self.call("OpenBrowser", move |mut c| async move {
-            let running = oxytalon_browser::open(&mut c, &opts)
+            use oxytalon_browser::holder::{HoldError, Holder};
+            type Wait =
+                Box<dyn FnOnce() -> Result<oxytalon_browser::Exited, oxytalon_model::Error> + Send>;
+            let refused = |e: oxytalon_model::Error| ApiError {
+                code: e.code.as_str().to_string(),
+                message: e.message,
+            };
+            let mut opts = opts;
+            let mut held = None;
+            if let Some(project) = project {
+                let o = opts.clone();
+                let r = tokio::task::spawn_blocking(move || {
+                    Holder::open(&crate::daemon::cli_binary(), &project, &o)
+                })
                 .await
-                .map_err(|e| ApiError {
-                    code: e.code.as_str().to_string(),
-                    message: e.message,
-                })?;
-            let launched = running.launched().clone();
+                .map_err(|e| ApiError::local(e.to_string()))?;
+                match r {
+                    Ok(h) => held = Some(h),
+                    Err(HoldError::Refused(e)) => return Err(refused(e)),
+                    Err(HoldError::NoHolder(_)) => opts.link = false,
+                }
+            }
+            let (launched, wait): (_, Wait) = match held {
+                Some(h) => (h.launched().clone(), Box::new(move || h.wait())),
+                None => {
+                    let r = oxytalon_browser::open(&mut c, &opts)
+                        .await
+                        .map_err(refused)?;
+                    (r.launched().clone(), Box::new(move || r.wait()))
+                }
+            };
             let pid = launched.pid;
             // A plain thread, not the runtime's blocking pool: closing the
             // app must not wait for the browser.
             std::thread::spawn(move || {
-                let r = running.wait().map_err(|e| ApiError::local(e.message));
+                let r = wait().map_err(|e| ApiError::local(e.message));
                 let _ = tx.send(Msg::Reply(Reply::BrowserClosed(pid, r)));
                 wake();
             });

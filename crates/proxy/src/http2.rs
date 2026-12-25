@@ -66,7 +66,9 @@ use tokio::task::{JoinHandle, JoinSet};
 use crate::pipeline::{
     BODY_LIMIT, Buffered, Direction, Interest, Message, Ran, buffer_body, parse_h2_head,
 };
-use crate::server::{Inner, Io, now_ms, over_limit, parse_authority, redact_out_of_scope};
+use crate::server::{
+    Inner, Io, PAGE_LABEL, now_ms, over_limit, parse_authority, redact_out_of_scope,
+};
 use crate::tls::{self, ALPN_H2};
 
 /// Concurrent streams a client may open on one connection.
@@ -265,7 +267,9 @@ impl Connection {
     /// One stream: forward it, answer it, and record exactly one flow.
     async fn stream(self: Arc<Self>, req: Request<RecvStream>, mut respond: SendResponse<Bytes>) {
         let t0 = Instant::now();
-        let (parts, body) = req.into_parts();
+        let (mut parts, body) = req.into_parts();
+        // For the proxy only; see `PAGE_LABEL`.
+        parts.headers.remove(PAGE_LABEL);
         let mut f = NewFlow {
             origin: Origin::Proxy,
             scheme: Scheme::Https,

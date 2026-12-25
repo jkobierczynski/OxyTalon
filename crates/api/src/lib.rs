@@ -736,6 +736,7 @@ impl OxyTalon for Service {
             profile_dir: r.profile_dir,
             url: r.url,
             pid: r.pid,
+            linked: r.linked,
         };
         blocking(&self.engine, move |e| {
             e.record_browser_launch(&actor, &launch)
@@ -4835,6 +4836,7 @@ fn proxy_status_reply(engine: &Engine) -> pb::ProxyStatusReply {
             .map(|(_, a)| a.to_string())
             .unwrap_or_default(),
         listening: listening.iter().map(|(_, a)| a.to_string()).collect(),
+        page_label: oxytalon_core::PAGE_LABEL.into(),
     }
 }
 

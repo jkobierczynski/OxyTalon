@@ -80,6 +80,8 @@ struct Origin2 {
     port: u16,
     /// Request lines received.
     seen: Arc<Mutex<Vec<String>>>,
+    /// Whole request heads received.
+    heads: Arc<Mutex<Vec<String>>>,
     /// TLS handshakes started (TCP connections accepted).
     handshakes: Arc<std::sync::atomic::AtomicUsize>,
 }
@@ -96,11 +98,48 @@ impl Origin2 {
             .iter()
             .any(|l| l.split(' ').nth(1) == Some(path))
     }
+
+    /// The head of the request for `path` (without its query).
+    fn head(&self, path: &str) -> Option<String> {
+        let heads = self.heads.lock().unwrap();
+        heads
+            .iter()
+            .find(|h| {
+                let target = h.split(' ').nth(1).unwrap_or("");
+                target.split('?').next() == Some(path)
+            })
+            .cloned()
+    }
+
+    async fn wait_for(&self, path: &str) -> String {
+        let deadline = Instant::now() + Duration::from_secs(60);
+        loop {
+            if let Some(h) = self.head(path) {
+                return h;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "no request for {path}; got {:?}",
+                self.seen.lock().unwrap()
+            );
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    }
 }
 
 /// An HTTPS origin on 127.0.0.1 serving a small page over HTTP/1.1, with the
 /// certificate chain `chain` (made by the caller).
 async fn https_origin(key: Arc<rustls::sign::CertifiedKey>) -> Origin2 {
+    https_site(key, |_| None).await
+}
+
+/// [`https_origin`] with pages of its own: `page` gives the content type and
+/// body for a request target, or `None` for the small page.
+async fn https_site(
+    key: Arc<rustls::sign::CertifiedKey>,
+    page: impl Fn(&str) -> Option<(&'static str, String)> + Send + Sync + 'static,
+) -> Origin2 {
+    let page = Arc::new(page);
     #[derive(Debug)]
     struct Fixed(Arc<rustls::sign::CertifiedKey>);
     impl rustls::server::ResolvesServerCert for Fixed {
@@ -123,13 +162,15 @@ async fn https_origin(key: Arc<rustls::sign::CertifiedKey>) -> Origin2 {
     let port = l.local_addr().unwrap().port();
     let seen = Arc::new(Mutex::new(Vec::new()));
     let s2 = seen.clone();
+    let heads = Arc::new(Mutex::new(Vec::new()));
+    let heads2 = heads.clone();
     let handshakes = Arc::new(std::sync::atomic::AtomicUsize::new(0));
     let h2 = handshakes.clone();
     tokio::spawn(async move {
         while let Ok((s, _)) = l.accept().await {
             h2.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
             let acceptor = acceptor.clone();
-            let seen = s2.clone();
+            let (seen, heads, page) = (s2.clone(), heads2.clone(), page.clone());
             tokio::spawn(async move {
                 let Ok(mut s) = acceptor.accept(s).await else {
                     return;
@@ -146,13 +187,30 @@ async fn https_origin(key: Arc<rustls::sign::CertifiedKey>) -> Origin2 {
                     };
                     let head = String::from_utf8_lossy(&buf[..end]).to_string();
                     buf.drain(..end + 4);
+                    let body: usize = head
+                        .lines()
+                        .filter_map(|l| l.split_once(':'))
+                        .find(|(n, _)| n.eq_ignore_ascii_case("content-length"))
+                        .map_or(0, |(_, v)| v.trim().parse().unwrap());
+                    while buf.len() < body {
+                        match s.read(&mut chunk).await {
+                            Ok(0) | Err(_) => return,
+                            Ok(n) => buf.extend_from_slice(&chunk[..n]),
+                        }
+                    }
+                    buf.drain(..body);
                     seen.lock()
                         .unwrap()
                         .push(head.lines().next().unwrap_or("").to_string());
-                    let body = "<html><head><title>OxyTalon managed browser test</title></head>\
-                                <body><h1>intercepted</h1></body></html>";
+                    let (kind, body) =
+                        page(head.split(' ').nth(1).unwrap_or("")).unwrap_or_else(|| {
+                            let small = "<html><head><title>OxyTalon managed browser test\
+                                         </title></head><body><h1>intercepted</h1></body></html>";
+                            ("text/html", small.to_string())
+                        });
+                    heads.lock().unwrap().push(head);
                     let resp = format!(
-                        "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: {}\r\n\r\n{body}",
+                        "HTTP/1.1 200 OK\r\nContent-Type: {kind}\r\nContent-Length: {}\r\n\r\n{body}",
                         body.len()
                     );
                     if s.write_all(resp.as_bytes()).await.is_err() {
@@ -165,6 +223,7 @@ async fn https_origin(key: Arc<rustls::sign::CertifiedKey>) -> Origin2 {
     Origin2 {
         port,
         seen,
+        heads,
         handshakes,
     }
 }
@@ -396,7 +455,7 @@ async fn managed_browser_loads_https_through_the_proxy_without_certificate_error
     );
 }
 
-/// Without `--wait`, the command returns as soon as the browser runs, even
+/// Without `--wait` and the link, the command returns as soon as the browser runs, even
 /// with stdout a pipe (on Windows the browser must not inherit it), and the
 /// profile stays until the browser has exited; then a later launch's sweep
 /// removes it.
@@ -413,7 +472,7 @@ async fn detached_browser_does_not_hold_the_output_and_its_profile_is_swept() {
     let (code, v) = blocking(move || {
         oxy(
             &pp,
-            &["browser", "--browser-arg=--headless=new"],
+            &["browser", "--no-link", "--browser-arg=--headless=new"],
             Duration::from_secs(60),
         )
     })
@@ -423,6 +482,7 @@ async fn detached_browser_does_not_hold_the_output_and_its_profile_is_swept() {
     let d = &v["data"]["launched"];
     assert_eq!(v["data"]["waited"], false);
     assert_eq!(d["url"], "about:blank");
+    assert_eq!(d["linked"], false);
     let pid = d["pid"].as_u64().unwrap() as u32;
     let profile = PathBuf::from(d["profile_dir"].as_str().unwrap());
     let root = tmp_of(&p);
@@ -476,4 +536,212 @@ async fn detached_browser_does_not_hold_the_output_and_its_profile_is_swept() {
         );
         tokio::time::sleep(Duration::from_millis(300)).await;
     }
+}
+
+/// Whether the browser was given this request's headers by the link: it then
+/// sends them sorted, so `Accept` before `User-Agent`; on its own it sends
+/// them the other way round.
+fn went_through_the_link(head: &str) -> bool {
+    let at = |name: &str| {
+        head.lines()
+            .position(|l| l.to_ascii_lowercase().starts_with(name))
+            .unwrap_or_else(|| panic!("no {name} in {head}"))
+    };
+    at("accept:") < at("user-agent:")
+}
+
+#[cfg(unix)]
+fn alive(pid: u32) -> bool {
+    let out = Command::new("ps")
+        .args(["-o", "stat=", "-p", &pid.to_string()])
+        .output()
+        .unwrap();
+    let stat = String::from_utf8_lossy(&out.stdout).trim().to_string();
+    !stat.is_empty() && !stat.starts_with('Z')
+}
+
+fn stop(pid: u32) {
+    let status = if cfg!(windows) {
+        Command::new("taskkill")
+            .args(["/F", "/T", "/PID", &pid.to_string()])
+            .status()
+    } else {
+        Command::new("kill")
+            .args(["-KILL", &pid.to_string()])
+            .status()
+    };
+    assert!(status.unwrap().success());
+}
+
+async fn wait_until(what: &str, limit: Duration, done: impl Fn() -> bool) {
+    let deadline = Instant::now() + limit;
+    while !done() {
+        assert!(Instant::now() < deadline, "{what}");
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+}
+
+/// The browser `oxytalon browser` opens is linked: the command returns, a
+/// process of its own holds the link, every kind of request goes through it
+/// and works, and **no target ever sees a label**, not even one whose TLS
+/// the proxy relays unread. When the browser ends, its profile goes; when
+/// the holder ends, the browser does.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_linked_browser_works_and_its_labels_stay_inside() {
+    const LABEL: &str = "x-oxytalon-page";
+    if browser().is_none() {
+        return;
+    }
+    let dir = tempdir();
+    let (p, engine) = serve_project(dir.path()).await;
+    // Relayed unread, so the browser sees this origin's own certificate: one
+    // with the project's leaf key, which it trusts.
+    let relayed = https_origin(engine.ca().unwrap().leaf("127.0.0.1").unwrap()).await;
+    engine
+        .set_tls_passthrough(
+            &Origin::User("t".into()),
+            vec![format!("127.0.0.1:{}", relayed.port)],
+        )
+        .unwrap();
+    let relayed_url = format!("https://127.0.0.1:{}/relayed", relayed.port);
+    let origin = https_site(
+        untrusted_leaf(&dir.path().join("other-ca")),
+        move |target| {
+            let html = |s: String| Some(("text/html", s));
+            match target {
+                "/start" => html(format!(
+                    "<iframe src=/frame></iframe><script>
+                 fetch('/post', {{ method: 'POST', body: 'x'.repeat(300000) }});
+                 fetch('/forged', {{ headers: {{ 'X-OxyTalon-Page': 'forged' }} }});
+                 new Worker('/worker.js');
+                 fetch('{relayed_url}', {{ mode: 'no-cors' }});
+                 window.open('/popup');
+                 fetch('/report?webdriver=' + navigator.webdriver);
+                 </script>"
+                )),
+                "/popup" => html("<script>fetch('/from-popup')</script>".into()),
+                "/frame" => html("<script>fetch('/from-frame')</script>".into()),
+                "/worker.js" => Some(("text/javascript", "fetch('/from-worker')".into())),
+                _ => None,
+            }
+        },
+    )
+    .await;
+
+    let open = async |url: String| {
+        let pp = p.clone();
+        let (code, v) = blocking(move || {
+            oxy(
+                &pp,
+                &[
+                    "browser",
+                    "--url",
+                    &url,
+                    "--browser-arg=--headless=new",
+                    "--browser-arg=--disable-popup-blocking",
+                ],
+                Duration::from_secs(90),
+            )
+        })
+        .await;
+        assert_eq!(code, 0, "{v}");
+        let d = v["data"]["launched"].clone();
+        assert_eq!(d["linked"], true, "{v}");
+        let profile = PathBuf::from(d["profile_dir"].as_str().unwrap());
+        (d["pid"].as_u64().unwrap() as u32, profile)
+    };
+    let (pid, profile) = open(format!("https://127.0.0.1:{}/start", origin.port)).await;
+
+    for path in [
+        "/start",
+        "/frame",
+        "/from-frame",
+        "/forged",
+        "/worker.js",
+        "/from-worker",
+        "/popup",
+        "/from-popup",
+    ] {
+        let head = origin.wait_for(path).await;
+        assert!(went_through_the_link(&head), "{path} was missed: {head}");
+    }
+    let post = origin.wait_for("/post").await.to_ascii_lowercase();
+    assert!(post.contains("content-length: 300000"), "{post}");
+    let report = origin.wait_for("/report").await;
+    assert!(
+        report.starts_with("GET /report?webdriver=false "),
+        "{report}"
+    );
+
+    // Not labelled, so the browser's own order of headers is left alone.
+    let head = relayed.wait_for("/relayed").await;
+    assert!(!went_through_the_link(&head), "{head}");
+
+    for o in [&origin, &relayed] {
+        for h in o.heads.lock().unwrap().iter() {
+            assert!(!h.to_ascii_lowercase().contains(LABEL), "{h}");
+        }
+    }
+    let pp = p.clone();
+    let (_, v) = blocking(move || {
+        oxy(
+            &pp,
+            &["flows", "query", &format!("req.head~\"{LABEL}\"")],
+            Duration::from_secs(30),
+        )
+    })
+    .await;
+    assert_eq!(v["data"]["flows"].as_array().map(Vec::len), Some(0), "{v}");
+    assert!(
+        engine
+            .audit(100)
+            .unwrap()
+            .iter()
+            .any(|e| e.action == "browser.launch" && e.args["linked"] == true)
+    );
+
+    // The browser ends: whoever held it takes the profile away.
+    assert!(profile.exists());
+    stop(pid);
+    wait_until("the profile stayed", Duration::from_secs(30), || {
+        !profile.exists()
+    })
+    .await;
+
+    // The holder ends: the browser does not run on without its link.
+    #[cfg(unix)]
+    {
+        let (pid, _) = open("about:blank".into()).await;
+        let out = Command::new("ps")
+            .args(["-o", "ppid=", "-p", &pid.to_string()])
+            .output()
+            .unwrap();
+        let holder: u32 = String::from_utf8_lossy(&out.stdout).trim().parse().unwrap();
+        assert!(holder > 1);
+        stop(holder);
+        wait_until("the browser stayed", Duration::from_secs(30), || {
+            !alive(pid)
+        })
+        .await;
+    }
+}
+
+/// Why a browser cannot be opened comes from the background process in its
+/// own words, and nothing is left running.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_linked_launch_that_fails_says_why() {
+    let dir = tempdir();
+    let (p, _engine) = serve_project(dir.path()).await;
+    let missing = dir.path().join("no-such-browser").display().to_string();
+    let (code, v) = blocking(move || {
+        oxy(
+            &p,
+            &["browser", "--browser", &missing],
+            Duration::from_secs(60),
+        )
+    })
+    .await;
+    assert_ne!(code, 0);
+    let e = v["error"]["message"].as_str().unwrap();
+    assert!(e.contains("no-such-browser"), "{e}");
 }

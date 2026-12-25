@@ -88,7 +88,18 @@ const RESERVED: &[&str] = &[
     "--ignore-certificate-errors",
     "--ignore-certificate-errors-spki-list",
     "--winhttp-proxy-resolver",
+    "--remote-debugging-pipe",
+    "--remote-debugging-io-pipes",
 ];
+
+/// Switches that make the browser print or save one page and exit. A linked
+/// browser starts on an empty page, so they would get that one.
+const ONE_SHOT: &[&str] = &["--dump-dom", "--screenshot", "--print-to-pdf"];
+
+/// Chromium marks a browser with a DevTools pipe as automated, so pages see
+/// `navigator.webdriver`. A person drives this one: pages must behave as
+/// they do for any visitor.
+const NOT_AUTOMATED: &str = "--disable-blink-features=AutomationControlled";
 
 /// What the browser is started with.
 pub struct Launch<'a> {
@@ -96,7 +107,11 @@ pub struct Launch<'a> {
     pub proxy: SocketAddr,
     /// SHA-256 of the SubjectPublicKeyInfo of the project's leaf key.
     pub leaf_spki_sha256: &'a [u8; 32],
+    /// The page to open. A linked browser starts on an empty page instead,
+    /// and is sent here once the link is up, so this load is seen too.
     pub url: &'a str,
+    /// Start with the DevTools pipe ([`crate::Piped`]).
+    pub linked: bool,
     /// Extra switches from the user, after OxyTalon's.
     pub extra: &'a [OsString],
 }
@@ -140,8 +155,17 @@ pub fn check_extra(extra: &[OsString]) -> Result<(), Error> {
     Ok(())
 }
 
+/// Whether the user's switches ask for one page and an exit (see
+/// [`ONE_SHOT`]), which a linked browser cannot do.
+pub fn is_one_shot(extra: &[OsString]) -> bool {
+    extra.iter().any(|a| {
+        let s = a.to_string_lossy();
+        ONE_SHOT.contains(&s.split('=').next().unwrap_or(""))
+    })
+}
+
 /// The full argument list, in order: profile, proxy, certificate, quiet
-/// switches, the user's switches, then the URL.
+/// switches, the link's, the user's switches, then the URL.
 pub fn build(l: &Launch<'_>) -> Vec<OsString> {
     let mut user_data_dir = OsString::from("--user-data-dir=");
     user_data_dir.push(l.profile.as_os_str());
@@ -164,8 +188,13 @@ pub fn build(l: &Launch<'_>) -> Vec<OsString> {
         .into(),
     ];
     args.extend(QUIET_FLAGS.iter().map(|(f, _)| OsString::from(f)));
+    if l.linked {
+        args.push("--remote-debugging-pipe".into());
+        // Of two such switches the browser takes the last: the user's wins.
+        args.push(NOT_AUTOMATED.into());
+    }
     args.extend(l.extra.iter().cloned());
-    args.push(l.url.into());
+    args.push(if l.linked { "about:blank" } else { l.url }.into());
     args
 }
 
@@ -174,6 +203,10 @@ mod tests {
     use super::*;
 
     fn launch_args(extra: &[OsString]) -> Vec<String> {
+        args_of(extra, false)
+    }
+
+    fn args_of(extra: &[OsString], linked: bool) -> Vec<String> {
         let key = [7u8; 32];
         build(&Launch {
             profile: Path::new("/tmp/oxytalon-browser-1-ab0"),
@@ -181,6 +214,7 @@ mod tests {
             leaf_spki_sha256: &key,
             url: "https://app.acme.test/",
             extra,
+            linked,
         })
         .into_iter()
         .map(|a| a.into_string().unwrap())
@@ -214,6 +248,7 @@ mod tests {
             leaf_spki_sha256: &[0; 32],
             url: "about:blank",
             extra: &[],
+            linked: false,
         });
         assert!(ipv6.contains(&OsString::from("--proxy-server=http://[::1]:9")));
     }
@@ -228,6 +263,26 @@ mod tests {
     }
 
     #[test]
+    fn a_linked_browser_gets_a_pipe_and_starts_on_an_empty_page() {
+        let a = args_of(&["--window-size=800,600".into()], true);
+        assert!(a.contains(&"--remote-debugging-pipe".to_string()));
+        assert!(!a.iter().any(|s| s.starts_with("--remote-debugging-port")));
+        assert!(a.contains(&NOT_AUTOMATED.to_string()));
+        assert_eq!(a.last().unwrap(), "about:blank");
+        assert!(a.contains(&"--proxy-server=http://127.0.0.1:41234".to_string()));
+        assert!(
+            !launch_args(&[])
+                .iter()
+                .any(|s| s.contains("debugging") || s == NOT_AUTOMATED)
+        );
+        assert!(is_one_shot(&[
+            "--headless=new".into(),
+            "--screenshot=/tmp/a.png".into()
+        ]));
+        assert!(!is_one_shot(&["--headless=new".into()]));
+    }
+
+    #[test]
     fn reserved_switches_and_bad_urls_are_refused() {
         for bad in [
             "--proxy-server=http://evil:1",
@@ -236,6 +291,8 @@ mod tests {
             "--ignore-certificate-errors-spki-list=AAAA",
             "--no-proxy-server",
             "--proxy-pac-url=http://x/p.pac",
+            "--remote-debugging-pipe",
+            "--remote-debugging-io-pipes=3,4",
             "https://not-a-switch/",
         ] {
             assert!(check_extra(&[bad.into()]).is_err(), "{bad} accepted");

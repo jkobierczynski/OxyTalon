@@ -7,7 +7,7 @@ use std::sync::{Arc, Mutex};
 use oxytalon_model::scope::SystemScope;
 use oxytalon_model::{NewFlow, Origin, Scheme, Scope, ScopeLayers};
 use oxytalon_net::{Connector, Resolver};
-use oxytalon_proxy::{CertificateAuthority, FlowSink, Proxy, ProxyConfig};
+use oxytalon_proxy::{CertificateAuthority, FlowSink, PAGE_LABEL, Proxy, ProxyConfig};
 use rustls::pki_types::ServerName;
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
@@ -22,7 +22,8 @@ impl FlowSink for Sink {
 }
 
 /// A tiny origin server: answers every request with its method and path,
-/// keeping the connection open. Chunked request bodies are echoed back.
+/// keeping the connection open. Chunked request bodies are echoed back. A page
+/// label that got through to the origin is reported in the answer.
 async fn serve_origin<S: AsyncRead + AsyncWrite + Unpin>(mut s: S) {
     let mut buf = bytes::BytesMut::new();
     let limits = oxytalon_http::Limits::default();
@@ -41,10 +42,15 @@ async fn serve_origin<S: AsyncRead + AsyncWrite + Unpin>(mut s: S) {
         .await
         .unwrap();
         let body = format!(
-            "{} {} body={}",
+            "{} {} body={}{}",
             String::from_utf8_lossy(head.method()),
             String::from_utf8_lossy(head.target()),
-            wire.len()
+            wire.len(),
+            if head.has_header(PAGE_LABEL) {
+                " LABELLED"
+            } else {
+                ""
+            }
         );
         let resp = format!(
             "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nX-Origin: yes\r\n\r\n{body}",
@@ -226,6 +232,47 @@ async fn plain_http_forward_proxy_with_keep_alive() {
     );
 }
 
+/// A linked browser labels its requests for the proxy. Whoever sends such a
+/// header, the target never gets it, no flow holds it, and it is no hook's
+/// doing: the request is kept as the browser made it.
+#[tokio::test]
+async fn page_labels_never_leave_the_proxy() {
+    let origin = plain_origin().await;
+    let h = start(&allow_local(&[origin.port()])).await;
+    let mut c = TcpStream::connect(h.proxy).await.unwrap();
+    let port = origin.port();
+    c.write_all(
+        format!(
+            "POST http://127.0.0.1:{port}/a HTTP/1.1\r\nx-oxytalon-page: t-1\r\nHost: 127.0.0.1:{port}\r\n\
+             X-OxyTalon-Page : forged\r\n\tfolded\r\nContent-Length: 3\r\nX-OXYTALON-PAGE: t-2\r\n\r\nabc"
+        )
+        .as_bytes(),
+    )
+    .await
+    .unwrap();
+    assert_eq!(read_response(&mut c).await, (200, "POST /a body=3".into()));
+    // A refused request is recorded without it too.
+    c.write_all(
+        b"GET http://127.0.0.1:1/no HTTP/1.1\r\nHost: 127.0.0.1:1\r\nX-OxyTalon-Page: t-3\r\n\r\n",
+    )
+    .await
+    .unwrap();
+    assert_eq!(read_response(&mut c).await.0, 403);
+
+    let flows = h.sink.0.lock().unwrap().clone();
+    assert_eq!(flows.len(), 2);
+    assert_eq!(
+        String::from_utf8_lossy(&flows[0].request.head),
+        format!("POST /a HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nContent-Length: 3\r\n\r\n")
+    );
+    for f in &flows {
+        assert!(f.original_request.is_none());
+        assert!(f.hooks.is_empty(), "{:?}", f.hooks);
+        let head = String::from_utf8_lossy(&f.request.head).to_ascii_lowercase();
+        assert!(!head.contains(PAGE_LABEL), "{head}");
+    }
+}
+
 #[tokio::test]
 async fn connect_intercepts_tls_with_project_ca() {
     let origin = tls_origin().await;
@@ -255,16 +302,21 @@ async fn connect_intercepts_tls_with_project_ca() {
         .connect(ServerName::try_from("localhost").unwrap(), c)
         .await
         .expect("minted leaf is trusted");
-    tls.write_all(b"GET /secret HTTP/1.1\r\nHost: localhost\r\n\r\n")
+    tls.write_all(b"GET /secret HTTP/1.1\r\nHost: localhost\r\nX-OxyTalon-Page: t-1\r\n\r\n")
         .await
         .unwrap();
     assert_eq!(
         read_response(&mut tls).await,
-        (200, "GET /secret body=0".into())
+        (200, "GET /secret body=0".into()),
+        "a page label never reaches the target"
     );
 
     let flows = h.sink.0.lock().unwrap().clone();
     let f = flows.last().unwrap();
+    assert_eq!(
+        f.request.head, b"GET /secret HTTP/1.1\r\nHost: localhost\r\n\r\n",
+        "and is not recorded"
+    );
     assert_eq!(
         (f.scheme, f.host.as_str(), f.port),
         (Scheme::Https, "localhost", port)

@@ -12,6 +12,7 @@ fn launch() -> BrowserLaunch {
         profile_dir: "/tmp/oxytalon-browser-1-ab0".into(),
         url: "https://app.acme.test/".into(),
         pid: 4242,
+        linked: true,
     }
 }
 
@@ -36,6 +37,7 @@ fn browser_launch_is_audited() {
     assert_eq!(e.actor, "user:t");
     assert_eq!(e.args["proxy"], "127.0.0.1:41000");
     assert_eq!(e.args["pid"], 4242);
+    assert_eq!(e.args["linked"], true);
     assert_eq!(e.args["url"], "https://app.acme.test/");
 
     let mut bad = launch();

@@ -1316,7 +1316,7 @@ impl App {
             }
             Reply::BrowserOpened(l) => {
                 self.log.info(format!(
-                    "opened {} (pid {}) with proxy {}{}; profile {}",
+                    "opened {} (pid {}) with proxy {}{}{}; profile {}",
                     l.browser.name,
                     l.pid,
                     l.proxy,
@@ -1324,6 +1324,11 @@ impl App {
                         " (started for it)"
                     } else {
                         ""
+                    },
+                    if l.linked {
+                        ""
+                    } else {
+                        ", without the DevTools link (is the oxytalon binary an older version?)"
                     },
                     l.profile_dir.display()
                 ));
