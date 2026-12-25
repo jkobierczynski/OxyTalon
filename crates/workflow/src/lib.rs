@@ -86,6 +86,7 @@ pub const JOB_TOOLS: &[&str] = &[
     "smuggle",
     "api_authz",
     "js_map_fetch",
+    "js_chunk_fetch",
     "api_undocumented",
     "api_rematch",
     "api_infer",

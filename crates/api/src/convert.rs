@@ -2299,6 +2299,41 @@ pub fn js_map_fetch_spec_from_pb(
     }
 }
 
+pub fn js_chunk_fetch_spec_from_pb(
+    r: pb::StartJsChunkFetchRequest,
+) -> oxytalon_core::jschunk_fetch::JsChunkFetchSpec {
+    let d = oxytalon_core::jschunk_fetch::JsChunkFetchSpec::default();
+    oxytalon_core::jschunk_fetch::JsChunkFetchSpec {
+        assets: r
+            .assets
+            .into_iter()
+            .map(|a| a.trim().to_string())
+            .filter(|a| !a.is_empty())
+            .collect(),
+        host: r.host.filter(|h| !h.trim().is_empty()),
+        retry: r.retry,
+        follow: r.follow.unwrap_or(d.follow),
+        rate: if r.rate_per_s <= 0.0 {
+            d.rate
+        } else {
+            r.rate_per_s
+        },
+        max_requests: if r.max_requests == 0 {
+            d.max_requests
+        } else {
+            r.max_requests
+        },
+        timeout_ms: if r.timeout_ms == 0 {
+            d.timeout_ms
+        } else {
+            r.timeout_ms
+        },
+        max_duration_ms: r.max_duration_ms,
+        session: session_sel(r.session_profile),
+        resolved: None,
+    }
+}
+
 /// A retest's spec. Findings by id win over the filter; without either the
 /// engine refuses it.
 pub fn retest_spec_from_pb(

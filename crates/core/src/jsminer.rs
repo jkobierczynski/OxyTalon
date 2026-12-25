@@ -7,7 +7,7 @@
 //! hash only links the new flow), and what it holds goes to the store
 //! (`oxytalon_store::jsminer`): endpoints, parameters, hosts, GraphQL
 //! operations, secrets (also the passive scanner's general patterns),
-//! source-map references and weaknesses. A map inlined as a `data:` URL is
+//! source-map references, weaknesses and chunks. A map inlined as a `data:` URL is
 //! analysed as an asset of its own, and so is each application source a
 //! map carries, linked to their parent. The analysis's hints become
 //! findings (source `jsminer`, values redacted), and the parameter names go
@@ -15,7 +15,9 @@
 //!
 //! Nothing here sends a request: a referenced map is only marked
 //! `referenced` until it shows up in traffic, or a map-fetch job
-//! (`crate::jsmap_fetch`) fetches it.
+//! (`crate::jsmap_fetch`) fetches it, and the script files a site loads
+//! only later (its chunks) are only listed until a chunk-fetch job
+//! (`crate::jschunk_fetch`) does.
 
 use oxytalon_jsminer::{Asset, AssetKind, Hint, ItemKind, Limits, Report};
 use oxytalon_model::{
@@ -105,11 +107,7 @@ impl Engine {
                 return out;
             }
         }
-        let header_map = ["sourcemap", "x-sourcemap"]
-            .iter()
-            .map(|h| crate::crawl::header_value(f.response_head, h))
-            .find(|v| !v.is_empty())
-            .and_then(|v| oxytalon_jsminer::sourcemap::map_from_header(&url, &v));
+        let header_map = header_map(&url, f.response_head);
         let ff = FindingFlow {
             id: f.id,
             scheme: f.scheme,
@@ -173,6 +171,97 @@ impl Engine {
             .unwrap_or(0)
     }
 
+    /// A script the chunk-fetch job fetched (flow `ff.id`): analysed and
+    /// recorded like a captured one. Returns its hash.
+    pub(crate) fn mine_fetched_script(
+        &self,
+        ff: &FindingFlow<'_>,
+        url: &str,
+        head: &[u8],
+        body: &[u8],
+        out: &mut Mined,
+    ) -> String {
+        let hash = sha256_hex(body);
+        let linked = self.store().link_js_flow(&hash, ff.id);
+        match linked {
+            Ok(true) => {}
+            Ok(false) => {
+                let job = Job {
+                    url: url.to_string(),
+                    kind: AssetKind::Script,
+                    body,
+                    hash: hash.clone(),
+                    link: Some(ff.id),
+                    parent: None,
+                    header_map: header_map(url, head),
+                };
+                self.mine_asset(ff, job, out);
+            }
+            Err(e) => tracing::warn!(flow = ff.id, error = %e, "JS Miner: linking failed"),
+        }
+        hash
+    }
+
+    /// Look for chunks in an asset analysed before JS Miner did, reading
+    /// it again from one of its flows.
+    pub(crate) fn find_older_chunks(
+        &self,
+        reader: &oxytalon_store::FlowReader,
+        hash: &str,
+        flow: i64,
+    ) -> Result<(), Error> {
+        let asset = reader.js_asset(hash)?;
+        let read = asset.and_then(|a| {
+            let kind = AssetKind::parse(&a.kind)?;
+            let r = self.js_response(reader, flow).ok()?;
+            Some((a, kind, r.body))
+        });
+        // An asset whose flow is gone is marked as looked at all the same.
+        let Some((asset, kind, body)) = read else {
+            self.store().add_js_chunks(hash, &[], "[]")?;
+            return Ok(());
+        };
+        let report = oxytalon_jsminer::analyze(
+            &Asset {
+                url: &asset.url,
+                kind,
+                body: &body,
+            },
+            &Limits::default(),
+        );
+        let items = item_rows(&report);
+        let rows: Vec<NewJsItem<'_>> = items
+            .iter()
+            .filter(|i| i.kind == ItemKind::Chunk.as_str())
+            .map(Row::as_new)
+            .collect();
+        let ids = json!(report.chunk_ids).to_string();
+        self.store().add_js_chunks(hash, &rows, &ids)?;
+        Ok(())
+    }
+
+    /// A stored flow's response as the server sent it, decoded.
+    fn js_response(&self, reader: &oxytalon_store::FlowReader, id: i64) -> Result<Decoded, Error> {
+        let flow = reader.flow(id)?;
+        let resp = flow
+            .original_response
+            .as_ref()
+            .or(flow.response.as_ref())
+            .ok_or_else(|| Error::invalid(format!("flow {id} has no response")))?;
+        let raw = reader.body(resp.body_hash.as_deref())?;
+        let decoded = oxytalon_http::decode_message(
+            &resp.head,
+            &raw,
+            resp.body_truncated,
+            &self.decode_limits(),
+        );
+        Ok(Decoded {
+            content_type: oxytalon_store::content_type(&resp.head).unwrap_or_default(),
+            body: decoded.body,
+            flow,
+        })
+    }
+
     /// Analyse one asset, record it with its items and findings, then the
     /// assets derived from it (an inline map, a map's sources).
     fn mine_asset(&self, ff: &FindingFlow<'_>, job: Job<'_>, out: &mut Mined) {
@@ -196,19 +285,10 @@ impl Engine {
         if job.kind != AssetKind::Map {
             scan_secrets(&report, job.body, &mut items);
         }
-        let rows: Vec<NewJsItem<'_>> = items
-            .iter()
-            .map(|i| NewJsItem {
-                kind: &i.kind,
-                value: &i.value,
-                line: i.line,
-                col: i.col,
-                snippet: &i.snippet,
-                extra: i.extra.as_deref(),
-            })
-            .collect();
+        let rows: Vec<NewJsItem<'_>> = items.iter().map(Row::as_new).collect();
         let notes = (!report.notes.is_empty())
             .then(|| serde_json::to_string(&report.notes).unwrap_or_default());
+        let chunk_ids = json!(report.chunk_ids).to_string();
         let asset = NewJsAsset {
             hash: &job.hash,
             kind: job.kind.as_str(),
@@ -221,6 +301,7 @@ impl Engine {
             map_url: map_url.as_deref(),
             map_state,
             parent: job.parent.as_deref(),
+            chunk_ids: Some(&chunk_ids),
         };
         if let Err(e) = self.store().record_js_asset(&asset, &rows) {
             tracing::warn!(flow = ff.id, url = %job.url, error = %e, "JS Miner: asset not stored");
@@ -376,8 +457,8 @@ pub struct JsAssetReq {
 #[serde(default, deny_unknown_fields)]
 pub struct JsItemsReq {
     pub asset: Option<String>,
-    /// `endpoint`, `param`, `host`, `graphql`, `secret`, `sourcemap` or
-    /// `weakness`.
+    /// `endpoint`, `param`, `host`, `graphql`, `secret`, `sourcemap`,
+    /// `weakness` or `chunk`.
     pub kind: Option<String>,
     pub host: Option<String>,
     /// Text in the value (case-insensitive).
@@ -540,35 +621,26 @@ impl Engine {
             }
             (Some(id), None) => {
                 let reader = self.reader();
-                let flow = reader.flow(id)?;
-                let resp = flow
-                    .original_response
-                    .as_ref()
-                    .or(flow.response.as_ref())
-                    .ok_or_else(|| Error::invalid(format!("flow {id} has no response")))?;
-                let raw = reader.body(resp.body_hash.as_deref())?;
-                let decoded = oxytalon_http::decode_message(
-                    &resp.head,
-                    &raw,
-                    resp.body_truncated,
-                    &self.decode_limits(),
-                );
-                let ct = oxytalon_store::content_type(&resp.head).unwrap_or_default();
+                let Decoded {
+                    flow,
+                    content_type: ct,
+                    body,
+                } = self.js_response(&reader, id)?;
                 let kind = match asked {
                     Some(k) => k,
-                    None => oxytalon_jsminer::classify(&ct, &flow.path, &decoded.body).ok_or_else(
-                        || {
+                    None => {
+                        oxytalon_jsminer::classify(&ct, &flow.path, &body).ok_or_else(|| {
                             Error::invalid(format!(
                                 "flow {id} is not JavaScript, an HTML page or a source map \
                                  (content type {ct:?}); pass kind to analyse it anyway"
                             ))
-                        },
-                    )?,
+                        })?
+                    }
                 };
                 let url = opt(&r.url)
                     .map(str::to_string)
                     .unwrap_or_else(|| asset_url(flow.scheme, &flow.host, flow.port, &flow.target));
-                (url, decoded.body, kind)
+                (url, body, kind)
             }
         };
         let report = oxytalon_jsminer::analyze(
@@ -623,6 +695,22 @@ fn is_absolute(target: &str) -> bool {
     head.starts_with("http://") || head.starts_with("https://")
 }
 
+/// A stored response with its codings undone.
+struct Decoded {
+    flow: oxytalon_store::FlowRecord,
+    content_type: String,
+    body: Vec<u8>,
+}
+
+/// The map a `SourceMap` / `X-SourceMap` response header names, resolved.
+fn header_map(url: &str, head: &[u8]) -> Option<String> {
+    ["sourcemap", "x-sourcemap"]
+        .iter()
+        .map(|h| crate::crawl::header_value(head, h))
+        .find(|v| !v.is_empty())
+        .and_then(|v| oxytalon_jsminer::sourcemap::map_from_header(url, &v))
+}
+
 /// An item as the store takes it (owned).
 struct Row {
     kind: String,
@@ -631,6 +719,19 @@ struct Row {
     col: i64,
     snippet: String,
     extra: Option<String>,
+}
+
+impl Row {
+    fn as_new(&self) -> NewJsItem<'_> {
+        NewJsItem {
+            kind: &self.kind,
+            value: &self.value,
+            line: self.line,
+            col: self.col,
+            snippet: &self.snippet,
+            extra: self.extra.as_deref(),
+        }
+    }
 }
 
 fn item_rows(r: &Report) -> Vec<Row> {

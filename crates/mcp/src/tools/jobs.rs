@@ -738,7 +738,7 @@ pub(super) fn tools() -> Vec<Tool> {
         Tool {
             name: "js_map_fetch_start",
             title: "Fetch referenced source maps",
-            description: "Fetch the source maps scripts reference but no browser loaded (kind js_map_fetch, JS Miner's one sending part): one GET per map URL through the scope-checked connector, each a flow with component jsminer. A map that comes back is analysed like a captured one (its application sources become assets; js_assets_list kind=map / kind=source, js_items_list) and may raise findings (findings_list source=jsminer, e.g. jsminer/source-map-exposed); its scripts become map_state fetched, and a referenced map that is not there marks them missing. Give assets (script hashes or 8+ hex prefixes from js_assets_list) or nothing for every script whose map is referenced; guess also tries <script URL>.map. Under policy ask a person approves it once, with the URLs fixed; your budget must cover one request per map URL. Use dry_run first to see the URLs.",
+            description: "Fetch the source maps scripts reference but no browser loaded (kind js_map_fetch, JS Miner): one GET per map URL through the scope-checked connector, each a flow with component jsminer. A map that comes back is analysed like a captured one (its application sources become assets; js_assets_list kind=map / kind=source, js_items_list) and may raise findings (findings_list source=jsminer, e.g. jsminer/source-map-exposed); its scripts become map_state fetched, and a referenced map that is not there marks them missing. Give assets (script hashes or 8+ hex prefixes from js_assets_list) or nothing for every script whose map is referenced; guess also tries <script URL>.map. Under policy ask a person approves it once, with the URLs fixed; your budget must cover one request per map URL. Use dry_run first to see the URLs.",
             input_schema: obj(
                 merge(
                     json!({
@@ -751,6 +751,33 @@ pub(super) fn tools() -> Vec<Tool> {
                         "max_duration_s": { "type": "number", "minimum": 0, "description": "Stop after this long (0: no limit)." },
                         "session_profile": { "type": "string", "description": super::SESSION_PROFILE },
                         "dry_run": { "type": "boolean", "description": "List the map URLs; send nothing." }
+                    }),
+                    wait.clone(),
+                ),
+                &[],
+            ),
+            read_only: false,
+            destructive: true,
+            idempotent: false,
+            open_world: true,
+        },
+        Tool {
+            name: "js_chunk_fetch_start",
+            title: "Fetch scripts loaded later",
+            description: "Fetch the script files a site loads only later (kind js_chunk_fetch): bundlers (webpack, Vite, Next.js and others) split a site's code into chunks, and the scripts already captured name the ones no page loaded yet, such as those of an admin area (js_items_list kind=chunk). One GET per URL no recorded flow has, through the scope-checked connector, each a flow with component jsminer. A script that comes back is analysed like a captured one: js_items_list then has its endpoints, parameters and secrets, findings_list source=jsminer its findings. With follow (the default) the job goes on with the chunks the fetched scripts name, on the same origins, up to max_requests. Give assets (script hashes or 8+ hex prefixes from js_assets_list), a host, or nothing for every script. Under policy ask a person approves it once; your budget must cover max_requests, or one request per URL with follow off. Use dry_run first to see the URLs.",
+            input_schema: obj(
+                merge(
+                    json!({
+                        "assets": { "type": "array", "items": { "type": "string" }, "description": "The scripts whose chunks to fetch, by hash or a unique prefix of 8+ hex; empty: every script and page analysed." },
+                        "host": { "type": "string", "description": "Only scripts on this host (when assets is empty)." },
+                        "retry": { "type": "boolean", "description": "Also ask again for URLs that were answered before without a script (404, 403, an HTML page)." },
+                        "follow": { "type": "boolean", "description": "Go on with the chunks that fetched scripts name (default true)." },
+                        "rate_per_s": { "type": "number", "exclusiveMinimum": 0, "maximum": 1000, "description": "Requests per second (default 5)." },
+                        "max_requests": { "type": "integer", "minimum": 1, "maximum": 5000, "description": "The most scripts to fetch (default 300)." },
+                        "timeout_ms": { "type": "integer", "minimum": 0, "description": "Per-request timeout in milliseconds (default 15000)." },
+                        "max_duration_s": { "type": "number", "minimum": 0, "description": "Stop after this long (0: no limit)." },
+                        "session_profile": { "type": "string", "description": super::SESSION_PROFILE },
+                        "dry_run": { "type": "boolean", "description": "List the script URLs; send nothing." }
                     }),
                     wait.clone(),
                 ),
@@ -894,6 +921,7 @@ pub(super) async fn call(ctx: &Ctx, name: &str, a: &Args<'_>) -> Option<R> {
         "browser_crawl_settings" => browser_crawl_settings(ctx, a).await,
         "smuggle_techniques_list" => smuggle_techniques_list(ctx, a).await,
         "js_map_fetch_start" => js_map_fetch_start(ctx, a).await,
+        "js_chunk_fetch_start" => js_chunk_fetch_start(ctx, a).await,
         "retest_start" => retest_start(ctx, a).await,
         "miner_inputs_list" => miner_inputs_list(ctx, a).await,
         "miner_words_list" => miner_words_list(ctx, a).await,
@@ -2603,6 +2631,41 @@ async fn js_map_fetch_start(ctx: &Ctx, a: &Args<'_>) -> R {
     if let Some(id) = job_id_of(&v) {
         v["next"] = json!(format!(
             "follow it with job_status id={id} (wait_s to wait for the end); then js_assets_list kind=map and kind=source, js_items_list, findings_list source=jsminer; job_cancel id={id} stops it"
+        ));
+    }
+    Ok(v)
+}
+
+async fn js_chunk_fetch_start(ctx: &Ctx, a: &Args<'_>) -> R {
+    let dry_run = a.flag("dry_run")?;
+    let req = pb::StartJsChunkFetchRequest {
+        assets: a.strs("assets")?,
+        host: a.str("host")?,
+        retry: a.flag("retry")?,
+        follow: a.bool("follow")?,
+        rate_per_s: a.num("rate_per_s")?.unwrap_or(0.0),
+        max_requests: a.uint("max_requests")?.unwrap_or(0),
+        timeout_ms: a.uint("timeout_ms")?.unwrap_or(0),
+        max_duration_ms: match a.num("max_duration_s")? {
+            Some(s) if s > 0.0 => (s * 1000.0).round() as u64,
+            _ => 0,
+        },
+        session_profile: a.str("session_profile")?,
+        dry_run,
+    };
+    let r = ctx.client().start_js_chunk_fetch(ctx.req(req)).await;
+    if dry_run {
+        let j = r?.into_inner();
+        return Ok(json!({
+            "dry_run": true,
+            "job": job_json(&j),
+            "next": "nothing was sent; call js_chunk_fetch_start again without dry_run to start it",
+        }));
+    }
+    let mut v = started(ctx, a, r).await?;
+    if let Some(id) = job_id_of(&v) {
+        v["next"] = json!(format!(
+            "follow it with job_status id={id} (wait_s to wait for the end); then job_results id={id} (what came back), js_items_list, findings_list source=jsminer; job_cancel id={id} stops it"
         ));
     }
     Ok(v)

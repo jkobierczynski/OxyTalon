@@ -40,6 +40,7 @@ use crate::crawl::CrawlSpec;
 use crate::discover::DiscoverSpec;
 use crate::dom_scan::DomScanSpec;
 use crate::jobs::{FollowRedirects, FuzzSpec, JobLimits, JobSource, PointSpec};
+use crate::jschunk_fetch::JsChunkFetchSpec;
 use crate::jsmap_fetch::JsMapFetchSpec;
 use crate::mine::MineSpec;
 use crate::session::SessionSel;
@@ -378,6 +379,16 @@ fn allowed_keys(tool: &str) -> &'static [&'static str] {
             "host",
             "assets",
             "guess",
+            "max_requests",
+            "rate",
+            "max_duration_ms",
+            "session_profile",
+        ],
+        "js_chunk_fetch" => &[
+            "host",
+            "assets",
+            "retry",
+            "follow",
             "max_requests",
             "rate",
             "max_duration_ms",
@@ -739,6 +750,40 @@ async fn start(
             s.rate = lim.rate(p.f64("rate")?.or(Some(s.rate)));
             s.max_duration_ms = lim.duration(p.u64("max_duration_ms")?);
             engine.start_js_map_fetch(actor, s)?
+        }
+        "js_chunk_fetch" => {
+            let host = p.str("host")?;
+            let assets = p.list("assets")?;
+            if host.is_none() && assets.is_empty() {
+                return Err(Error::invalid(
+                    "js_chunk_fetch needs host (the scripts' host) or assets",
+                ));
+            }
+            let mut s = JsChunkFetchSpec {
+                assets,
+                host,
+                retry: p.bool("retry", false)?,
+                follow: p.bool("follow", true)?,
+                session: p.session()?,
+                ..JsChunkFetchSpec::default()
+            };
+            s.max_requests = lim.requests(p.u64("max_requests")?.or(Some(s.max_requests)));
+            s.rate = lim.rate(p.f64("rate")?.or(Some(s.rate)));
+            s.max_duration_ms = lim.duration(p.u64("max_duration_ms")?);
+            // Scripts name files on other hosts too (a CDN): only those
+            // the policy allows are fetched, and the job follows to no
+            // other host than it starts with.
+            engine.js_chunk_fetch_planned(&mut s)?;
+            let targets = s.resolved.get_or_insert_default();
+            let first = targets.first().map(|t| t.url.clone()).unwrap_or_default();
+            targets
+                .retain(|t| Url::parse(&t.url).is_some_and(|u| guard.policy.allows_host(&u.host)));
+            if targets.is_empty() {
+                return Ok(Started::Refused(format!(
+                    "js_chunk_fetch would fetch {first}, which the policy's hosts do not allow"
+                )));
+            }
+            engine.start_js_chunk_fetch(actor, s)?
         }
         "api_undocumented" => {
             let api = p

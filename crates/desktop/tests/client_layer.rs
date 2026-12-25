@@ -2438,6 +2438,19 @@ fn js_miner_through_the_client_layer() {
         _ => None,
     });
     assert!(err.contains("source map"), "{err}");
+
+    // Nor does a fetch of scripts loaded later when no script names any.
+    h.backend
+        .js_chunk_fetch(oxytalon_api::pb::StartJsChunkFetchRequest {
+            dry_run: true,
+            ..Default::default()
+        });
+    let err = h.wait("chunk fetch error", |_, m| match m {
+        Msg::Error { op, err } if *op == "StartJsChunkFetch" => Some(err.message.clone()),
+        Msg::Reply(Reply::JsChunkFetch(j)) => Some(format!("unexpected job {}", j.state)),
+        _ => None,
+    });
+    assert!(err.contains("loads later"), "{err}");
 }
 
 #[test]

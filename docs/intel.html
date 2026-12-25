@@ -73,6 +73,7 @@
 <tr><td><code>secret</code></td><td>Sentry DSNs, Mapbox, Twilio, SendGrid, Mailgun, Slack and Discord webhooks, Square, Shopify, npm tokens, hard-coded <code>Bearer</code>/<code>Basic</code> values, credential-looking assignments, Firebase and Algolia configs, plus the passive scanner's secret patterns</td></tr>
 <tr><td><code>sourcemap</code></td><td>the map a script references (comment, header or inline <code>data:</code> URL)</td></tr>
 <tr><td><code>weakness</code></td><td>DOM sinks fed a non-constant (<code>innerHTML</code>, <code>document.write</code>, <code>eval</code>, jQuery <code>html</code>, <code>location</code>…), <code>message</code> handlers without an origin check, <code>postMessage(…, "*")</code>, tokens in web storage, <code>__proto__</code> writes, debug flags</td></tr>
+<tr><td><code>chunk</code></td><td>script files the site loads only later, named by a webpack or rspack runtime, <code>import()</code>, Vite's preload list, the Next.js build manifest, workers or module federation</td></tr>
 </table>
 <p>Some items also raise findings (source <code>jsminer</code>): exposed source maps, a DOM XSS or open redirect where a source such as <code>location.hash</code> reaches a sink in the same statement, a missing <code>postMessage</code> origin check, tokens in storage, internal hosts, cloud storage, and secrets. Values are kept whole in the project (and shown to agents with a data-not-instructions note) but redacted in findings and reports. Parameter names also feed Param Miner's learned words (<a href="scanning.html#miner">chapter 15</a>).</p>
 
@@ -86,14 +87,21 @@ oxytalon js analyze --flow 42                      <span class="c"># analyse now
 oxytalon js analyze --file bundle.js</pre>
 
 <h3>30.3 Fetching source maps</h3>
-<p>Browsers do not load source maps unless DevTools is open, so a referenced map is usually not in History. The one sending part of JS Miner fetches them, as a job you start yourself:</p>
+<p>Browsers do not load source maps unless DevTools is open, so a referenced map is usually not in History. JS Miner fetches them, as a job you start yourself:</p>
 <pre>oxytalon js fetch-maps --dry-run                    <span class="c"># every referenced map not yet captured: the URLs</span>
 oxytalon js fetch-maps --host shop.test --guess     <span class="c"># also try &lt;script&gt;.map next to scripts that name none</span>
 oxytalon js fetch-maps 3f2a9c1e</pre>
 <p>One GET per map URL through the scope-checked connector, at 5/s and at most 100 by default. A map that comes back is analysed like a captured one and its sources become assets; a referenced map that does not is marked <code>missing</code>.</p>
 
-<h3>30.4 Desktop and agents</h3>
-<p>The <strong>JS Miner</strong> view lists assets on the left (filter by host, kind, map state, URL) and the selected asset's details and items on the right: hover for the snippet, click to copy, <strong>Copy values</strong> for a wordlist, links to its flows in History. <strong>Fetch maps</strong> and <strong>Preview</strong> start the map job. <strong>Show in JS Miner</strong> on a History flow and <strong>JS Miner…</strong> on a Site map node jump there. Agents read with <code>js_assets_list</code>, <code>js_asset_get</code>, <code>js_items_list</code> and <code>js_analyze</code>; <code>js_map_fetch_start</code> needs approval.</p>
+<h3>30.4 Fetching scripts loaded later</h3>
+<p>Bundlers split a site's code into files (chunks) that load only when a page needs them, so the script of an admin page you never opened is not in History. The scripts that did load name it. This job fetches the missing ones and analyses them like captured scripts, which often shows pages and API calls nobody opened:</p>
+<pre>oxytalon js items --kind chunk --values             <span class="c"># the script files that captured ones name</span>
+oxytalon js fetch-chunks --dry-run                  <span class="c"># those no flow has yet: the URLs, nothing sent</span>
+oxytalon js fetch-chunks --host shop.test</pre>
+<p>One GET per script through the scope-checked connector, at 5/s and at most 300 by default. The job goes on with the scripts the fetched ones name, on the same origins; <code>--no-follow</code> stops that. A URL answered before is not asked again unless you add <code>--retry</code>. A script that comes back as an HTML page counts as missing. Next.js app-router pages are not named in any script, so those stay hidden.</p>
+
+<h3>30.5 Desktop and agents</h3>
+<p>The <strong>JS Miner</strong> view lists assets on the left (filter by host, kind, map state, URL) and the selected asset's details and items on the right: hover for the snippet, click to copy, <strong>Copy values</strong> for a wordlist, links to its flows in History. <strong>Fetch maps</strong> and <strong>Preview</strong> start the map job, <strong>Fetch scripts</strong> and <strong>Preview scripts</strong> the one for scripts loaded later. <strong>Show in JS Miner</strong> on a History flow and <strong>JS Miner…</strong> on a Site map node jump there. Agents read with <code>js_assets_list</code>, <code>js_asset_get</code>, <code>js_items_list</code> and <code>js_analyze</code>; <code>js_map_fetch_start</code> and <code>js_chunk_fetch_start</code> need approval.</p>
 <p><strong>Lab.</strong> Browse Mutillidae and DVWA through the managed browser, then <code>oxytalon js items --kind endpoint --host 192.168.56.101</code>: the AJAX pages and their parameters appear without any request of OxyTalon's own.</p>
 
 <h2 id="highlighter">31. Highlighter &amp; Extractor</h2>

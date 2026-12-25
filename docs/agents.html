@@ -196,6 +196,7 @@ mcp_servers:
 <tr><td><code>js_items_list</code></td><td>read</td><td>What was found: endpoints, parameters, hosts, GraphQL operations, secrets (whole values), source maps and weaknesses, with line and snippet.</td></tr>
 <tr><td><code>js_analyze</code></td><td>read</td><td>Analyse a stored flow's response or given script text now; nothing is stored.</td></tr>
 <tr><td><code>js_map_fetch_start</code></td><td><strong>send</strong></td><td>A <code>js_map_fetch</code> job: fetch the source maps scripts reference (and, with <code>guess</code>, <code>.map</code> next to the script) and analyse them. One approval listing the URLs.</td></tr>
+<tr><td><code>js_chunk_fetch_start</code></td><td><strong>send</strong></td><td>A <code>js_chunk_fetch</code> job: fetch the script files a site loads only later, named by captured scripts, and analyse them. One approval with the first URLs; its cost is <code>max_requests</code>, or one per URL with <code>follow</code> off.</td></tr>
 <tr><th colspan="3">Sequencer</th></tr>
 <tr><td><code>sequencer_capture</code></td><td><strong>send</strong></td><td>Sequencer: send one request many times (samples, default 200) and collect the token each response issues, to test how random session ids, password-reset tokens, CSRF tokens and the like are</td></tr>
 <tr><td><code>sequencer_analyze</code></td><td>read</td><td>Analyse tokens for randomness, in the manner of Burp Sequencer: per character position (distinct values, entropy, chi-square), per bit (monobit, transitions between consecutive samples,…</td></tr>

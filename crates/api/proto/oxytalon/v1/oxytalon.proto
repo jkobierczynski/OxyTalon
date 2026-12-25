@@ -994,10 +994,15 @@ service OxyTalon {
   // Analyse a stored flow's response or a given script now.
   rpc AnalyzeJs(JsJsonRequest) returns (OrganizerJsonReply);
   // Fetch the source maps scripts reference but nobody's browser loaded
-  // (JS Miner's one sending part): one GET per map URL through the
+  // (JS Miner): one GET per map URL through the
   // scope-checked connector; a map that comes back is analysed like a
   // captured one. A job of kind js_map_fetch (dry_run: preview).
   rpc StartJsMapFetch(StartJsMapFetchRequest) returns (Job);
+  // Fetch the script files captured scripts load only later (their chunks)
+  // and no recorded flow has: one GET per URL through the scope-checked
+  // connector; a script that comes back is analysed like a captured one. A
+  // job of kind js_chunk_fetch (dry_run: preview).
+  rpc StartJsChunkFetch(StartJsChunkFetchRequest) returns (Job);
 
   // API workbench (module `api`, requires `import`): the API models
   // OpenAPI and Swagger imports store (operations, schemas, security). The
@@ -5006,6 +5011,30 @@ message StartJsMapFetchRequest {
   optional string session_profile = 8;
   // Preview only: nothing is sent or stored.
   bool dry_run = 9;
+}
+
+message StartJsChunkFetchRequest {
+  // The scripts whose chunks to fetch, by hash or a unique prefix of 8+
+  // hex; empty: every script and page analysed.
+  repeated string assets = 1;
+  // Only scripts on this host (when assets is empty).
+  optional string host = 2;
+  // Also ask again for URLs that were answered before without a script.
+  bool retry = 3;
+  // Go on with the chunks that fetched scripts name (unset: on).
+  optional bool follow = 4;
+  // Requests per second (0: 5).
+  double rate_per_s = 5;
+  // The most scripts to fetch (0: 300; at most 5000).
+  uint64 max_requests = 6;
+  // Per-request timeout in milliseconds (0: 15000).
+  uint64 timeout_ms = 7;
+  // Stop after this long (0: no limit).
+  uint64 max_duration_ms = 8;
+  // Send with this session profile.
+  optional string session_profile = 9;
+  // Preview only: nothing is sent or stored.
+  bool dry_run = 10;
 }
 
 message StartOAuthRedirectRequest {

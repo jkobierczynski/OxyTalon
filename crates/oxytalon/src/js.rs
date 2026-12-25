@@ -1,7 +1,8 @@
 //! `oxytalon js`: what JS Miner found in the JavaScript the browser loaded
 //! (assets, items), an on-demand analysis of a flow or a script file, and
-//! `fetch-maps`, the one command that sends: it fetches the source maps
-//! scripts reference (a job, scope-checked, audited).
+//! the two commands that send (jobs, scope-checked, audited): `fetch-maps`
+//! fetches the source maps scripts reference, `fetch-chunks` the script
+//! files a site loads only later.
 
 use std::path::PathBuf;
 
@@ -44,9 +45,10 @@ pub(crate) enum JsCmd {
         flows: usize,
     },
     /// Items found: endpoints, params, hosts, GraphQL operations, secrets
-    /// (whole), source-map references and weaknesses.
+    /// (whole), source-map references, weaknesses and chunks.
     Items {
-        /// endpoint, param, host, graphql, secret, sourcemap or weakness.
+        /// endpoint, param, host, graphql, secret, sourcemap, weakness or
+        /// chunk (a script file the site loads later).
         #[arg(long)]
         kind: Option<String>,
         /// Only items of this asset (hash).
@@ -112,6 +114,45 @@ pub(crate) enum JsCmd {
         #[arg(long)]
         session_profile: Option<String>,
         /// List the map URLs without sending anything.
+        #[arg(long)]
+        dry_run: bool,
+        /// Return as soon as the job starts, without waiting for it.
+        #[arg(long)]
+        no_wait: bool,
+    },
+    /// Fetch the script files that captured scripts load only later and no
+    /// browser loaded yet (a job: one GET per URL through the scope-checked
+    /// connector). A script that comes back is analysed like a captured one.
+    #[command(name = "fetch-chunks")]
+    FetchChunks {
+        /// The scripts whose chunks to fetch, by hash or prefix (8+ hex);
+        /// none: every script and page analysed.
+        assets: Vec<String>,
+        /// Only scripts on this host (when no assets are named).
+        #[arg(long)]
+        host: Option<String>,
+        /// Also ask again for URLs answered before without a script.
+        #[arg(long)]
+        retry: bool,
+        /// Do not go on with the chunks that fetched scripts name.
+        #[arg(long)]
+        no_follow: bool,
+        /// Requests per second (0: 5).
+        #[arg(long, default_value_t = 0.0)]
+        rate: f64,
+        /// The most scripts to fetch (0: 300; at most 5000).
+        #[arg(long, default_value_t = 0)]
+        max_requests: u64,
+        /// Per-request timeout in milliseconds (0: 15000).
+        #[arg(long, default_value_t = 0)]
+        timeout_ms: u64,
+        /// Stop after this long in milliseconds (0: no limit).
+        #[arg(long, default_value_t = 0)]
+        max_duration_ms: u64,
+        /// Send under this session profile (name or id).
+        #[arg(long)]
+        session_profile: Option<String>,
+        /// List the script URLs without sending anything.
         #[arg(long)]
         dry_run: bool,
         /// Return as soon as the job starts, without waiting for it.
@@ -236,6 +277,45 @@ pub(crate) async fn js(cmd: JsCmd, c: &mut Client, out: &Output) -> Result<(), E
                 )
             });
         }
+        JsCmd::FetchChunks {
+            assets,
+            host,
+            retry,
+            no_follow,
+            rate,
+            max_requests,
+            timeout_ms,
+            max_duration_ms,
+            session_profile,
+            dry_run,
+            no_wait,
+        } => {
+            let req = pb::StartJsChunkFetchRequest {
+                assets,
+                host,
+                retry,
+                follow: Some(!no_follow),
+                rate_per_s: rate,
+                max_requests,
+                timeout_ms,
+                max_duration_ms,
+                session_profile,
+                dry_run,
+            };
+            let job = c.start_js_chunk_fetch(req).await.map_err(st)?.into_inner();
+            if dry_run || no_wait {
+                out.ok(&job, || human_job(&job));
+                return Ok(());
+            }
+            let job = wait_job(c, job.id).await?;
+            out.ok(&job, || {
+                format!(
+                    "{}\n\nsee the scripts with `oxytalon js assets --kind script` and what \
+                     they hold with `oxytalon js items`",
+                    human_job(&job)
+                )
+            });
+        }
     }
     Ok(())
 }
@@ -264,7 +344,39 @@ fn human_job(j: &pb::Job) -> String {
         s.push('\n');
         s.push_str(m);
     }
+    if j.kind == "js_chunk_fetch" {
+        s.push_str(&chunk_lines(j));
+    }
     s
+}
+
+/// The scripts a preview would fetch, or what a finished job got.
+fn chunk_lines(j: &pb::Job) -> String {
+    let v: Value = j
+        .summary_json
+        .as_deref()
+        .and_then(|s| serde_json::from_str(s).ok())
+        .unwrap_or_default();
+    if v.is_object() {
+        let n = |k: &str| v[k].as_u64().unwrap_or(0);
+        return format!(
+            "\n{} fetched, {} not there, {} denied ({} named by fetched scripts), \
+             {} new finding(s)",
+            n("fetched"),
+            n("missing"),
+            n("denied"),
+            n("followed"),
+            n("new_findings")
+        );
+    }
+    let v: Value = serde_json::from_str(&j.config_json).unwrap_or_default();
+    v["urls"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_str)
+        .map(|u| format!("\n  {u}"))
+        .collect()
 }
 
 fn put(req: &mut Map<String, Value>, key: &str, v: Option<String>) {

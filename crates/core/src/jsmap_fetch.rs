@@ -1,4 +1,4 @@
-//! The `js_map_fetch` job (JS Miner J4): JS Miner's one sending part.
+//! The `js_map_fetch` job (JS Miner J4).
 //!
 //! The passive analysis notes the source map a script references
 //! (`sourceMappingURL`, a `SourceMap` header) but never fetches it: a map
@@ -312,8 +312,8 @@ fn summary_target(t: &[MapTarget]) -> String {
     }
 }
 
-/// The raw GET for a map URL.
-fn raw_get(url: &str, target: &Target) -> Vec<u8> {
+/// The raw GET for a map or script URL.
+pub(crate) fn raw_get(url: &str, target: &Target, accept: &str) -> Vec<u8> {
     let rest = url.split_once("://").map_or(url, |(_, r)| r);
     let rt = match rest.find(['/', '?']) {
         Some(i) => &rest[i..],
@@ -326,7 +326,7 @@ fn raw_get(url: &str, target: &Target) -> Vec<u8> {
         rt.to_string()
     };
     format!(
-        "GET {rt} HTTP/1.1\r\nHost: {}\r\nUser-Agent: {}\r\nAccept: application/json, */*\r\nAccept-Encoding: gzip, deflate\r\nConnection: close\r\n\r\n",
+        "GET {rt} HTTP/1.1\r\nHost: {}\r\nUser-Agent: {}\r\nAccept: {accept}\r\nAccept-Encoding: gzip, deflate\r\nConnection: close\r\n\r\n",
         target.authority(),
         oxytalon_crawl::USER_AGENT,
     )
@@ -438,7 +438,7 @@ async fn run_js_map_fetch(
                 continue;
             }
         };
-        let raw = raw_get(&mt.url, &target);
+        let raw = raw_get(&mt.url, &target, "application/json, */*");
         let sent_flow = match &session {
             Some(u) => engine
                 .session_send(u, &live.actor, &target, &raw, &opts, true)
@@ -563,10 +563,14 @@ mod tests {
     #[test]
     fn raw_get_keeps_path_and_query_and_drops_the_fragment() {
         let t = Target::from_url("https://cdn.acme.test:8443/x").unwrap();
-        let r =
-            String::from_utf8(raw_get("https://cdn.acme.test:8443/a/b.js.map?v=1#x", &t)).unwrap();
+        let r = String::from_utf8(raw_get(
+            "https://cdn.acme.test:8443/a/b.js.map?v=1#x",
+            &t,
+            "*/*",
+        ))
+        .unwrap();
         assert!(r.starts_with("GET /a/b.js.map?v=1 HTTP/1.1\r\nHost: cdn.acme.test:8443\r\n"));
-        let r = String::from_utf8(raw_get("https://cdn.acme.test", &t)).unwrap();
+        let r = String::from_utf8(raw_get("https://cdn.acme.test", &t, "*/*")).unwrap();
         assert!(r.starts_with("GET / HTTP/1.1\r\n"));
     }
 

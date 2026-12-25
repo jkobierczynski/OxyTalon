@@ -45,10 +45,10 @@ pub(super) fn tools() -> Vec<Tool> {
         ro(
             "js_items_list",
             "List what JS Miner found",
-            "Items found in analysed JavaScript, with the asset URL, line, column and a one-line snippet: endpoints (API routes, with method in extra), params (names), hosts, graphql operations, secrets (whole values), sourcemap references and weaknesses (DOM sinks and other client-side risks). Page with after = next_after.",
+            "Items found in analysed JavaScript, with the asset URL, line, column and a one-line snippet: endpoints (API routes, with method in extra), params (names), hosts, graphql operations, secrets (whole values), sourcemap references, weaknesses (DOM sinks and other client-side risks) and chunks (script files the site loads later; js_chunk_fetch_start fetches them). Page with after = next_after.",
             obj(
                 json!({
-                    "kind": { "type": "string", "enum": ["endpoint", "param", "host", "graphql", "secret", "sourcemap", "weakness"] },
+                    "kind": { "type": "string", "enum": ["endpoint", "param", "host", "graphql", "secret", "sourcemap", "weakness", "chunk"] },
                     "asset": { "type": "string", "description": "Only this asset's items (hash)." },
                     "host": { "type": "string" },
                     "contains": { "type": "string", "description": "Text in the value." },
