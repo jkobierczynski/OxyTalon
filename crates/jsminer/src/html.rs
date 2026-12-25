@@ -12,6 +12,12 @@ const JS_TYPES: &[&str] = &[
     "text/jsx",
 ];
 
+/// Whether a `<script>` element's `type` says JavaScript.
+pub fn is_js_type(ty: &str) -> bool {
+    let ty = ty.split(';').next().unwrap_or("").trim();
+    JS_TYPES.contains(&ty.to_ascii_lowercase().as_str())
+}
+
 /// The bodies of the page's `<script>` elements that have no `src` and hold
 /// JavaScript, each with its byte offset in the page.
 pub fn inline_scripts(html: &str) -> Vec<(usize, &str)> {
@@ -40,8 +46,7 @@ pub fn inline_scripts(html: &str) -> Vec<(usize, &str)> {
             continue;
         }
         let ty = attr_value(attrs, "type").unwrap_or_default();
-        let ty = ty.split(';').next().unwrap_or("").trim();
-        if !JS_TYPES.contains(&ty) {
+        if !is_js_type(&ty) {
             continue;
         }
         let body = &html[body_start..body_end];

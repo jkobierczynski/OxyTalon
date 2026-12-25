@@ -227,6 +227,8 @@ pub struct SearchFlow {
     pub target: String,
     pub path: String,
     pub status: Option<u16>,
+    /// The address connected to; none for a flow that was refused.
+    pub ip: Option<std::net::IpAddr>,
     pub component: String,
     pub request_head: Vec<u8>,
     pub response_head: Option<Vec<u8>>,
@@ -810,7 +812,7 @@ impl FlowReader {
                  req_head, resp_head, \
                  CASE WHEN req_decoded_len IS NULL THEN req_body_hash ELSE req_decoded_hash END, \
                  CASE WHEN resp_decoded_len IS NULL THEN resp_body_hash ELSE resp_decoded_hash END, \
-                 req_trailers, resp_trailers FROM flows WHERE {only}{}",
+                 req_trailers, resp_trailers, ip FROM flows WHERE {only}{}",
                 span.sql("id")
             ))
             .map_err(db_err)?;
@@ -833,6 +835,9 @@ impl FlowReader {
                     response_body: r.get(13)?,
                     request_trailers: r.get::<_, Option<Vec<u8>>>(14)?.unwrap_or_default(),
                     response_trailers: r.get::<_, Option<Vec<u8>>>(15)?.unwrap_or_default(),
+                    ip: r
+                        .get::<_, Option<String>>(16)?
+                        .and_then(|ip| ip.parse().ok()),
                 })
             })
             .map_err(db_err)?;

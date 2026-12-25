@@ -33,7 +33,7 @@ mod weakness;
 #[cfg(test)]
 mod tests;
 
-pub use html::inline_scripts;
+pub use html::{inline_scripts, is_js_type};
 pub use sourcemap::{SourceMap, parse_map, resolve_url};
 
 /// Default most bytes of one asset analysed (8 MiB); the rest is skipped

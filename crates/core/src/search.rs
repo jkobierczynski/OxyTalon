@@ -14,17 +14,30 @@
 //! (session profile secrets, proxy passwords, client keys) and settings.
 //! What was captured is shown in full, tokens and secrets included.
 //!
+//! **Without a text** a search lists everything of the kinds it names:
+//! every parameter, every comment in the code, every link. Comments,
+//! scripts and links are taken out of the stored responses as the search
+//! reads them ([`crate::code_parts`]); nothing is fetched and nothing runs.
+//! They are part of a response's text, so a search that names no kind
+//! leaves them to `response`.
+//!
+//! **Watching** keeps nothing here: a reply says how far it read (`marks`),
+//! and a client asks again for what came in `since`.
+//!
 //! A search is a read: nothing is sent or audited. People's searches are
 //! remembered in the search history; saved searches are person-only and
 //! audited. A saved search can watch for new matches: see [`start`].
 
 use std::collections::{BTreeMap, HashMap, HashSet};
+use std::rc::Rc;
 use std::sync::{Arc, Weak};
 use std::time::{Duration, Instant};
 
 use base64::Engine as _;
+use oxytalon_active::PointOptions;
 use oxytalon_active::encode::{percent_decode, url_decode};
 use oxytalon_model::{Error, Origin};
+use oxytalon_net::Connector;
 pub use oxytalon_store::{AlertSelection, SavedSearch};
 use oxytalon_store::{
     FlowReader, Page, Query, SearchDoc, SearchFlow, SearchGroup, SearchMarks, Span,
@@ -34,6 +47,8 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use crate::agent::human_only;
+use crate::code_parts::{PartKind, head_links, parts};
+use crate::log_table::csv_line;
 use crate::{Engine, EventKind};
 
 /// Longest search text, in bytes.
@@ -52,6 +67,21 @@ const MATCHES_COUNTED: usize = 1000;
 const CONTEXT: usize = 60;
 /// Bytes of a match shown.
 const MATCH_SHOWN: usize = 200;
+/// Bytes of a result's value in a reply, and in an export.
+const VALUE_SHOWN: usize = 2000;
+const VALUE_EXPORTED: usize = 32 * 1024;
+/// Different values taken from one text when results are grouped.
+const VALUES_PER_TEXT: usize = 200;
+/// Places listed for one grouped value, and for all of a reply.
+pub const PLACES_SHOWN: usize = 100;
+const PLACES_PER_REPLY: usize = 20_000;
+/// An export: time it may take, results per kind, and its size.
+/// Bytes of comments, scripts and links kept between flows.
+const PARTS_KEPT: usize = 32 * 1024 * 1024;
+const EXPORT_BUDGET: Duration = Duration::from_secs(60);
+const EXPORT_PER_KIND: usize = 50_000;
+const EXPORT_PLACES: usize = 200_000;
+const EXPORT_BYTES: usize = 48 * 1024 * 1024;
 /// Request bodies longer than this are not taken apart into parameters.
 const PARAM_BODY_MAX: usize = 1024 * 1024;
 /// Rows read at a time.
@@ -83,10 +113,16 @@ pub enum Kind {
     Job,
     Organizer,
     Replay,
+    /// Comments in the HTML, XML, JavaScript and CSS of responses.
+    CodeComment,
+    /// Script files, inline scripts, event handlers, `javascript:` URLs.
+    Script,
+    /// Links in responses, as absolute URLs.
+    Link,
 }
 
 impl Kind {
-    pub const ALL: [Kind; 17] = [
+    pub const ALL: [Kind; 20] = [
         Kind::Url,
         Kind::Header,
         Kind::Parameter,
@@ -104,7 +140,38 @@ impl Kind {
         Kind::Job,
         Kind::Organizer,
         Kind::Replay,
+        Kind::CodeComment,
+        Kind::Script,
+        Kind::Link,
     ];
+
+    /// Read out of a response's text: searched only when named.
+    pub fn is_part(self) -> bool {
+        self.part().is_some()
+    }
+
+    fn part(self) -> Option<PartKind> {
+        match self {
+            Kind::CodeComment => Some(PartKind::Comment),
+            Kind::Script => Some(PartKind::Script),
+            Kind::Link => Some(PartKind::Link),
+            _ => None,
+        }
+    }
+
+    /// Whether a search without a text can list all of them. Whole bodies
+    /// and messages are what the history is for.
+    pub fn is_listable(self) -> bool {
+        !matches!(self, Kind::Request | Kind::Response | Kind::WebSocket)
+    }
+
+    /// Whether a search can ask for the messages without a text in it.
+    fn is_message(self) -> bool {
+        matches!(
+            self,
+            Kind::Url | Kind::Header | Kind::Request | Kind::Response
+        )
+    }
 
     pub fn id(self) -> &'static str {
         match self {
@@ -125,6 +192,9 @@ impl Kind {
             Kind::Job => "job",
             Kind::Organizer => "organizer",
             Kind::Replay => "replay",
+            Kind::CodeComment => "code_comment",
+            Kind::Script => "script",
+            Kind::Link => "link",
         }
     }
 
@@ -147,6 +217,9 @@ impl Kind {
             Kind::Job => "Jobs and results",
             Kind::Organizer => "Organizer",
             Kind::Replay => "Replay",
+            Kind::CodeComment => "Comments in code",
+            Kind::Script => "Scripts",
+            Kind::Link => "Links",
         }
     }
 
@@ -154,9 +227,14 @@ impl Kind {
         use SearchGroup as G;
         match self {
             Kind::Url => &[G::ApiOperations, G::Flows],
-            Kind::Header | Kind::Parameter | Kind::Cookie | Kind::Request | Kind::Response => {
-                &[G::Flows]
-            }
+            Kind::Header
+            | Kind::Parameter
+            | Kind::Cookie
+            | Kind::Request
+            | Kind::Response
+            | Kind::CodeComment
+            | Kind::Script
+            | Kind::Link => &[G::Flows],
             Kind::WebSocket => &[G::WebSockets],
             Kind::Js => &[G::JsAssets, G::JsItems],
             Kind::Secret => &[G::JsItems, G::Extracts],
@@ -190,17 +268,23 @@ pub enum Mode {
     Regex,
     /// Bytes in hexadecimal, `??` for any byte: `de ad ?? ef`.
     Hex,
+    /// A host or the beginning of a URL: finds the links and URLs that
+    /// begin with it. `*.a.test` is `a.test` and every host below it;
+    /// without a scheme or a port, any will do.
+    Url,
 }
 
 /// What to look for and where.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct SearchFor {
+    /// Empty: everything of the kinds named ([`Kind::is_listable`]).
     pub text: String,
     pub mode: Mode,
     /// Text and regular expressions ignore case unless this is on.
     pub case_sensitive: bool,
-    /// Kinds of result ([`Kind::id`]); empty: every kind.
+    /// Kinds of result ([`Kind::id`]); empty: every kind but those that are
+    /// part of a response ([`Kind::is_part`]), or links with [`Mode::Url`].
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub kinds: Vec<String>,
     /// Only what belongs to a host whose name contains this.
@@ -211,6 +295,21 @@ pub struct SearchFor {
     /// kinds are not narrowed.
     #[serde(skip_serializing_if = "String::is_empty")]
     pub filter: String,
+    /// Only what was captured from a target that is in scope now. Kinds
+    /// that belong to no captured traffic are not narrowed.
+    #[serde(skip_serializing_if = "is_false")]
+    pub in_scope: bool,
+    /// The messages in which none of the parts named (`url`, `header`,
+    /// `request`, `response`) has the text.
+    #[serde(skip_serializing_if = "is_false")]
+    pub invert: bool,
+    /// One result per different value, with the places it was seen in.
+    #[serde(skip_serializing_if = "is_false")]
+    pub group: bool,
+}
+
+fn is_false(b: &bool) -> bool {
+    !b
 }
 
 /// One call of a search.
@@ -227,6 +326,19 @@ pub struct GlobalSearchReq {
     pub cursor: Option<Cursor>,
     /// Do not remember this search in the history.
     pub no_history: bool,
+    /// `marks` of an earlier reply: only what was stored after it.
+    pub since: Option<SearchMarks>,
+}
+
+/// A search to write to a file.
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct SearchExportReq {
+    pub search: SearchFor,
+    /// Results per kind (0: as many as an export holds).
+    pub per_kind: usize,
+    /// With the whole request and response of each result, in Base64.
+    pub messages: bool,
 }
 
 /// Where a search stopped. Clients hand it back as it is.
@@ -241,6 +353,12 @@ pub struct Cursor {
     counts: BTreeMap<String, u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     history: Option<i64>,
+    /// The results counted so far, as hashes of their keys: one that comes
+    /// back in a later call is not counted again.
+    #[serde(default, skip_serializing_if = "HashSet::is_empty")]
+    seen: HashSet<u32>,
+    #[serde(default)]
+    marks: SearchMarks,
 }
 
 /// A match in a result, as text: bytes that are not printable are written
@@ -272,11 +390,42 @@ pub struct Item {
     #[serde(skip_serializing_if = "String::is_empty")]
     pub host: String,
     pub ts_ms: i64,
+    /// What was found where that is a thing of its own (a parameter, a
+    /// comment, a link) or results are grouped, cut when it is long.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub value: String,
+    /// Of a flow: its URL and status.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub url: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub status: Option<u16>,
     /// How often it was seen; the target is the newest.
     pub count: u64,
     /// Matches in the newest one, and the first [`MATCHES_SHOWN`] of them.
     pub hits: u64,
     pub matches: Vec<Hit>,
+    /// Grouped: where the value was seen, each place once, the first
+    /// [`PLACES_SHOWN`]; `more_places` when there are others.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub places: Vec<Place>,
+    #[serde(skip_serializing_if = "is_false")]
+    pub more_places: bool,
+}
+
+/// One of the things a grouped value was seen in.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct Place {
+    /// The same for the same place.
+    pub key: String,
+    pub target: Value,
+    pub detail: String,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub host: String,
+    pub ts_ms: i64,
+    pub count: u64,
+    /// Where in it.
+    #[serde(rename = "match", skip_serializing_if = "Option::is_none")]
+    pub hit: Option<Hit>,
 }
 
 /// What one call found.
@@ -293,21 +442,32 @@ pub struct GlobalSearchReply {
     pub done: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub next: Option<Cursor>,
+    /// How far the search reads: hand it back as `since`, once it is done,
+    /// for what came in later.
+    pub marks: SearchMarks,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub notes: Vec<String>,
 }
 
 /// A compiled search text.
 struct Pattern {
-    re: Regex,
+    /// None: everything, whatever its text.
+    re: Option<Regex>,
     /// Show matches in hexadecimal.
     hex: bool,
+    /// Keep the first match of every different value instead of the first
+    /// few matches.
+    distinct: bool,
 }
 
 impl Pattern {
     fn new(s: &SearchFor) -> Result<Self, Error> {
         if s.text.is_empty() {
-            return Err(Error::invalid("the search text is empty"));
+            return Ok(Self {
+                re: None,
+                hex: false,
+                distinct: s.group,
+            });
         }
         if s.text.len() > MAX_TEXT {
             return Err(Error::invalid(format!(
@@ -323,6 +483,7 @@ impl Pattern {
             ),
             Mode::Regex => (s.text.clone(), !s.case_sensitive, true),
             Mode::Hex => (hex_pattern(&s.text)?, false, false),
+            Mode::Url => (url_pattern(&s.text)?, !s.case_sensitive, true),
         };
         let re = RegexBuilder::new(&source)
             .case_insensitive(fold)
@@ -336,9 +497,23 @@ impl Pattern {
             ));
         }
         Ok(Self {
-            re,
+            re: Some(re),
             hex: s.mode == Mode::Hex,
+            distinct: s.group,
         })
+    }
+
+    fn found_in(&self, hay: &[u8]) -> bool {
+        self.re.as_ref().is_none_or(|re| re.is_match(hay))
+    }
+
+    /// Whether another match belongs among those shown.
+    fn shows<'h>(&self, shown: usize, seen: &mut HashSet<&'h [u8]>, text: &'h [u8]) -> bool {
+        if self.distinct {
+            shown < VALUES_PER_TEXT && seen.insert(text)
+        } else {
+            shown < MATCHES_SHOWN
+        }
     }
 
     /// The matches in `hay`, the first few in full.
@@ -346,14 +521,17 @@ impl Pattern {
         let mut out = Vec::new();
         let mut n = 0;
         let (mut line, mut counted) = (1, 0);
-        for m in self
-            .re
+        let Some(re) = &self.re else {
+            return (1, vec![self.hit(field, hay, 0, hay.len(), 1)]);
+        };
+        let mut seen = HashSet::new();
+        for m in re
             .find_iter(hay)
             .filter(|m| !m.is_empty())
             .take(MATCHES_COUNTED)
         {
             n += 1;
-            if out.len() < MATCHES_SHOWN {
+            if self.shows(out.len(), &mut seen, m.as_bytes()) {
                 line += hay[counted..m.start()]
                     .iter()
                     .filter(|b| **b == b'\n')
@@ -463,6 +641,40 @@ fn hex_pattern(text: &str) -> Result<String, Error> {
     Ok(out)
 }
 
+/// A host or the beginning of a URL as a pattern for whole URLs.
+fn url_pattern(text: &str) -> Result<String, Error> {
+    let text = text.trim();
+    let (scheme, rest) = match text.split_once("://") {
+        Some((s, r)) => (regex::escape(s), r),
+        None => (
+            "[a-z][a-z0-9+.-]*".into(),
+            text.strip_prefix("//").unwrap_or(text),
+        ),
+    };
+    let end = rest.find(['/', '?', '#']).unwrap_or(rest.len());
+    let (authority, path) = rest.split_at(end);
+    let (host, port) = match authority.rsplit_once(':') {
+        Some((h, p)) if !p.is_empty() && p.bytes().all(|b| b.is_ascii_digit()) => (h, Some(p)),
+        _ => (authority, None),
+    };
+    if host.is_empty() || host == "*." || host.contains(char::is_whitespace) {
+        return Err(Error::invalid(format!(
+            "{text:?} is not a host or URL: use a.test, *.a.test or https://a.test/folder/"
+        )));
+    }
+    let host = match host.strip_prefix("*.") {
+        Some(h) => format!("(?:[^/?#@:]+\\.)*{}", regex::escape(h)),
+        None => regex::escape(host),
+    };
+    let port = port.map_or_else(|| "(?::[0-9]+)?".into(), |p| format!(":{p}"));
+    // Every link to a host, or what begins with the path as written.
+    let path = match path {
+        "" | "/" => "(?:[/?#].*)?".into(),
+        p => format!("{}.*", regex::escape(p)),
+    };
+    Ok(format!("(?s)^{scheme}://(?:[^/?#@]*@)?{host}{port}{path}$"))
+}
+
 /// Text cut for a title.
 fn short(s: &str, max: usize) -> String {
     match s.char_indices().nth(max) {
@@ -489,6 +701,56 @@ struct Scan<'a> {
     scanned: u64,
     unreadable: u64,
     deadline: Instant,
+    invert: bool,
+    group: bool,
+    /// Results counted so far ([`Cursor::seen`]).
+    seen: HashSet<u32>,
+    /// Where the scope is asked, for a search in scope only.
+    scope: Option<Connector>,
+    /// Bytes of a value that are kept.
+    value_max: usize,
+    /// Places kept per value, in all, and those there are.
+    places_shown: usize,
+    places_max: usize,
+    places: HashMap<(usize, u64), usize>,
+    /// The parts of the bodies read last, by kind, content type, body and,
+    /// for links, URL: a site sends the same script with every page.
+    parts: HashMap<(Kind, String), Rc<Vec<FoundPart>>>,
+    parts_bytes: usize,
+}
+
+/// A part of a body, with its line and its text as written.
+struct FoundPart {
+    what: String,
+    value: String,
+    offset: usize,
+    line: u64,
+    find: String,
+}
+
+/// `parts` with the line each is on.
+fn found_parts(list: Vec<crate::code_parts::Part>, body: &[u8]) -> Vec<FoundPart> {
+    let (mut line, mut counted) = (1, 0);
+    list.into_iter()
+        .map(|p| {
+            if p.at.start < counted {
+                (line, counted) = (1, 0);
+            }
+            line += body[counted..p.at.start]
+                .iter()
+                .filter(|b| **b == b'\n')
+                .count() as u64;
+            counted = p.at.start;
+            let written = String::from_utf8_lossy(&body[p.at.clone()]);
+            FoundPart {
+                find: cut_plain(written.lines().next().unwrap_or_default(), 200).into(),
+                what: p.what,
+                value: p.value,
+                offset: p.at.start,
+                line,
+            }
+        })
+        .collect()
 }
 
 impl<'a> Scan<'a> {
@@ -503,8 +765,61 @@ impl<'a> Scan<'a> {
             .iter()
             .map(|k| Kind::parse(k))
             .collect::<Result<Vec<_>, _>>()?;
-        if kinds.is_empty() {
-            kinds = Kind::ALL.to_vec();
+        let named = !kinds.is_empty();
+        if s.mode == Mode::Url {
+            if !named {
+                kinds = vec![Kind::Link];
+            }
+            if s.text.trim().is_empty()
+                || kinds.iter().any(|k| !matches!(k, Kind::Url | Kind::Link))
+            {
+                return Err(Error::invalid(
+                    "a URL search takes a host or a URL, and finds links and URLs only \
+                     (kinds link and url)",
+                ));
+            }
+        } else if !named {
+            kinds = Kind::ALL.into_iter().filter(|k| !k.is_part()).collect();
+        }
+        if s.text.is_empty() {
+            let no: Vec<&str> = kinds
+                .iter()
+                .filter(|k| !k.is_listable())
+                .map(|k| k.id())
+                .collect();
+            if !named {
+                return Err(Error::invalid(
+                    "the search text is empty: name the kinds to list all of, such as parameter, \
+                     code_comment, script or link",
+                ));
+            }
+            if !no.is_empty() {
+                return Err(Error::invalid(format!(
+                    "the search text is empty, and {} cannot be listed without one",
+                    no.join(", ")
+                )));
+            }
+        }
+        if s.invert {
+            if s.text.is_empty() || s.mode == Mode::Url || s.group {
+                return Err(Error::invalid(
+                    "a search for messages without a text needs a text, a regular expression or \
+                     bytes, and is not grouped",
+                ));
+            }
+            if !named || kinds.iter().any(|k| !k.is_message()) {
+                return Err(Error::invalid(
+                    "name the parts of a message that must not have the text: url, header, \
+                     request, response",
+                ));
+            }
+            // One result per message, whatever its parts.
+            let of = if kinds.contains(&Kind::Response) {
+                Kind::Response
+            } else {
+                kinds[0]
+            };
+            kinds.sort_by_key(|k| *k != of);
         }
         let filter = match s.filter.trim() {
             "" => None,
@@ -525,6 +840,16 @@ impl<'a> Scan<'a> {
             scanned: 0,
             unreadable: 0,
             deadline: Instant::now() + budget,
+            invert: s.invert,
+            group: s.group,
+            seen: HashSet::new(),
+            scope: None,
+            value_max: VALUE_SHOWN,
+            places_shown: PLACES_SHOWN,
+            places_max: PLACES_PER_REPLY,
+            places: HashMap::new(),
+            parts: HashMap::new(),
+            parts_bytes: 0,
         })
     }
 
@@ -547,14 +872,66 @@ impl<'a> Scan<'a> {
         Instant::now() >= self.deadline
     }
 
-    fn add(&mut self, item: Item) {
-        if let Some(i) = self.index.get(&item.key) {
-            self.items[*i].count += item.count;
+    fn add(&mut self, mut item: Item) {
+        if self.group {
+            if item.value.is_empty() {
+                // A result per value found in it.
+                for m in std::mem::take(&mut item.matches) {
+                    let one = Item {
+                        value: m.text.clone(),
+                        hits: 1,
+                        matches: vec![m],
+                        ..item.clone()
+                    };
+                    self.add_value(one);
+                }
+            } else {
+                self.add_value(item);
+            }
             return;
         }
-        *self.counts.entry(item.kind.into()).or_default() += 1;
+        item.matches.truncate(MATCHES_SHOWN);
+        self.add_one(item);
+    }
+
+    /// Add a result under its value, with where it was seen.
+    fn add_value(&mut self, mut item: Item) {
+        let place = Place {
+            key: std::mem::take(&mut item.key),
+            target: item.target.clone(),
+            detail: item.detail.clone(),
+            host: item.host.clone(),
+            ts_ms: item.ts_ms,
+            count: item.count,
+            hit: item.matches.first().cloned(),
+        };
+        item.key = format!("{}={:016x}", item.kind, hash_of(&item.value));
+        item.title = short(&printable(item.value.as_bytes()), 300);
+        let i = self.add_one(item);
+        let id = (i, hash_of(&place.key));
+        let places = &mut self.items[i].places;
+        if let Some(n) = self.places.get(&id) {
+            places[*n].count += place.count;
+        } else if places.len() < self.places_shown && self.places.len() < self.places_max {
+            self.places.insert(id, places.len());
+            places.push(place);
+        } else {
+            self.items[i].more_places = true;
+        }
+    }
+
+    fn add_one(&mut self, mut item: Item) -> usize {
+        if let Some(i) = self.index.get(&item.key) {
+            self.items[*i].count += item.count;
+            return *i;
+        }
+        if self.seen.insert(hash_of(&item.key) as u32) {
+            *self.counts.entry(item.kind.into()).or_default() += 1;
+        }
+        item.value = cut(&item.value, self.value_max);
         self.index.insert(item.key.clone(), self.items.len());
         self.items.push(item);
+        self.items.len() - 1
     }
 
     fn passes(&mut self, flow: i64) -> Result<bool, Error> {
@@ -567,6 +944,22 @@ impl<'a> Scan<'a> {
         let p = self.reader.matches(q, flow)?;
         self.passes.insert(flow, p);
         Ok(p)
+    }
+
+    /// Whether the scope the search asks for, if any, allows a flow.
+    fn in_scope(&self, f: &SearchFlow) -> bool {
+        self.scope.as_ref().is_none_or(|c| {
+            f.ip.is_some_and(|ip| c.decide(&f.host, ip, f.port, Some(&f.path)).allowed)
+        })
+    }
+
+    /// The same for something that was found on a flow.
+    fn flow_in_scope(&self, flow: i64) -> Result<bool, Error> {
+        if self.scope.is_none() {
+            return Ok(true);
+        }
+        let flows = self.reader.search_flows(Span::newest(1), Some(&[flow]))?;
+        Ok(flows.first().is_some_and(|f| self.in_scope(f)))
     }
 
     /// Search a group within `span`. `None` when it was searched to the end
@@ -653,6 +1046,7 @@ impl<'a> Scan<'a> {
             matches.extend(m);
         }
         if let Some(hash) = &d.blob
+            && self.pattern.re.is_some()
             && !self.misses.contains(hash)
             // Inline scripts and map sources are stored within their page
             // or map only.
@@ -673,7 +1067,17 @@ impl<'a> Scan<'a> {
         {
             return Ok(());
         }
-        matches.truncate(MATCHES_SHOWN);
+        // Scripts, components and findings name the flow they came from.
+        if let Some(f) = d.flow_id.or_else(|| d.target["flow"].as_i64())
+            && !self.flow_in_scope(f)?
+        {
+            return Ok(());
+        }
+        // Without a text the thing itself is the value.
+        let value = match self.pattern.re {
+            None => d.title.clone(),
+            Some(_) => String::new(),
+        };
         self.add(Item {
             kind: kind.id(),
             key: d.key,
@@ -684,10 +1088,15 @@ impl<'a> Scan<'a> {
                 SearchGroup::Jobs | SearchGroup::JobResults => String::new(),
                 _ => d.host,
             },
+            value,
+            url: String::new(),
+            status: None,
             ts_ms: d.ts_ms,
             count: 1,
             hits,
             matches,
+            places: Vec::new(),
+            more_places: false,
         });
         Ok(())
     }
@@ -750,6 +1159,9 @@ impl<'a> Scan<'a> {
         if !self.host.is_empty() && !f.host.to_ascii_lowercase().contains(&self.host) {
             return Ok(());
         }
+        if !self.in_scope(f) {
+            return Ok(());
+        }
         let mut found: Vec<Item> = Vec::new();
         let url = f.url();
         let endpoint = url.split(['?', '#']).next().unwrap_or(&url).to_string();
@@ -764,11 +1176,49 @@ impl<'a> Scan<'a> {
             title: short(&title, 300),
             detail: short(&detail, 300),
             host: f.host.clone(),
+            value: String::new(),
+            url: url.clone(),
+            status: f.status,
             ts_ms: f.started_ms,
             count: 1,
             hits: 0,
             matches: Vec::new(),
+            places: Vec::new(),
+            more_places: false,
         };
+
+        if self.invert {
+            let kind = self.kinds[0];
+            // Without an answer there is nothing that lacks the text.
+            let answer = [Kind::Response, Kind::Header]
+                .iter()
+                .any(|k| self.kinds.contains(k));
+            if self.full(kind) || (answer && f.response_head.is_none()) {
+                return Ok(());
+            }
+            // Nor in a request that has no body, when only bodies are asked.
+            if self.kinds == [Kind::Request] && f.request_body.is_none() {
+                return Ok(());
+            }
+            if self.has_text(f, &url) || !self.passes(f.id)? {
+                return Ok(());
+            }
+            let status = f.status.map_or("not answered".into(), |s| s.to_string());
+            let part = match kind {
+                Kind::Response => "response.body",
+                Kind::Request => "request.body",
+                _ => "request.head",
+            };
+            let i = item(
+                kind,
+                format!("without:{} {endpoint}:{status}", f.method),
+                part,
+                format!("{} {url}", f.method),
+                format!("Does not have the text, {status}, flow #{}{by}", f.id),
+            );
+            self.add(i);
+            return Ok(());
+        }
 
         if self.wants(Kind::Url) {
             let (mut hits, mut matches) = self.pattern.hits("url", url.as_bytes());
@@ -810,7 +1260,10 @@ impl<'a> Scan<'a> {
                     }
                     let side = if request { "Request" } else { "Response" };
                     let what = if trailer { "trailer" } else { "header" };
-                    let matched = h.matches.first().map_or("", |m| m.text.as_str());
+                    let matched = match &h.value {
+                        Some(v) => format!("{:x}", hash_of(v)),
+                        None => h.matches.first().map_or("", |m| m.text.as_str()).into(),
+                    };
                     let mut i = item(
                         kind,
                         format!("{}:{side}:{}:{matched}", f.host, h.field),
@@ -819,12 +1272,13 @@ impl<'a> Scan<'a> {
                         } else {
                             "response.head"
                         },
-                        printable(h.line.as_bytes()),
+                        printable(h.value.as_ref().unwrap_or(&h.line).as_bytes()),
                         format!(
                             "{side} {what} of {} {endpoint}, flow #{}{by}",
                             f.method, f.id
                         ),
                     );
+                    i.value = h.value.unwrap_or_default();
                     (i.hits, i.matches) = (h.hits, h.matches);
                     found.push(i);
                 }
@@ -840,13 +1294,19 @@ impl<'a> Scan<'a> {
         }
         if params {
             let ct = content_type_line(&f.request_head);
-            for (loc, name, value) in params_of(&f.target, &ct, request_body.as_deref()) {
+            for (loc, name, value) in
+                params_of(&f.target, &f.request_head, &ct, request_body.as_deref())
+            {
                 let text = format!("{name}={value}");
                 let (hits, matches) = self.pattern.hits(&format!("{loc} {name}"), text.as_bytes());
                 if hits == 0 {
                     continue;
                 }
-                let matched = matches.first().map_or("", |m| m.text.as_str());
+                let matched = match self.pattern.re {
+                    // Listed: the parameter, whatever value it had.
+                    None => "",
+                    Some(_) => matches.first().map_or("", |m| m.text.as_str()),
+                };
                 let mut i = item(
                     Kind::Parameter,
                     format!("{} {endpoint}:{loc}:{name}:{matched}", f.method),
@@ -861,6 +1321,26 @@ impl<'a> Scan<'a> {
                         f.method, f.id
                     ),
                 );
+                i.value = text;
+                (i.hits, i.matches) = (hits, matches);
+                found.push(i);
+            }
+        }
+        for kind in [Kind::CodeComment, Kind::Script, Kind::Link] {
+            if !self.wants(kind) {
+                continue;
+            }
+            for (part, p, hits, matches) in self.code_parts(kind, f, &url) {
+                let mut i = item(
+                    kind,
+                    format!("{} {endpoint}:{:x}", f.method, hash_of(&p.value)),
+                    part,
+                    printable(p.value.as_bytes()),
+                    format!("{} in {} {url}, flow #{}{by}", p.what, f.method, f.id),
+                );
+                // What a client looks for to show it in the message.
+                i.target["find"] = json!(p.find);
+                i.value = cut(&p.value, VALUE_EXPORTED);
                 (i.hits, i.matches) = (hits, matches);
                 found.push(i);
             }
@@ -914,15 +1394,128 @@ impl<'a> Scan<'a> {
         Ok(())
     }
 
+    /// The comments, scripts or links of an answer that match, with the
+    /// part of the message they are in.
+    #[allow(clippy::type_complexity)]
+    fn code_parts(
+        &mut self,
+        kind: Kind,
+        f: &SearchFlow,
+        url: &str,
+    ) -> Vec<(&'static str, FoundPart, u64, Vec<Hit>)> {
+        let (Some(part), Some(head)) = (kind.part(), f.response_head.as_deref()) else {
+            return Vec::new();
+        };
+        let mut lists = Vec::new();
+        if part == PartKind::Link {
+            lists.push((
+                "response.head",
+                Rc::new(found_parts(head_links(url, head), head)),
+            ));
+        }
+        if let Some(hash) = &f.response_body {
+            let ct = oxytalon_store::content_type(head).unwrap_or_default();
+            // Only links depend on where the body came from.
+            let from = if part == PartKind::Link { url } else { "" };
+            let key = (kind, format!("{hash} {ct} {from}"));
+            let list = match self.parts.get(&key) {
+                Some(l) => l.clone(),
+                None => {
+                    let body = self.body(Some(hash));
+                    let list = Rc::new(found_parts(parts(part, url, &ct, &body), &body));
+                    let bytes = list.iter().map(|p| p.value.len() + 100).sum::<usize>() + 100;
+                    if self.parts_bytes + bytes > PARTS_KEPT {
+                        self.parts.clear();
+                        self.parts_bytes = 0;
+                    }
+                    self.parts_bytes += bytes;
+                    self.parts.insert(key, list.clone());
+                    list
+                }
+            };
+            lists.push(("response.body", list));
+        }
+        let mut out = Vec::new();
+        for (side, list) in lists {
+            for p in list.iter() {
+                let (hits, mut matches) = self.pattern.hits(&p.what, p.value.as_bytes());
+                if hits == 0 {
+                    continue;
+                }
+                for m in &mut matches {
+                    // A link is shown whole, not as it is written.
+                    m.offset = match part {
+                        PartKind::Link => p.offset as u64,
+                        _ => m.offset + p.offset as u64,
+                    };
+                    m.line += p.line - 1;
+                }
+                let p = FoundPart {
+                    what: p.what.clone(),
+                    value: p.value.clone(),
+                    find: p.find.clone(),
+                    ..*p
+                };
+                out.push((side, p, hits, matches));
+            }
+        }
+        out
+    }
+
+    /// Whether one of the parts asked for has the text.
+    fn has_text(&mut self, f: &SearchFlow, url: &str) -> bool {
+        let asks = |s: &Self, k: Kind| s.kinds.contains(&k);
+        if asks(self, Kind::Url)
+            && (self.pattern.found_in(url.as_bytes())
+                || self.pattern.found_in(percent_decode(url).as_bytes()))
+        {
+            return true;
+        }
+        if asks(self, Kind::Header) {
+            let heads = [
+                Some(&f.request_head),
+                f.response_head.as_ref(),
+                Some(&f.request_trailers),
+                Some(&f.response_trailers),
+            ];
+            if heads
+                .into_iter()
+                .flatten()
+                .any(|h| self.pattern.found_in(h))
+            {
+                return true;
+            }
+        }
+        for (kind, hash) in [
+            (Kind::Request, &f.request_body),
+            (Kind::Response, &f.response_body),
+        ] {
+            let Some(hash) = hash.as_ref().filter(|h| !self.misses.contains(*h)) else {
+                continue;
+            };
+            if !asks(self, kind) {
+                continue;
+            }
+            let body = self.body(Some(hash));
+            if self.pattern.found_in(&body) {
+                return true;
+            }
+            self.misses.insert(hash.clone());
+        }
+        false
+    }
+
     /// Matches in a head, by line. The request line, the pseudo-headers that
     /// make it up in HTTP/2 and a `Host` that only names the target are
     /// left to the URL.
     fn head_hits(&self, head: &[u8], request: bool, trailer: bool, host: &str) -> Vec<HeadHit> {
         let mut out: Vec<HeadHit> = Vec::new();
         let (mut line_no, mut counted) = (1, 0);
-        for m in self
-            .pattern
-            .re
+        let Some(re) = &self.pattern.re else {
+            return self.head_list(head, request, trailer, host);
+        };
+        let mut seen = HashSet::new();
+        for m in re
             .find_iter(head)
             .filter(|m| !m.is_empty())
             .take(MATCHES_COUNTED)
@@ -951,17 +1544,21 @@ impl<'a> Scan<'a> {
             match out.iter_mut().find(|o| o.field == field) {
                 Some(o) => {
                     o.hits += 1;
-                    if o.matches.len() < MATCHES_SHOWN {
+                    if self.pattern.shows(o.matches.len(), &mut seen, m.as_bytes()) {
                         o.matches.push(h);
                     }
                 }
-                None => out.push(HeadHit {
-                    field,
-                    token,
-                    line: line.to_string(),
-                    hits: 1,
-                    matches: vec![h],
-                }),
+                None => {
+                    seen.insert(m.as_bytes());
+                    out.push(HeadHit {
+                        field,
+                        token,
+                        line: line.to_string(),
+                        value: None,
+                        hits: 1,
+                        matches: vec![h],
+                    });
+                }
             }
         }
         if self.wants(Kind::Cookie) {
@@ -982,6 +1579,7 @@ impl<'a> Scan<'a> {
                         field,
                         token: true,
                         line: text.to_string(),
+                        value: None,
                         hits,
                         matches,
                     });
@@ -990,6 +1588,80 @@ impl<'a> Scan<'a> {
         }
         out
     }
+
+    /// Every header and every cookie of a head.
+    fn head_list(&self, head: &[u8], request: bool, trailer: bool, host: &str) -> Vec<HeadHit> {
+        let mut out = Vec::new();
+        let mut start = 0;
+        for (n, line) in head.split_inclusive(|b| *b == b'\n').enumerate() {
+            let at = start;
+            start += line.len();
+            let text = String::from_utf8_lossy(line.trim_ascii_end());
+            if text.is_empty() {
+                continue;
+            }
+            // Each cookie of a `Cookie` header, else the whole line.
+            let values = match text.split_once(':') {
+                Some((name, v)) if request && name.eq_ignore_ascii_case("cookie") => {
+                    let mut from = name.len() + 1;
+                    v.split(';')
+                        .map(|c| {
+                            let i = from + (c.len() - c.trim_start().len());
+                            from += c.len() + 1;
+                            (i, c.trim().to_string())
+                        })
+                        .filter(|(_, c)| !c.is_empty())
+                        .collect()
+                }
+                Some((name, v)) if !request && name.eq_ignore_ascii_case("set-cookie") => {
+                    let i = name.len() + 1 + (v.len() - v.trim_start().len());
+                    vec![(i, v.trim().to_string())]
+                }
+                _ => vec![(0, text.to_string())],
+            };
+            for (i, value) in values {
+                let Some((field, token)) = head_field(&text, n == 0, request, trailer, host, i)
+                else {
+                    continue;
+                };
+                let from = (at + i).min(head.len());
+                let to = (from + value.len()).min(head.len());
+                out.push(HeadHit {
+                    matches: vec![self.pattern.hit(&field, head, from, to, n as u64 + 1)],
+                    field,
+                    token,
+                    line: value.clone(),
+                    value: Some(value),
+                    hits: 1,
+                });
+            }
+        }
+        out
+    }
+}
+
+/// A 64-bit hash (FNV-1a) of a key. Alerts keep keys, so it is one that
+/// never changes.
+fn hash_of(s: &str) -> u64 {
+    s.bytes().fold(0xcbf2_9ce4_8422_2325, |h, b| {
+        (h ^ u64::from(b)).wrapping_mul(0x0100_0000_01b3)
+    })
+}
+
+/// Text cut to at most `max` bytes.
+fn cut(s: &str, max: usize) -> String {
+    if s.len() <= max {
+        return s.to_string();
+    }
+    format!("{}…", cut_plain(s, max))
+}
+
+fn cut_plain(s: &str, max: usize) -> &str {
+    let mut i = max.min(s.len());
+    while !s.is_char_boundary(i) {
+        i -= 1;
+    }
+    &s[..i]
 }
 
 /// Matches in one header line.
@@ -997,6 +1669,8 @@ struct HeadHit {
     field: String,
     token: bool,
     line: String,
+    /// The header or cookie itself, when it is listed.
+    value: Option<String>,
     hits: u64,
     matches: Vec<Hit>,
 }
@@ -1098,6 +1772,7 @@ fn content_type_line(head: &[u8]) -> String {
 /// The parameters of a request, decoded: where, name and value.
 fn params_of(
     target: &str,
+    head: &[u8],
     content_type: &str,
     body: Option<&[u8]>,
 ) -> Vec<(&'static str, String, String)> {
@@ -1131,8 +1806,26 @@ fn params_of(
             .trim()
             .trim_matches('"');
         multipart_params(&format!("--{b}"), body, &mut out);
+    } else if ct.contains("xml") {
+        xml_params(head, body, &mut out);
     }
     out
+}
+
+/// Elements with a text and attributes, as the active scanner names them.
+fn xml_params(head: &[u8], body: &[u8], out: &mut Vec<(&'static str, String, String)>) {
+    let only_xml = PointOptions {
+        query: false,
+        form: false,
+        json: false,
+        multipart: false,
+        graphql: false,
+        protobuf: false,
+        ..Default::default()
+    };
+    let raw = [head, body].concat();
+    let points = oxytalon_active::points(&raw, &only_xml);
+    out.extend(points.into_iter().map(|p| ("xml", p.name, p.value)));
 }
 
 fn json_params(path: &str, v: &Value, out: &mut Vec<(&'static str, String, String)>) {
@@ -1206,6 +1899,18 @@ pub struct SearchAlertsReq {
 }
 
 impl Engine {
+    fn scan<'a>(
+        &self,
+        reader: &'a FlowReader,
+        s: &SearchFor,
+        per_kind: usize,
+        budget: Duration,
+    ) -> Result<Scan<'a>, Error> {
+        let mut scan = Scan::new(reader, s, per_kind, budget)?;
+        scan.scope = s.in_scope.then(|| self.connector.clone());
+        Ok(scan)
+    }
+
     /// The groups a search reads, in order, and what is left out because its
     /// module is off.
     fn search_groups(&self, kinds: &[Kind]) -> (Vec<SearchGroup>, Vec<String>) {
@@ -1244,7 +1949,7 @@ impl Engine {
             n => n.min(MAX_PER_KIND),
         };
         let reader = self.store().flow_reader()?;
-        let mut scan = Scan::new(
+        let mut scan = self.scan(
             &reader,
             &req.search,
             per_kind,
@@ -1254,19 +1959,31 @@ impl Engine {
         let mut at = match &req.cursor {
             Some(c) => c.clone(),
             None => {
-                let mut c = Cursor::default();
+                let mut c = Cursor {
+                    marks: search_bounds(&reader)?,
+                    ..Default::default()
+                };
                 for g in &groups {
-                    c.total += reader.search_count(*g)?;
+                    c.total += match &req.since {
+                        // Rows are rarely deleted: near enough for progress.
+                        Some(s) => (mark(&c.marks, *g) - mark(s, *g)).max(0) as u64,
+                        None => reader.search_count(*g)?,
+                    };
                 }
-                if !req.no_history && !matches!(actor, Origin::Agent(_)) {
+                if !req.no_history && req.since.is_none() && !matches!(actor, Origin::Agent(_)) {
                     let spec = serde_json::to_value(&req.search)
                         .map_err(|e| Error::internal(e.to_string()))?;
-                    c.history = Some(self.store().record_search(actor, &spec, &req.search.text)?);
+                    c.history = Some(self.store().record_search(
+                        actor,
+                        &spec,
+                        &label(&req.search),
+                    )?);
                 }
                 c
             }
         };
         scan.counts = std::mem::take(&mut at.counts);
+        scan.seen = std::mem::take(&mut at.seen);
         let from = match at.group.as_str() {
             "" => 0,
             name => groups
@@ -1276,7 +1993,11 @@ impl Engine {
         };
         let mut next = None;
         for (i, g) in groups.iter().enumerate().skip(from) {
+            // Up to what was there when the search began: the rest is for
+            // whoever asks for what came in since.
             let mut span = Span::newest(DOC_PAGE);
+            span.before = mark(&at.marks, *g) + 1;
+            span.after = req.since.as_ref().map_or(0, |s| mark(s, *g));
             if i == from && at.before > 0 {
                 span.before = at.before;
             } else if i > from && scan.late() {
@@ -1318,7 +2039,10 @@ impl Engine {
                 total: at.total,
                 counts: scan.counts.clone(),
                 history: at.history,
+                seen: std::mem::take(&mut scan.seen),
+                marks: at.marks.clone(),
             }),
+            marks: at.marks,
             items: scan.items,
             counts: scan.counts,
             notes,
@@ -1336,10 +2060,136 @@ impl Engine {
         if req.cursor.is_none() {
             v["kinds"] = Kind::ALL
                 .iter()
-                .map(|k| json!({"id": k.id(), "title": k.title()}))
+                .map(|k| {
+                    json!({
+                        "id": k.id(),
+                        "title": k.title(),
+                        // Searched only when named; listed without a text.
+                        "named_only": k.is_part(),
+                        "listable": k.is_listable(),
+                    })
+                })
                 .collect();
         }
         Ok(v)
+    }
+
+    /// A search as a CSV file, one row per result (grouped: per place), at
+    /// most [`EXPORT_PER_KIND`] results of a kind and about a minute's
+    /// work; `complete` is false when there is more. The client writes the
+    /// file. A read.
+    pub fn search_export(&self, req: &SearchExportReq) -> Result<Value, Error> {
+        let per_kind = match req.per_kind {
+            0 => EXPORT_PER_KIND,
+            n => n.min(EXPORT_PER_KIND),
+        };
+        let reader = self.store().flow_reader()?;
+        let mut scan = self.scan(&reader, &req.search, per_kind, EXPORT_BUDGET)?;
+        scan.value_max = VALUE_EXPORTED;
+        scan.places_shown = usize::MAX;
+        scan.places_max = EXPORT_PLACES;
+        let marks = search_bounds(&reader)?;
+        let (groups, notes) = self.search_groups(&scan.kinds);
+        let mut complete = true;
+        for g in groups {
+            let mut span = Span::newest(DOC_PAGE);
+            span.before = mark(&marks, g) + 1;
+            if scan.late() || scan.group(g, span)?.is_some() {
+                complete = false;
+                break;
+            }
+        }
+        complete &= !scan.kinds.iter().any(|k| scan.full(*k));
+
+        let mut columns = vec![
+            "kind", "value", "match", "where", "line", "offset", "url", "host", "status", "count",
+            "time", "flow", "target", "detail",
+        ];
+        if req.messages {
+            columns.extend(["request_base64", "response_base64"]);
+        }
+        let mut out = String::new();
+        let head: Vec<Value> = columns.iter().map(|c| json!(c)).collect();
+        csv_line(&head, &mut out);
+        let mut rows = 0;
+        'items: for i in &scan.items {
+            complete &= !i.more_places;
+            let one = [Place {
+                key: String::new(),
+                target: i.target.clone(),
+                detail: i.detail.clone(),
+                host: i.host.clone(),
+                ts_ms: i.ts_ms,
+                count: i.count,
+                hit: i.matches.first().cloned(),
+            }];
+            let places = if i.places.is_empty() {
+                &one[..]
+            } else {
+                &i.places
+            };
+            for p in places {
+                let flow = match p.target["type"].as_str() {
+                    Some("flow") => p.target["id"].as_i64(),
+                    _ => p.target["flow"].as_i64(),
+                };
+                // A grouped value has the URL of its first place only.
+                let (mut url, mut status) = (i.url.clone(), i.status);
+                if (req.messages || !i.places.is_empty())
+                    && let Some(id) = flow
+                    && let Some(f) = reader.search_flows(Span::newest(1), Some(&[id]))?.first()
+                {
+                    (url, status) = (f.url(), f.status);
+                }
+                let mut cells = vec![
+                    json!(i.kind),
+                    json!(if i.value.is_empty() {
+                        &i.title
+                    } else {
+                        &i.value
+                    }),
+                    json!(p.hit.as_ref().map(|h| &h.text)),
+                    json!(p.hit.as_ref().map(|h| &h.field)),
+                    json!(p.hit.as_ref().map(|h| h.line)),
+                    json!(p.hit.as_ref().map(|h| h.offset)),
+                    json!(url),
+                    json!(p.host),
+                    json!(status),
+                    json!(p.count),
+                    json!(oxytalon_scan::report::rfc3339(p.ts_ms)),
+                    json!(flow),
+                    json!(p.target["type"]),
+                    json!(p.detail),
+                ];
+                if req.messages {
+                    let f = flow.map(|id| reader.flow(id)).transpose()?;
+                    for m in [
+                        f.as_ref().map(|f| &f.request),
+                        f.as_ref().and_then(|f| f.response.as_ref()),
+                    ] {
+                        cells.push(match m {
+                            Some(m) => {
+                                let body = reader.body(m.body_hash.as_deref())?;
+                                json!(
+                                    base64::engine::general_purpose::STANDARD
+                                        .encode([m.head.as_slice(), &body].concat())
+                                )
+                            }
+                            None => Value::Null,
+                        });
+                    }
+                }
+                let before = out.len();
+                csv_line(&cells, &mut out);
+                if out.len() > EXPORT_BYTES {
+                    out.truncate(before);
+                    complete = false;
+                    break 'items;
+                }
+                rows += 1;
+            }
+        }
+        Ok(json!({"content": out, "rows": rows, "complete": complete, "notes": notes}))
     }
 
     /// Past searches, the last used first.
@@ -1470,7 +2320,7 @@ impl Engine {
     ) -> Result<(Vec<(String, Value, u64)>, SearchMarks), Error> {
         let spec: SearchFor = serde_json::from_value(s.spec.clone())
             .map_err(|e| Error::invalid(format!("the saved search cannot be read: {e}")))?;
-        let mut scan = Scan::new(reader, &spec, ALERTS_PER_LOOK, ALERT_BUDGET)?;
+        let mut scan = self.scan(reader, &spec, ALERTS_PER_LOOK, ALERT_BUDGET)?;
         let mut marks = s.marks.clone();
         for g in self.search_groups(&scan.kinds).0 {
             let after = marks.get(g.name()).copied().unwrap_or(0);
@@ -1500,6 +2350,24 @@ impl Engine {
             .collect::<Result<_, Error>>()?;
         Ok((found, marks))
     }
+}
+
+/// A search in the history: its text, or what it lists.
+fn label(s: &SearchFor) -> String {
+    if !s.text.is_empty() {
+        return s.text.clone();
+    }
+    let kinds: Vec<&str> = s
+        .kinds
+        .iter()
+        .filter_map(|k| Kind::parse(k).ok())
+        .map(Kind::title)
+        .collect();
+    format!("All: {}", kinds.join(", "))
+}
+
+fn mark(marks: &SearchMarks, g: SearchGroup) -> i64 {
+    marks.get(g.name()).copied().unwrap_or(0)
 }
 
 /// The newest row of every group.
@@ -1590,7 +2458,7 @@ mod tests {
             pat("dead", Mode::Hex, false).unwrap().hits("f", bin).1[0].text,
             "de ad"
         );
-        for bad in ["", "d", "zz", "??", "de a"] {
+        for bad in [" ", "d", "zz", "??", "de a"] {
             assert!(pat(bad, Mode::Hex, false).is_err(), "{bad}");
         }
         for bad in ["(", "x*", "(?=a)"] {
@@ -1636,7 +2504,7 @@ mod tests {
 
     #[test]
     fn parameters_are_decoded() {
-        let p = params_of("/a?q=%3Cb%3E&flag", "", None);
+        let p = params_of("/a?q=%3Cb%3E&flag", b"", "", None);
         assert_eq!(
             p,
             [
@@ -1646,6 +2514,7 @@ mod tests {
         );
         let p = params_of(
             "/",
+            b"",
             "application/json",
             Some(br#"{"u":{"ids":[7]},"n":"x"}"#),
         );
@@ -1653,10 +2522,19 @@ mod tests {
         assert!(p.contains(&("json", "n".into(), "x".into())));
         let body = b"--AbC\r\nContent-Disposition: form-data; name=\"note\"\r\n\r\nhi\r\n--AbC\r\nContent-Disposition: form-data; name=\"f\"; filename=\"a.png\"\r\n\r\nDATA\r\n--AbC--\r\n";
         assert_eq!(
-            params_of("/", "multipart/form-data; boundary=AbC", Some(body)),
+            params_of("/", b"", "multipart/form-data; boundary=AbC", Some(body)),
             [
                 ("multipart", "note".into(), "hi".into()),
                 ("multipart", "f".into(), "a.png".into())
+            ]
+        );
+        let head = b"POST / HTTP/1.1\r\nContent-Type: application/xml\r\n\r\n";
+        let xml = Some(&br#"<o id="7"><n>x</n></o>"#[..]);
+        assert_eq!(
+            params_of("/", head, "application/xml", xml),
+            [
+                ("xml", "o.@id".into(), "7".into()),
+                ("xml", "o.n".into(), "x".into())
             ]
         );
     }

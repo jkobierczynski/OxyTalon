@@ -630,27 +630,27 @@ impl HtmlCounts {
     }
 }
 
-struct Attr {
+pub(crate) struct Attr {
     /// Lower-cased name.
-    name: String,
+    pub name: String,
     /// The attribute as written (name, `=`, quoted or bare value).
     raw: std::ops::Range<usize>,
     /// The value without quotes.
-    value: Option<std::ops::Range<usize>>,
+    pub value: Option<std::ops::Range<usize>>,
 }
 
-struct Tag {
-    name: String,
+pub(crate) struct Tag {
+    pub name: String,
     name_raw: std::ops::Range<usize>,
-    attrs: Vec<Attr>,
-    self_closing: bool,
+    pub attrs: Vec<Attr>,
+    pub self_closing: bool,
     /// Just after `>`.
-    end: usize,
+    pub end: usize,
 }
 
 /// Parse the start tag at `src[at] == b'<'` (followed by a letter).
 /// `None` when it never ends (then it is text).
-fn parse_tag(src: &[u8], at: usize) -> Option<Tag> {
+pub(crate) fn parse_tag(src: &[u8], at: usize) -> Option<Tag> {
     let mut j = at + 1;
     let name_start = j;
     while j < src.len() && (src[j].is_ascii_alphanumeric() || matches!(src[j], b'-' | b':' | b'_'))
@@ -733,7 +733,7 @@ fn parse_tag(src: &[u8], at: usize) -> Option<Tag> {
     }
 }
 
-fn find_ci(hay: &[u8], from: usize, needle: &[u8]) -> Option<usize> {
+pub(crate) fn find_ci(hay: &[u8], from: usize, needle: &[u8]) -> Option<usize> {
     if from >= hay.len() {
         return None;
     }
@@ -745,7 +745,7 @@ fn find_ci(hay: &[u8], from: usize, needle: &[u8]) -> Option<usize> {
 
 /// The end of the raw-text element `name` whose start tag ends at `from`:
 /// just past the `>` of its closing tag (the end of input if there is none).
-fn raw_text_end(src: &[u8], from: usize, name: &str) -> usize {
+pub(crate) fn raw_text_end(src: &[u8], from: usize, name: &str) -> usize {
     let close = format!("</{name}");
     let mut at = from;
     while let Some(p) = find_ci(src, at, close.as_bytes()) {
