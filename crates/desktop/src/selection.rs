@@ -34,7 +34,7 @@ pub fn decoding_label(c: Codec) -> &'static str {
 
 /// The steps of the right-click menu's **Convert selection** submenu:
 /// label and step. Each one replaces the selection with its result.
-pub const CONVERSIONS: [(&str, Op); 14] = [
+pub const CONVERSIONS: [(&str, Op); 15] = [
     ("URL-encode", enc(Codec::Url)),
     ("URL-encode (keep URL characters)", enc(Codec::UrlFull)),
     ("URL-decode", dec(Codec::Url)),
@@ -49,6 +49,7 @@ pub const CONVERSIONS: [(&str, Op); 14] = [
     ("JavaScript-escape", enc(Codec::Js)),
     ("JavaScript \\u-escape every character", enc(Codec::Unicode)),
     ("JavaScript-unescape", dec(Codec::Js)),
+    ("Beautify JavaScript", dec(Codec::JsBeautify)),
 ];
 
 const fn enc(codec: Codec) -> Op {
@@ -150,6 +151,10 @@ mod tests {
             assert_eq!(convert(find(dec), &e).unwrap(), src, "{enc}");
         }
         assert_eq!(convert(find("URL-encode"), b"a b").unwrap(), b"a%20b");
+        assert_eq!(
+            convert(find("Beautify JavaScript"), b"a();b()").unwrap(),
+            b"a();\nb()"
+        );
     }
 
     #[test]

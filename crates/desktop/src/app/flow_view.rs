@@ -6,6 +6,7 @@
 //! what is selected shows, decoded, in the Inspector's Selection section.
 
 use std::ops::Range;
+use std::sync::mpsc::Receiver;
 
 use egui::{Align, Layout, RichText, Sense, Vec2};
 use oxytalon_api::pb;
@@ -58,7 +59,7 @@ impl DetailMode {
     fn hover(self) -> &'static str {
         match self {
             DetailMode::Pretty => {
-                "The message with its body decoded (gzip, br, ... undone) and JSON indented"
+                "The message with its body decoded (gzip, br, ... undone), JSON indented and minified JavaScript laid out in lines"
             }
             DetailMode::Raw => "The bytes as they were sent or received",
             DetailMode::Hex => "The bytes as they were sent or received, in hex",
@@ -83,6 +84,11 @@ pub(super) struct DetailPane {
     key: Option<PaneKey>,
     render: RenderView,
     grpc: super::grpc_view::GrpcPanel,
+    /// The body shown is a script laid out for reading.
+    beautified: bool,
+    /// The daemon laying out a window that starts inside a script, and the
+    /// head it goes under.
+    window: Option<(Vec<u8>, LaidOut)>,
     /// The message panes' tabs and the one shown.
     tabs: super::msg_panes::PaneTabs,
 }
@@ -103,6 +109,8 @@ impl DetailPane {
             key: None,
             render: RenderView::default(),
             grpc: Default::default(),
+            beautified: false,
+            window: None,
             tabs: super::msg_panes::PaneTabs::new(tabs_salt),
         }
     }
@@ -560,8 +568,35 @@ fn detail_pane(
         } else {
             Panes::Text
         };
-        pane.view.set(pane_bytes(&mut m, pane.mode));
+        let script = pane.mode == DetailMode::Pretty && is_script(f, &m, response);
+        let (bytes, beautified) = pane_bytes(&mut m, pane.mode, script && offset == 0);
+        pane.view.set(bytes);
+        pane.beautified = beautified;
+        // The strings and comments around a later window are only known from
+        // the whole script, which the daemon has.
+        pane.window = (script && offset > 0 && response && minified(&m)).then(|| {
+            let head = m.head.as_ref().map(|p| p.data.clone()).unwrap_or_default();
+            let rx = env
+                .backend
+                .beautify_js(f.id, pane.original, offset, VIEW_BYTES);
+            (head, rx)
+        });
         pane.key = Some(key);
+    }
+    if let Some((head, rx)) = &pane.window
+        && let Ok(r) = rx.try_recv()
+    {
+        // On an error the window stays as received.
+        if let Ok(text) = r
+            && text.len() <= MAX_LAID_OUT
+        {
+            pane.view.set([head.as_slice(), text.as_bytes()].concat());
+            pane.beautified = true;
+        }
+        pane.window = None;
+    }
+    if pane.beautified && pane.mode == DetailMode::Pretty {
+        ui.label(RichText::new("JavaScript beautified for reading (Raw has it as sent)").weak());
     }
     match pane.mode {
         DetailMode::Render => {
@@ -581,10 +616,50 @@ fn detail_pane(
     }
 }
 
+/// The daemon's answer to `Backend::beautify_js`.
+type LaidOut = Receiver<Result<String, String>>;
+
+/// Most text one window of a laid-out script may make; more would only be
+/// slow to draw.
+const MAX_LAID_OUT: usize = 4 * VIEW_BYTES as usize;
+
+/// Whether a message's body is JavaScript: by its content type, or by the
+/// name of the file when the type says nothing.
+fn is_script(f: &pb::Flow, m: &pb::FlowMessage, response: bool) -> bool {
+    use super::grpc_view::{call_path, header_value};
+    let head = m.head.as_ref().map_or(&b""[..], |p| &p.data);
+    let ct = header_value(head, "content-type")
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    match ct.split(';').next().unwrap_or("").trim() {
+        "" | "text/plain" | "application/octet-stream" => {
+            let path = f
+                .request
+                .as_ref()
+                .and_then(|r| r.head.as_ref())
+                .and_then(|h| call_path(&h.data));
+            response && path.is_some_and(|p| [".js", ".mjs", ".cjs"].iter().any(|e| p.ends_with(e)))
+        }
+        t => ["javascript", "ecmascript", "jscript"]
+            .iter()
+            .any(|s| t.contains(s)),
+    }
+}
+
+/// Whether a decoded message's body is minified script. A body still
+/// compressed is not.
+fn minified(m: &pb::FlowMessage) -> bool {
+    m.decoding.as_ref().is_none_or(|d| d.remaining.is_empty())
+        && m.body
+            .as_ref()
+            .is_some_and(|p| oxytalon_codec::beautify::looks_minified(&p.data))
+}
+
 /// The bytes a detail pane shows in its current mode. `Pretty` is the
-/// decoded message with a JSON body pretty-printed; `Raw` and `Hex` show the
-/// stored bytes.
-fn pane_bytes(m: &mut pb::FlowMessage, mode: DetailMode) -> Vec<u8> {
+/// decoded message with a JSON body pretty-printed, and with `script` a
+/// minified script laid out in lines (then the second value is true); `Raw`
+/// and `Hex` show the stored bytes.
+fn pane_bytes(m: &mut pb::FlowMessage, mode: DetailMode, script: bool) -> (Vec<u8>, bool) {
     match mode {
         DetailMode::Pretty => {
             let decoded = decoded_message(std::mem::take(m));
@@ -596,13 +671,17 @@ fn pane_bytes(m: &mut pb::FlowMessage, mode: DetailMode) -> Vec<u8> {
                 .as_ref()
                 .map(|p| p.data.as_slice())
                 .unwrap_or_default();
-            match pretty_json(body) {
-                Some(pretty) => bytes.extend_from_slice(pretty.as_bytes()),
-                None => bytes.extend_from_slice(body),
+            if let Some(pretty) = pretty_json(body) {
+                bytes.extend_from_slice(pretty.as_bytes());
+            } else if script && minified(m) {
+                bytes.extend(oxytalon_codec::beautify::beautify(body).bytes);
+                return (bytes, true);
+            } else {
+                bytes.extend_from_slice(body);
             }
-            bytes
+            (bytes, false)
         }
-        _ => message_bytes(m),
+        _ => (message_bytes(m), false),
     }
 }
 
@@ -1061,7 +1140,7 @@ mod tests {
             body: part(br#"{"a":1,"b":[true]}"#),
             ..Default::default()
         };
-        let pretty = pane_bytes(&mut msg.clone(), DetailMode::Pretty);
+        let pretty = pane_bytes(&mut msg.clone(), DetailMode::Pretty, false).0;
         let text = String::from_utf8(pretty).unwrap();
         assert!(text.starts_with("HTTP/1.1 200 OK\r\n"), "{text}");
         assert!(
@@ -1069,7 +1148,7 @@ mod tests {
             "{text}"
         );
         for mode in [DetailMode::Raw, DetailMode::Hex] {
-            let raw = pane_bytes(&mut msg.clone(), mode);
+            let raw = pane_bytes(&mut msg.clone(), mode, true).0;
             assert_eq!(raw, [&head[..], br#"{"a":1,"b":[true]}"#].concat());
         }
         // Not JSON: the body stays as it is.
@@ -1078,7 +1157,54 @@ mod tests {
             body: part(b"{not json"),
             ..Default::default()
         };
-        assert!(pane_bytes(&mut html.clone(), DetailMode::Pretty).ends_with(b"{not json"));
+        let shown = pane_bytes(&mut html.clone(), DetailMode::Pretty, false).0;
+        assert!(shown.ends_with(b"{not json"));
+    }
+
+    #[test]
+    fn pretty_lays_out_minified_script_and_leaves_the_rest() {
+        let flow = |path: &str, ct: &str, body: &[u8]| pb::Flow {
+            request: Some(pb::FlowMessage {
+                head: part(format!("GET {path} HTTP/1.1\r\nHost: a\r\n\r\n").as_bytes()),
+                ..Default::default()
+            }),
+            response: Some(pb::FlowMessage {
+                head: part(format!("HTTP/1.1 200 OK\r\nContent-Type: {ct}\r\n\r\n").as_bytes()),
+                body: part(body),
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+        let show = |f: &pb::Flow| {
+            let mut m = f.response.clone().unwrap();
+            let script = is_script(f, &m, true);
+            let (b, laid_out) = pane_bytes(&mut m, DetailMode::Pretty, script);
+            let text = String::from_utf8(b).unwrap();
+            (text.split_once("\r\n\r\n").unwrap().1.to_string(), laid_out)
+        };
+        let min = b"function f(){return 1}f();";
+        let want = ("function f() {\n  return 1\n}\nf();".to_string(), true);
+        assert_eq!(
+            show(&flow("/a", "application/javascript; charset=utf-8", min)),
+            want
+        );
+        assert_eq!(show(&flow("/a.js?v=1", "text/plain", min)), want);
+        let as_is = (String::from_utf8_lossy(min).into_owned(), false);
+        assert_eq!(show(&flow("/a", "text/plain", min)), as_is);
+        assert_eq!(show(&flow("/a.js", "text/html", min)), as_is);
+        // A script somebody laid out keeps its own form.
+        let own = "var a = 1\nif (a) { b() }\n";
+        assert_eq!(
+            show(&flow("/a.js", "text/javascript", own.as_bytes())),
+            (own.to_string(), false)
+        );
+        // Still compressed: not text to lay out.
+        let mut f = flow("/a.js", "text/javascript", min);
+        f.response.as_mut().unwrap().decoding = Some(pb::Decoding {
+            remaining: vec!["br".into()],
+            ..Default::default()
+        });
+        assert_eq!(show(&f), as_is);
     }
 }
 
