@@ -202,6 +202,11 @@ enum Command {
     /// that profile only. Nothing outside the profile is changed. With
     /// --remote, the proxy runs on the remote host: the command forwards a
     /// local loopback port to it over ssh and waits for the browser.
+    ///
+    /// OxyTalon stays linked to the browser over a private DevTools pipe
+    /// (no port is opened), so it knows which request came from where. A
+    /// small background process holds the link and removes the profile when
+    /// the browser exits.
     Browser {
         /// Browser executable (default: $OXYTALON_BROWSER, else Google Chrome,
         /// Chromium, Microsoft Edge or Brave from their standard locations).
@@ -211,10 +216,19 @@ enum Command {
         #[arg(long)]
         url: Option<String>,
         /// Wait for the browser to exit, then remove its profile. Without it,
-        /// the command returns after the launch and the profile is removed
-        /// by a later `oxytalon browser` once the browser has exited.
+        /// the command returns after the launch.
         #[arg(long)]
         wait: bool,
+        /// Start the browser without the DevTools link: no background
+        /// process, and requests keep the browser's own header order. The
+        /// profile is then removed by a later `oxytalon browser`.
+        #[arg(long)]
+        no_link: bool,
+        /// Open the browser, print it as one line of JSON, and hold its link
+        /// until it exits: what the command and the desktop app run in the
+        /// background.
+        #[arg(long, hide = true, conflicts_with_all = ["wait", "no_link"])]
+        hold: bool,
         /// Extra browser switch, after OxyTalon's (repeatable), for example
         /// `--browser-arg=--headless=new`. Switches for the profile, proxy or
         /// certificates are refused.
@@ -1776,6 +1790,30 @@ async fn run(cli: Cli, out: &Output) -> Result<ExitCode, Error> {
     result
 }
 
+/// `browser --hold`: open a linked browser and stay until it exits. The two
+/// lines are what `oxytalon_browser::holder` reads. Whoever started this may
+/// be gone by the second, so failing to write it is no error.
+async fn hold_browser(c: &mut Client, opts: &oxytalon_browser::Options) -> Result<ExitCode, Error> {
+    use std::io::Write;
+    fn say(data: serde_json::Value) {
+        let mut stdout = std::io::stdout().lock();
+        let _ = writeln!(
+            stdout,
+            "{}",
+            serde_json::json!({ "ok": true, "data": data })
+        );
+        let _ = stdout.flush();
+    }
+    let running = oxytalon_browser::open(c, opts).await?;
+    let launched = running.launched().clone();
+    say(serde_json::json!({ "launched": launched, "waited": false }));
+    let exited = tokio::task::spawn_blocking(move || running.wait())
+        .await
+        .map_err(|e| Error::internal(e.to_string()))??;
+    say(serde_json::json!({ "launched": launched, "waited": true, "exited": exited }));
+    Ok(ExitCode::SUCCESS)
+}
+
 /// Run one command. `oneshot` is an in-process client; otherwise the daemon is used.
 async fn dispatch(cli: Cli, out: &Output, oneshot: Option<Client>) -> Result<ExitCode, Error> {
     let project = cli.project.clone();
@@ -2064,42 +2102,76 @@ async fn dispatch(cli: Cli, out: &Output, oneshot: Option<Client>) -> Result<Exi
             browser,
             url,
             wait,
+            no_link,
+            hold,
             browser_args,
         } => {
+            if hold && remote.is_some() {
+                return Err(Error::invalid("--hold is for a project on this machine"));
+            }
             let mut c = client().await?;
             // A remote proxy is reached through an ssh forward that lives in
             // this process, so the command waits for the browser.
             let wait = wait || remote.is_some();
-            let running = oxytalon_browser::open(
-                &mut c,
-                &oxytalon_browser::Options {
-                    browser,
-                    url,
-                    extra_args: browser_args,
-                    detach: !wait,
-                    // The CLI reaches a local daemon over its socket or pipe.
-                    daemon_is_local: remote.is_none(),
-                    remote: remote.clone(),
-                },
-            )
-            .await?;
-            let launched = running.launched().clone();
-            let summary = format!(
-                "{} ({})
+            let link = !no_link && !oxytalon_browser::args::is_one_shot(&browser_args);
+            let opts = oxytalon_browser::Options {
+                browser,
+                url,
+                extra_args: browser_args,
+                detach: !wait && !hold,
+                // The CLI reaches a local daemon over its socket or pipe.
+                daemon_is_local: remote.is_none(),
+                remote: remote.clone(),
+                link,
+            };
+            if hold {
+                return hold_browser(&mut c, &opts).await;
+            }
+            let summarize = |launched: &oxytalon_browser::Launched| {
+                format!(
+                    "{} ({})
 profile  {}
 proxy    {}{}
 pid      {}",
-                launched.browser.name,
-                launched.browser.path.display(),
-                launched.profile_dir.display(),
-                launched.proxy,
-                if launched.proxy_started {
-                    " (started for this browser)"
-                } else {
-                    ""
-                },
-                launched.pid,
-            );
+                    launched.browser.name,
+                    launched.browser.path.display(),
+                    launched.profile_dir.display(),
+                    launched.proxy,
+                    if launched.proxy_started {
+                        " (started for this browser)"
+                    } else {
+                        ""
+                    },
+                    launched.pid,
+                )
+            };
+            if !wait && link {
+                // Checked here first, for an error in this process's words.
+                oxytalon_browser::args::check_extra(&opts.extra_args)?;
+                let exe = std::env::current_exe()
+                    .map_err(|e| Error::internal(format!("cannot find this program: {e}")))?;
+                let project = std::path::absolute(&project).unwrap_or(project);
+                let holder = tokio::task::spawn_blocking(move || {
+                    oxytalon_browser::holder::Holder::open(&exe, &project, &opts)
+                })
+                .await
+                .map_err(|e| Error::internal(e.to_string()))??;
+                let launched = holder.launched();
+                out.ok(
+                    &serde_json::json!({ "launched": launched, "waited": false }),
+                    || {
+                        format!(
+                            "{}
+the profile is removed when the browser exits",
+                            summarize(launched)
+                        )
+                    },
+                );
+                return Ok(ExitCode::SUCCESS);
+            }
+            let running = oxytalon_browser::open(&mut c, &opts).await?;
+            let launched = running.launched().clone();
+            let summary = summarize(&launched);
             if !wait {
                 running.detach();
                 out.ok(
@@ -2132,9 +2204,12 @@ waiting for the browser to exit..."
                     // Let the forward's task kill ssh, then leave without
                     // waiting for the browser.
                     tokio::time::sleep(Duration::from_millis(300)).await;
-                    out.err(&Error::internal(
-                        "interrupted: the proxy forward is closed; the browser keeps running without it",
-                    ));
+                    out.err(&Error::internal(if launched.linked {
+                        "interrupted: the proxy forward and the browser are closed; the profile \
+                         is removed by a later `oxytalon browser`"
+                    } else {
+                        "interrupted: the proxy forward is closed; the browser keeps running without it"
+                    }));
                     std::process::exit(1);
                 }
             };

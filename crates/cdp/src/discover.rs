@@ -30,7 +30,7 @@ impl Os {
 }
 
 /// A browser executable that was found.
-#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Browser {
     /// "Google Chrome", "Chromium", "Microsoft Edge", "Brave" or, for a path
     /// given by the user, the file name.

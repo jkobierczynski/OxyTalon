@@ -67,14 +67,16 @@
 <pre>oxytalon browser --url http://192.168.56.101/dvwa/          <span class="c"># returns once the browser runs</span>
 oxytalon browser --url http://192.168.56.101/ --wait        <span class="c"># waits, then deletes the profile</span>
 oxytalon browser --browser /usr/bin/chromium                <span class="c"># or OXYTALON_BROWSER=...</span>
-oxytalon browser --browser-arg=--auto-open-devtools-for-tabs</pre>
+oxytalon browser --browser-arg=--auto-open-devtools-for-tabs
+oxytalon browser --no-link                                  <span class="c"># without the DevTools link</span></pre>
 <p>In the desktop app: <strong>Project → Open browser</strong> (<kbd>Ctrl</kbd>+<kbd>4</kbd>).</p>
 <ul>
 <li><strong>Which browser.</strong> Google Chrome, Chromium, Microsoft Edge or Brave, in that order, from their standard install locations (on Linux also <code>PATH</code>, <code>/opt/...</code> and <code>/snap/bin</code>). <code>--browser</code> or <code>$OXYTALON_BROWSER</code> overrides it. Firefox is not supported yet.</li>
 <li><strong>Proxy.</strong> If the project's proxy is running, the browser uses it; if not, the proxy is started on a free loopback port (never 8080). <code>localhost</code> and <code>127.0.0.1</code> go through the proxy too, QUIC is off and WebRTC may not send UDP around it, so scope applies to everything the browser sends.</li>
-<li><strong>Profile.</strong> Each launch gets a fresh throwaway profile in the temp directory. With <code>--wait</code> (and from the desktop app) it is deleted when the browser exits; otherwise the next <code>oxytalon browser</code> cleans up profiles whose browser has exited. Your own profiles, proxy settings and certificate stores are never touched.</li>
+<li><strong>Profile.</strong> Each launch gets a fresh throwaway profile in the temp directory. It is deleted when the browser exits; the next <code>oxytalon browser</code> cleans up what a crash left behind. Your own profiles, proxy settings and certificate stores are never touched.</li>
 <li><strong>Certificates.</strong> Nothing is installed. The browser is started with <code>--ignore-certificate-errors-spki-list</code> set to the hash of the one public key that every leaf certificate of <em>this project</em> carries. Only a server presenting that key, which exists only in your project, gets past the check; every other site gets normal certificate validation. Chromium shows a bar, "You are using an unsupported command-line flag", which keeps the exception visible.</li>
 <li><strong>Quiet.</strong> Sync, sign-in, Safe Browsing, update checks, metrics, translate and similar background traffic are switched off, so History stays about the target. A few start-up requests (Google account and component checks) still reach the proxy and are refused by scope.</li>
+<li><strong>Link.</strong> OxyTalon keeps a private DevTools connection to the browser (a pipe, never a network port) and labels each request, so that it can tell which of the browser's requests a flow is. The proxy takes the label out; no target sees it. F12 works as usual. Labelled requests carry their headers in another order than Chrome's own, which a site that fingerprints browsers can notice; <code>--no-link</code> starts the browser without the link. A small background process holds the link and ends with the browser.</li>
 <li><strong>Audit.</strong> Each launch is recorded as <code>browser.launch</code>.</li>
 </ul>
 <figure>

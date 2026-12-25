@@ -7,7 +7,8 @@
 //! browser (`oxytalon-browser`, client side) and the daemon's browser
 //! crawler. The protocol client talks to the browser over
 //! `--remote-debugging-pipe`, never a TCP port, so no other local process
-//! can attach to a browser OxyTalon drives (see [`launch`]).
+//! can attach to a browser OxyTalon drives (see [`launch`]). The managed
+//! browser is linked over the same kind of pipe ([`Piped`]).
 //!
 //! The browser is never a way around scope: its network is either an
 //! OxyTalon proxy listener, which checks every request, or nothing
@@ -22,6 +23,7 @@ mod conn;
 pub mod discover;
 pub mod framing;
 pub mod launch;
+mod piped;
 mod process;
 pub mod profile;
 pub mod snapshot;
@@ -29,6 +31,7 @@ pub mod snapshot;
 pub use conn::{CdpError, Connection, DEFAULT_TIMEOUT, Event, Events, MAX_QUEUED_EVENTS};
 pub use discover::{BROWSER_ENV, Browser, find};
 pub use launch::{Closed, Headless, HeadlessOptions, Network, Page, headless_args};
+pub use piped::Piped;
 
 /// Standard base64 with padding (RFC 4648).
 pub fn base64(data: &[u8]) -> String {

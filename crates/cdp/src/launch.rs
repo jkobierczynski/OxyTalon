@@ -17,7 +17,7 @@ use serde_json::{Value, json};
 
 use crate::conn::{CdpError, Connection, DEFAULT_TIMEOUT, Events};
 use crate::discover::{Browser, find};
-use crate::process::{self, Process};
+use crate::piped::Piped;
 use crate::profile::{self, Profile};
 
 /// Where the browser's own requests go.
@@ -118,10 +118,10 @@ pub fn headless_args(profile: &Path, opts: &HeadlessOptions) -> Vec<OsString> {
 /// A running headless browser.
 pub struct Headless {
     browser: Browser,
-    version: Value,
+    // Before the profile: the browser is gone when its profile is removed.
+    piped: Option<Piped>,
     conn: Connection,
-    events: Option<Events>,
-    process: Option<Process>,
+    version: Value,
     profile: Option<Profile>,
 }
 
@@ -137,9 +137,9 @@ impl Headless {
     /// Find a browser, create its profile and start it; returns once it
     /// answers `Browser.getVersion`.
     pub async fn launch(opts: HeadlessOptions) -> Result<Headless, Error> {
-        let o = opts.clone();
-        let (browser, profile, mut process, pipes) = tokio::task::spawn_blocking(move || {
-            let browser = find(o.browser.as_deref())?;
+        let wanted = opts.browser.clone();
+        let (browser, profile) = tokio::task::spawn_blocking(move || {
+            let browser = find(wanted.as_deref())?;
             let root = profile::root_for(&browser.path);
             profile::sweep(&root, profile::SWEEP_MIN_AGE);
             let profile = Profile::create(&root).map_err(|e| {
@@ -148,53 +148,22 @@ impl Headless {
                     root.display()
                 ))
             })?;
-            let args = headless_args(profile.dir(), &o);
-            match process::spawn(&browser.path, args) {
-                Ok((p, pipes)) => Ok((browser, profile, p, pipes)),
-                Err(e) => {
-                    let _ = profile.remove();
-                    Err(Error::internal(format!(
-                        "cannot start {}: {e}",
-                        browser.path.display()
-                    )))
-                }
-            }
+            Ok::<_, Error>((browser, profile))
         })
         .await
         .map_err(|e| Error::internal(e.to_string()))??;
-        let (conn, events) = Connection::start(pipes.0, pipes.1);
-        let version = conn
-            .call_in(None, "Browser.getVersion", json!({}), opts.start_timeout)
-            .await;
-        match version {
-            Ok(version) => Ok(Headless {
+        let args = headless_args(profile.dir(), &opts);
+        match Piped::launch(&browser.path, args, opts.start_timeout).await {
+            Ok(piped) => Ok(Headless {
                 browser,
-                version,
-                conn,
-                events: Some(events),
-                process: Some(process),
+                version: piped.version().clone(),
+                conn: piped.connection().clone(),
+                piped: Some(piped),
                 profile: Some(profile),
             }),
             Err(e) => {
-                conn.shutdown();
-                tokio::task::spawn_blocking(move || {
-                    // Let the browser finish writing why it failed.
-                    std::thread::sleep(Duration::from_millis(100));
-                    let tail = process.stderr_tail();
-                    process.kill();
-                    let _ = profile.remove();
-                    Err(Error::internal(format!(
-                        "{} did not start as a DevTools browser: {e}{}",
-                        browser.path.display(),
-                        if tail.is_empty() {
-                            String::new()
-                        } else {
-                            format!("; its output ends with: {}", last_lines(&tail, 5))
-                        }
-                    )))
-                })
-                .await
-                .map_err(|e| Error::internal(e.to_string()))?
+                let _ = tokio::task::spawn_blocking(move || profile.remove()).await;
+                Err(e)
             }
         }
     }
@@ -214,11 +183,11 @@ impl Headless {
 
     /// The event stream (once; there is one reader).
     pub fn take_events(&mut self) -> Option<Events> {
-        self.events.take()
+        self.piped.as_mut()?.take_events()
     }
 
     pub fn pid(&self) -> Option<u32> {
-        self.process.as_ref().map(|p| p.pid)
+        self.piped.as_ref().map(Piped::pid)
     }
 
     pub fn profile_dir(&self) -> Option<&Path> {
@@ -260,15 +229,11 @@ impl Headless {
         }
         let graceful = self.conn.is_closed() && !matches!(asked, Err(CdpError::Timeout { .. }));
         self.conn.shutdown();
-        let mut process = self.process.take();
+        let piped = self.piped.take();
         let profile = self.profile.take();
         tokio::task::spawn_blocking(move || {
-            if let Some(p) = process.as_mut() {
-                let wait = Instant::now() + Duration::from_secs(2);
-                while !p.exited() && Instant::now() < wait {
-                    std::thread::sleep(Duration::from_millis(50));
-                }
-                p.kill();
+            if let Some(mut p) = piped {
+                p.reap(Duration::from_secs(2));
             }
             let profile_removed = profile.map(|p| p.remove().is_ok()).unwrap_or(true);
             Closed {
@@ -288,19 +253,11 @@ impl Drop for Headless {
     /// A browser that was not closed is killed; its profile is removed (or
     /// left to the next sweep if that fails).
     fn drop(&mut self) {
-        self.conn.shutdown();
-        if let Some(mut p) = self.process.take() {
-            p.kill();
-        }
+        drop(self.piped.take());
         if let Some(p) = self.profile.take() {
             let _ = std::fs::remove_dir_all(p.dir());
         }
     }
-}
-
-fn last_lines(s: &str, n: usize) -> String {
-    let lines: Vec<&str> = s.lines().collect();
-    lines[lines.len().saturating_sub(n)..].join(" | ")
 }
 
 /// One page (tab) of a [`Headless`] browser.

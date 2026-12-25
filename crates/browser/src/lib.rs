@@ -25,6 +25,13 @@
 //! point the browser at that local end and keep the forward until the
 //! browser exits. That forward's local end is the only non-local proxy
 //! address accepted; any other address a remote daemon reports is refused.
+//!
+//! **Link.** With [`Options::link`] the browser is started on a DevTools
+//! pipe (never a TCP port, which any local program could attach to), and
+//! [`link`] labels its requests for the proxy. Chromium exits when the pipe
+//! closes, so the process that opened a linked browser stays until the
+//! browser has exited; [`holder`] is that process for clients that do not
+//! want to.
 
 use std::ffi::OsString;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
@@ -36,6 +43,8 @@ use oxytalon_model::{Error, ErrorCode};
 /// Rendering a body as a page lives in `oxytalon-cdp`, so the daemon can draw
 /// screenshots too.
 pub use oxytalon_cdp::snapshot;
+pub mod holder;
+pub mod link;
 pub mod spawn;
 
 /// Browser discovery, profiles and the command line live in `oxytalon-cdp`,
@@ -52,6 +61,8 @@ use spawn::Spawned;
 pub const AUTO_LISTEN: &str = "127.0.0.1:0";
 /// The page opened when no URL is given.
 pub const DEFAULT_URL: &str = "about:blank";
+/// How long a linked browser may take to answer on its pipe.
+const START_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(60);
 
 #[derive(Debug, Clone, Default)]
 pub struct Options {
@@ -73,10 +84,15 @@ pub struct Options {
     /// is then waited for (`detach` is refused): the forward lives in this
     /// process.
     pub remote: Option<oxytalon_api::remote::Remote>,
+    /// Keep a link to the browser over a DevTools pipe (see [`link`]). Not
+    /// with `detach`: the browser closes with the process holding the link.
+    /// Switches that make the browser print one page and exit
+    /// ([`args::is_one_shot`]) turn it off.
+    pub link: bool,
 }
 
 /// What was launched.
-#[derive(Debug, Clone, serde::Serialize)]
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct Launched {
     pub browser: Browser,
     pub profile_dir: PathBuf,
@@ -84,30 +100,62 @@ pub struct Launched {
     pub proxy: String,
     /// With a remote daemon: the proxy's address on the remote host, which
     /// `proxy` is forwarded to over ssh.
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub remote_proxy: Option<String>,
     /// Whether the proxy was started for this launch.
     pub proxy_started: bool,
     pub url: String,
     pub pid: u32,
+    /// Whether OxyTalon is linked to it ([`Options::link`]).
+    pub linked: bool,
     /// Profiles of earlier launches removed before this one.
     pub stale_profiles_removed: usize,
 }
 
 /// How a waited-for browser ended.
-#[derive(Debug, Clone, serde::Serialize)]
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct Exited {
     pub exit_code: Option<i32>,
     pub profile_removed: bool,
     /// Why the profile could not be removed (the next launch retries).
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cleanup_error: Option<String>,
 }
 
-/// A launched browser and its profile.
+/// The browser's process.
+enum Started {
+    Plain(Spawned),
+    /// Boxed: much larger than the other.
+    Linked(Box<oxytalon_cdp::Piped>),
+}
+
+impl Started {
+    fn pid(&self) -> u32 {
+        match self {
+            Started::Plain(s) => s.pid,
+            Started::Linked(p) => p.pid(),
+        }
+    }
+
+    fn wait(self) -> std::io::Result<Option<i32>> {
+        match self {
+            Started::Plain(s) => s.wait(),
+            Started::Linked(p) => Ok(p.wait()),
+        }
+    }
+
+    fn kill(&mut self) {
+        match self {
+            Started::Plain(s) => s.kill(),
+            Started::Linked(p) => p.kill(),
+        }
+    }
+}
+
+/// A launched browser and its profile. Dropping a linked one closes it.
 pub struct Running {
     launched: Launched,
-    spawned: Spawned,
+    started: Started,
     profile: Profile,
     /// The ssh forward to a remote proxy; stopped after the browser exits.
     forward: Option<oxytalon_api::remote::Forward>,
@@ -121,7 +169,7 @@ impl Running {
     /// Wait for the browser to exit, then remove its profile. Blocking.
     pub fn wait(self) -> Result<Exited, Error> {
         let code = self
-            .spawned
+            .started
             .wait()
             .map_err(|e| Error::internal(format!("waiting for the browser: {e}")))?;
         if let Some(f) = self.forward {
@@ -144,7 +192,7 @@ impl Running {
         self.forward.take()
     }
 
-    /// Leave the browser running. Its profile is removed by a later launch
+    /// Leave the browser running (a linked one closes instead). Its profile is removed by a later launch
     /// once the browser has exited.
     pub fn detach(self) -> Launched {
         self.launched
@@ -169,6 +217,13 @@ pub async fn open(client: &mut Client, opts: &Options) -> Result<Running, Error>
         return Err(Error::invalid(
             "a browser for a remote project needs the ssh forward to its proxy, which lives \
              in this process: wait for the browser (--wait)",
+        ));
+    }
+    let link = opts.link && !args::is_one_shot(&opts.extra_args);
+    if link && opts.detach {
+        return Err(Error::invalid(
+            "a linked browser closes with the process holding its link: wait for it, or open \
+             it through a holder",
         ));
     }
     let (reported, proxy_started) = ensure_proxy(client).await?;
@@ -198,7 +253,7 @@ pub async fn open(client: &mut Client, opts: &Options) -> Result<Running, Error>
     let extra = opts.extra_args.clone();
     let b = browser.clone();
     let u = url.clone();
-    let (profile, mut spawned, swept) = tokio::task::spawn_blocking(move || {
+    let (profile, argv, swept) = tokio::task::spawn_blocking(move || {
         let root = profile::root_for(&b.path);
         let swept = profile::sweep(&root, profile::SWEEP_MIN_AGE).len();
         let profile = Profile::create(&root).map_err(|e| {
@@ -213,25 +268,36 @@ pub async fn open(client: &mut Client, opts: &Options) -> Result<Running, Error>
             leaf_spki_sha256: &key,
             url: &u,
             extra: &extra,
+            linked: link,
         });
-        let spawned = if detach {
-            spawn::spawn_detached(&b.path, &argv)
-        } else {
-            spawn::spawn(&b.path, &argv)
-        };
-        match spawned {
-            Ok(s) => Ok((profile, s, swept)),
-            Err(e) => {
-                let _ = profile.remove();
-                Err(Error::internal(format!(
-                    "cannot start {}: {e}",
-                    b.path.display()
-                )))
-            }
-        }
+        Ok::<_, Error>((profile, argv, swept))
     })
     .await
     .map_err(|e| Error::internal(e.to_string()))??;
+
+    let b = browser.path.clone();
+    let started = if link {
+        start_linked(&b, argv, client, &url).await
+    } else {
+        tokio::task::spawn_blocking(move || {
+            if detach {
+                spawn::spawn_detached(&b, &argv)
+            } else {
+                spawn::spawn(&b, &argv)
+            }
+            .map(Started::Plain)
+            .map_err(|e| Error::internal(format!("cannot start {}: {e}", b.display())))
+        })
+        .await
+        .unwrap_or_else(|e| Err(Error::internal(e.to_string())))
+    };
+    let mut started = match started {
+        Ok(s) => s,
+        Err(e) => {
+            let _ = tokio::task::spawn_blocking(move || profile.remove()).await;
+            return Err(e);
+        }
+    };
 
     let launched = Launched {
         browser,
@@ -240,7 +306,8 @@ pub async fn open(client: &mut Client, opts: &Options) -> Result<Running, Error>
         remote_proxy,
         proxy_started,
         url,
-        pid: spawned.pid,
+        pid: started.pid(),
+        linked: link,
         stale_profiles_removed: swept,
     };
     // A launch that cannot be recorded does not stay running.
@@ -251,11 +318,12 @@ pub async fn open(client: &mut Client, opts: &Options) -> Result<Running, Error>
             profile_dir: launched.profile_dir.display().to_string(),
             url: launched.url.clone(),
             pid: launched.pid,
+            linked: launched.linked,
         })
         .await;
     if let Err(s) = recorded {
         tokio::task::spawn_blocking(move || {
-            spawned.kill();
+            started.kill();
             let _ = profile.remove();
         })
         .await
@@ -271,10 +339,26 @@ pub async fn open(client: &mut Client, opts: &Options) -> Result<Running, Error>
     }
     Ok(Running {
         launched,
-        spawned,
+        started,
         profile,
         forward,
     })
+}
+
+/// Start a browser on a DevTools pipe, link to it and open `url` in it.
+async fn start_linked(
+    browser: &std::path::Path,
+    argv: Vec<OsString>,
+    client: &Client,
+    url: &str,
+) -> Result<Started, Error> {
+    let mut piped = oxytalon_cdp::Piped::launch(browser, argv, START_TIMEOUT).await?;
+    let events = piped
+        .take_events()
+        .ok_or_else(|| Error::internal("the browser has no event stream"))?;
+    // On an error the browser is dropped, which closes it.
+    link::start(piped.connection(), events, client.clone(), url).await?;
+    Ok(Started::Linked(Box::new(piped)))
 }
 
 /// The proxy's address, starting the proxy on [`AUTO_LISTEN`] if it is not

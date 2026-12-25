@@ -3927,6 +3927,7 @@ dependencies = [
  "oxytalon-api",
  "oxytalon-cdp",
  "oxytalon-model",
+ "oxytalon-net",
  "oxytalon-winsec",
  "serde",
  "serde_json",

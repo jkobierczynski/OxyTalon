@@ -33,6 +33,8 @@ pub struct BrowserLaunch {
     pub profile_dir: String,
     pub url: String,
     pub pid: u32,
+    /// The client is linked to the browser over a DevTools pipe.
+    pub linked: bool,
 }
 
 /// Longest field kept in the audit entry.
@@ -329,6 +331,7 @@ impl Engine {
             "profile_dir": field("profile_dir", &launch.profile_dir)?,
             "url": field("url", &launch.url)?,
             "pid": launch.pid,
+            "linked": launch.linked,
         });
         self.store()
             .append_audit(actor, "browser.launch", &args, "ok")?;

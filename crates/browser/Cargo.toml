@@ -11,6 +11,7 @@ publish.workspace = true
 oxytalon-api.workspace = true
 oxytalon-cdp.workspace = true
 oxytalon-model.workspace = true
+oxytalon-net.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 tokio.workspace = true

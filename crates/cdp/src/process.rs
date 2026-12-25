@@ -119,19 +119,20 @@ impl Process {
         String::from_utf8_lossy(&t).trim().to_string()
     }
 
-    /// Whether the browser has exited (Unix: reaped; Windows: unknown, so
-    /// `false`, and callers go by the pipe closing).
-    pub(crate) fn exited(&mut self) -> bool {
+    /// The browser's exit code if it has exited: `Some(None)` when it has
+    /// none (killed). Unix only; on Windows this is not known, so always
+    /// `None`, and callers go by the pipe closing.
+    pub(crate) fn try_exit(&mut self) -> Option<Option<i32>> {
         #[cfg(unix)]
         {
             match self.child.as_mut() {
-                Some(c) => matches!(c.try_wait(), Ok(Some(_))),
-                None => true,
+                Some(c) => c.try_wait().ok().flatten().map(|s| s.code()),
+                None => Some(None),
             }
         }
         #[cfg(windows)]
         {
-            false
+            None
         }
     }
 

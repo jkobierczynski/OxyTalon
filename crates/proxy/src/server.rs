@@ -481,6 +481,7 @@ impl Session {
         let inner = self.inner.clone();
         let started_ms = now_ms();
         let t0 = Instant::now();
+        let head = without_page_label(head, inner.config.limits);
         let (method, target) = request_summary(&head);
         let flow = |scheme: Scheme, host: &str, port: u16| NewFlow {
             origin: Origin::Proxy,
@@ -1137,13 +1138,35 @@ fn msg_meta(f: &NewFlow) -> Message {
     }
 }
 
+/// The header a linked managed browser puts on each request, so that the
+/// request can be matched with what the browser says about it. It is for the
+/// proxy only: it is removed from every request, whoever sent it.
+pub const PAGE_LABEL: &str = "x-oxytalon-page";
+
 /// Headers a client sends to the proxy itself, never forwarded to a target.
 const PROXY_HEADERS: [&str; 2] = ["proxy-connection", "proxy-authorization"];
 
-/// The head without the [`PROXY_HEADERS`] lines (and their obs-fold
+/// The head without the [`PROXY_HEADERS`] lines, and the names removed as sent.
+fn strip_proxy_headers(head: &[u8]) -> (Vec<u8>, Vec<String>) {
+    strip_headers(head, &PROXY_HEADERS)
+}
+
+/// The request as the browser made it, without the [`PAGE_LABEL`] lines a
+/// linked browser adds. Done as soon as the head is read, whoever sent it,
+/// so no label is stored, shown to a stage or sent to a target.
+fn without_page_label(head: RequestHead, limits: Limits) -> RequestHead {
+    if head.header_value(PAGE_LABEL).is_none() {
+        return head;
+    }
+    let (bytes, _) = strip_headers(head.raw(), &[PAGE_LABEL]);
+    // Whole header lines were removed, so what parsed before still parses.
+    parse_request(&bytes, limits).unwrap_or(head)
+}
+
+/// The head without the header lines of these names (and their obs-fold
 /// continuation lines), and the names removed as sent. Every other byte is
 /// kept as received.
-fn strip_proxy_headers(head: &[u8]) -> (Vec<u8>, Vec<String>) {
+fn strip_headers(head: &[u8], names: &[&str]) -> (Vec<u8>, Vec<String>) {
     let mut out = Vec::with_capacity(head.len());
     let mut removed = Vec::new();
     let mut dropping = false;
@@ -1159,11 +1182,7 @@ fn strip_proxy_headers(head: &[u8]) -> (Vec<u8>, Vec<String>) {
             .position(|&b| b == b':')
             .map(|c| line[..c].trim_ascii_end());
         dropping = i > 0
-            && name.is_some_and(|n| {
-                PROXY_HEADERS
-                    .iter()
-                    .any(|p| n.eq_ignore_ascii_case(p.as_bytes()))
-            });
+            && name.is_some_and(|n| names.iter().any(|p| n.eq_ignore_ascii_case(p.as_bytes())));
         if dropping {
             let n = String::from_utf8_lossy(name.unwrap_or_default()).into_owned();
             if !removed.contains(&n) {
@@ -1483,6 +1502,25 @@ mod tests {
         );
         let clean = b"GET / HTTP/1.1\r\nHost: a.test\r\n\r\n";
         assert_eq!(strip_proxy_headers(clean), (clean.to_vec(), Vec::new()));
+    }
+
+    #[test]
+    fn page_labels_are_removed_from_the_head_on_receipt() {
+        let limits = Limits::default();
+        let strip = |raw: &[u8]| {
+            let head = parse_request(raw, limits).unwrap();
+            without_page_label(head, limits).raw().to_vec()
+        };
+        // Any case, repeated, folded, with space before the colon; the other
+        // bytes are kept as received.
+        assert_eq!(
+            strip(
+                b"GET /a HTTP/1.1\r\nX-OxyTalon-Page: t-1\r\nHost: a.test\r\nX-A:  1 \r\nx-oxytalon-page : t-2\r\n  folded\r\nX-OXYTALON-PAGE:\r\nX-OxyTalon-Pages: keep\r\n\r\n"
+            ),
+            b"GET /a HTTP/1.1\r\nHost: a.test\r\nX-A:  1 \r\nX-OxyTalon-Pages: keep\r\n\r\n"
+        );
+        let clean = b"GET / HTTP/1.1\nhost: a.test\n\n";
+        assert_eq!(strip(clean), clean);
     }
 
     #[test]

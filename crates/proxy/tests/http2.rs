@@ -118,11 +118,14 @@ async fn h2_answer(req: Request<h2::RecvStream>, mut respond: h2::server::SendRe
         s.send_trailers(t).unwrap();
         return;
     }
-    let text = format!(
+    let mut text = format!(
         "{} {path} body={n} authority={}",
         parts.method,
         parts.uri.authority().map_or("-", |a| a.as_str())
     );
+    if parts.headers.contains_key(oxytalon_proxy::PAGE_LABEL) {
+        text.push_str(" LABELLED");
+    }
     let payload = if path == "/big" {
         Bytes::from(vec![b'z'; 300_000])
     } else {
@@ -361,6 +364,10 @@ async fn h2_client_to_h2_origin() {
         .method("POST")
         .uri(format!("{base}/upload"))
         .header("content-type", "application/octet-stream")
+        // A linked browser's label is for the proxy only: the origin says so
+        // if it gets one, and no flow holds it.
+        .header(oxytalon_proxy::PAGE_LABEL, "t-1")
+        .header(oxytalon_proxy::PAGE_LABEL, "t-2")
         .body(())
         .unwrap();
     let mut tasks = Vec::new();
@@ -426,6 +433,8 @@ async fn h2_client_to_h2_origin() {
 
     let f = by_target(&flows, "/upload");
     assert_eq!(f.method, "POST");
+    let head = String::from_utf8_lossy(&f.request.head);
+    assert!(!head.contains(oxytalon_proxy::PAGE_LABEL), "{head}");
     assert_eq!(f.request.body.len(), 100_000, "capped at the capture limit");
     assert!(f.request.body_truncated);
     let f = by_target(&flows, "/big");
