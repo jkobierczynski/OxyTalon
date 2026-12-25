@@ -4181,6 +4181,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "oxytalon-intruder"
+version = "0.8.0"
+dependencies = [
+ "boa_engine",
+ "oxytalon-fuzz",
+ "oxytalon-model",
+ "serde",
+]
+
+[[package]]
 name = "oxytalon-jsminer"
 version = "0.8.0"
 dependencies = [
