@@ -4006,6 +4006,7 @@ dependencies = [
  "oxytalon-highlight",
  "oxytalon-http",
  "oxytalon-import",
+ "oxytalon-intruder",
  "oxytalon-jsminer",
  "oxytalon-market",
  "oxytalon-miner",
