@@ -4394,6 +4394,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "oxytalon-upload"
+version = "0.8.0"
+dependencies = [
+ "oxytalon-active",
+ "oxytalon-model",
+ "serde",
+]
+
+[[package]]
 name = "oxytalon-verify"
 version = "0.8.0"
 dependencies = [

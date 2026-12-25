@@ -1,0 +1,16 @@
+[package]
+name = "oxytalon-upload"
+description = "OxyTalon Upload Scanner: file-upload filter-bypass, active-content-served-back, filename traversal, and OAST-confirmed server-side execution, XXE and SSRF (no I/O)"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+oxytalon-active.workspace = true
+oxytalon-model.workspace = true
+serde.workspace = true
+
+[lints]
+workspace = true

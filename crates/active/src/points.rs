@@ -742,15 +742,16 @@ fn json_path(path: &[JsonKey]) -> String {
 }
 
 /// A part of a multipart/form-data body, with byte ranges in the whole request.
-pub(crate) struct MultipartPart {
-    pub(crate) name: String,
-    pub(crate) filename: Option<Range<usize>>,
-    pub(crate) value: Range<usize>,
+#[derive(Clone)]
+pub struct MultipartPart {
+    pub name: String,
+    pub filename: Option<Range<usize>>,
+    pub value: Range<usize>,
     /// The whole part, from just after its leading delimiter to just before the next.
-    pub(crate) span: Range<usize>,
+    pub span: Range<usize>,
 }
 
-pub(crate) fn multipart_parts(raw: &[u8]) -> Vec<MultipartPart> {
+pub fn multipart_parts(raw: &[u8]) -> Vec<MultipartPart> {
     let boundary = crate::raw::header(raw, "content-type").and_then(|ct| {
         if !ct.to_ascii_lowercase().starts_with("multipart/form-data") {
             return None;
@@ -829,8 +830,8 @@ pub(crate) fn multipart_parts(raw: &[u8]) -> Vec<MultipartPart> {
 
 /// `raw` with the file part `part` replaced by a `filename` of `content_type`
 /// holding `body`; the other parts and the boundary are kept. Content-Length is
-/// fixed. Used by the file-upload rule.
-pub(crate) fn replace_file_part(
+/// fixed. Used by the file-upload rule and the Upload Scanner.
+pub fn replace_file_part(
     raw: &[u8],
     part: &MultipartPart,
     filename: &str,
@@ -852,6 +853,16 @@ pub(crate) fn replace_file_part(
     out.extend_from_slice(body);
     out.extend_from_slice(b"\r\n");
     out.extend_from_slice(&raw[part.span.end..]);
+    update_content_length(&out)
+}
+
+/// `raw` with the plain (non-file) field `part`'s value replaced by `value`,
+/// keeping its part headers and every other part. Content-Length is fixed.
+/// Used by the Upload Scanner's SSRF-via-URL-field technique.
+pub fn replace_field_value(raw: &[u8], part: &MultipartPart, value: &[u8]) -> Vec<u8> {
+    let mut out = raw[..part.value.start].to_vec();
+    out.extend_from_slice(value);
+    out.extend_from_slice(&raw[part.value.end..]);
     update_content_length(&out)
 }
 
