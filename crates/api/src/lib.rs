@@ -3751,6 +3751,17 @@ impl OxyTalon for Service {
         ))
     }
 
+    async fn export_search(
+        &self,
+        req: Request<pb::SearchJsonRequest>,
+    ) -> Result<Response<pb::OrganizerJsonReply>, Status> {
+        let r: oxytalon_core::search::SearchExportReq =
+            from_json(&req.into_inner().json, "search export")?;
+        Ok(json_reply(
+            &blocking(&self.engine, move |e| e.search_export(&r)).await?,
+        ))
+    }
+
     async fn search_history(
         &self,
         _req: Request<pb::SearchJsonRequest>,

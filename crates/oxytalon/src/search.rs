@@ -1,6 +1,10 @@
 //! `oxytalon search`: one search over everything the project holds, the
 //! history of past searches, saved searches and their alerts.
 
+use std::collections::HashMap;
+use std::path::PathBuf;
+use std::time::Duration;
+
 use clap::{Args, Subcommand};
 use oxytalon_api::{Client, pb};
 use oxytalon_model::Error;
@@ -8,10 +12,17 @@ use serde_json::{Map, Value, json};
 
 use super::{Output, st};
 
+/// How often a search that watches looks for what came in.
+const WATCH_EVERY: Duration = Duration::from_secs(2);
+/// Places of one grouped value kept, as the daemon does for one call.
+const PLACES_MAX: usize = 100;
+
 /// What to look for, shared by a search and a saved one.
 #[derive(Args)]
 pub(crate) struct ForArgs {
-    /// The text (or, with --regex or --hex, the pattern) to find.
+    /// The text (or, with --regex, --hex or --url, the pattern) to find.
+    /// Leave it out to list everything of the kinds named with --kind.
+    #[arg(default_value = "", hide_default_value = true)]
     text: String,
     /// The text is a regular expression (Rust syntax, over bytes).
     #[arg(short = 'E', long, conflicts_with = "hex")]
@@ -19,12 +30,17 @@ pub(crate) struct ForArgs {
     /// The text is bytes in hexadecimal, ?? for any byte: "de ad ?? ef".
     #[arg(short = 'x', long)]
     hex: bool,
+    /// The text is a host or the beginning of a URL: find the links and
+    /// URLs that begin with it (`*.a.test/api` takes every host below).
+    #[arg(short = 'u', long, conflicts_with_all = ["regex", "hex"])]
+    url: bool,
     /// Match case exactly.
     #[arg(short = 's', long)]
     case_sensitive: bool,
     /// Only these kinds, comma-separated: url, header, parameter, cookie,
     /// request, response, websocket, js, secret, component, finding, comment,
-    /// workflow, job, organizer, replay.
+    /// note, workflow, job, organizer, replay; and read out of responses only
+    /// when named: code_comment, script, link.
     #[arg(short = 'k', long = "kind", value_name = "KIND", value_delimiter = ',')]
     kinds: Vec<String>,
     /// Only what belongs to hosts whose name contains this.
@@ -34,13 +50,24 @@ pub(crate) struct ForArgs {
     /// extracted values on it (`--filter 'status:500'`).
     #[arg(long, default_value = "", hide_default_value = true)]
     filter: String,
+    /// Only what was captured from targets that are in scope now.
+    #[arg(long)]
+    in_scope: bool,
+    /// The messages without the text, in the parts named with --kind (url,
+    /// header, request, response): `-v -k response charset`.
+    #[arg(short = 'v', long)]
+    invert: bool,
+    /// One result per different value, with the places it was seen in.
+    #[arg(short = 'g', long)]
+    group: bool,
 }
 
 impl ForArgs {
     fn json(&self) -> Value {
-        let mode = match (self.regex, self.hex) {
-            (true, _) => "regex",
-            (_, true) => "hex",
+        let mode = match (self.regex, self.hex, self.url) {
+            (true, _, _) => "regex",
+            (_, true, _) => "hex",
+            (_, _, true) => "url",
             _ => "text",
         };
         json!({
@@ -50,6 +77,9 @@ impl ForArgs {
             "kinds": self.kinds,
             "host": self.host,
             "filter": self.filter,
+            "in_scope": self.in_scope,
+            "invert": self.invert,
+            "group": self.group,
         })
     }
 }
@@ -66,6 +96,24 @@ pub(crate) enum SearchCmd {
         /// Keep this search out of the history.
         #[arg(long)]
         no_history: bool,
+        /// Go on: print what comes in and matches until stopped. As JSON,
+        /// one result per line.
+        #[arg(short = 'w', long)]
+        watch: bool,
+    },
+    /// Write what a search finds to a CSV file.
+    Export {
+        #[command(flatten)]
+        what: ForArgs,
+        /// The file to write on this machine; `-` for stdout.
+        #[arg(long, value_name = "FILE")]
+        out: PathBuf,
+        /// Results per kind (default and at most 50000).
+        #[arg(short = 'm', long, default_value_t = 0, hide_default_value = true)]
+        per_kind: usize,
+        /// Add the whole request and response of each result, in Base64.
+        #[arg(long)]
+        messages: bool,
     },
     /// Run a saved search again.
     Run {
@@ -151,7 +199,28 @@ pub(crate) async fn search(cmd: SearchCmd, c: &mut Client, out: &Output) -> Resu
             what,
             per_kind,
             no_history,
+            watch: false,
         } => find(what.json(), per_kind, no_history, c, out).await,
+        SearchCmd::Find {
+            what,
+            per_kind,
+            no_history,
+            watch: true,
+        } => watch(what.json(), per_kind, no_history, c, out).await,
+        SearchCmd::Export {
+            what,
+            out: file,
+            per_kind,
+            messages,
+        } => {
+            let r = json!({
+                "search": what.json(),
+                "per_kind": per_kind,
+                "messages": messages,
+            });
+            let v = read(c.export_search(req(&r)).await.map_err(st)?)?;
+            write_export(&v, &file, out)
+        }
         SearchCmd::Run { id, per_kind } => {
             let s = one_saved(c, id).await?;
             find(s["spec"].clone(), per_kind, true, c, out).await
@@ -244,7 +313,113 @@ async fn save(
     Ok(())
 }
 
+fn write_export(v: &Value, file: &std::path::Path, out: &Output) -> Result<(), Error> {
+    let content = text(&v["content"]);
+    let complete = v["complete"] == true;
+    for n in v["notes"].as_array().into_iter().flatten() {
+        eprintln!("{}", text(n));
+    }
+    if file.as_os_str() == "-" {
+        print!("{content}");
+        if !complete {
+            eprintln!("stopped after {} rows; more match", v["rows"]);
+        }
+        return Ok(());
+    }
+    std::fs::write(file, content)
+        .map_err(|e| Error::invalid(format!("{}: {e}", file.display())))?;
+    let file = file.display().to_string();
+    let done = json!({"file": file, "rows": v["rows"], "complete": complete});
+    out.ok(&done, || {
+        let more = if complete { "" } else { " (more match)" };
+        format!("wrote {} rows to {file}{more}", v["rows"])
+    });
+    Ok(())
+}
+
+/// What the calls of a search found, merged on the results' keys.
+#[derive(Default)]
+struct Found {
+    items: Vec<Value>,
+    index: HashMap<String, usize>,
+    notes: Vec<Value>,
+    last: Value,
+}
+
+impl Found {
+    fn add(&mut self, reply: Value) {
+        for i in reply["items"].as_array().into_iter().flatten() {
+            let key = text(&i["key"]).to_string();
+            match self.index.get(&key) {
+                Some(at) => merge(&mut self.items[*at], i),
+                None => {
+                    self.index.insert(key, self.items.len());
+                    self.items.push(i.clone());
+                }
+            }
+        }
+        for n in reply["notes"].as_array().into_iter().flatten() {
+            if !self.notes.contains(n) {
+                self.notes.push(n.clone());
+            }
+        }
+        self.last = reply;
+    }
+
+    fn json(&self) -> Value {
+        let mut counts: Map<String, Value> = Map::new();
+        for i in &self.items {
+            let k = text(&i["kind"]);
+            let n = counts.get(k).and_then(Value::as_u64).unwrap_or(0) + 1;
+            counts.insert(k.into(), json!(n));
+        }
+        json!({
+            "items": self.items,
+            "counts": counts,
+            "limited": self.last["limited"],
+            "scanned": self.last["scanned"],
+            "notes": self.notes,
+        })
+    }
+}
+
+fn count_up(to: &mut Value, from: &Value) {
+    let n = |v: &Value| v["count"].as_u64().unwrap_or(0);
+    to["count"] = json!(n(to) + n(from));
+}
+
+/// The same result in a later call: counted, with the places it adds.
+fn merge(to: &mut Value, from: &Value) {
+    count_up(to, from);
+    let mut more = to["more_places"] == true || from["more_places"] == true;
+    if let Some(places) = to["places"].as_array_mut() {
+        for p in from["places"].as_array().into_iter().flatten() {
+            let room = places.len() < PLACES_MAX;
+            match places.iter_mut().find(|q| q["key"] == p["key"]) {
+                Some(q) => count_up(q, p),
+                None if room => places.push(p.clone()),
+                None => more = true,
+            }
+        }
+    }
+    if more {
+        to["more_places"] = json!(true);
+    }
+}
+
 /// Run a search to its end: every call stops after its time budget.
+async fn run(mut r: Value, c: &mut Client) -> Result<Found, Error> {
+    r["budget_ms"] = json!(5000);
+    let mut found = Found::default();
+    loop {
+        found.add(read(c.global_search(req(&r)).await.map_err(st)?)?);
+        if found.last["done"] == true {
+            return Ok(found);
+        }
+        r["cursor"] = found.last["next"].clone();
+    }
+}
+
 async fn find(
     search: Value,
     per_kind: usize,
@@ -252,57 +427,43 @@ async fn find(
     c: &mut Client,
     out: &Output,
 ) -> Result<(), Error> {
-    let mut items: Vec<Value> = Vec::new();
-    let mut index: std::collections::HashMap<String, usize> = Default::default();
-    let mut r = json!({
-        "search": search,
-        "per_kind": per_kind,
-        "budget_ms": 5000,
-        "no_history": no_history,
-    });
-    let mut notes: Vec<Value> = Vec::new();
-    let mut last;
-    loop {
-        last = read(c.global_search(req(&r)).await.map_err(st)?)?;
-        for i in last["items"].as_array().into_iter().flatten() {
-            let key = i["key"].as_str().unwrap_or_default().to_string();
-            match index.get(&key) {
-                Some(at) => {
-                    let n = items[*at]["count"].as_u64().unwrap_or(0)
-                        + i["count"].as_u64().unwrap_or(0);
-                    items[*at]["count"] = json!(n);
-                }
-                None => {
-                    index.insert(key, items.len());
-                    items.push(i.clone());
-                }
-            }
-        }
-        for n in last["notes"].as_array().into_iter().flatten() {
-            if !notes.contains(n) {
-                notes.push(n.clone());
-            }
-        }
-        if last["done"] == true {
-            break;
-        }
-        r["cursor"] = last["next"].clone();
-    }
-    let mut counts: Map<String, Value> = Map::new();
-    for i in &items {
-        let k = i["kind"].as_str().unwrap_or_default();
-        let n = counts.get(k).and_then(Value::as_u64).unwrap_or(0) + 1;
-        counts.insert(k.into(), json!(n));
-    }
-    let v = json!({
-        "items": items,
-        "counts": counts,
-        "limited": last["limited"],
-        "scanned": last["scanned"],
-        "notes": notes,
-    });
+    let r = json!({"search": search, "per_kind": per_kind, "no_history": no_history});
+    let v = run(r, c).await?.json();
     out.ok(&v, || human(&v));
     Ok(())
+}
+
+/// A search that goes on with what is stored after it, until stopped.
+async fn watch(
+    search: Value,
+    per_kind: usize,
+    no_history: bool,
+    c: &mut Client,
+    out: &Output,
+) -> Result<(), Error> {
+    let mut r = json!({"search": search, "per_kind": per_kind, "no_history": no_history});
+    let mut shown: std::collections::HashSet<String> = Default::default();
+    loop {
+        let found = run(r.clone(), c).await?;
+        for i in &found.items {
+            if !shown.insert(text(&i["key"]).to_string()) {
+                continue;
+            }
+            if out.json {
+                println!("{i}");
+            } else {
+                println!("{}", item(i));
+            }
+        }
+        if r.get("since").is_none() && !out.json {
+            for n in &found.notes {
+                println!("{}", text(n));
+            }
+            println!("watching for more, Ctrl-C stops");
+        }
+        r["since"] = found.last["marks"].clone();
+        tokio::time::sleep(WATCH_EVERY).await;
+    }
 }
 
 fn text(v: &Value) -> &str {
@@ -319,8 +480,14 @@ fn rows(v: &Value, none: &str, line: impl Fn(&Value) -> String) -> String {
 }
 
 fn describe(s: &Value) -> String {
-    let mut d = format!("{:?}", text(&s["text"]));
-    if matches!(text(&s["mode"]), "regex" | "hex") {
+    let mut d = match text(&s["text"]) {
+        "" => "all".to_string(),
+        t => format!("{t:?}"),
+    };
+    if s["invert"] == true {
+        d = format!("not {d}");
+    }
+    if matches!(text(&s["mode"]), "regex" | "hex" | "url") {
         d = format!("{} {d}", text(&s["mode"]));
     }
     if s["case_sensitive"] == true {
@@ -333,6 +500,11 @@ fn describe(s: &Value) -> String {
     for f in ["host", "filter"] {
         if !text(&s[f]).is_empty() {
             d.push_str(&format!(", {f} {}", text(&s[f])));
+        }
+    }
+    for (f, what) in [("in_scope", "in scope"), ("group", "grouped")] {
+        if s[f] == true {
+            d.push_str(&format!(", {what}"));
         }
     }
     d
@@ -367,6 +539,17 @@ fn item(i: &Value) -> String {
             text(&m["match"]),
             text(&m["after"])
         ));
+    }
+    let places = i["places"]
+        .as_array()
+        .map(Vec::as_slice)
+        .unwrap_or_default();
+    for p in places.iter().take(10) {
+        l.push_str(&format!("\n    in {}", text(&p["detail"])));
+    }
+    if places.len() > 10 {
+        let more = if i["more_places"] == true { "+" } else { "" };
+        l.push_str(&format!("\n    and {}{more} more", places.len() - 10));
     }
     l
 }

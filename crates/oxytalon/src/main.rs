@@ -1764,6 +1764,7 @@ async fn run(cli: Cli, out: &Output) -> Result<ExitCode, Error> {
             | Command::Proxy(ProxyCmd::Start { .. })
             | Command::Flows(FlowsCmd::Tail { .. })
             | Command::Logger(logger::LoggerCmd::Tail { .. })
+            | Command::Search(search::SearchCmd::Find { watch: true, .. })
             | Command::Intercept(_)
             | Command::Mcp { .. }
             | Command::Approvals(_)
@@ -1772,7 +1773,7 @@ async fn run(cli: Cli, out: &Output) -> Result<ExitCode, Error> {
             | Command::Proxy(ProxyCmd::Forward { .. })
     ) {
         return Err(Error::invalid(
-            "--oneshot works with commands that query or change the project, not with init, daemon, stop, events, flows tail, logger tail, intercept, mcp, approvals, browser, bridge or proxy forward",
+            "--oneshot works with commands that query or change the project, not with init, daemon, stop, events, flows tail, logger tail, search find --watch, intercept, mcp, approvals, browser, bridge or proxy forward",
         ));
     }
     // The engine ends with this process: a job must finish before it does.

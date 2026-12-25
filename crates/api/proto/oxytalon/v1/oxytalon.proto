@@ -471,10 +471,18 @@ service OxyTalon {
   rpc ConsoleShellSet(ConsoleJsonRequest) returns (OrganizerJsonReply);
   // Global search over everything in the project (a read; a person's
   // search is remembered in the history). JSON {"search": {"text", "mode"?
-  // text|regex|hex, "case_sensitive"?, "kinds"?, "host"?, "filter"?},
-  // "per_kind"?, "budget_ms"?, "cursor"?, "no_history"?}. A call stops
-  // after its time budget: go on with "cursor" set to the reply's "next".
+  // text|regex|hex|url, "case_sensitive"?, "kinds"?, "host"?, "filter"?,
+  // "in_scope"?, "invert"?, "group"?}, "per_kind"?, "budget_ms"?,
+  // "cursor"?, "no_history"?, "since"?}. An empty text lists everything of
+  // the kinds named; "url" finds what links to a host or the beginning of
+  // a URL. A call stops after its time budget: go on with "cursor" set to
+  // the reply's "next". "since" set to a finished reply's "marks" finds
+  // only what was stored after it.
   rpc GlobalSearch(SearchJsonRequest) returns (OrganizerJsonReply);
+  // A search as a CSV file (a read; the client writes it). JSON {"search",
+  // "per_kind"?, "messages"? the requests and responses in Base64}; reply
+  // {"content", "rows", "complete", "notes"}.
+  rpc ExportSearch(SearchJsonRequest) returns (OrganizerJsonReply);
   // Past searches, the last used first (a read). JSON {}.
   rpc SearchHistory(SearchJsonRequest) returns (OrganizerJsonReply);
   // Forget past searches (person-only, audited). JSON {"ids"?}; none: all.
