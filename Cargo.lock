@@ -4020,6 +4020,7 @@ dependencies = [
  "oxytalon-smuggle",
  "oxytalon-store",
  "oxytalon-transform",
+ "oxytalon-upload",
  "oxytalon-verify",
  "oxytalon-vuln",
  "oxytalon-winsec",

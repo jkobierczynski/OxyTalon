@@ -1694,6 +1694,7 @@ pub const FINDING_SOURCES: &[&str] = &[
     "dom",
     "vuln",
     "everywhere",
+    "upload",
 ];
 
 pub fn finding_filter_from_pb(

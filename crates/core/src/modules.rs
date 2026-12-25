@@ -841,6 +841,22 @@ const BUILTINS: &[Builtin] = &[
             ("dom.scan_node", "DOM scan…", SiteNode, None),
         ],
     },
+    Builtin {
+        id: "upload",
+        name: "Upload scanner",
+        kind: B,
+        description: "File-upload testing: filter bypasses, filename traversal and execution/XXE/SSRF confirmed only by an out-of-band callback keyed to the uploaded file (intrusive, needs OAST to confirm)",
+        views: &[(
+            "upload",
+            "Upload",
+            214,
+            "File-upload scans (filter bypass, traversal, OAST-confirmed execution)",
+        )],
+        actions: &[
+            ("upload.scan_flow", "Upload scan…", Flows, None),
+            ("upload.scan_node", "Upload scan…", SiteNode, None),
+        ],
+    },
 ];
 
 fn builtin_modules() -> Vec<Box<dyn Module>> {
@@ -861,7 +877,7 @@ fn builtin_modules() -> Vec<Box<dyn Module>> {
 
 /// Built-in modules a new project starts with switched off: a person
 /// enables them during setup or later (decided 2026-12-08).
-pub const DEFAULT_OFF: [&str; 8] = [
+pub const DEFAULT_OFF: [&str; 9] = [
     "scanner.active",
     "oast",
     "discover",
@@ -870,6 +886,7 @@ pub const DEFAULT_OFF: [&str; 8] = [
     "crawl.browser",
     "dom",
     "collaborator-everywhere",
+    "upload",
 ];
 
 const SETTING_ENABLED: &str = "modules.enabled";

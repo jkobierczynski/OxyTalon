@@ -297,6 +297,11 @@ pub enum Action {
     /// Send-class action: its cost is the probe estimate, and the crafted
     /// requests only ever travel on the scanner's own connection.
     SmuggleScanStart(Box<crate::smuggle::SmuggleSpec>),
+    /// Start a file-upload scan (the `upload` module). A Send-class action: its
+    /// cost is the probe estimate. A filter bypass is reported only as
+    /// tentative until an out-of-band callback keyed to the uploaded file
+    /// confirms execution, XXE or SSRF.
+    UploadScanStart(Box<crate::upload::UploadSpec>),
     /// Fetch the source maps scripts reference (JS Miner). A Send-class
     /// action: its cost is one request per map URL, and the URLs are fixed
     /// when it is held.
@@ -457,6 +462,7 @@ impl Action {
             | Action::VulnConfirmStart(_)
             | Action::VersionProbeStart(_)
             | Action::SmuggleScanStart(_)
+            | Action::UploadScanStart(_)
             | Action::JsMapFetch(_)
             | Action::JsChunkFetch(_)
             | Action::RetestStart(_)
@@ -502,6 +508,7 @@ impl Action {
             Action::VersionProbeStart(_) => crate::vuln::MODULE,
             Action::ApiAuthzPolicySet { .. } => crate::apis::MODULE,
             Action::SmuggleScanStart(_) => crate::smuggle::MODULE,
+            Action::UploadScanStart(_) => crate::upload::MODULE,
             Action::JsMapFetch(_) | Action::JsChunkFetch(_) => crate::jsminer::MODULE,
             Action::CrawlStart(_) => "crawl",
             Action::BrowserCrawlStart(_) => crate::browser_crawl::MODULE,
@@ -550,6 +557,7 @@ impl Action {
             Action::VersionProbeStart(_) => "vuln_probe.start",
             Action::ApiAuthzPolicySet { .. } => "api.authz.policy.set",
             Action::SmuggleScanStart(_) => "smuggle.start",
+            Action::UploadScanStart(_) => "upload.start",
             Action::JsMapFetch(_) => "jsmap.fetch.start",
             Action::JsChunkFetch(_) => "jschunk.fetch.start",
             Action::RetestStart(_) => "retest.start",
@@ -1221,6 +1229,12 @@ impl Engine {
             Action::VulnConfirmStart(req) => self.confirm_planned(req)?,
             Action::VersionProbeStart(req) => self.version_probe_planned(req)?,
             Action::SmuggleScanStart(spec) => self.smuggle_planned(spec)?,
+            Action::UploadScanStart(spec) => {
+                let planned = self.upload_planned(spec)?;
+                let extra = snapshot_session(self, &mut spec.session)?
+                    .map_or(0, |c| c.extra_requests(planned));
+                planned.saturating_add(extra)
+            }
             Action::CrawlStart(spec) => {
                 let planned = spec.max_pages.min(crate::crawl::MAX_PAGES) as u64;
                 let extra = snapshot_session(self, &mut spec.session)?
@@ -1462,6 +1476,7 @@ impl Engine {
             Action::RetestStart(spec) => spec.session.as_ref(),
             Action::CrawlStart(spec) => spec.session.as_ref(),
             Action::BrowserCrawlStart(spec) => spec.session.as_ref(),
+            Action::UploadScanStart(spec) => spec.session.as_ref(),
             Action::DiscoverStart(spec) => spec.session.as_ref(),
             Action::MineStart(spec) => spec.session.as_ref(),
             Action::SequencerCapture(spec) => spec.session.as_ref(),
@@ -1897,6 +1912,14 @@ impl Engine {
                     preview
                         .message
                         .unwrap_or_else(|| "request-smuggling scan".into()),
+                    preview.config,
+                )
+            }
+            Action::UploadScanStart(spec) => {
+                let preview = self.preview_upload_scan(actor, spec)?;
+                target = Some(preview.target.clone());
+                (
+                    preview.message.unwrap_or_else(|| "file-upload scan".into()),
                     preview.config,
                 )
             }
@@ -3001,6 +3024,9 @@ impl Engine {
             }
             Action::SmuggleScanStart(spec) => self
                 .start_smuggle(&a, *spec)
+                .map(|j| Outcome::Job(Box::new(j))),
+            Action::UploadScanStart(spec) => self
+                .start_upload_scan(&a, *spec)
                 .map(|j| Outcome::Job(Box::new(j))),
             Action::RetestStart(spec) => self
                 .start_retest(&a, *spec)

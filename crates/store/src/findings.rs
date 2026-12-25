@@ -113,6 +113,10 @@ pub const SOURCE_VULN: &str = "vuln";
 /// callback for a payload it injected into a trust header of proxied
 /// traffic).
 pub const SOURCE_EVERYWHERE: &str = "everywhere";
+/// The `source` of findings the file-upload scanner raises (a file that was
+/// served active, a path traversal, or an out-of-band callback confirming
+/// execution, XXE or SSRF from an uploaded file).
+pub const SOURCE_UPLOAD: &str = "upload";
 
 /// Migration 12: for active-scan findings, the attack payload that
 /// triggered the finding (first occurrence; redacted like evidence).
@@ -951,6 +955,19 @@ impl Store {
         raised_by: &Origin,
     ) -> Result<Vec<Recorded>, Error> {
         self.record_issues_from(flow, issues, &[], payloads, Some(SOURCE_SMUGGLE), raised_by)
+    }
+
+    /// [`Self::record_issues`] for the file-upload scanner: `source` is
+    /// [`SOURCE_UPLOAD`] and each issue's payload (parallel to `issues`) is
+    /// the variant filename or label that produced it.
+    pub fn record_upload_issues(
+        &mut self,
+        flow: &FindingFlow<'_>,
+        issues: &[Issue],
+        payloads: &[Option<String>],
+        raised_by: &Origin,
+    ) -> Result<Vec<Recorded>, Error> {
+        self.record_issues_from(flow, issues, &[], payloads, Some(SOURCE_UPLOAD), raised_by)
     }
 
     fn record_issues_from(
