@@ -468,6 +468,72 @@ async fn fuzz_and_race_from_the_cli() {
     assert_eq!(v["data"]["total"], count as u64, "{v}");
     assert!(received.lock().unwrap().is_empty());
 
+    // Scripted attack: a script queues two requests off the §-marked base and
+    // judges each answer. A dry run previews; a real run sends both.
+    let script = dir.path().join("script.js");
+    std::fs::write(
+        &script,
+        b"engine({ concurrency: 1, maxRequests: 10 });\n\
+          function handleResponse(req, resp) { log(\"status \" + resp.status); return true; }\n\
+          queue('a');\n\
+          queue('b');\n",
+    )
+    .unwrap();
+    let sc = script.to_str().unwrap().to_string();
+
+    received.lock().unwrap().clear();
+    let (code, v) = blocking({
+        let (pp, req, u, sc) = (pp.clone(), req.clone(), url.clone(), sc.clone());
+        move || {
+            oxy(
+                &pp,
+                &[
+                    "script",
+                    "--target",
+                    &u,
+                    "--raw",
+                    &req,
+                    "--script",
+                    &sc,
+                    "--dry-run",
+                ],
+            )
+        }
+    })
+    .await;
+    assert_eq!(code, 0, "{v}");
+    assert_eq!(v["data"]["state"], "preview", "{v}");
+    assert_eq!(v["data"]["kind"], "script_attack", "{v}");
+    let cfg: serde_json::Value =
+        serde_json::from_str(v["data"]["config_json"].as_str().unwrap()).unwrap();
+    assert_eq!(cfg["queued_total"], 2, "{v}");
+    assert_eq!(cfg["has_handler"], true, "{v}");
+    assert!(received.lock().unwrap().is_empty(), "{v}");
+
+    let (code, v) = blocking({
+        let (pp, req, u, sc) = (pp.clone(), req.clone(), url.clone(), sc.clone());
+        move || {
+            oxy(
+                &pp,
+                &["script", "--target", &u, "--raw", &req, "--script", &sc],
+            )
+        }
+    })
+    .await;
+    assert_eq!(code, 0, "{v}");
+    assert_eq!(v["data"]["job"]["state"], "done", "{v}");
+    assert_eq!(v["data"]["job"]["sent"], 2, "{v}");
+    assert_eq!(v["data"]["results"]["results"].as_array().unwrap().len(), 2);
+    let mut lines: Vec<Vec<u8>> = received.lock().unwrap().clone();
+    lines.sort();
+    assert_eq!(
+        lines,
+        vec![
+            b"GET /item/a HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n".to_vec(),
+            b"GET /item/b HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n".to_vec(),
+        ]
+    );
+
     engine.shutting_down(&Origin::System);
     server.abort();
     engine.verify_audit().unwrap();

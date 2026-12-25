@@ -1453,6 +1453,30 @@ pub fn race_spec_from_pb(r: pb::StartRaceRequest) -> Result<RaceSpec, Error> {
     })
 }
 
+pub fn script_spec_from_pb(
+    r: pb::StartScriptAttackRequest,
+) -> Result<oxytalon_core::script::ScriptSpec, Error> {
+    Ok(oxytalon_core::script::ScriptSpec {
+        source: job_source_from_pb(r.source)?,
+        code: r.code,
+        pool: r
+            .pool
+            .map(|p| p.trim().to_string())
+            .filter(|p| !p.is_empty()),
+        session: session_sel(r.session_profile),
+        timeout_ms: if r.timeout_ms == 0 {
+            oxytalon_core::jobs::DEFAULT_JOB_TIMEOUT_MS
+        } else {
+            u64::from(r.timeout_ms)
+        },
+        max_duration_ms: if r.max_duration_ms == 0 {
+            None
+        } else {
+            Some(r.max_duration_ms)
+        },
+    })
+}
+
 fn active_strength(s: &str) -> Result<oxytalon_active::Strength, Error> {
     oxytalon_active::Strength::parse(s).ok_or_else(|| {
         Error::invalid(format!(

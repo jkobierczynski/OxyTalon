@@ -178,6 +178,32 @@ pub(super) fn tools() -> Vec<Tool> {
             idempotent: false,
             open_world: true,
         },
+        Tool {
+            name: "script_start",
+            title: "Scripted attack",
+            description: "Turbo Intruder-style scripted attack: a sandboxed JavaScript script (code) generates the requests with queue(...) and judges each answer with handleResponse(req, resp) (return true, a string mark, or {interesting, mark}). Concurrency, rate and the request cap come from the script's engine({...}) call; the base request is the §-marked source. Every request goes through the scope-checked connector. One approval under policy ask; the budget counts the script's maxRequests cap. By default waits (up to 120 s) for the attack to finish and returns per-request results and the summary (log lines included). Race modes (single-packet, last-byte) are not supported here yet; use race_start.",
+            input_schema: obj(
+                merge(
+                    merge(
+                        source_props(),
+                        json!({
+                            "code": { "type": "string", "description": "The script. Top-level code calls engine(...) and queue(...); an optional handleResponse(req, resp) judges each answer." },
+                            "pool": { "type": "string", "description": "Resource pool to draw concurrency and rate from when engine(...) names none." },
+                            "timeout_s": { "type": "number", "minimum": 0.001, "maximum": 600 },
+                            "max_duration_ms": { "type": "integer", "minimum": 0, "description": "Stop the whole job after this long (0 means no limit)." },
+                            "wait_done": { "type": "boolean", "description": "Default true: wait (up to 120 s) for the attack to finish and return its results." },
+                            "dry_run": { "type": "boolean" }
+                        }),
+                    ),
+                    wait.clone(),
+                ),
+                &["code"],
+            ),
+            read_only: false,
+            destructive: true,
+            idempotent: false,
+            open_world: true,
+        },
         ro(
             "jobs_list",
             "List jobs",
@@ -931,6 +957,7 @@ pub(super) async fn call(ctx: &Ctx, name: &str, a: &Args<'_>) -> Option<R> {
     Some(match name {
         "fuzz_start" => fuzz_start(ctx, a).await,
         "race_start" => race_start(ctx, a).await,
+        "script_start" => script_start(ctx, a).await,
         "jobs_list" => jobs_list(ctx, a).await,
         "job_status" => job_status(ctx, a).await,
         "job_results" => job_results(ctx, a).await,
@@ -1512,6 +1539,48 @@ async fn race_start(ctx: &Ctx, a: &Args<'_>) -> R {
     };
     if !a.bool("wait_done")?.unwrap_or(true) {
         v["next"] = json!(format!("read the timing with job_results id={id}"));
+        return Ok(v);
+    }
+    let job = wait_job(ctx, id, Duration::from_secs(MAX_JOB_WAIT_S)).await?;
+    let results = ctx
+        .client()
+        .list_job_results(ctx.req(pb::ListJobResultsRequest {
+            job_id: id,
+            limit: MAX_RESULTS,
+            ..Default::default()
+        }))
+        .await?
+        .into_inner();
+    v["job"] = job_json(&job);
+    v["results"] = results.results.iter().map(result_json).collect();
+    v["note"] = json!(UNTRUSTED);
+    Ok(v)
+}
+
+async fn script_start(ctx: &Ctx, a: &Args<'_>) -> R {
+    let dry_run = a.flag("dry_run")?;
+    let code = a
+        .str("code")?
+        .ok_or_else(|| ToolError::invalid("code is required"))?;
+    let req = pb::StartScriptAttackRequest {
+        source: Some(source(a)?),
+        code,
+        pool: a.str("pool")?,
+        session_profile: a.str("session_profile")?,
+        timeout_ms: timeout_ms(a)?,
+        max_duration_ms: a.uint("max_duration_ms")?.unwrap_or(0),
+        dry_run,
+    };
+    let r = ctx.client().start_script_attack(ctx.req(req)).await;
+    if dry_run {
+        return Ok(json!({ "dry_run": true, "job": job_json(&r?.into_inner()) }));
+    }
+    let mut v = started(ctx, a, r).await?;
+    let Some(id) = job_id_of(&v) else {
+        return Ok(v);
+    };
+    if !a.bool("wait_done")?.unwrap_or(true) {
+        v["next"] = json!(format!("read the results with job_results id={id}"));
         return Ok(v);
     }
     let job = wait_job(ctx, id, Duration::from_secs(MAX_JOB_WAIT_S)).await?;
