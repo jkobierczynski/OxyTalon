@@ -184,19 +184,50 @@ async fn a_script_that_queues_nothing_is_refused() {
     assert!(e.message.contains("queued no requests"), "{}", e.message);
 }
 
+/// A last-byte-sync race: three requests queued under one gate are sent
+/// together (HTTP/1.x), every response judged, the one that leaks flagged.
+const RACE_SCRIPT: &str = r#"
+engine({ gate: 'last_byte', maxRequests: 10 });
+for (const p of ["alice", "bob", "leak"]) {
+    queue(p);
+}
+function handleResponse(req, resp) {
+    log("status " + resp.status + " gate " + req.gate);
+    return resp.body.indexOf("secret=") !== -1 ? "secret" : false;
+}
+"#;
+
 #[tokio::test]
-async fn race_modes_are_not_yet_supported_in_scripts() {
+async fn a_race_script_sends_its_gate_together() {
     let port = origin().await;
     let dir = tempfile::tempdir().unwrap();
     let engine = engine(dir.path(), port);
-    let e = engine
-        .start_script(
-            &me(),
-            spec(port, "engine({ mode: 'singlePacket' }); queue('x');"),
-        )
-        .unwrap_err();
-    assert_eq!(e.code, ErrorCode::InvalidArgument);
-    assert!(e.message.contains("race"), "{}", e.message);
+
+    let job = engine.start_script(&me(), spec(port, RACE_SCRIPT)).unwrap();
+    let done = wait_done(&engine, job.id).await;
+    assert_eq!(done.state, "done", "{:?}", done.message);
+    assert_eq!(done.sent, 3);
+
+    // The summary names the gate the race used (last-byte sync on HTTP/1.x).
+    let summary = done.summary.as_ref().unwrap();
+    assert_eq!(summary["mode"].as_str(), Some("last_byte"));
+
+    // Three flows, three result rows, the leak flagged by handleResponse.
+    let flows = engine
+        .query_flows("origin:user:tester", 0, None, false)
+        .unwrap();
+    assert_eq!(flows.flows.len(), 3);
+    let page = engine
+        .job_results(job.id, JobResultQuery::default())
+        .unwrap();
+    assert_eq!(page.results.len(), 3);
+    let flagged: Vec<_> = page
+        .results
+        .iter()
+        .filter(|r| r.extra.as_ref().and_then(|e| e["mark"].as_str()) == Some("secret"))
+        .collect();
+    assert_eq!(flagged.len(), 1, "exactly one response flagged");
+    assert_eq!(flagged[0].payloads, vec![Some("leak".to_string())]);
 }
 
 #[tokio::test]

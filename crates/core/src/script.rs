@@ -14,9 +14,10 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
-use oxytalon_intruder::{Outcome, Probe, Response as ScriptResponse, Runtime, Settings};
-use oxytalon_model::{Error, Origin};
+use oxytalon_intruder::{Mode, Outcome, Probe, Response as ScriptResponse, Runtime, Settings};
+use oxytalon_model::{CapturedMessage, Error, HookEvent, HttpVersion, Origin};
 use oxytalon_replay::SendOptions;
+use oxytalon_replay::race::{MAX_RACE, race};
 use oxytalon_store::{JobProgress, JobRecord, SessionTarget, now_ms};
 use tokio::sync::{mpsc, oneshot, watch};
 use tokio::task::JoinSet;
@@ -31,6 +32,10 @@ use crate::session::{SessionSel, SessionUse};
 
 /// At most this many log lines are kept in a job's summary.
 const MAX_LOG_LINES: usize = 500;
+
+/// How many probes one race-driver pull asks for at a time (it loops until the
+/// script's queue is drained before grouping and racing).
+const PULL_CHUNK: usize = 256;
 
 /// A scripted attack. The concurrency, rate, request cap and pool come from
 /// the script's `engine({...})` call (the spec's `pool` is the fallback when
@@ -102,13 +107,6 @@ impl Engine {
         )
         .map_err(Error::invalid)?;
         let settings = rt.settings().clone();
-        if settings.mode.is_race() {
-            return Err(Error::invalid(format!(
-                "the race mode `{}` is not yet supported in scripts (coming with single-packet \
-                 and last-byte gates); use `oxytalon race` for now",
-                settings.mode.as_str()
-            )));
-        }
         let queued_total = rt.queued_total();
         let has_handler = rt.has_handler();
         if queued_total == 0 {
@@ -363,10 +361,6 @@ async fn send_probe(shared: Arc<ScriptShared>, probe: Probe, t: Arc<Tracker>) {
         t.request_stop("the request budget was reached".into());
         return;
     }
-    let payloads: Vec<Option<String>> = probe.payloads.iter().cloned().map(Some).collect();
-    // The script's request index is the result row's seq (unique per job, in
-    // queue order, follow-ups included).
-    let mut result = empty_result(shared.id, probe.index, payloads);
 
     // A concurrency slot and the shared rate, from the job's own budget or a
     // resource pool's. Held across the send.
@@ -406,27 +400,61 @@ async fn send_probe(shared: Arc<ScriptShared>, probe: Probe, t: Arc<Tracker>) {
             // A request that would not even send (a malformed head with
             // update_content_length): deterministic. No flow, no response for
             // the script; the result row says why.
-            result.error = Some(e.message);
-            let engine = shared.engine.clone();
-            let r = result.clone();
-            let _ = tokio::task::spawn_blocking(move || engine.store().insert_job_result(&r)).await;
-            account(&t, &result, &StopOn::default());
+            record_error(&shared.engine, shared.id, &probe, &e.message, &t).await;
             return;
         }
     };
+    let (_flow_id, failure) =
+        feed_and_record(&shared.engine, shared.id, &shared.boa_tx, &probe, sent, &t).await;
+    if let Some(msg) = failure {
+        shared.note_failure(msg);
+    }
+}
 
-    // Build the response the script sees from the stored flow's bytes.
-    let (status, head, body, time_ms, error) = response_fields(&shared.engine, &sent);
-    let mut extra = serde_json::json!({
+/// A result row for the base fields every probe carries (its queue index, its
+/// label and gate). The index is the row's seq (unique per job, in queue
+/// order, follow-ups included).
+fn probe_result(id: i64, probe: &Probe) -> (oxytalon_store::JobResult, serde_json::Value) {
+    let payloads: Vec<Option<String>> = probe.payloads.iter().cloned().map(Some).collect();
+    let result = empty_result(id, probe.index, payloads);
+    let extra = serde_json::json!({
         "index": probe.index,
         "label": probe.label,
         "gate": probe.gate,
     });
+    (result, extra)
+}
+
+/// Record a probe that could not be sent at all (a deterministic send error):
+/// no flow, no response for the script, the row says why.
+async fn record_error(engine: &Arc<Engine>, id: i64, probe: &Probe, msg: &str, t: &Tracker) {
+    let (mut result, extra) = probe_result(id, probe);
+    result.error = Some(msg.to_string());
+    result.extra = Some(extra);
+    let engine = engine.clone();
+    let r = result.clone();
+    let _ = tokio::task::spawn_blocking(move || engine.store().insert_job_result(&r)).await;
+    account(t, &result, &StopOn::default());
+}
+
+/// Hand a sent probe's response to the script's `handleResponse` (unless it was
+/// refused), record the flow and result row with the verdict, and return the
+/// recorded flow id and any script-error message (which fails the whole job).
+async fn feed_and_record(
+    engine: &Arc<Engine>,
+    id: i64,
+    boa_tx: &mpsc::UnboundedSender<BoaReq>,
+    probe: &Probe,
+    sent: oxytalon_replay::Sent,
+    t: &Tracker,
+) -> (Option<i64>, Option<String>) {
+    let (mut result, mut extra) = probe_result(id, probe);
+    let (status, head, body, time_ms, error) = response_fields(engine, &sent);
+    let mut failure = None;
     if sent.refusal.is_none() {
         // Hand the response to handleResponse for its verdict.
         let (tx, rx) = oneshot::channel();
-        if shared
-            .boa_tx
+        if boa_tx
             .send(BoaReq::Handle {
                 index: probe.index,
                 status,
@@ -449,16 +477,22 @@ async fn send_probe(shared: Arc<ScriptShared>, probe: Probe, t: Arc<Tracker>) {
                     }
                 }
                 Ok(Err(msg)) => {
-                    shared.note_failure(format!("script error on request {}: {msg}", probe.index));
+                    failure = Some(format!("script error on request {}: {msg}", probe.index));
                 }
                 Err(_) => {}
             }
         }
     }
     result.extra = Some(extra);
-    match record(&shared.engine, sent, result, &[], None).await {
-        Ok(r) => account(&t, &r, &StopOn::default()),
-        Err(e) => tracing::warn!(job = shared.id, error = %e.message, "script result not recorded"),
+    match record(engine, sent, result, &[], None).await {
+        Ok(r) => {
+            account(t, &r, &StopOn::default());
+            (r.flow_id, failure)
+        }
+        Err(e) => {
+            tracing::warn!(job = id, error = %e.message, "script result not recorded");
+            (None, failure)
+        }
     }
 }
 
@@ -573,14 +607,44 @@ async fn run_script(
     let mut opts = SendOptions::new(live.actor.clone());
     opts.timeout = Duration::from_millis(spec.timeout_ms);
     opts.update_content_length = settings.fix_content_length;
+    let deadline = spec
+        .max_duration_ms
+        .map(|ms| Instant::now() + Duration::from_millis(ms));
+    let mut logs: Vec<String> = Vec::new();
+
+    // Race gates: queued requests are sent together (single packet on HTTP/2,
+    // last-byte sync on HTTP/1.x), not one at a time, so this takes its own
+    // driver.
+    if settings.mode.is_race() {
+        let (was_cancelled, failure) = race_script(
+            &engine,
+            id,
+            &settings,
+            session.as_ref(),
+            &mut ctl,
+            &boa_tx,
+            &target,
+            &opts,
+            deadline,
+            &t,
+            &mut logs,
+        )
+        .await;
+        drop(boa_tx);
+        let _ = tokio::task::spawn_blocking(move || boa.join()).await;
+        {
+            let mut p = t.lock();
+            p.summary = Some(serde_json::json!({ "log": logs, "mode": settings.mode.as_str() }));
+        }
+        t.finish(&live, was_cancelled, failure);
+        return;
+    }
+
     let budget = engine.job_budget(
         settings.pool.as_deref(),
         settings.concurrency as u32,
         settings.rate,
     );
-    let deadline = spec
-        .max_duration_ms
-        .map(|ms| Instant::now() + Duration::from_millis(ms));
     let target_r = target_for(&target);
     let shared = Arc::new(ScriptShared {
         engine: engine.clone(),
@@ -599,7 +663,6 @@ async fn run_script(
 
     let depth = settings.concurrency.max(1);
     let mut set: JoinSet<()> = JoinSet::new();
-    let mut logs: Vec<String> = Vec::new();
     let mut was_cancelled = false;
     let mut exhausted = false;
 
@@ -682,4 +745,253 @@ async fn run_script(
         p.summary = Some(serde_json::json!({ "log": logs }));
     }
     t.finish(&live, was_cancelled, failure);
+}
+
+/// Drive a scripted race. Pulls everything the script queued, groups the probes
+/// by their `gate` label, and races each group together: single-packet on
+/// HTTP/2, last-byte sync on HTTP/1.x (the gate sets the wire version). Each
+/// response is handed back to `handleResponse`, whose follow-ups are raced in
+/// the next round. Returns `(was_cancelled, failure)`.
+#[allow(clippy::too_many_arguments)]
+async fn race_script(
+    engine: &Arc<Engine>,
+    id: i64,
+    settings: &Settings,
+    session: Option<&Arc<SessionUse>>,
+    ctl: &mut watch::Receiver<Control>,
+    boa_tx: &mpsc::UnboundedSender<BoaReq>,
+    source: &SessionTarget,
+    opts: &SendOptions,
+    deadline: Option<Instant>,
+    t: &Tracker,
+    logs: &mut Vec<String>,
+) -> (bool, Option<String>) {
+    // The gate forces the wire version: single packet needs HTTP/2, last-byte
+    // sync is HTTP/1.x.
+    let mut target = source.clone();
+    target.http_version = match settings.mode {
+        Mode::RaceSinglePacket => HttpVersion::Http2,
+        _ => HttpVersion::Http11,
+    };
+    let target_r = target_for(&target);
+    let mut sent_total: u64 = 0;
+
+    loop {
+        if !runnable(ctl, t).await {
+            return (true, None);
+        }
+        if let Some(d) = deadline
+            && Instant::now() >= d
+        {
+            t.request_stop("the time limit was reached".into());
+            return (false, None);
+        }
+        // Drain everything the script has queued right now, so a gate's probes
+        // are grouped together even across pull chunks.
+        let mut probes: Vec<Probe> = Vec::new();
+        loop {
+            let (tx, rx) = oneshot::channel();
+            if boa_tx
+                .send(BoaReq::Pull {
+                    max: PULL_CHUNK,
+                    reply: tx,
+                })
+                .is_err()
+            {
+                return (false, None);
+            }
+            let pull = match rx.await {
+                Ok(p) => p,
+                Err(_) => return (false, None),
+            };
+            if logs.len() < MAX_LOG_LINES {
+                logs.extend(pull.logs);
+                logs.truncate(MAX_LOG_LINES);
+            }
+            {
+                let mut p = t.lock();
+                p.total = p.total.max(pull.queued_total);
+            }
+            let got = pull.probes.len();
+            probes.extend(pull.probes);
+            if got < PULL_CHUNK {
+                break;
+            }
+        }
+        if probes.is_empty() {
+            // Nothing left to race, and `handleResponse` runs only from here,
+            // so no follow-up can arrive after this. Done.
+            return (false, None);
+        }
+        for group in group_by_gate(probes) {
+            for chunk in group.chunks(MAX_RACE) {
+                if sent_total >= settings.max_requests {
+                    t.request_stop("the request budget was reached".into());
+                    return (false, None);
+                }
+                let room = (settings.max_requests - sent_total) as usize;
+                let batch: Vec<Probe> = chunk.iter().take(room).cloned().collect();
+                sent_total += batch.len() as u64;
+                if let Some(f) =
+                    send_group(engine, id, session, &target_r, opts, boa_tx, batch, t).await
+                {
+                    return (false, Some(f));
+                }
+            }
+        }
+    }
+}
+
+/// Group probes by their `gate` label, keeping first-seen order; each group is
+/// raced together. Probes with no gate share the default (unnamed) group.
+fn group_by_gate(probes: Vec<Probe>) -> Vec<Vec<Probe>> {
+    let mut order: Vec<Option<String>> = Vec::new();
+    let mut groups: HashMap<Option<String>, Vec<Probe>> = HashMap::new();
+    for p in probes {
+        let key = p.gate.clone();
+        if !groups.contains_key(&key) {
+            order.push(key.clone());
+        }
+        groups.entry(key).or_default().push(p);
+    }
+    order
+        .into_iter()
+        .filter_map(|k| groups.remove(&k))
+        .collect()
+}
+
+/// Race one group of probes together (or send a lone one on its own), hand each
+/// response to the script, and record the flows. A session profile prepares
+/// the batch once, like `run_race`. Returns a script-error message (which fails
+/// the job) or `None`.
+#[allow(clippy::too_many_arguments)]
+async fn send_group(
+    engine: &Arc<Engine>,
+    id: i64,
+    session: Option<&Arc<SessionUse>>,
+    target: &oxytalon_replay::Target,
+    opts: &SendOptions,
+    boa_tx: &mpsc::UnboundedSender<BoaReq>,
+    probes: Vec<Probe>,
+    t: &Tracker,
+) -> Option<String> {
+    // A group of one cannot be raced: send it on its own.
+    if probes.len() < 2 {
+        let probe = probes.into_iter().next()?;
+        let sent = match session {
+            Some(u) => engine
+                .session_send(u, &opts.origin, target, &probe.request, opts, true)
+                .await
+                .map(|s| s.sent),
+            None => oxytalon_replay::send(engine.connector(), target, &probe.request, opts).await,
+        };
+        return match sent {
+            Ok(sent) => feed_and_record(engine, id, boa_tx, &probe, sent, t).await.1,
+            Err(e) => {
+                record_error(engine, id, &probe, &e.message, t).await;
+                None
+            }
+        };
+    }
+
+    let requests: Vec<Vec<u8>> = probes.iter().map(|p| p.request.clone()).collect();
+    let (reqs, mut links, note) = match session {
+        Some(u) => match engine
+            .session_prepare_batch(u, &opts.origin, target, &requests, opts)
+            .await
+        {
+            Ok((r, l, n)) => (r, l, Some(n)),
+            Err(e) => {
+                for probe in &probes {
+                    record_error(engine, id, probe, &e.message, t).await;
+                }
+                return None;
+            }
+        },
+        None => (requests.clone(), Vec::new(), None),
+    };
+    let report = match race(engine.connector(), target, &reqs, opts).await {
+        Ok(r) => r,
+        Err(e) => {
+            // The whole batch could not be prepared or sent: no response for
+            // the script, each row says why.
+            for probe in &probes {
+                record_error(engine, id, probe, &e.message, t).await;
+            }
+            return None;
+        }
+    };
+    for (i, item) in report.items.into_iter().enumerate() {
+        let probe = &probes[i];
+        let mut flow = item.flow;
+        if let Some(u) = session {
+            if item.refusal.is_none() {
+                engine.session_learn_response(u, &reqs[i], target, &flow);
+            }
+            if let Some(n) = &note {
+                flow.hooks.push(HookEvent {
+                    stage: "session".into(),
+                    action: "applied".into(),
+                    direction: "request".into(),
+                    actor: None,
+                    detail: Some(n.clone()),
+                });
+            }
+            if reqs[i] != requests[i] {
+                let m = oxytalon_session::Message::parse(&requests[i]);
+                flow.original_request = Some(CapturedMessage {
+                    head: m.head().to_vec(),
+                    body: m.body().to_vec(),
+                    body_truncated: false,
+                    trailers: Vec::new(),
+                });
+            }
+        }
+        let sent = oxytalon_replay::Sent {
+            flow,
+            refusal: item.refusal,
+        };
+        let (flow_id, failure) = feed_and_record(engine, id, boa_tx, probe, sent, t).await;
+        if !links.is_empty() {
+            let l = std::mem::take(&mut links);
+            let _ = engine.link_session(&l, flow_id);
+        }
+        if let Some(f) = failure {
+            return Some(f);
+        }
+    }
+    None
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn probe(index: u64, gate: Option<&str>) -> Probe {
+        Probe {
+            index,
+            request: Vec::new(),
+            payloads: Vec::new(),
+            label: None,
+            gate: gate.map(String::from),
+        }
+    }
+
+    #[test]
+    fn gates_group_in_first_seen_order() {
+        let probes = vec![
+            probe(0, Some("a")),
+            probe(1, None),
+            probe(2, Some("a")),
+            probe(3, None),
+            probe(4, Some("b")),
+        ];
+        let groups = group_by_gate(probes);
+        let shape: Vec<Vec<u64>> = groups
+            .iter()
+            .map(|g| g.iter().map(|p| p.index).collect())
+            .collect();
+        // Gate "a" first (0, 2), then the unnamed gate (1, 3), then "b" (4).
+        assert_eq!(shape, vec![vec![0, 2], vec![1, 3], vec![4]]);
+    }
 }
