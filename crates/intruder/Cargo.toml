@@ -1,0 +1,17 @@
+[package]
+name = "oxytalon-intruder"
+description = "OxyTalon scriptable attack engine (Turbo Intruder-style): a sandboxed JavaScript runtime that queues requests and handles responses"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+oxytalon-fuzz.workspace = true
+oxytalon-model.workspace = true
+boa_engine.workspace = true
+serde.workspace = true
+
+[lints]
+workspace = true

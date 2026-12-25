@@ -53,6 +53,7 @@ oxytalon-smuggle = { path = "crates/smuggle" }
 oxytalon-transform = { path = "crates/transform" }
 oxytalon-apimodel = { path = "crates/apimodel" }
 oxytalon-grpc = { path = "crates/grpc" }
+oxytalon-intruder = { path = "crates/intruder" }
 oxytalon-upload = { path = "crates/upload" }
 
 anyhow = "1"
