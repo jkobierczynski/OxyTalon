@@ -15,7 +15,7 @@ use oxytalon_core::{Engine, SystemScopeSource};
 use oxytalon_model::scope::SystemScope;
 use oxytalon_model::{CapturedMessage, ErrorCode, HttpVersion, NewFlow, Origin, Scheme, Scope};
 use oxytalon_net::Resolver;
-use oxytalon_store::{JobRecord, Store};
+use oxytalon_store::{JobRecord, JsItemQuery, NewJsAsset, Store};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpListener;
 
@@ -353,4 +353,61 @@ async fn agents_wait_for_approval_and_the_module_switch_refuses() {
         e.start_js_chunk_fetch(&me(), fast()).unwrap_err().code,
         ErrorCode::PermissionDenied
     );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn scripts_analysed_by_an_older_version_are_searched_too() {
+    use sha2::Digest;
+    let dir = tempfile::tempdir().unwrap();
+    {
+        // What an older version left: the asset, with no word on chunks.
+        let mut s = Store::create(dir.path()).unwrap();
+        let flow = s
+            .insert_flow(&script(8080, "/runtime.js", RUNTIME))
+            .unwrap();
+        let hash: String = sha2::Sha256::digest(RUNTIME.as_bytes())
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect();
+        s.record_js_asset(
+            &NewJsAsset {
+                hash: &hash,
+                kind: "script",
+                url: "http://127.0.0.1:8080/runtime.js",
+                host: "127.0.0.1",
+                size: RUNTIME.len() as i64,
+                truncated: false,
+                notes: None,
+                flow: Some(flow.0),
+                map_url: None,
+                map_state: "none",
+                parent: None,
+                chunk_ids: None,
+            },
+            &[],
+        )
+        .unwrap();
+    }
+    let e = Engine::open(
+        dir.path(),
+        SystemScopeSource::Fixed(SystemScope::Absent),
+        Resolver::Static(Default::default()),
+        "test",
+    )
+    .unwrap();
+    let start = Instant::now();
+    loop {
+        let found = e
+            .js_items(&JsItemQuery {
+                kind: Some("chunk"),
+                limit: 10,
+                ..Default::default()
+            })
+            .unwrap();
+        if found.len() == 4 {
+            break;
+        }
+        assert!(start.elapsed() < Duration::from_secs(20), "{found:?}");
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
 }
