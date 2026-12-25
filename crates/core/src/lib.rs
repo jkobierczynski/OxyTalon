@@ -93,6 +93,7 @@ pub mod smuggle;
 pub mod suppress;
 pub mod templates;
 pub mod transform;
+pub mod upload;
 pub mod vuln;
 pub mod vuln_confirm;
 pub mod vuln_feed;

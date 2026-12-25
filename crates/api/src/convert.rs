@@ -1694,6 +1694,7 @@ pub const FINDING_SOURCES: &[&str] = &[
     "dom",
     "vuln",
     "everywhere",
+    "upload",
 ];
 
 pub fn finding_filter_from_pb(
@@ -4189,6 +4190,7 @@ mod tests {
             s::SOURCE_DOM,
             s::SOURCE_VULN,
             s::SOURCE_EVERYWHERE,
+            s::SOURCE_UPLOAD,
         ];
         assert_eq!(stored.len(), super::FINDING_SOURCES.len());
         for src in stored {

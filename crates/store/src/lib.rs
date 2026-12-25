@@ -57,8 +57,9 @@ pub use findings::{
     Finding, FindingCounts, FindingDetail, FindingDiff, FindingFilter, FindingFlow, LastRetest,
     NewVerification, Occurrence, Recorded, SOURCE_ACCESS, SOURCE_ACTIVE, SOURCE_API, SOURCE_AUTH,
     SOURCE_DOM, SOURCE_EVERYWHERE, SOURCE_EXTENSION, SOURCE_HIGHLIGHT, SOURCE_JSMINER,
-    SOURCE_MINER, SOURCE_PASSIVE, SOURCE_SEQUENCER, SOURCE_SMUGGLE, SOURCE_TEMPLATE, SOURCE_VULN,
-    SOURCE_WORKFLOW, VERIFICATIONS_SHOWN, Verification, VerifyOutcome, VerifyTrigger, initial_tier,
+    SOURCE_MINER, SOURCE_PASSIVE, SOURCE_SEQUENCER, SOURCE_SMUGGLE, SOURCE_TEMPLATE, SOURCE_UPLOAD,
+    SOURCE_VULN, SOURCE_WORKFLOW, VERIFICATIONS_SHOWN, Verification, VerifyOutcome, VerifyTrigger,
+    initial_tier,
 };
 pub use flows::{
     FTS_BODY_MAX, FlowReader, FlowRecord, FlowSummary, Page, ReindexProgress, SUMMARY_TEXT_MAX,
