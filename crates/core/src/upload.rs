@@ -41,6 +41,8 @@ use crate::active::{ActiveTarget, ActiveTargetSel, response_from_flow, target_fo
 use crate::jobs::{Control, LiveJob, Tracker, cancelled, progress_of, runnable};
 use crate::session::{SessionSel, SessionUse};
 
+pub use oxytalon_upload::TechniqueInfo;
+
 /// The module that gates the Upload Scanner.
 pub const MODULE: &str = "upload";
 const COMPONENT: &str = "upload";

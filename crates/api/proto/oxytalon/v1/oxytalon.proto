@@ -931,6 +931,16 @@ service OxyTalon {
       returns (ListSmuggleTechniquesReply);
   rpc StartSmuggleScan(StartSmuggleScanRequest) returns (Job);
 
+  // Upload scanner (module `upload`, off by default): list the technique
+  // catalogue (read-only), and start a file-upload scan — a Send-class,
+  // intrusive job. It varies the file part of captured multipart uploads
+  // (filter bypass, traversal, OAST-confirmed execution/XXE/SSRF) through
+  // the scope-checked connector. A bypass that lands a file is tentative;
+  // only an out-of-band callback keyed to the variant confirms execution.
+  rpc ListUploadTechniques(ListUploadTechniquesRequest)
+      returns (ListUploadTechniquesReply);
+  rpc StartUploadScan(StartUploadScanRequest) returns (Job);
+
   // Transform tags (module `transform`, docs/TRANSFORM.md): the tag
   // catalogue and an expansion preview. Reads: nothing is sent, stored or
   // audited. Sends expand tags with `transform` on SendReplay, StartFuzz and
@@ -5164,4 +5174,52 @@ message StartSmuggleScanRequest {
   // Draw concurrency and rate from this named resource pool, shared with every
   // other job on it; empty uses the scan's own limits.
   string pool = 14;
+}
+
+message ListUploadTechniquesRequest {}
+message ListUploadTechniquesReply {
+  repeated UploadTechniqueInfo techniques = 1;
+}
+message UploadTechniqueInfo {
+  // The id used in StartUploadScanRequest.techniques, e.g. "extension-bypass".
+  string id = 1;
+  string title = 2;
+  string description = 3;
+  // Whether the technique needs the OAST listener running (a callback keyed to
+  // the variant confirms it; without OAST it is skipped).
+  bool needs_oast = 4;
+}
+
+message StartUploadScanRequest {
+  // The captured upload requests to vary, resolved like an active scan's
+  // targets. A target without a multipart file part is skipped.
+  oneof targets {
+    // Specific recorded flows.
+    FlowIds flows = 1;
+    // Every route under a site-map subtree (host and path prefix).
+    SubtreeTarget subtree = 2;
+    // A raw request with its URL.
+    RawTarget raw = 3;
+    // The operations of a stored API model.
+    ApiTarget api = 4;
+  }
+  // The multipart field to attack; empty means the first field with a
+  // filename.
+  string field = 5;
+  // Techniques to run by id (empty: the whole catalogue).
+  repeated string techniques = 6;
+  // Payload strength: low, medium, high or insane (empty: medium).
+  string strength = 7;
+  // Requests per second (0: 10).
+  double rate_per_s = 8;
+  // The most probes to send (0: 2000; at most 20000).
+  uint64 max_requests = 9;
+  // Per-request read timeout in milliseconds (0: a default).
+  uint64 timeout_ms = 10;
+  // Stop after this long in milliseconds (0: no limit).
+  uint64 max_duration_ms = 11;
+  // Send every probe through this named session profile.
+  optional string session_profile = 12;
+  // Check and describe it (id 0, state "preview"); send nothing.
+  bool dry_run = 13;
 }

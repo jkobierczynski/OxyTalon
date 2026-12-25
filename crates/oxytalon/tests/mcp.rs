@@ -3132,6 +3132,79 @@ async fn an_agent_lists_smuggle_techniques_and_previews_a_scan() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_agent_lists_upload_techniques_and_previews_a_scan() {
+    let dir = if cfg!(unix) {
+        tempfile::Builder::new().prefix("oxy").tempdir_in("/tmp")
+    } else {
+        tempfile::Builder::new().prefix("oxy").tempdir()
+    }
+    .unwrap();
+    // The upload module is off by default; enable every module.
+    let p = oxytalon_core::create_project_with(
+        &dir.path().join("p"),
+        &oxytalon_core::modules::ModuleChoice::All,
+    )
+    .unwrap();
+    let engine = Engine::open(
+        &p,
+        SystemScopeSource::Fixed(SystemScope::Absent),
+        oxytalon_net::Resolver::System,
+        "test",
+    )
+    .unwrap();
+    let scope: Scope = serde_json::from_str(r#"{"allow":[{"cidr":"127.0.0.1/32"}]}"#).unwrap();
+    engine
+        .new_engagement(&Origin::User("t".into()), "lab", scope)
+        .unwrap();
+    serve(engine.clone(), &p).await;
+    let d = dir.path().to_path_buf();
+
+    blocking(move || {
+        let mut m = Mcp::start(&p, &d.join("mcp.log"));
+        m.call(
+            "initialize",
+            json!({ "protocolVersion": "2025-11-25", "capabilities": {}, "clientInfo": { "name": "t", "version": "1" } }),
+        );
+        m.send(&json!({ "jsonrpc": "2.0", "method": "notifications/initialized" }));
+        let names: Vec<String> = m.call("tools/list", json!({}))["result"]["tools"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|t| t["name"].as_str().unwrap().to_string())
+            .collect();
+        for t in ["upload_scan_start", "upload_techniques_list"] {
+            assert!(names.iter().any(|n| n == t), "{t} missing: {names:?}");
+        }
+        // The catalogue: response-based and out-of-band techniques; the OAST
+        // ones carry needs_oast.
+        let techs = m.ok("upload_techniques_list", json!({}));
+        let list = techs["techniques"].as_array().unwrap();
+        assert!(list.iter().any(|t| t["id"] == "served-active"), "{techs}");
+        assert!(
+            list.iter()
+                .any(|t| t["id"] == "extension-bypass" && t["needs_oast"] == true),
+            "{techs}"
+        );
+        // The plan on a multipart request: nothing sent, no approval.
+        let body = "--oxybound\r\nContent-Disposition: form-data; name=\"file\"; filename=\"photo.jpg\"\r\nContent-Type: image/jpeg\r\n\r\nJFIForiginal\r\n--oxybound--\r\n";
+        let req = format!(
+            "POST /upload HTTP/1.1\nHost: 127.0.0.1\nContent-Type: multipart/form-data; boundary=oxybound\nContent-Length: {}\n\n{body}",
+            body.len()
+        );
+        let raw = json!({ "url": "http://127.0.0.1/upload", "request": req });
+        let dry = m.ok(
+            "upload_scan_start",
+            json!({ "raw": raw, "techniques": ["served-active"], "dry_run": true }),
+        );
+        assert_eq!(dry["job"]["state"], "preview", "{dry}");
+        assert!(dry["job"]["total"].as_u64().unwrap() > 0, "{dry}");
+        let bad = m.err("upload_scan_start", json!({ "dry_run": true }));
+        assert!(bad.to_string().contains("target"), "{bad}");
+    })
+    .await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn an_agent_reads_stored_api_models_and_scans_one() {
     let dir = if cfg!(unix) {
         tempfile::Builder::new().prefix("oxy").tempdir_in("/tmp")
