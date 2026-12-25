@@ -35,6 +35,9 @@ struct Request {
     /// Labels given before the browser said what sent the request, and
     /// whether each followed a redirect.
     labels: Vec<(String, bool)>,
+    /// Preflights the browser announced before this request, which wait to
+    /// name its code.
+    preflights: Vec<String>,
 }
 
 /// The browser's requests, by its own ids, and its tabs.
@@ -113,18 +116,34 @@ impl Requests {
                 self.tabs.remove(p["sessionId"].as_str().unwrap_or(""));
             }
             "Network.requestWillBeSent" if !id.is_empty() => {
-                let source = self.source(ev);
-                let r = self.entry(id);
                 // A redirect is announced again under the same id, with the
                 // answer as its cause; what sent the first request counts.
-                if r.source.is_some() {
+                if self.entry(id).source.is_some() {
                     return Vec::new();
                 }
-                let told = std::mem::take(&mut r.labels)
-                    .into_iter()
-                    .map(|(l, redirected)| about(l, redirected, &source))
-                    .collect();
-                r.source = Some(source);
+                let init = &p["initiator"];
+                if init["type"] == "preflight" {
+                    // The browser asks on behalf of another request, whose
+                    // page and code are the ones to name. It may announce
+                    // that one later.
+                    let of = init["requestId"].as_str().unwrap_or("");
+                    if of.is_empty() || of == id {
+                        return self.sent_by(id, preflight(RequestSource::default()));
+                    }
+                    let of = self.entry(of);
+                    if let Some(s) = of.source.clone() {
+                        return self.sent_by(id, preflight(s));
+                    }
+                    if of.preflights.len() < MAX_LABELS {
+                        of.preflights.push(id.to_string());
+                    }
+                    return Vec::new();
+                }
+                let source = self.source(ev);
+                let mut told = self.sent_by(id, source.clone());
+                for asked in std::mem::take(&mut self.entry(id).preflights) {
+                    told.extend(self.sent_by(&asked, preflight(source.clone())));
+                }
                 return told;
             }
             "Network.webSocketCreated" if !id.is_empty() => {
@@ -150,6 +169,18 @@ impl Requests {
         Vec::new()
     }
 
+    /// Keep what sent the request `id`, and tell it for the labels that
+    /// waited for it.
+    fn sent_by(&mut self, id: &str, source: RequestSource) -> Vec<pb::SourceReport> {
+        let r = self.entry(id);
+        let told = std::mem::take(&mut r.labels)
+            .into_iter()
+            .map(|(l, redirected)| about(l, redirected, &source))
+            .collect();
+        r.source = Some(source);
+        told
+    }
+
     fn tab(&self, session: Option<&str>) -> u32 {
         session
             .and_then(|s| self.tabs.get(s))
@@ -164,16 +195,6 @@ impl Requests {
             "preload" | "SignedExchange" => SourceKind::Preload,
             k => SourceKind::from_name(k),
         };
-        if kind == SourceKind::Preflight {
-            // The browser asks on behalf of another request, whose page and
-            // code are the ones to name.
-            let asked_for = init["requestId"].as_str().unwrap_or("");
-            let of = self.by_id.get(asked_for).and_then(|r| r.source.clone());
-            return RequestSource {
-                kind,
-                ..of.unwrap_or_default()
-            };
-        }
         RequestSource {
             kind,
             url: text(&init["url"]),
@@ -184,6 +205,14 @@ impl Requests {
             stack: frames(&init["stack"]),
         }
         .bounded()
+    }
+}
+
+/// What sent a preflight: the browser, for the request `of` sent.
+fn preflight(of: RequestSource) -> RequestSource {
+    RequestSource {
+        kind: SourceKind::Preflight,
+        ..of
     }
 }
 
@@ -345,14 +374,36 @@ mod tests {
         let (_, s) = told(&r.labelled("p", "t-3".into(), false).unwrap());
         assert_eq!((s.kind, s.redirected), (SourceKind::Preflight, false));
         assert_eq!(s.stack[0].function, "sign");
-        // Asked on behalf of a request nobody knows.
-        r.event(&sent(
-            "S1",
-            "q",
-            json!({ "type": "preflight", "requestId": "zz" }),
-        ));
+        // Asked on behalf of a request the browser does not name.
+        r.event(&sent("S1", "q", json!({ "type": "preflight" })));
         let (_, s) = told(&r.labelled("q", "t-4".into(), false).unwrap());
         assert_eq!(s.sent_by(), "browser (CORS preflight)");
+    }
+
+    /// Chrome announces a preflight before or after the request it is for.
+    #[test]
+    fn a_preflight_announced_first_waits_for_its_request() {
+        let ask = json!({ "type": "preflight", "requestId": "1" });
+        // Labelled before the request is announced, and after.
+        for early in [true, false] {
+            let mut r = Requests::default();
+            assert!(r.event(&sent("S1", "p", ask.clone())).is_empty());
+            if early {
+                assert_eq!(r.labelled("p", "t-p".into(), false), None);
+            }
+            let mut out = r.event(&sent("S1", "1", script("ask")));
+            if !early {
+                assert!(out.is_empty());
+                out.extend(r.labelled("p", "t-p".into(), false));
+            }
+            assert_eq!(out.len(), 1);
+            let (label, s) = told(&out[0]);
+            assert_eq!((label.as_str(), s.kind), ("t-p", SourceKind::Preflight));
+            assert_eq!(s.stack[0].function, "ask");
+            // The request itself is still told as its own.
+            let (_, s) = told(&r.labelled("1", "t-1".into(), false).unwrap());
+            assert_eq!(s.kind, SourceKind::Script);
+        }
     }
 
     #[test]
