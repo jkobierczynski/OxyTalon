@@ -29,6 +29,18 @@ impl Version {
             pos: 0,
         }
     }
+
+    /// Make `current` the history's present entry. Bytes that are the entry
+    /// shown change nothing, so the newer entries stay reachable after Back;
+    /// only a real edit drops them.
+    fn record(&mut self, current: &[u8]) {
+        if self.history[self.pos] == current {
+            return;
+        }
+        self.history.truncate(self.pos + 1);
+        self.history.push(current.to_vec());
+        self.pos = self.history.len() - 1;
+    }
 }
 
 /// A rename in progress: the version being renamed, the draft label and
@@ -131,15 +143,9 @@ impl Versions {
     /// Snapshot the editor's current bytes into the active version's history
     /// (dropping any redo tail), unless nothing changed.
     pub fn snapshot(&mut self, current: &[u8]) {
-        let Some(v) = self.items.get_mut(self.active) else {
-            return;
-        };
-        if v.history.last().map(|h| h.as_slice()) == Some(current) {
-            return;
+        if let Some(v) = self.items.get_mut(self.active) {
+            v.record(current);
         }
-        v.history.truncate(v.pos + 1);
-        v.history.push(current.to_vec());
-        v.pos = v.history.len() - 1;
     }
 
     /// Move one snapshot back (undo) or forward (redo) in the active
@@ -151,11 +157,7 @@ impl Versions {
             if v.pos == 0 {
                 return None;
             }
-            if v.history[v.pos].as_slice() != current {
-                v.history.truncate(v.pos + 1);
-                v.history.push(current.to_vec());
-                v.pos = v.history.len() - 1;
-            }
+            v.record(current);
             v.pos -= 1;
         } else {
             if v.pos + 1 >= v.history.len() {
@@ -174,11 +176,7 @@ impl Versions {
         }
         let v = &mut self.items[self.active];
         v.bytes = current.to_vec();
-        if v.history.last().map(|h| h.as_slice()) != Some(current) {
-            v.history.truncate(v.pos + 1);
-            v.history.push(current.to_vec());
-            v.pos = v.history.len() - 1;
-        }
+        v.record(current);
         self.active = k;
         Some(self.items[k].bytes.clone())
     }
@@ -423,6 +421,50 @@ mod tests {
         assert_eq!(vs.navigate(b"a", true), None);
         // Forward returns toward the latest.
         assert_eq!(vs.navigate(b"a", false), Some(b"b".to_vec()));
+    }
+
+    /// Version "1" with the history a, b, c, gone back to a.
+    fn gone_back() -> Versions {
+        let mut vs = Versions::default();
+        vs.ensure(b"a");
+        vs.snapshot(b"b");
+        vs.snapshot(b"c");
+        vs.navigate(b"c", true);
+        assert_eq!(vs.navigate(b"b", true), Some(b"a".to_vec()));
+        vs
+    }
+
+    fn reaches_the_newest(vs: &mut Versions) {
+        assert_eq!(vs.navigate(b"a", false), Some(b"b".to_vec()));
+        assert_eq!(vs.navigate(b"b", false), Some(b"c".to_vec()));
+        assert_eq!(vs.navigate(b"c", false), None);
+    }
+
+    #[test]
+    fn forward_still_works_after_leaving_a_version_that_went_back() {
+        // To another tab and back again.
+        let mut vs = gone_back();
+        vs.new_version(b"a");
+        assert_eq!(vs.switch(b"a", 0), Some(b"a".to_vec()));
+        assert_eq!(vs.switch(b"a", 1), Some(b"a".to_vec()));
+        assert_eq!(vs.switch(b"a", 0), Some(b"a".to_vec()));
+        reaches_the_newest(&mut vs);
+    }
+
+    #[test]
+    fn a_snapshot_without_an_edit_keeps_the_newer_entries() {
+        // Send and Save take a snapshot of the request as it is.
+        let mut vs = gone_back();
+        vs.snapshot(b"a");
+        reaches_the_newest(&mut vs);
+    }
+
+    #[test]
+    fn an_edit_after_going_back_drops_the_newer_entries() {
+        let mut vs = gone_back();
+        vs.snapshot(b"a2");
+        assert_eq!(vs.navigate(b"a2", false), None);
+        assert_eq!(vs.navigate(b"a2", true), Some(b"a".to_vec()));
     }
 
     #[test]
