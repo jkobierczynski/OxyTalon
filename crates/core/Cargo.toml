@@ -13,6 +13,7 @@ oxytalon-checks.workspace = true
 oxytalon-codec.workspace = true
 oxytalon-compare.workspace = true
 oxytalon-fuzz.workspace = true
+oxytalon-intruder.workspace = true
 oxytalon-http.workspace = true
 oxytalon-cdp.workspace = true
 oxytalon-crawl.workspace = true

@@ -249,6 +249,10 @@ pub enum Action {
     },
     /// Start a race. Resolved like `FuzzStart` when held.
     RaceStart(Box<RaceSpec>),
+    /// Start a Turbo Intruder-style scripted attack. When held, its source is
+    /// resolved to the bytes the person sees; the cost is the script's
+    /// request cap (its `maxRequests`).
+    ScriptAttackStart(Box<crate::script::ScriptSpec>),
     /// Start a crawl. Resolved like other jobs when held: the person
     /// approves the seeds, scope and limits.
     CrawlStart(Box<crate::crawl::CrawlSpec>),
@@ -453,6 +457,7 @@ impl Action {
             | Action::FuzzStart(_)
             | Action::FuzzContinue { .. }
             | Action::RaceStart(_)
+            | Action::ScriptAttackStart(_)
             | Action::ActiveScanStart(_)
             | Action::OAuthRedirectStart(_)
             | Action::ApiUndocumentedStart(_)
@@ -515,6 +520,7 @@ impl Action {
             Action::DomScanStart(_) => crate::dom_scan::MODULE,
             Action::DiscoverStart(_) => "discover",
             Action::MineStart(_) => "discover",
+            Action::ScriptAttackStart(_) => "fuzzer",
             Action::SequencerCapture(_) => "sequencer",
             Action::CompareIdentities(_) => "compare",
             Action::TemplateScanStart(_) => "checks",
@@ -547,6 +553,7 @@ impl Action {
             Action::FuzzStart(_) => "fuzz.start",
             Action::FuzzContinue { .. } => "fuzz.continue",
             Action::RaceStart(_) => "race.start",
+            Action::ScriptAttackStart(_) => "script.start",
             Action::ActiveScanStart(_) => "active.start",
             Action::OAuthRedirectStart(_) => "oauth_redirect.start",
             Action::ApiUndocumentedStart(_) => "api_undocumented.start",
@@ -1165,6 +1172,15 @@ impl Engine {
                     snapshot_session(self, &mut spec.session)?.map_or(0, |c| race_extra(&c));
                 n.saturating_add(extra)
             }
+            Action::ScriptAttackStart(spec) => {
+                let (target, request) = self.resolve_job_source(&spec.source)?;
+                spec.source = JobSource::Resolved { target, request };
+                // The request cap is the worst case the script can send.
+                let planned = self.prepare_script(spec)?.settings.max_requests;
+                let extra = snapshot_session(self, &mut spec.session)?
+                    .map_or(0, |c| c.extra_requests(planned));
+                planned.saturating_add(extra)
+            }
             Action::ActiveScanStart(spec) => {
                 let planned = self.prepare_active(spec)?.estimated_requests;
                 let extra = snapshot_session(self, &mut spec.session)?
@@ -1466,6 +1482,7 @@ impl Engine {
             Action::ReplaySend { opts, .. } => opts.session.as_ref(),
             Action::FuzzStart(spec) => spec.session.as_ref(),
             Action::RaceStart(spec) => spec.session.as_ref(),
+            Action::ScriptAttackStart(spec) => spec.session.as_ref(),
             Action::ActiveScanStart(spec) => spec.session.as_ref(),
             Action::OAuthRedirectStart(spec) => spec.session.as_ref(),
             Action::ApiUndocumentedStart(spec) => spec.session.as_ref(),
@@ -1720,6 +1737,47 @@ impl Engine {
                         "variants": spec.payloads.as_ref().map(|p| p.len()),
                         "timeout_ms": spec.timeout_ms,
                         "update_content_length": spec.update_content_length,
+                    }),
+                )
+            }
+            Action::ScriptAttackStart(spec) => {
+                let prep = self.prepare_script(spec)?;
+                target = Some(format!(
+                    "{}://{}:{} {}",
+                    prep.target.scheme.as_str(),
+                    prep.target.host,
+                    prep.target.port,
+                    prep.target.http_version.as_str()
+                ));
+                request = Some(prep.request.clone());
+                let s = format!(
+                    "scripted attack on {}://{}:{}: up to {} request(s), {} at a time{}{}",
+                    prep.target.scheme.as_str(),
+                    prep.target.host,
+                    prep.target.port,
+                    prep.settings.max_requests,
+                    prep.settings.concurrency,
+                    if prep.settings.rate > 0.0 {
+                        format!(", {:.0}/s", prep.settings.rate)
+                    } else {
+                        String::new()
+                    },
+                    prep.settings
+                        .pool
+                        .as_ref()
+                        .map(|p| format!(", pool {p}"))
+                        .unwrap_or_default()
+                );
+                (
+                    s,
+                    serde_json::json!({
+                        "concurrency": prep.settings.concurrency,
+                        "rate": prep.settings.rate,
+                        "max_requests": prep.settings.max_requests,
+                        "queued_total": prep.queued_total,
+                        "has_handler": prep.has_handler,
+                        "pool": prep.settings.pool,
+                        "script_len": spec.code.len(),
                     }),
                 )
             }
@@ -2976,6 +3034,9 @@ impl Engine {
                     .map_err(|e| Error::internal(e.to_string()))?
                     .map(|j| Outcome::Job(Box::new(j)))
             }
+            Action::ScriptAttackStart(spec) => self
+                .start_script(&a, *spec)
+                .map(|j| Outcome::Job(Box::new(j))),
             Action::CrawlStart(spec) => self
                 .start_crawl(&a, *spec)
                 .map(|j| Outcome::Job(Box::new(j))),
