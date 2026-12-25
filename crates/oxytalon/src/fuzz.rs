@@ -370,12 +370,43 @@ pub(crate) struct RaceArgs {
     no_wait: bool,
 }
 
+/// `oxytalon script`: a Turbo Intruder-style scripted attack. Concurrency,
+/// rate and the request cap come from the script's `engine({...})` call;
+/// status, results and cancel are the shared `oxytalon fuzz` job commands.
+#[derive(Args, Clone)]
+pub(crate) struct ScriptArgs {
+    #[command(flatten)]
+    source: SourceArgs,
+    /// The script, from a file or `-` for stdin. Top-level code calls
+    /// `engine(...)` and `queue(...)`; an optional `handleResponse(req, resp)`
+    /// judges each answer (return true/"mark"/{interesting, mark}).
+    #[arg(long, value_name = "FILE")]
+    script: PathBuf,
+    /// Draw concurrency and rate from this named resource pool when the
+    /// script's `engine(...)` does not name one.
+    #[arg(long)]
+    pool: Option<String>,
+    /// Seconds per request.
+    #[arg(long, default_value_t = 15.0)]
+    timeout: f64,
+    /// Stop the whole job after this many milliseconds (0 means no limit).
+    #[arg(long, default_value_t = 0)]
+    max_duration_ms: u64,
+    /// Check and describe the attack; send nothing.
+    #[arg(long)]
+    dry_run: bool,
+    /// Return once the attack has started instead of waiting for it to end.
+    #[arg(long)]
+    no_wait: bool,
+}
+
 /// With `--oneshot` the engine stops when the command returns, which
 /// would interrupt a job: make job commands wait for the end.
 pub(crate) fn wait_in_oneshot(cmd: &mut super::Command) {
     match cmd {
         super::Command::Fuzz(FuzzCmd::Start { wait, .. }) => *wait = true,
         super::Command::Race(a) => a.no_wait = false,
+        super::Command::Script(a) => a.no_wait = false,
         _ => {}
     }
 }
@@ -1204,6 +1235,40 @@ pub(crate) async fn race(a: RaceArgs, c: &mut Client, out: &Output) -> Result<()
     let data = serde_json::json!({ "job": job, "results": results });
     out.ok(&data, || {
         format!("{}\n{}", human_job(&job), human_results(&results, true))
+    });
+    Ok(())
+}
+
+pub(crate) async fn script(a: ScriptArgs, c: &mut Client, out: &Output) -> Result<(), Error> {
+    let code = String::from_utf8(read_raw(&a.script)?)
+        .map_err(|_| Error::invalid("the script must be UTF-8 text"))?;
+    let req = pb::StartScriptAttackRequest {
+        source: Some(a.source.to_pb()?),
+        code,
+        pool: a.pool.clone(),
+        session_profile: a.source.session_profile.clone(),
+        timeout_ms: timeout_ms(a.timeout)?,
+        max_duration_ms: a.max_duration_ms,
+        dry_run: a.dry_run,
+    };
+    let job = c.start_script_attack(req).await.map_err(st)?.into_inner();
+    if a.dry_run || a.no_wait {
+        out.ok(&job, || human_job(&job));
+        return Ok(());
+    }
+    let job = wait(c, job.id).await?;
+    let results = c
+        .list_job_results(pb::ListJobResultsRequest {
+            job_id: job.id,
+            limit: 1000,
+            ..Default::default()
+        })
+        .await
+        .map_err(st)?
+        .into_inner();
+    let data = serde_json::json!({ "job": job, "results": results });
+    out.ok(&data, || {
+        format!("{}\n{}", human_job(&job), human_results(&results, false))
     });
     Ok(())
 }

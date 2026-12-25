@@ -383,6 +383,12 @@ service OxyTalon {
   // HTTP/1.x with last-byte sync over N connections, HTTP/2 with every
   // stream's final frame in one write. The summary reports the timing.
   rpc StartRace(StartRaceRequest) returns (Job);
+  // Start a scripted attack (kind "script_attack"): a sandboxed JavaScript
+  // script (see crates/intruder) generates the requests with queue(...) and
+  // judges each answer with handleResponse(req, resp). Concurrency, rate and
+  // the request cap come from the script's engine({...}) call. Every request
+  // goes through the scope-checked connector.
+  rpc StartScriptAttack(StartScriptAttackRequest) returns (Job);
   // Start an active scan (kind "active_scan"): run the attack rules over the
   // chosen targets (recorded flows, a site-map subtree, or a raw request),
   // varying each insertion point. Every probe goes through the scope-checked
@@ -1559,6 +1565,23 @@ message StartRaceRequest {
   optional string session_profile = 9;
   // Expand transform tags in every copy before the race.
   bool transform = 10;
+}
+message StartScriptAttackRequest {
+  // Where the base request (the §-marked template) comes from.
+  JobSource source = 1;
+  // The script. Top-level code calls engine(...) and queue(...); an optional
+  // handleResponse(req, resp) judges each answer.
+  string code = 2;
+  // The resource pool to use when the script's engine(...) names none.
+  optional string pool = 3;
+  // Apply this replay session profile to every request.
+  optional string session_profile = 4;
+  // Per-request timeout, milliseconds; 0 means 15 s.
+  uint32 timeout_ms = 5;
+  // Stop after this long (0 means no wall-clock limit).
+  uint64 max_duration_ms = 6;
+  // Check and describe the attack (id 0, state "preview"); send nothing.
+  bool dry_run = 7;
 }
 // Which insertion points an active scan varies. Unset booleans take the
 // defaults: query, form, json, multipart and xml on; path, cookies and

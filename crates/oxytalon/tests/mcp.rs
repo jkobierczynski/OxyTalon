@@ -1007,7 +1007,7 @@ async fn an_agent_fuzzes_and_races_under_supervision() {
                 .iter()
                 .map(|t| t["name"].as_str().unwrap().to_string())
                 .collect();
-            for t in ["fuzz_start", "race_start", "jobs_list", "job_status", "job_results", "job_cancel", "jobs_delete", "fuzz_continue"] {
+            for t in ["fuzz_start", "race_start", "script_start", "jobs_list", "job_status", "job_results", "job_cancel", "jobs_delete", "fuzz_continue"] {
                 assert!(names.iter().any(|n| n == t), "{t} missing");
             }
             // A dry run sends nothing and needs no approval.
@@ -1125,6 +1125,27 @@ async fn an_agent_fuzzes_and_races_under_supervision() {
                 json!({ "url": url, "request": request, "count": 5, "dry_run": true }),
             );
             assert_eq!(dry["job"]["total"], 5);
+            // Scripted attack: a dry run previews the script's plan, sends
+            // nothing and needs no approval. The script queues two requests
+            // off the §-marked base and judges each answer.
+            let script = "engine({ concurrency: 1, maxRequests: 10 });\n\
+                function handleResponse(req, resp) { return true; }\n\
+                queue('a');\n\
+                queue('b');\n";
+            let dry = m.ok(
+                "script_start",
+                json!({ "url": url, "request": request, "code": script, "dry_run": true }),
+            );
+            assert_eq!(dry["job"]["kind"], "script_attack", "{dry}");
+            assert_eq!(dry["job"]["state"], "preview", "{dry}");
+            assert_eq!(dry["job"]["config"]["queued_total"], 2, "{dry}");
+            assert_eq!(dry["job"]["config"]["has_handler"], true, "{dry}");
+            // A script with no queued request is refused, before anything runs.
+            let e = m.err(
+                "script_start",
+                json!({ "url": url, "request": request, "code": "engine({});" }),
+            );
+            assert_eq!(e["code"], "invalid_argument", "{e}");
             m
         }
     })

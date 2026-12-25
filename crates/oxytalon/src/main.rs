@@ -291,6 +291,10 @@ enum Command {
     /// together (HTTP/1.x last-byte sync, HTTP/2 single packet) and print
     /// the timing.
     Race(fuzz::RaceArgs),
+    /// Scripted attack (Turbo Intruder-style): a sandboxed JavaScript script
+    /// generates the requests with `queue(...)` and judges each answer with
+    /// `handleResponse(req, resp)`. `fuzz status/results/cancel` watch it.
+    Script(fuzz::ScriptArgs),
     /// Resource pools: a shared concurrency and rate budget that jobs draw
     /// from when they name it (`fuzz start --pool`).
     #[command(subcommand)]
@@ -2487,6 +2491,7 @@ waiting for the browser to exit..."
         Command::Replay(cmd) => replay(cmd, &mut client().await?, out).await?,
         Command::Fuzz(cmd) => fuzz::fuzz(cmd, &mut client().await?, out).await?,
         Command::Race(args) => fuzz::race(args, &mut client().await?, out).await?,
+        Command::Script(args) => fuzz::script(args, &mut client().await?, out).await?,
         Command::Pools(cmd) => pools::pools(cmd, &mut client().await?, out).await?,
         Command::Payloads(cmd) => payloads::payloads(cmd, &mut client().await?, out).await?,
         Command::Active(cmd) => active::active(cmd, &mut client().await?, out).await?,

@@ -125,6 +125,39 @@ impl Engine {
         })
     }
 
+    /// Check a scripted attack and describe it without sending (id 0, state
+    /// "preview"). The `total` is the script's request cap; the config shows
+    /// the settled concurrency, rate and whether a response handler is set.
+    pub fn preview_script(&self, actor: &Origin, spec: &ScriptSpec) -> Result<JobRecord, Error> {
+        let prep = self.prepare_script(spec)?;
+        Ok(JobRecord {
+            id: 0,
+            kind: "script_attack".into(),
+            actor: actor.to_string(),
+            state: "preview".into(),
+            target: target_text(&prep.target),
+            request_len: prep.request.len() as u64,
+            config: serde_json::json!({
+                "concurrency": prep.settings.concurrency,
+                "rate": prep.settings.rate,
+                "max_requests": prep.settings.max_requests,
+                "queued_total": prep.queued_total,
+                "has_handler": prep.has_handler,
+                "pool": prep.settings.pool,
+            }),
+            request: prep.request,
+            total: prep.settings.max_requests,
+            sent: 0,
+            refused: 0,
+            errors: 0,
+            created_ms: now_ms(),
+            started_ms: None,
+            finished_ms: None,
+            message: None,
+            summary: None,
+        })
+    }
+
     /// Start a scripted attack now, as `actor` (agents come through
     /// [`crate::Engine::perform`]).
     pub fn start_script(
