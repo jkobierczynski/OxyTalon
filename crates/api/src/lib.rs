@@ -3492,6 +3492,16 @@ impl OxyTalon for Service {
         ))
     }
 
+    async fn beautify_js(
+        &self,
+        req: Request<pb::JsJsonRequest>,
+    ) -> Result<Response<pb::OrganizerJsonReply>, Status> {
+        let r = from_json(&req.into_inner().json, "JS beautify request")?;
+        Ok(json_reply(
+            &blocking(&self.engine, move |e| e.js_beautify_json(r)).await?,
+        ))
+    }
+
     async fn dom_shapes(
         &self,
         req: Request<pb::DomJsonRequest>,

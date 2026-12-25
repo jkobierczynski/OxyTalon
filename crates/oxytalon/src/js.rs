@@ -1,8 +1,8 @@
 //! `oxytalon js`: what JS Miner found in the JavaScript the browser loaded
-//! (assets, items), an on-demand analysis of a flow or a script file, and
-//! the two commands that send (jobs, scope-checked, audited): `fetch-maps`
-//! fetches the source maps scripts reference, `fetch-chunks` the script
-//! files a site loads only later.
+//! (assets, items), an on-demand analysis of a flow or a script file, a
+//! beautifier, and the two commands that send (jobs, scope-checked,
+//! audited): `fetch-maps` fetches the source maps scripts reference,
+//! `fetch-chunks` the script files a site loads only later.
 
 use std::path::PathBuf;
 
@@ -83,6 +83,29 @@ pub(crate) enum JsCmd {
         /// script, inline (an HTML page), map or source.
         #[arg(long)]
         kind: Option<String>,
+    },
+    /// Lay a script out for reading: one statement per line, blocks
+    /// indented. Only white space changes, and the stored flow stays as it
+    /// is.
+    Beautify {
+        /// A flow id: its response, decoded.
+        #[arg(long, conflicts_with = "file", required_unless_present = "file")]
+        flow: Option<i64>,
+        /// A script file (`-` for stdin).
+        #[arg(long)]
+        file: Option<PathBuf>,
+        /// The flow's response as received, before a hook changed it.
+        #[arg(long, requires = "flow")]
+        original: bool,
+        /// Start at this line of the result.
+        #[arg(long, default_value_t = 1)]
+        from_line: usize,
+        /// Print this many lines (0: all).
+        #[arg(long, default_value_t = 0)]
+        lines: usize,
+        /// Write the script to this file (`-` for stdout) and nothing else.
+        #[arg(long)]
+        out: Option<PathBuf>,
     },
     /// Fetch the source maps scripts reference but no browser loaded (a
     /// job: one GET per map URL through the scope-checked connector). A map
@@ -241,6 +264,37 @@ pub(crate) async fn js(cmd: JsCmd, c: &mut Client, out: &Output) -> Result<(), E
             let v = call(c, Op::Analyze, req).await?;
             out.ok(&v, || analyze_text(&v));
         }
+        JsCmd::Beautify {
+            flow,
+            file,
+            original,
+            from_line,
+            lines,
+            out: to,
+        } => {
+            let mut req = Map::new();
+            if let Some(f) = flow {
+                req.insert("flow".into(), json!(f));
+            }
+            if let Some(p) = file {
+                let bytes = read_input(&p)?;
+                let text = String::from_utf8(bytes)
+                    .map_err(|_| Error::invalid(format!("{} is not UTF-8 text", p.display())))?;
+                req.insert("script".into(), json!(text));
+            }
+            req.insert("original".into(), json!(original));
+            req.insert("from_line".into(), json!(from_line));
+            req.insert("lines".into(), json!(lines));
+            let v = call(c, Op::Beautify, req).await?;
+            let text = v["text"].as_str().unwrap_or("");
+            for n in v["notes"].as_array().into_iter().flatten() {
+                eprintln!("note: {}", n.as_str().unwrap_or(""));
+            }
+            match to {
+                Some(p) => write_script(&p, text)?,
+                None => out.ok(&v, || text.to_string()),
+            }
+        }
         JsCmd::FetchMaps {
             assets,
             host,
@@ -320,6 +374,20 @@ pub(crate) async fn js(cmd: JsCmd, c: &mut Client, out: &Output) -> Result<(), E
     Ok(())
 }
 
+/// Write a script to a file or, for `-`, to stdout, ending with a newline.
+fn write_script(to: &std::path::Path, text: &str) -> Result<(), Error> {
+    use std::io::Write;
+    let end = if text.ends_with('\n') { "" } else { "\n" };
+    if to == std::path::Path::new("-") {
+        let mut o = std::io::stdout().lock();
+        return write!(o, "{text}{end}")
+            .and_then(|()| o.flush())
+            .map_err(|e| Error::internal(format!("cannot write: {e}")));
+    }
+    std::fs::write(to, format!("{text}{end}"))
+        .map_err(|e| Error::invalid(format!("cannot write {}: {e}", to.display())))
+}
+
 /// Poll a job until it leaves a running state.
 async fn wait_job(c: &mut Client, id: i64) -> Result<pb::Job, Error> {
     loop {
@@ -390,6 +458,7 @@ enum Op {
     Asset,
     Items,
     Analyze,
+    Beautify,
 }
 
 async fn call(c: &mut Client, op: Op, req: Map<String, Value>) -> Result<Value, Error> {
@@ -401,6 +470,7 @@ async fn call(c: &mut Client, op: Op, req: Map<String, Value>) -> Result<Value, 
         Op::Asset => c.get_js_asset(r).await,
         Op::Items => c.list_js_items(r).await,
         Op::Analyze => c.analyze_js(r).await,
+        Op::Beautify => c.beautify_js(r).await,
     };
     serde_json::from_str(&reply.map_err(st)?.into_inner().json)
         .map_err(|e| Error::internal(format!("bad reply: {e}")))

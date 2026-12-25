@@ -420,6 +420,20 @@ pub fn defaults() -> Vec<PaneDef> {
             ],
             PaneRender::Text,
         ),
+        PaneDef {
+            // History's and the other flow views' Pretty does this already.
+            show_in: vec![PaneLocation::Replay, PaneLocation::Intercept],
+            ..pane(
+                "js-beautified",
+                "Beautified",
+                PaneInput::ResponseBody,
+                r#"resp.head~"javascript""#,
+                vec![PaneStep::Decode {
+                    codec: "js-beautify".into(),
+                }],
+                PaneRender::Text,
+            )
+        },
     ]
 }
 

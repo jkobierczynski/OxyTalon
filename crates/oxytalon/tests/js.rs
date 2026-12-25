@@ -209,6 +209,7 @@ async fn js_miner_reads_from_the_cli() {
     assert_eq!(code, 0, "{text}");
     let out = json(&[], &text);
     assert!(out["data"]["stored"].is_null());
+
     assert!(
         out["data"]["report"]["items"]
             .as_array()
@@ -218,4 +219,43 @@ async fn js_miner_reads_from_the_cli() {
                 && i["value"].as_str().unwrap().starts_with("/api/v2/orders")),
         "{out}"
     );
+
+    // Laid out for reading: a flow's response, a file, some lines of it.
+    let (code, text, _) = run(v(&["js", "beautify", "--flow", &id.to_string()])).await;
+    assert_eq!(code, 0, "{text}");
+    let out = json(&[], &text);
+    assert_eq!(out["data"]["url"], "http://localhost:8080/app.js");
+    std::fs::write(&file, "function f(){a();b()}f();").unwrap();
+    let path = file.to_str().unwrap();
+    let to = dir.path().join("y.js");
+    let args = [
+        "js",
+        "beautify",
+        "--file",
+        path,
+        "--out",
+        to.to_str().unwrap(),
+    ];
+    let (code, text, _) = run(v(&args)).await;
+    assert_eq!((code, text.as_str()), (0, ""));
+    assert_eq!(
+        std::fs::read_to_string(&to).unwrap(),
+        "function f() {\n  a();\n  b()\n}\nf();\n"
+    );
+    let args = [
+        "js",
+        "beautify",
+        "--file",
+        path,
+        "--from-line",
+        "2",
+        "--lines",
+        "1",
+    ];
+    let (code, text, _) = run(v(&args)).await;
+    assert_eq!(code, 0, "{text}");
+    let out = json(&[], &text);
+    assert_eq!(out["data"]["text"], "  a();\n", "{out}");
+    assert_eq!(out["data"]["next_line"], 3, "{out}");
+    assert_eq!(out["data"]["total_lines"], 5, "{out}");
 }

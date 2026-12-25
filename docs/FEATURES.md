@@ -480,7 +480,7 @@ oxytalon encode url-full base64 -t 'https://acme.test/?q=a b'
 oxytalon encode sha256 --in file.bin
 ```
 
-Codecs: `url` (component) and `url-full`, `base64` and `base64url` (decoding accepts either alphabet and missing padding, and says so), `hex`, `html` (entities), `js` (`\uXXXX`, `\u{...}`, `\xNN`, `\n`...; `unicode` and `js-hex` encode every character), `gzip`, `deflate`, `br` and `zstd` (decode only, at most 16 MiB out), `jwt` (decode only: header and payload as JSON, with alg, `iat`/`nbf`/`exp` as dates and whether it has expired; the signature is never verified), and the hashes `sha224`, `sha256`, `sha384`, `sha512` (encode only; MD5 and SHA-1 are not available yet). An invalid input fails with the step and the byte position. The output is JSON with each step's length and notes, and the result as text or hex; `--raw` writes only the result's bytes.
+Codecs: `url` (component) and `url-full`, `base64` and `base64url` (decoding accepts either alphabet and missing padding, and says so), `hex`, `html` (entities), `js` (`\uXXXX`, `\u{...}`, `\xNN`, `\n`...; `unicode` and `js-hex` encode every character), `gzip`, `deflate`, `br` and `zstd` (decode only, at most 16 MiB out), `js-beautify` (decode only: JavaScript with a statement per line and indented blocks; only white space changes), `jwt` (decode only: header and payload as JSON, with alg, `iat`/`nbf`/`exp` as dates and whether it has expired; the signature is never verified), and the hashes `sha224`, `sha256`, `sha384`, `sha512` (encode only; MD5 and SHA-1 are not available yet). An invalid input fails with the step and the byte position. The output is JSON with each step's length and notes, and the result as text or hex; `--raw` writes only the result's bytes.
 
 The desktop app's **Decoder** view (Ctrl+9) does the same: Decode, Encode and Hash menus add steps, **Smart decode** guesses the next one, and each step's output is shown in the exact-bytes editor with its hex. **→ Decoder** in History, Intercept and Replay sends the selected bytes (or the whole message); for a held request or a replay request, **Write back** puts the result in place of the selection. Screenshot: `docs/screenshots/desktop/decoder.png`.
 
@@ -1084,6 +1084,7 @@ Every in-scope script, inline `<script>` block and source map the proxy sees is 
 oxytalon js assets --host app.acme.test
 oxytalon js items --kind endpoint --values > endpoints.txt   # a wordlist
 oxytalon js analyze --flow 42                                 # or --file bundle.js
+oxytalon js beautify --flow 42 --out bundle.js                # or --file bundle.min.js: laid out for reading
 oxytalon js fetch-maps --guess --dry-run                      # sends: fetch referenced source maps
 oxytalon js fetch-chunks --dry-run                            # sends: fetch the scripts no page loaded yet
 ```
@@ -1091,6 +1092,10 @@ oxytalon js fetch-chunks --dry-run                            # sends: fetch the
 `fetch-chunks` sends one GET per script through the scope check, 5 a second and at most 300 by default, and goes on with the scripts that the fetched ones name (`--no-follow` stops that). A URL that was answered before is not asked again unless you pass `--retry`. What it cannot know: Next.js app-router pages are not named in any script, so they stay hidden.
 
 Values are kept whole in the project and redacted in findings and reports. The desktop's **JS Miner** view lists assets and items; **Show in JS Miner** on a flow analyses it on demand.
+
+**Beautifier.** Minified JavaScript is laid out for reading: a statement per line, blocks indented, long expressions broken at their operators. Only white space changes, so the code still does the same, and the stored flow keeps its bytes. In the desktop app, **Pretty** does this by itself for a minified script response (**Raw** has it as sent), Replay and Intercept have a **Beautified** tab beside **Message**, the Decoder has it as a step and any selection under **Convert selection**. On the command line it is `oxytalon js beautify`, or `oxytalon decode js-beautify --in FILE` without a project. Agents read long scripts a page at a time with `js_beautify`. Inline scripts in an HTML page are shown as they are.
+
+![A minified script beautified in Pretty](screenshots/desktop/history-js-beautified.png)
 
 ### Components and CVEs
 
@@ -1305,7 +1310,7 @@ Any other MCP client (Claude Desktop, Cursor, Codex, ...), in the usual `mcpServ
 
 The server speaks MCP 2026-07-28 (stateless: each request names its protocol version in `_meta`; `server/discover`) and the earlier revisions back to 2024-11-05 (the `initialize` handshake), newline-delimited JSON-RPC 2.0. Requests run concurrently and `notifications/cancelled` stops one. Logs go to stderr.
 
-**Tools.** 202 built in (plus one per command of each loaded extension), grouped by what they work on (all reads unless marked; *send* = puts traffic on the wire and passes the agent policy; *change* = changes project state and passes the policy):
+**Tools.** 203 built in (plus one per command of each loaded extension), grouped by what they work on (all reads unless marked; *send* = puts traffic on the wire and passes the agent policy; *change* = changes project state and passes the policy):
 
 | Area | Tools |
 |---|---|
@@ -1331,7 +1336,7 @@ The server speaks MCP 2026-07-28 (stateless: each request names its protocol ver
 | Highlighter | `highlight_rules_list`, `extracts_list`, `highlight_rule_test`, `highlight_rules_set` (change) |
 | Auth workbench | `auth_inspect_token`, `auth_analyze_oauth`, `auth_check_pkce`, `auth_inspect_saml`, `auth_verify_saml`, `auth_saml_replay`, `auth_mint_token`, `auth_redirect_mutations`; `oauth_redirect_start` (send) |
 | Components and CVEs | `components_list`, `component_get`, `vulnerability_lookup`, `vulnerability_feed_status` (read-only) |
-| JS Miner | `js_assets_list`, `js_asset_get`, `js_items_list`, `js_analyze`; `js_map_fetch_start`, `js_chunk_fetch_start` (send) |
+| JS Miner | `js_assets_list`, `js_asset_get`, `js_items_list`, `js_analyze`, `js_beautify`; `js_map_fetch_start`, `js_chunk_fetch_start` (send) |
 | Request smuggling | `smuggle_techniques_list`; `smuggle_scan_start` (send) |
 | Transform tags | `transform_tags_list`, `transform_expand` |
 | External tools | `pipes_list` (running one is for people) |
@@ -1571,7 +1576,7 @@ Limits are enforced by the host: fuel per call, memory, output sizes. A faulting
 
 `oxytalon-desktop --project DIR` (or `--remote ssh://...`) is a gRPC client of the daemon with no engine logic of its own: it starts the daemon if needed and reconnects when it goes away. Each module adds its tab: History, Proxy, Replay, Project, Agent, Findings, Intruder, Dashboard, Site map, Decoder, Transform, Sessions, WebSockets, Imports, API, Crawler, Discovery, Attack surface, Sequencer, Comparer, Auth, JS Miner, Smuggler, DOM, Collaborator, Organizer, Highlighter, Workflows, Logger, and one per extension view. Right-click a tab to move it.
 
-- **Message editor**: exact bytes with text and hex panes, CR LF kept on paste; Pretty (JSON re-indented), Raw, Hex and **Render** (the page drawn by a headless browser, offline and without scripts unless you allow them); a **find bar** with regex and case options in every editor (Ctrl+F).
+- **Message editor**: exact bytes with text and hex panes, CR LF kept on paste; Pretty (JSON re-indented, minified JavaScript beautified), Raw, Hex and **Render** (the page drawn by a headless browser, offline and without scripts unless you allow them); a **find bar** with regex and case options in every editor (Ctrl+F).
 - **gRPC**: a gRPC tab in the flow detail for gRPC and gRPC-Web bodies (messages as JSON with a stored schema, numbered fields without one, the call's status); **Edit as JSON** in Replay and Intercept encodes edited messages back with the schema; the API view's gRPC tab lists services, methods and message types with example messages, and its **gRPC reflection** form fetches a server's schemas.
 - **Inspector**: request and response attributes, query, body and JSON parameters, cookies and headers as name/value rows, URL-decoded.
 - **History**: 27 columns to choose from plus header columns, highlights and comments, multi-select with a bulk menu, copy as curl, Python or PowerShell, follow at the live end; the **filter field** drops down the filters you used before (type to narrow them, ↑/↓ and Enter to apply one, ✕ to forget one), and the actions on the selected flow have a row of their own beneath it.

@@ -306,7 +306,9 @@ async fn the_module_switch_stops_js_miner() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn the_read_api_lists_shows_and_analyses() {
-    use oxytalon_core::jsminer::{JsAnalyzeReq, JsAssetReq, JsAssetsReq, JsItemsReq};
+    use oxytalon_core::jsminer::{
+        JsAnalyzeReq, JsAssetReq, JsAssetsReq, JsBeautifyReq, JsItemsReq,
+    };
     let dir = tempfile::tempdir().unwrap();
     let e = engine(dir.path());
     let js = e
@@ -458,6 +460,42 @@ async fn the_read_api_lists_shows_and_analyses() {
     ] {
         assert_eq!(
             e.js_analyze_json(r).unwrap_err().code,
+            oxytalon_model::ErrorCode::InvalidArgument
+        );
+    }
+
+    // Laid out for reading: the flow's script, whole and a window of it.
+    let b = e
+        .js_beautify_json(JsBeautifyReq {
+            flow: Some(js),
+            ..Default::default()
+        })
+        .unwrap();
+    assert_eq!(b["url"], "https://www.acme.test/static/app.js");
+    assert_eq!(b["next_line"], serde_json::Value::Null);
+    let b = e
+        .js_beautify_json(JsBeautifyReq {
+            script: Some("function f(){a();b()}".into()),
+            offset: 17,
+            ..Default::default()
+        })
+        .unwrap();
+    assert_eq!(b["text"], "  b()\n}");
+    for r in [
+        JsBeautifyReq::default(),
+        JsBeautifyReq {
+            script: Some("x".into()),
+            offset: 9,
+            ..Default::default()
+        },
+        JsBeautifyReq {
+            flow: Some(js),
+            script: Some("x".into()),
+            ..Default::default()
+        },
+    ] {
+        assert_eq!(
+            e.js_beautify_json(r).unwrap_err().code,
             oxytalon_model::ErrorCode::InvalidArgument
         );
     }

@@ -2420,6 +2420,11 @@ fn js_miner_through_the_client_layer() {
         "{v}"
     );
 
+    // The window of a script the flow detail asks for: no such flow here.
+    let rx = h.backend.beautify_js(7, false, 0, 100);
+    let got = rx.recv_timeout(Duration::from_secs(20)).unwrap();
+    assert!(got.unwrap_err().contains('7'));
+
     // An unknown kind is refused by name.
     h.backend
         .js_json(JsKind::Items, serde_json::json!({ "kind": "nope" }));

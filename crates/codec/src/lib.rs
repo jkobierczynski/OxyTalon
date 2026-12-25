@@ -10,6 +10,8 @@
 //!   `oxytalon_http::decode` and bounded the same way (16 MiB per step).
 //! * JWT: header and payload decoded, `alg` and times summarised. Never
 //!   verified.
+//! * JavaScript laid out for reading ([`beautify`]); only white space
+//!   changes.
 //! * SHA-224, SHA-256, SHA-384, SHA-512 (hex output).
 //!
 //! Decoding is lenient where the meaning is clear (whitespace in base64
@@ -21,6 +23,7 @@ use std::fmt;
 use oxytalon_http::decode::DecodeLimits;
 use sha2::Digest;
 
+pub mod beautify;
 mod jwt;
 pub mod text;
 
@@ -45,6 +48,7 @@ pub enum Codec {
     Brotli,
     Zstd,
     Jwt,
+    JsBeautify,
     Sha224,
     Sha256,
     Sha384,
@@ -65,7 +69,7 @@ pub struct Op {
 }
 
 impl Codec {
-    pub const ALL: [Codec; 18] = [
+    pub const ALL: [Codec; 19] = [
         Codec::Url,
         Codec::UrlFull,
         Codec::Base64,
@@ -80,6 +84,7 @@ impl Codec {
         Codec::Brotli,
         Codec::Zstd,
         Codec::Jwt,
+        Codec::JsBeautify,
         Codec::Sha224,
         Codec::Sha256,
         Codec::Sha384,
@@ -103,6 +108,7 @@ impl Codec {
             Codec::Brotli => "br",
             Codec::Zstd => "zstd",
             Codec::Jwt => "jwt",
+            Codec::JsBeautify => "js-beautify",
             Codec::Sha224 => "sha224",
             Codec::Sha256 => "sha256",
             Codec::Sha384 => "sha384",
@@ -131,6 +137,9 @@ impl Codec {
             Codec::Brotli => "brotli",
             Codec::Zstd => "zstd",
             Codec::Jwt => "JWT: header and payload, alg and expiry (signature not verified)",
+            Codec::JsBeautify => {
+                "minified JavaScript laid out for reading: only white space changes"
+            }
             Codec::Sha224 => "SHA-224, hex",
             Codec::Sha256 => "SHA-256, hex",
             Codec::Sha384 => "SHA-384, hex",
@@ -143,9 +152,19 @@ impl Codec {
         match dir {
             Dir::Decode => matches!(
                 self,
-                Url | Base64 | Base64Url | Hex | Html | Js | Gzip | Deflate | Brotli | Zstd | Jwt
+                Url | Base64
+                    | Base64Url
+                    | Hex
+                    | Html
+                    | Js
+                    | Gzip
+                    | Deflate
+                    | Brotli
+                    | Zstd
+                    | Jwt
+                    | JsBeautify
             ),
-            Dir::Encode => !matches!(self, Gzip | Deflate | Brotli | Zstd | Jwt),
+            Dir::Encode => !matches!(self, Gzip | Deflate | Brotli | Zstd | Jwt | JsBeautify),
         }
     }
 
@@ -174,6 +193,7 @@ impl Codec {
             "br" | "brotli" => Codec::Brotli,
             "zstd" => Codec::Zstd,
             "jwt" => Codec::Jwt,
+            "js-beautify" | "beautify" | "js-pretty" => Codec::JsBeautify,
             "sha224" | "sha-224" => Codec::Sha224,
             "sha256" | "sha-256" => Codec::Sha256,
             "sha384" | "sha-384" => Codec::Sha384,
@@ -227,6 +247,7 @@ impl Op {
             (_, c @ (Codec::Sha224 | Codec::Sha256 | Codec::Sha384 | Codec::Sha512)) => {
                 c.name().into()
             }
+            (_, Codec::JsBeautify) => Codec::JsBeautify.name().into(),
             (Dir::Decode, c) => format!("{} decode", c.name()),
             (Dir::Encode, c) => format!("{} encode", c.name()),
         }
@@ -297,6 +318,22 @@ pub fn run(op: Op, input: &[u8]) -> Result<Output, CodecError> {
     run_at(op, input, now)
 }
 
+fn beautify_js(input: &[u8]) -> Result<Output, CodecError> {
+    if input.len() > beautify::MAX_INPUT {
+        return Err(CodecError::new(format!(
+            "the script is larger than {} MiB",
+            beautify::MAX_INPUT >> 20
+        )));
+    }
+    let b = beautify::beautify(input);
+    let mut o = Output::new(b.bytes);
+    if b.cut {
+        o.notes
+            .push("too long when laid out: the rest is as it was".into());
+    }
+    Ok(o)
+}
+
 /// [`run`], with "now" given (seconds since the epoch), for tests.
 pub fn run_at(op: Op, input: &[u8], now_s: i64) -> Result<Output, CodecError> {
     use text::*;
@@ -324,6 +361,7 @@ pub fn run_at(op: Op, input: &[u8], now_s: i64) -> Result<Output, CodecError> {
             decompress(c, input)?
         }
         (Dir::Decode, Codec::Jwt) => jwt::decode(input, now_s)?,
+        (Dir::Decode, Codec::JsBeautify) => beautify_js(input)?,
         (_, Codec::Sha224) => o(hex_encode(&sha2::Sha224::digest(input))),
         (_, Codec::Sha256) => o(hex_encode(&sha2::Sha256::digest(input))),
         (_, Codec::Sha384) => o(hex_encode(&sha2::Sha384::digest(input))),

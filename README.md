@@ -107,7 +107,7 @@ Each module links to its section in **[docs/FEATURES.md](docs/FEATURES.md)**, wh
 | Module | What it does |
 | --- | --- |
 | [**Replay**](docs/FEATURES.md#replay) | Byte-exact resend with versions, redirects, connection reuse and diffs. |
-| [**Decoder**](docs/FEATURES.md#decoder) | URL, base64, hex, HTML, JS, compression, JWT and SHA-2 chains, with smart decode. |
+| [**Decoder**](docs/FEATURES.md#decoder) | URL, base64, hex, HTML, JS (beautifier included), compression, JWT and SHA-2 chains, with smart decode. |
 | [**Transform tags**](docs/FEATURES.md#transform-tags) | 68 Hackvertor-style tags (`<@base64>…</@base64>`) expanded in Replay, Fuzzer and race sends. |
 | [**Comparer**](docs/FEATURES.md#comparer-response-differential-analysis) | Word and structure diffs with dynamic values masked, across flows and identities. |
 | [**Sequencer**](docs/FEATURES.md#sequencer-token-randomness) | Token capture and randomness analysis (bit-level tests, FIPS 140-2). |
@@ -156,7 +156,7 @@ Each module links to its section in **[docs/FEATURES.md](docs/FEATURES.md)**, wh
 
 | Module | What it does |
 | --- | --- |
-| [**MCP server**](docs/FEATURES.md#ai-agents-mcp) | 202 tools for Claude Code, Codex, Cursor or any MCP client, with bounded results. |
+| [**MCP server**](docs/FEATURES.md#ai-agents-mcp) | 203 tools for Claude Code, Codex, Cursor or any MCP client, with bounded results. |
 | [**Agent policy**](docs/FEATURES.md#approvals-and-agent-policy) | Ask or auto mode, approval queue with exact bytes, hourly budgets, kill switch; every action attributed and audited. |
 
 ### 🧩 Modules and extensibility

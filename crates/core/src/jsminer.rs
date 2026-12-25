@@ -482,6 +482,26 @@ pub struct JsAnalyzeReq {
     pub kind: Option<String>,
 }
 
+/// `BeautifyJs`: a script laid out for reading, from a stored flow's
+/// response or given as text. Nothing is stored or sent.
+#[derive(Debug, Default, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct JsBeautifyReq {
+    pub flow: Option<i64>,
+    /// The flow's response as received, before a hook changed it.
+    pub original: bool,
+    pub script: Option<String>,
+    /// Only what the script's bytes from `offset` on (`length` of them; 0:
+    /// all) become, laid out as in the whole script.
+    pub offset: usize,
+    pub length: usize,
+    /// First line to return, from 1 (0: the first), and how many (0: all).
+    pub from_line: usize,
+    pub lines: usize,
+    /// Stop before the line that would pass this many bytes (0: no limit).
+    pub max_bytes: usize,
+}
+
 fn opt(s: &Option<String>) -> Option<&str> {
     s.as_deref().map(str::trim).filter(|s| !s.is_empty())
 }
@@ -666,6 +686,148 @@ impl Engine {
             "source_files": sources,
             "stored": stored,
         }))
+    }
+
+    /// `BeautifyJs`: the script with one statement per line and its blocks
+    /// indented; only white space differs. A read: nothing is stored, sent
+    /// or audited. It is a way to look at a message, so it does not need the
+    /// JS Miner module.
+    pub fn js_beautify_json(&self, r: JsBeautifyReq) -> Result<Value, Error> {
+        use oxytalon_codec::beautify::{MAX_INPUT, beautify, beautify_range, looks_minified};
+        let mut notes: Vec<String> = Vec::new();
+        let (url, body) = match (r.flow, r.script) {
+            (Some(_), Some(_)) => {
+                return Err(Error::invalid("give a flow or a script, not both"));
+            }
+            (None, None) => return Err(Error::invalid("give a flow or a script")),
+            (None, Some(text)) => (None, text.into_bytes()),
+            (Some(id), None) => {
+                let reader = self.reader();
+                let flow = reader.flow(id)?;
+                let resp = r
+                    .original
+                    .then_some(flow.original_response.as_ref())
+                    .flatten()
+                    .or(flow.response.as_ref())
+                    .ok_or_else(|| Error::invalid(format!("flow {id} has no response")))?;
+                let raw = reader.body(resp.body_hash.as_deref())?;
+                let decoded = oxytalon_http::decode_message(
+                    &resp.head,
+                    &raw,
+                    resp.body_truncated,
+                    &self.decode_limits(),
+                );
+                if !decoded.remaining.is_empty() {
+                    return Err(Error::invalid(format!(
+                        "the response of flow {id} could not be decoded: {}",
+                        decoded.remaining.join(", ")
+                    )));
+                }
+                if resp.body_truncated || decoded.limited {
+                    notes.push("the stored script is incomplete: its end is missing".into());
+                }
+                let url = asset_url(flow.scheme, &flow.host, flow.port, &flow.target);
+                (Some(url), decoded.body)
+            }
+        };
+        if body.len() > MAX_INPUT {
+            return Err(Error::invalid(format!(
+                "the script is {} bytes; at most {MAX_INPUT}",
+                body.len()
+            )));
+        }
+        let pretty = if r.offset > 0 || r.length > 0 {
+            let end = match r.length {
+                0 => body.len(),
+                n => r.offset.saturating_add(n),
+            };
+            beautify_range(&body, r.offset..end).ok_or_else(|| {
+                Error::invalid(format!(
+                    "no code starts in bytes {}..{end} of the script ({} bytes); they may be \
+                     inside one long string",
+                    r.offset,
+                    body.len()
+                ))
+            })?
+        } else {
+            beautify(&body)
+        };
+        if pretty.cut {
+            notes.push("the script grew too large: its end is as it was".into());
+        }
+        let text = String::from_utf8_lossy(&pretty.bytes);
+        let page = page_lines(&text, r.from_line, r.lines, r.max_bytes);
+        if page.line_cut {
+            notes.push(format!(
+                "line {} is longer than {} bytes and was cut",
+                page.from, r.max_bytes
+            ));
+        }
+        Ok(json!({
+            "url": url,
+            "size": body.len(),
+            "minified": looks_minified(&body),
+            "text": page.text,
+            "from_line": page.from,
+            "lines": page.lines,
+            "total_lines": page.total,
+            "next_line": page.next,
+            "notes": notes,
+        }))
+    }
+}
+
+/// Some lines of a text.
+struct Page<'a> {
+    text: &'a str,
+    /// Lines count from 1.
+    from: usize,
+    lines: usize,
+    total: usize,
+    next: Option<usize>,
+    /// The only line returned did not fit.
+    line_cut: bool,
+}
+
+/// At most `lines` lines from line `from` on, stopping before one that would
+/// pass `max_bytes` (0: no limit, for each). A first line that is longer by
+/// itself is cut, so paging always gets on.
+fn page_lines(text: &str, from: usize, lines: usize, max_bytes: usize) -> Page<'_> {
+    let from = from.max(1);
+    let limit = |n: usize| if n == 0 { usize::MAX } else { n };
+    let (lines, max_bytes) = (limit(lines), limit(max_bytes));
+    let (mut start, mut end) = (text.len(), text.len());
+    let (mut at, mut total, mut taken) = (0, 0, 0);
+    let (mut full, mut line_cut) = (false, false);
+    for line in text.split_inclusive('\n') {
+        total += 1;
+        if total >= from && !full {
+            if taken == 0 {
+                start = at;
+                end = at;
+            }
+            if taken < lines && at + line.len() - start <= max_bytes {
+                end = at + line.len();
+                taken += 1;
+            } else {
+                full = true;
+                if taken == 0 {
+                    end = text.floor_char_boundary(start + max_bytes);
+                    taken = 1;
+                    line_cut = true;
+                }
+            }
+        }
+        at += line.len();
+    }
+    let next = from + taken;
+    Page {
+        text: &text[start..end],
+        from,
+        lines: taken,
+        total,
+        next: (taken > 0 && next <= total).then_some(next),
+        line_cut,
     }
 }
 
@@ -896,6 +1058,24 @@ fn guidance(check: &str) -> (Option<u32>, &'static str, &'static [&'static str])
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn pages_of_lines() {
+        let t = "one\ntwo\nthree";
+        let page = |from, lines, max| {
+            let p = page_lines(t, from, lines, max);
+            (p.text, p.from, p.lines, p.total, p.next, p.line_cut)
+        };
+        assert_eq!(page(0, 0, 0), (t, 1, 3, 3, None, false));
+        assert_eq!(page(1, 2, 0), ("one\ntwo\n", 1, 2, 3, Some(3), false));
+        assert_eq!(page(3, 5, 0), ("three", 3, 1, 3, None, false));
+        assert_eq!(page(1, 0, 9), ("one\ntwo\n", 1, 2, 3, Some(3), false));
+        // A line that does not fit by itself is cut, and paging gets on.
+        assert_eq!(page(1, 0, 2), ("on", 1, 1, 3, Some(2), true));
+        assert_eq!(page(4, 0, 0), ("", 4, 0, 3, None, false));
+        assert_eq!(page_lines("é", 1, 0, 1).text, "");
+        assert_eq!(page_lines("", 1, 0, 0).total, 0);
+    }
 
     #[test]
     fn positions_and_snippets_are_one_based_and_one_line() {
