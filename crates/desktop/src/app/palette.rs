@@ -90,6 +90,7 @@ enum FlowCmd {
     Sequencer,
     Oast,
     Trace,
+    References,
 }
 
 /// The flow commands: id, title with `#` for the flow number, other names,
@@ -143,6 +144,13 @@ const FLOW_CMDS: &[(&str, &str, &str, &str, FlowCmd)] = &[
         "annotate notebook comment",
         "",
         FlowCmd::Message(MessageAction::Note),
+    ),
+    (
+        "references",
+        "Find links to flow #",
+        "references locator search",
+        "",
+        FlowCmd::References,
     ),
     (
         "copy-url",
@@ -712,7 +720,10 @@ impl App {
             // The URL is read from the loaded flow.
             let loaded = self.detail.as_ref().is_some_and(|f| f.id == id);
             if (!action.is_empty() && !self.modules.has_action(action))
-                || (*cmd == FlowCmd::Message(MessageAction::CopyUrl) && !loaded)
+                || (matches!(
+                    cmd,
+                    FlowCmd::Message(MessageAction::CopyUrl) | FlowCmd::References
+                ) && !loaded)
             {
                 continue;
             }
@@ -1085,6 +1096,12 @@ impl App {
             FlowCmd::Sequencer => self.sequencer_from_flow(id),
             FlowCmd::Oast => self.collab_from_flow(id),
             FlowCmd::Trace => self.logger_trace_flow(id),
+            FlowCmd::References => {
+                let f = self.detail.as_ref().filter(|f| f.id == id);
+                if let Some(url) = f.and_then(super::auth::request_url) {
+                    self.search_references(&url);
+                }
+            }
         }
     }
 }
