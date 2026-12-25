@@ -913,6 +913,18 @@ impl App {
                 self.open_dom_url(node_url(n));
                 ui.close();
             }
+            if self.modules.has_action("upload.scan_node")
+                && ui
+                    .button("Upload scan…")
+                    .on_hover_text(
+                        "Test the file-upload requests under this subtree (filter bypass, \
+                         traversal, OAST-confirmed execution); intrusive",
+                    )
+                    .clicked()
+            {
+                self.open_upload_subtree(&n.host, &n.path);
+                ui.close();
+            }
             if self.modules.has_action("mine.node") && ui.button("Mine params…").clicked() {
                 self.open_mine_subtree(&n.host, &n.path);
                 ui.close();
@@ -1213,6 +1225,16 @@ impl App {
                     && let Some(n) = node.clone()
                 {
                     self.open_dom_url(node_url(&n));
+                }
+                if self.modules.has_action("upload.scan_node")
+                    && ui
+                        .button("Upload scan…")
+                        .on_hover_text(
+                            "Test the file-upload requests under this subtree (intrusive)",
+                        )
+                        .clicked()
+                {
+                    self.open_upload_subtree(&host, &path);
                 }
                 if self.modules.has_action("jsminer.node")
                     && ui

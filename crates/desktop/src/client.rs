@@ -903,6 +903,10 @@ pub enum Reply {
     SmuggleScan(Box<pb::Job>),
     /// The request-smuggling detection techniques.
     SmuggleTechniques(Vec<pb::SmuggleTechniqueInfo>),
+    /// An upload scan's plan (dry run, state "preview") or the started scan.
+    UploadScan(Box<pb::Job>),
+    /// The file-upload scanner's techniques.
+    UploadTechniques(Vec<pb::UploadTechniqueInfo>),
     /// A DOM scan's plan (dry run, state "preview") or the started scan.
     DomScan(Box<pb::Job>),
     /// A DOM-scan read (shapes, snapshots or one snapshot).
@@ -3010,6 +3014,25 @@ impl Backend {
         self.call("StartSmuggleScan", move |mut c| async move {
             let j = c.start_smuggle_scan(req).await?.into_inner();
             Ok(Reply::SmuggleScan(Box::new(j)))
+        });
+    }
+
+    /// Start (or preview, with `dry_run`) a file-upload scan.
+    pub fn start_upload_scan(&self, req: pb::StartUploadScanRequest) {
+        self.call("StartUploadScan", move |mut c| async move {
+            let j = c.start_upload_scan(req).await?.into_inner();
+            Ok(Reply::UploadScan(Box::new(j)))
+        });
+    }
+
+    /// The file-upload scanner's techniques.
+    pub fn upload_techniques(&self) {
+        self.call("ListUploadTechniques", |mut c| async move {
+            let r = c
+                .list_upload_techniques(pb::ListUploadTechniquesRequest {})
+                .await?
+                .into_inner();
+            Ok(Reply::UploadTechniques(r.techniques))
         });
     }
 
