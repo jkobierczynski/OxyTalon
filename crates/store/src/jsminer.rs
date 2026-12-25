@@ -56,6 +56,10 @@ CREATE TABLE js_items (
 CREATE INDEX js_items_kind ON js_items (kind, value);
 "#;
 
+/// Migration 48: the chunk ids each script loads by number or name (a JSON
+/// array). NULL: analysed before JS Miner looked for chunks.
+pub(crate) const CHUNKS_MIGRATION: &str = "ALTER TABLE js_assets ADD COLUMN chunk_ids TEXT;";
+
 /// Item rows the table may hold. Past it, assets are still recorded (with
 /// their counts), but no new items.
 pub const JS_ITEMS_MAX: i64 = 500_000;
@@ -93,6 +97,8 @@ pub struct NewJsAsset<'a> {
     pub map_state: &'a str,
     /// The asset this one was derived from.
     pub parent: Option<&'a str>,
+    /// JSON array of the chunk ids the script loads; `None`: not looked at.
+    pub chunk_ids: Option<&'a str>,
 }
 
 /// An item to record.
@@ -142,6 +148,24 @@ pub struct JsItem {
     pub snippet: String,
     /// JSON object text, empty when there is none.
     pub extra: String,
+}
+
+/// The chunk ids one script loads ([`FlowReader::js_chunk_ids`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct JsChunkIds {
+    pub asset: String,
+    pub url: String,
+    pub ids: Vec<String>,
+}
+
+/// An answered request to one path ([`FlowReader::js_answers`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct JsAnswer {
+    pub scheme: String,
+    pub host: String,
+    pub port: u16,
+    pub target: String,
+    pub status: u16,
 }
 
 /// What [`FlowReader::js_assets`] selects.
@@ -218,6 +242,38 @@ fn link(tx: &rusqlite::Transaction<'_>, hash: &str, flow: i64, ms: i64) -> Resul
     Ok(())
 }
 
+/// Add items to an asset, as far as the table has room. Returns how many
+/// were new.
+fn insert_items(
+    tx: &rusqlite::Transaction<'_>,
+    asset: &str,
+    items: &[NewJsItem<'_>],
+) -> Result<usize, Error> {
+    if items.is_empty() {
+        return Ok(0);
+    }
+    let rows: i64 = tx
+        .query_row("SELECT COUNT(*) FROM js_items", [], |r| r.get(0))
+        .map_err(db_err)?;
+    let room = (JS_ITEMS_MAX - rows).max(0) as usize;
+    let mut ins = tx
+        .prepare(
+            "INSERT OR IGNORE INTO js_items
+                (asset, kind, value, line, col, snippet, extra)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+        )
+        .map_err(db_err)?;
+    let mut stored = 0;
+    for i in items.iter().take(room) {
+        stored += ins
+            .execute(params![
+                asset, i.kind, i.value, i.line, i.col, i.snippet, i.extra
+            ])
+            .map_err(db_err)?;
+    }
+    Ok(stored)
+}
+
 impl Store {
     /// Link a flow to an asset already analysed. Returns whether the asset
     /// is known (when it is not, the caller analyses it and records it
@@ -274,8 +330,8 @@ impl Store {
             .execute(
                 "INSERT OR IGNORE INTO js_assets
                     (hash, kind, url, host, size, truncated, notes, map_url, map_state,
-                     parent, items, first_ms, last_ms)
-                 VALUES (?1, ?2, ?3, lower(?4), ?5, ?6, ?7, ?8, ?9, ?10, 0, ?11, ?11)",
+                     parent, items, first_ms, last_ms, chunk_ids)
+                 VALUES (?1, ?2, ?3, lower(?4), ?5, ?6, ?7, ?8, ?9, ?10, 0, ?11, ?11, ?12)",
                 params![
                     a.hash,
                     a.kind,
@@ -287,32 +343,14 @@ impl Store {
                     a.map_url,
                     state,
                     a.parent,
-                    ms
+                    ms,
+                    a.chunk_ids
                 ],
             )
             .map_err(db_err)?;
         let mut stored = 0;
         if new > 0 {
-            if !items.is_empty() {
-                let rows: i64 = tx
-                    .query_row("SELECT COUNT(*) FROM js_items", [], |r| r.get(0))
-                    .map_err(db_err)?;
-                let room = (JS_ITEMS_MAX - rows).max(0) as usize;
-                let mut ins = tx
-                    .prepare(
-                        "INSERT OR IGNORE INTO js_items
-                            (asset, kind, value, line, col, snippet, extra)
-                         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
-                    )
-                    .map_err(db_err)?;
-                for i in items.iter().take(room) {
-                    stored += ins
-                        .execute(params![
-                            a.hash, i.kind, i.value, i.line, i.col, i.snippet, i.extra
-                        ])
-                        .map_err(db_err)?;
-                }
-            }
+            stored = insert_items(&tx, a.hash, items)?;
             tx.execute(
                 "UPDATE js_assets SET items = ?2 WHERE hash = ?1",
                 params![a.hash, stored as i64],
@@ -353,6 +391,25 @@ impl Store {
             ));
         }
         Ok(())
+    }
+
+    /// Add what the chunk search found in an asset analysed before there
+    /// was one: its chunk items and the ids it loads (a JSON array).
+    pub fn add_js_chunks(
+        &mut self,
+        hash: &str,
+        items: &[NewJsItem<'_>],
+        chunk_ids: &str,
+    ) -> Result<usize, Error> {
+        let tx = self.conn.transaction().map_err(db_err)?;
+        let stored = insert_items(&tx, hash, items)?;
+        tx.execute(
+            "UPDATE js_assets SET items = items + ?2, chunk_ids = ?3 WHERE hash = ?1",
+            params![hash, stored as i64, chunk_ids],
+        )
+        .map_err(db_err)?;
+        tx.commit().map_err(db_err)?;
+        Ok(stored)
     }
 
     /// Forget every asset and item (a rescan with restart analyses the
@@ -429,6 +486,82 @@ impl FlowReader {
                 "{hash} names more than one asset; give more of the hash"
             ))),
         }
+    }
+
+    /// Scripts and pages analysed before JS Miner looked for chunks, with
+    /// a flow to read them from again: `(hash, flow)`, newest last.
+    pub fn js_without_chunks(&self) -> Result<Vec<(String, i64)>, Error> {
+        let mut st = self
+            .conn
+            .prepare(
+                "SELECT hash, last_flow FROM js_assets
+                  WHERE chunk_ids IS NULL AND kind IN ('script', 'inline')
+                    AND last_flow IS NOT NULL
+                  ORDER BY last_ms, rowid",
+            )
+            .map_err(db_err)?;
+        let rows = st
+            .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))
+            .map_err(db_err)?;
+        rows.collect::<Result<_, _>>().map_err(db_err)
+    }
+
+    /// The chunk ids every script loads (scripts that load none left out).
+    pub fn js_chunk_ids(&self) -> Result<Vec<JsChunkIds>, Error> {
+        let mut st = self
+            .conn
+            .prepare(
+                "SELECT hash, url, chunk_ids FROM js_assets
+                  WHERE chunk_ids IS NOT NULL AND chunk_ids <> '[]' ORDER BY rowid",
+            )
+            .map_err(db_err)?;
+        let rows = st
+            .query_map([], |r| {
+                let ids: String = r.get(2)?;
+                Ok(JsChunkIds {
+                    asset: r.get(0)?,
+                    url: r.get(1)?,
+                    ids: serde_json::from_str(&ids).unwrap_or_default(),
+                })
+            })
+            .map_err(db_err)?;
+        rows.collect::<Result<_, _>>().map_err(db_err)
+    }
+
+    /// The URLs scripts were first seen at.
+    pub fn js_script_urls(&self) -> Result<Vec<String>, Error> {
+        let mut st = self
+            .conn
+            .prepare("SELECT url FROM js_assets WHERE kind = 'script'")
+            .map_err(db_err)?;
+        let rows = st.query_map([], |r| r.get(0)).map_err(db_err)?;
+        rows.collect::<Result<_, _>>().map_err(db_err)
+    }
+
+    /// The answers recorded for GET requests to one path of a host, newest
+    /// first (at most 200): whether a script was already asked for.
+    pub fn js_answers(&self, host: &str, path: &str) -> Result<Vec<JsAnswer>, Error> {
+        let mut st = self
+            .conn
+            .prepare_cached(
+                "SELECT scheme, host, port, target, status FROM flows
+                  WHERE lower(host) = lower(?1) AND path = ?2
+                    AND method = 'GET' AND status IS NOT NULL
+                  ORDER BY id DESC LIMIT 200",
+            )
+            .map_err(db_err)?;
+        let rows = st
+            .query_map(params![host, path], |r| {
+                Ok(JsAnswer {
+                    scheme: r.get(0)?,
+                    host: r.get(1)?,
+                    port: r.get(2)?,
+                    target: r.get(3)?,
+                    status: r.get(4)?,
+                })
+            })
+            .map_err(db_err)?;
+        rows.collect::<Result<_, _>>().map_err(db_err)
     }
 
     /// The flows an asset was seen in, newest first.
@@ -649,5 +782,32 @@ mod tests {
         assert_eq!(maps.len(), 1);
         assert_eq!(s.clear_js().unwrap(), 3);
         assert_eq!(s.flow_reader().unwrap().js_counts().unwrap(), (0, 0));
+    }
+
+    #[test]
+    fn chunk_names_are_added_to_scripts_analysed_before() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut s = Store::create(dir.path()).unwrap();
+        s.record_js_asset(
+            &asset(H1, "script", "https://app.test/a.js", Some(5)),
+            &[item("param", "id")],
+        )
+        .unwrap();
+        s.record_js_asset(&asset(HM, "map", "https://app.test/a.js.map", Some(6)), &[])
+            .unwrap();
+        let r = s.flow_reader().unwrap();
+        // Only scripts and pages can name chunks.
+        assert_eq!(r.js_without_chunks().unwrap(), [(H1.to_string(), 5)]);
+        let chunk = [item("chunk", "https://app.test/1.js")];
+        assert_eq!(s.add_js_chunks(H1, &chunk, r#"["1"]"#).unwrap(), 1);
+        assert_eq!(s.add_js_chunks(H1, &chunk, r#"["1"]"#).unwrap(), 0);
+        assert!(r.js_without_chunks().unwrap().is_empty());
+        assert_eq!(r.js_asset(H1).unwrap().unwrap().items, 2);
+        let ids = r.js_chunk_ids().unwrap();
+        assert_eq!(ids.len(), 1);
+        assert_eq!(
+            (ids[0].asset.as_str(), &ids[0].ids[..]),
+            (H1, &["1".to_string()][..])
+        );
     }
 }

@@ -2,7 +2,7 @@
 //! From one script (or the inline scripts of a page, or a source map and the
 //! original files it carries) it pulls out endpoints and API routes,
 //! parameter names, hosts, GraphQL operations, secrets, source-map
-//! references and client-side weaknesses (DOM XSS sinks fed by sources,
+//! references, the script files loaded later and client-side weaknesses (DOM XSS sinks fed by sources,
 //! `message` handlers without an origin check, tokens kept in web storage).
 //!
 //! This crate is pure: no I/O, no JavaScript engine. [`analyze`] lexes the
@@ -21,6 +21,7 @@ use oxytalon_model::{Confidence, Severity};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
+pub mod chunks;
 mod endpoints;
 mod graphql;
 mod html;
@@ -120,10 +121,12 @@ pub enum ItemKind {
     Secret,
     Sourcemap,
     Weakness,
+    /// A script file the application loads later ([`chunks`]).
+    Chunk,
 }
 
 impl ItemKind {
-    pub const ALL: [ItemKind; 7] = [
+    pub const ALL: [ItemKind; 8] = [
         ItemKind::Endpoint,
         ItemKind::Param,
         ItemKind::Host,
@@ -131,6 +134,7 @@ impl ItemKind {
         ItemKind::Secret,
         ItemKind::Sourcemap,
         ItemKind::Weakness,
+        ItemKind::Chunk,
     ];
 
     pub fn as_str(self) -> &'static str {
@@ -142,6 +146,7 @@ impl ItemKind {
             ItemKind::Secret => "secret",
             ItemKind::Sourcemap => "sourcemap",
             ItemKind::Weakness => "weakness",
+            ItemKind::Chunk => "chunk",
         }
     }
 
@@ -198,6 +203,10 @@ pub struct Report {
     /// [`AssetKind::Source`] assets.
     #[serde(skip)]
     pub sources: Vec<SourceFile>,
+    /// The chunk ids a webpack application's code loads (`r.e(12)`), for
+    /// the open names of another script ([`chunks::fill`]).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub chunk_ids: Vec<String>,
     /// Bytes analysed.
     pub analysed: usize,
     /// A limit cut the analysis short.
@@ -284,23 +293,48 @@ pub fn analyze(asset: &Asset<'_>, limits: &Limits) -> Report {
         AssetKind::Map => sourcemap::analyze_map(asset.url, &text, limits, &mut report),
         AssetKind::Inline => {
             let mut c = Collector::new(&text, limits.max_items);
+            let next = chunks::next_base(&text);
             for (offset, script) in inline_scripts(&text) {
                 c.base = offset;
-                script_into(asset.url, script, limits, &mut c, &mut report);
+                let at = Place::Page(next.as_deref().unwrap_or("/_next/"));
+                script_into(asset.url, at, script, limits, &mut c, &mut report);
             }
             c.finish(&mut report);
         }
         AssetKind::Script | AssetKind::Source => {
             let mut c = Collector::new(&text, limits.max_items);
-            script_into(asset.url, &text, limits, &mut c, &mut report);
+            let at = match asset.kind {
+                AssetKind::Source => Place::Source,
+                _ => Place::File,
+            };
+            script_into(asset.url, at, &text, limits, &mut c, &mut report);
             c.finish(&mut report);
         }
     }
     report
 }
 
+/// Where a script is, which decides what its relative paths mean.
+#[derive(Clone, Copy)]
+enum Place<'a> {
+    /// A file of its own.
+    File,
+    /// In an HTML page, with the base of its Next.js files.
+    Page(&'a str),
+    /// An original file from a source map: its imports name source files,
+    /// not files on the server.
+    Source,
+}
+
 /// Run every extractor over one script into `c`.
-fn script_into(url: &str, src: &str, limits: &Limits, c: &mut Collector<'_>, r: &mut Report) {
+fn script_into(
+    url: &str,
+    at: Place<'_>,
+    src: &str,
+    limits: &Limits,
+    c: &mut Collector<'_>,
+    r: &mut Report,
+) {
     let lexed = lex::lex(src, limits.max_tokens);
     if lexed.truncated {
         r.truncated = true;
@@ -313,6 +347,11 @@ fn script_into(url: &str, src: &str, limits: &Limits, c: &mut Collector<'_>, r: 
     secrets::run(&cx, c);
     weakness::run(&cx, c);
     sourcemap::references(url, &cx, c, r);
+    match at {
+        Place::File => chunks::run(url, None, &cx, c, r),
+        Place::Page(next) => chunks::run(url, Some(next), &cx, c, r),
+        Place::Source => {}
+    }
 }
 
 /// The lexed script with call structure: matching brackets.
@@ -631,20 +670,22 @@ pub(crate) fn cut(s: &str, max: usize) -> &str {
 
 /// The text around `at`, on one line.
 fn snippet(text: &str, at: usize) -> String {
+    // Only the bytes near the item: a minified script is one long line, and
+    // looking for its ends again for every item takes minutes.
     let b = text.as_bytes();
-    let line_start = b[..at]
+    let first = at.saturating_sub(SNIPPET);
+    let mut from = b[first..at]
         .iter()
         .rposition(|&c| c == b'\n')
-        .map_or(0, |p| p + 1);
-    let line_end = b[at..]
+        .map_or(first, |p| first + p + 1);
+    let last = (at + SNIPPET).min(b.len());
+    let mut to = b[at..last]
         .iter()
         .position(|&c| c == b'\n')
-        .map_or(b.len(), |p| p + at);
-    let mut from = at.saturating_sub(SNIPPET).max(line_start);
+        .map_or(last, |p| at + p);
     while !text.is_char_boundary(from) {
         from += 1;
     }
-    let mut to = (at + SNIPPET).min(line_end);
     while !text.is_char_boundary(to) {
         to -= 1;
     }

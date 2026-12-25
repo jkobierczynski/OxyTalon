@@ -672,6 +672,91 @@ fn positions_are_lines_and_columns() {
     assert_eq!((e.line, e.col), (2, 9));
 }
 
+// ---- chunks ----
+
+fn chunk_values(r: &Report) -> Vec<&str> {
+    let mut v = r.values(ItemKind::Chunk);
+    v.sort_unstable();
+    v
+}
+
+#[test]
+fn a_webpack_runtime_names_every_chunk() {
+    let r = run(r#"(()=>{var e={},t={};function r(o){return t[o].exports}
+r.m=e;r.f={};r.e=e=>Promise.all(Object.keys(r.f).reduce((t,n)=>(r.f[n](e,t),t),[]));
+r.u=e=>"js/"+({12:"admin",34:"billing"}[e]||e)+"."+{12:"a1b2c3",34:"d4e5f6",56:"0a0b0c"}[e]+".chunk.js";
+r.p="/assets/";r.e(12).then(r.bind(r,7))})();"#);
+    assert_eq!(
+        chunk_values(&r),
+        [
+            "https://app.example.com/assets/js/56.0a0b0c.chunk.js",
+            "https://app.example.com/assets/js/admin.a1b2c3.chunk.js",
+            "https://app.example.com/assets/js/billing.d4e5f6.chunk.js",
+        ]
+    );
+    assert!(r.chunk_ids.iter().any(|i| i == "12"), "{:?}", r.chunk_ids);
+    let c = item(
+        &r,
+        ItemKind::Chunk,
+        "https://app.example.com/assets/js/admin.a1b2c3.chunk.js",
+    );
+    assert_eq!(c.extra["from"], "webpack");
+    assert_eq!(c.extra["id"], "12");
+}
+
+#[test]
+fn a_file_name_without_ids_stays_open_and_is_filled_later() {
+    let r = run(r#"var r={};r.u=e=>"js/"+e+".js";r.p="/";r.e=x=>x;"#);
+    let open = "https://app.example.com/js/{id}.js";
+    assert_eq!(chunk_values(&r), [open]);
+    assert_eq!(item(&r, ItemKind::Chunk, open).extra["open"], true);
+    assert_eq!(chunks::fill(open, "41"), "https://app.example.com/js/41.js");
+}
+
+#[test]
+fn imports_preloads_and_workers_name_scripts() {
+    let r = run(r#"import{a}from"./vendor-1a2b.js";
+const go=()=>import("./Admin-9f8e.js");
+new Worker("/work/pdf.worker.js");navigator.serviceWorker.register("/sw.js");"#);
+    for u in [
+        "https://app.example.com/static/js/vendor-1a2b.js",
+        "https://app.example.com/static/js/Admin-9f8e.js",
+        "https://app.example.com/work/pdf.worker.js",
+        "https://app.example.com/sw.js",
+    ] {
+        assert!(has(&r, ItemKind::Chunk, u), "{u}: {:?}", chunk_values(&r));
+    }
+}
+
+#[test]
+fn ordinary_code_names_no_chunks() {
+    // A package name, a style sheet, a function that only looks like a
+    // file name's, and text about scripts.
+    let r = run(r#"import x from "react";import "./theme.css";
+var u=e=>"/users/"+e+".json";log("see main.js for more");
+var o={u:e=>"js/"+e};fetch("/api/list.json");"#);
+    assert_eq!(chunk_values(&r), Vec::<&str>::new());
+}
+
+#[test]
+fn a_file_name_function_with_very_many_ids_ends() {
+    let many: String = (0..30_000).map(|i| format!("{i}:\"h{i}\",")).collect();
+    let r = run(&format!(
+        "var r={{}};r.u=e=>e+\".\"+{{{many}}}[e]+\".js\";r.p=\"/\";"
+    ));
+    assert!(r.items.len() <= Limits::default().max_items);
+}
+
+#[test]
+fn a_deeply_nested_file_name_function_ends() {
+    let deep = format!(
+        "r.u=e=>{}e{}+\".js\"",
+        "(".repeat(50_000),
+        ")".repeat(50_000)
+    );
+    run(&deep);
+}
+
 #[test]
 fn a_minified_bundle_is_mined() {
     let src = r##"!function(e){var t={};function n(r){if(t[r])return t[r].exports}n.p="/static/";e.exports=function(){return fetch(n.p+"api/v3/config",{method:"GET",headers:{"X-Api-Version":"3"}})}}([function(e,t){var o="https://graph.example.com/graphql";e.exports={q:"query Me { me { id } }",ep:o,dbg:!0,a:function(x){return x/2/3}}}]);//# sourceMappingURL=bundle.js.map"##;
@@ -728,4 +813,33 @@ fn real_file() {
             crate::cut(&h.value, 100)
         );
     }
+}
+
+/// Every chunk of one file, one per line (`OXYTALON_JS_FILE`,
+/// `OXYTALON_JS_URL`).
+#[test]
+#[ignore = "reads a file of your own"]
+fn real_chunks() {
+    let body = std::fs::read(std::env::var("OXYTALON_JS_FILE").unwrap()).unwrap();
+    let url = std::env::var("OXYTALON_JS_URL").unwrap();
+    let kind = match url.ends_with(".js") {
+        true => AssetKind::Script,
+        false => AssetKind::Inline,
+    };
+    let r = analyze(
+        &Asset {
+            url: &url,
+            kind,
+            body: &body,
+        },
+        &Limits::default(),
+    );
+    for i in r.of(ItemKind::Chunk) {
+        println!(
+            "CHUNK {} {}",
+            i.value,
+            serde_json::Value::Object(i.extra.clone())
+        );
+    }
+    println!("IDS {:?}", r.chunk_ids);
 }

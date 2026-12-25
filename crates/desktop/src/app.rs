@@ -1436,7 +1436,9 @@ impl App {
             Reply::Flow(FlowPurpose::GraphqlScan, f) => self.graphql_scan_from_flow(*f),
             Reply::Flow(FlowPurpose::DomScan, f) => self.dom_from_flow(*f),
             Reply::GraphqlScan(j) => self.graphql_scan_reply(*j),
-            r @ (Reply::Js(..) | Reply::JsMapFetch(_)) => self.jsminer_reply(r),
+            r @ (Reply::Js(..) | Reply::JsMapFetch(_) | Reply::JsChunkFetch(_)) => {
+                self.jsminer_reply(r)
+            }
             Reply::Vuln(kind, v) => self.vuln_reply(kind, *v),
             Reply::ModuleLoadable(l) => self.modules.loadable = Some(l),
             Reply::Network(s) => self.network_reply(s),

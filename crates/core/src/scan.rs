@@ -16,7 +16,7 @@
 
 use std::collections::BTreeSet;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::mpsc::{Receiver, SyncSender, TrySendError};
+use std::sync::mpsc::{Receiver, SyncSender, TryRecvError, TrySendError};
 use std::sync::{Arc, Mutex, Weak};
 use std::time::{Duration, Instant};
 
@@ -197,7 +197,35 @@ fn worker(engine: Weak<Engine>, rx: Receiver<i64>, reader: FlowReader) {
     if let Err(e) = vuln::rematch_components(&engine, &reader) {
         tracing::warn!(error = %e, "components not compared with the newer vulnerability data");
     }
-    while let Ok(first) = rx.recv() {
+    // Scripts analysed before JS Miner looked for chunks are read again
+    // while no flow is waiting.
+    let mut older = reader.js_without_chunks().unwrap_or_else(|e| {
+        tracing::warn!(error = %e, "older scripts not searched for chunks");
+        Vec::new()
+    });
+    loop {
+        let first = if older.is_empty() {
+            rx.recv().ok()
+        } else {
+            match rx.try_recv() {
+                Ok(id) => Some(id),
+                Err(TryRecvError::Disconnected) => None,
+                Err(TryRecvError::Empty) => {
+                    let Some(engine) = engine.upgrade() else {
+                        return;
+                    };
+                    if let Some((hash, flow)) = older.pop()
+                        && let Err(e) = engine.find_older_chunks(&reader, &hash, flow)
+                    {
+                        tracing::warn!(flow, error = %e, "script not searched for chunks");
+                    }
+                    continue;
+                }
+            }
+        };
+        let Some(first) = first else {
+            return;
+        };
         let mut batch = vec![first];
         while batch.len() < 64 {
             match rx.try_recv() {

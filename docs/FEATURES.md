@@ -1078,14 +1078,18 @@ Every in-scope script, inline `<script>` block and source map the proxy sees is 
 - **Secrets**: Sentry DSNs, Mapbox, Twilio, SendGrid, Slack and Discord webhooks, npm tokens, hard-coded bearer and basic credentials, Firebase configs.
 - **Weaknesses**: DOM XSS and open redirects where a source reaches a sink in the same statement, `message` handlers without an origin check, tokens in web storage, prototype pollution writes.
 - **GraphQL operations** and **source maps**, whose application sources are analysed in turn.
+- **Scripts loaded later**: bundlers (webpack, rspack, Vite, Rollup, Next.js, module federation) split a site into files that load only when a page needs them. The captured scripts name them all, those of an admin page you never opened included. `fetch-chunks` gets the missing ones and analyses them like captured scripts.
 
 ```
 oxytalon js assets --host app.acme.test
 oxytalon js items --kind endpoint --values > endpoints.txt   # a wordlist
 oxytalon js analyze --flow 42                                 # or --file bundle.js
 oxytalon js beautify --flow 42 --out bundle.js                # or --file bundle.min.js: laid out for reading
-oxytalon js fetch-maps --guess --dry-run                      # the one sending part: fetch referenced source maps
+oxytalon js fetch-maps --guess --dry-run                      # sends: fetch referenced source maps
+oxytalon js fetch-chunks --dry-run                            # sends: fetch the scripts no page loaded yet
 ```
+
+`fetch-chunks` sends one GET per script through the scope check, 5 a second and at most 300 by default, and goes on with the scripts that the fetched ones name (`--no-follow` stops that). A URL that was answered before is not asked again unless you pass `--retry`. What it cannot know: Next.js app-router pages are not named in any script, so they stay hidden.
 
 Values are kept whole in the project and redacted in findings and reports. The desktop's **JS Miner** view lists assets and items; **Show in JS Miner** on a flow analyses it on demand.
 
@@ -1306,7 +1310,7 @@ Any other MCP client (Claude Desktop, Cursor, Codex, ...), in the usual `mcpServ
 
 The server speaks MCP 2026-07-28 (stateless: each request names its protocol version in `_meta`; `server/discover`) and the earlier revisions back to 2024-11-05 (the `initialize` handshake), newline-delimited JSON-RPC 2.0. Requests run concurrently and `notifications/cancelled` stops one. Logs go to stderr.
 
-**Tools.** 202 built in (plus one per command of each loaded extension), grouped by what they work on (all reads unless marked; *send* = puts traffic on the wire and passes the agent policy; *change* = changes project state and passes the policy):
+**Tools.** 203 built in (plus one per command of each loaded extension), grouped by what they work on (all reads unless marked; *send* = puts traffic on the wire and passes the agent policy; *change* = changes project state and passes the policy):
 
 | Area | Tools |
 |---|---|
@@ -1332,7 +1336,7 @@ The server speaks MCP 2026-07-28 (stateless: each request names its protocol ver
 | Highlighter | `highlight_rules_list`, `extracts_list`, `highlight_rule_test`, `highlight_rules_set` (change) |
 | Auth workbench | `auth_inspect_token`, `auth_analyze_oauth`, `auth_check_pkce`, `auth_inspect_saml`, `auth_verify_saml`, `auth_saml_replay`, `auth_mint_token`, `auth_redirect_mutations`; `oauth_redirect_start` (send) |
 | Components and CVEs | `components_list`, `component_get`, `vulnerability_lookup`, `vulnerability_feed_status` (read-only) |
-| JS Miner | `js_assets_list`, `js_asset_get`, `js_items_list`, `js_analyze`, `js_beautify`; `js_map_fetch_start` (send) |
+| JS Miner | `js_assets_list`, `js_asset_get`, `js_items_list`, `js_analyze`, `js_beautify`; `js_map_fetch_start`, `js_chunk_fetch_start` (send) |
 | Request smuggling | `smuggle_techniques_list`; `smuggle_scan_start` (send) |
 | Transform tags | `transform_tags_list`, `transform_expand` |
 | External tools | `pipes_list` (running one is for people) |

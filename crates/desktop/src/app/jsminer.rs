@@ -1,8 +1,8 @@
 //! The JS Miner view (module `jsminer`): the scripts, inline pages, source
 //! maps and map sources the daemon analysed, what it found in each one
 //! (endpoints, parameters, hosts, GraphQL operations, secrets, source maps,
-//! weaknesses), an on-demand analysis of one flow, and the source-map fetch
-//! job. The daemon does the analysis; this view only asks and shows.
+//! weaknesses, scripts loaded later), an on-demand analysis of one flow, and
+//! the jobs that fetch source maps and the scripts a site loads later. The daemon does the analysis; this view only asks and shows.
 
 use eframe::egui::{self, RichText};
 use oxytalon_api::pb;
@@ -25,7 +25,7 @@ const MAP_STATES: [&str; 7] = [
     "missing",
 ];
 /// Item kinds ("" = any).
-const ITEM_KINDS: [&str; 8] = [
+const ITEM_KINDS: [&str; 9] = [
     "",
     "endpoint",
     "param",
@@ -34,6 +34,7 @@ const ITEM_KINDS: [&str; 8] = [
     "secret",
     "sourcemap",
     "weakness",
+    "chunk",
 ];
 /// Rows asked for per page.
 const PAGE: usize = 200;
@@ -109,6 +110,9 @@ pub struct JsUi {
     fetch_guess: bool,
     fetch_busy: bool,
     fetch_plan: Option<Result<pb::Job, String>>,
+    // Fetch of the scripts a site loads later.
+    chunks_retry: bool,
+    chunks_once: bool,
 }
 
 fn opt(s: &str) -> Option<&str> {
@@ -152,6 +156,23 @@ impl JsUi {
                 None
             },
             guess: self.fetch_guess,
+            dry_run,
+            ..Default::default()
+        }
+    }
+
+    /// The request for the scripts loaded later: those the selected asset
+    /// names, or every script does (on the host filter, when set).
+    pub(crate) fn chunks_request(&self, dry_run: bool) -> pb::StartJsChunkFetchRequest {
+        pb::StartJsChunkFetchRequest {
+            assets: self.selected.iter().cloned().collect(),
+            host: if self.selected.is_none() {
+                opt(&self.host).map(str::to_string)
+            } else {
+                None
+            },
+            retry: self.chunks_retry,
+            follow: Some(!self.chunks_once),
             dry_run,
             ..Default::default()
         }
@@ -493,17 +514,24 @@ impl App {
         }
     }
 
-    /// The source-map fetch: preview, then start the `js_map_fetch` job.
+    /// The fetch jobs: preview, then start `js_map_fetch` (source maps) or
+    /// `js_chunk_fetch` (scripts loaded later).
     fn js_fetch_panel(&mut self, ui: &mut egui::Ui) {
-        let target = match &self.js.detail {
+        let (target, chunks) = match &self.js.detail {
             Some(d) if self.js.selected.is_some() => {
                 if !matches!(d.asset.kind.as_str(), "script" | "inline") {
                     return;
                 }
-                "this asset's source map"
+                (
+                    "this asset's source map",
+                    "the scripts this asset loads later",
+                )
             }
             _ if self.js.selected.is_some() => return,
-            _ => "every referenced source map (on the host filter, when set)",
+            _ => (
+                "every referenced source map (on the host filter, when set)",
+                "every script the site loads later (on the host filter, when set)",
+            ),
         };
         ui.add_space(4.0);
         ui.horizontal_wrapped(|ui| {
@@ -532,10 +560,52 @@ impl App {
                 self.backend.js_map_fetch(self.js.fetch_request(false));
             }
         });
+        ui.horizontal_wrapped(|ui| {
+            ui.label(RichText::new("Fetch").strong());
+            ui.label(chunks).on_hover_text(
+                "Bundlers split a site's code into files that load only when a page needs \
+                 them. The captured scripts name them all, those of pages you never \
+                 opened included.",
+            );
+            let mut follow = !self.js.chunks_once;
+            ui.checkbox(&mut follow, "go on with what they name")
+                .on_hover_text("Also fetch the scripts that the fetched ones name");
+            self.js.chunks_once = !follow;
+            ui.checkbox(&mut self.js.chunks_retry, "ask again")
+                .on_hover_text("Also ask for URLs that were answered before without a script");
+            let busy = self.js.fetch_busy;
+            if ui
+                .add_enabled(!busy, egui::Button::new("Preview scripts"))
+                .on_hover_text("List the script URLs the job would ask for; nothing is sent")
+                .clicked()
+            {
+                self.js.fetch_busy = true;
+                self.backend.js_chunk_fetch(self.js.chunks_request(true));
+            }
+            if ui
+                .add_enabled(!busy, egui::Button::new("Fetch scripts"))
+                .on_hover_text(
+                    "Start a job that sends one GET per script URL through the scope check; \
+                     fetched scripts are analysed like captured ones",
+                )
+                .clicked()
+            {
+                self.js.fetch_busy = true;
+                self.backend.js_chunk_fetch(self.js.chunks_request(false));
+            }
+        });
         if let Some(plan) = &self.js.fetch_plan {
             match plan {
                 Ok(j) => {
-                    ui.colored_label(AMBER, format!("preview: {} map URL(s) to fetch", j.total));
+                    let what = if j.kind == "js_chunk_fetch" {
+                        "script"
+                    } else {
+                        "map"
+                    };
+                    ui.colored_label(
+                        AMBER,
+                        format!("preview: {} {what} URL(s) to fetch", j.total),
+                    );
                     if let Ok(v) = serde_json::from_str::<Value>(&j.config_json)
                         && let Some(urls) = v.get("urls").and_then(Value::as_array)
                     {
@@ -746,14 +816,19 @@ impl App {
                     }
                 }
             }
-            Reply::JsMapFetch(j) => {
+            Reply::JsMapFetch(j) | Reply::JsChunkFetch(j) => {
                 self.js.fetch_busy = false;
                 if j.state == "preview" {
                     self.js.fetch_plan = Some(Ok(*j));
                 } else {
                     self.js.fetch_plan = None;
+                    let what = if j.kind == "js_chunk_fetch" {
+                        "script"
+                    } else {
+                        "source-map"
+                    };
                     self.log
-                        .info(format!("source-map fetch started as job #{}", j.id));
+                        .info(format!("{what} fetch started as job #{}", j.id));
                     self.fuzzer_reply(Reply::JobStarted(j));
                     self.view = View::Fuzzer;
                 }
@@ -767,7 +842,7 @@ impl App {
     pub(super) fn jsminer_error(&mut self, op: &'static str, err: &ApiError) -> bool {
         let msg = format!("[{}] {}", err.code, err.message);
         match op {
-            "StartJsMapFetch" => {
+            "StartJsMapFetch" | "StartJsChunkFetch" => {
                 self.js.fetch_busy = false;
                 self.js.fetch_plan = Some(Err(msg));
                 true
@@ -840,6 +915,25 @@ mod tests {
         let f = ui.fetch_request(false);
         assert!(f.assets.is_empty());
         assert_eq!(f.host.as_deref(), Some("example.com"));
+    }
+
+    #[test]
+    fn scripts_loaded_later_are_asked_for_the_selected_asset_or_the_host() {
+        let mut ui = JsUi {
+            host: "example.com".into(),
+            ..Default::default()
+        };
+        let c = ui.chunks_request(true);
+        assert!(c.assets.is_empty() && c.dry_run && !c.retry);
+        assert_eq!(c.host.as_deref(), Some("example.com"));
+        assert_eq!(c.follow, Some(true));
+        ui.selected = Some("ab".repeat(32));
+        ui.chunks_once = true;
+        ui.chunks_retry = true;
+        let c = ui.chunks_request(false);
+        assert_eq!(c.assets, vec!["ab".repeat(32)]);
+        assert!(c.host.is_none() && c.retry && !c.dry_run);
+        assert_eq!(c.follow, Some(false));
     }
 
     #[test]

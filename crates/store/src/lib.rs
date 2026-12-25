@@ -74,8 +74,8 @@ pub use jobs::{
     ResultQuery, ResultSort, job_state_live,
 };
 pub use jsminer::{
-    JS_ITEMS_MAX, JS_MAP_STATES, JS_PAGE, JsAsset, JsAssetQuery, JsItem, JsItemQuery, NewJsAsset,
-    NewJsItem,
+    JS_ITEMS_MAX, JS_MAP_STATES, JS_PAGE, JsAnswer, JsAsset, JsAssetQuery, JsChunkIds, JsItem,
+    JsItemQuery, NewJsAsset, NewJsItem,
 };
 pub use logger::{
     FLOW_COMPONENTS, FlowSource, FlowTrace, LOG_KINDS, LogEntry, MAX_LOG_PAGE, TimelineFilter,
@@ -211,6 +211,7 @@ BEGIN SELECT RAISE(ABORT, 'the audit log is append-only'); END;
     components::CONDITIONS_MIGRATION,
     components::TESTS_MIGRATION,
     notes::MIGRATION,
+    jsminer::CHUNKS_MIGRATION,
 ];
 
 const GENESIS: &str = "0000000000000000000000000000000000000000000000000000000000000000";

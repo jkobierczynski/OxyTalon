@@ -1090,6 +1090,8 @@ pub enum Reply {
     /// The source-map fetch's plan (dry run, state "preview") or the
     /// started `js_map_fetch` job.
     JsMapFetch(Box<pb::Job>),
+    /// The same for the `js_chunk_fetch` job.
+    JsChunkFetch(Box<pb::Job>),
     /// Organizer items (request number, OrganizerItem list as JSON).
     OrgList(u64, Vec<serde_json::Value>),
     /// Organizer collections, tags and linked values (OrganizerOverview).
@@ -4597,6 +4599,14 @@ impl Backend {
         self.call("StartJsMapFetch", move |mut c| async move {
             let job = c.start_js_map_fetch(req).await?.into_inner();
             Ok(Reply::JsMapFetch(Box::new(job)))
+        });
+    }
+
+    /// Start (or, with `dry_run`, preview) the script-chunk fetch job.
+    pub fn js_chunk_fetch(&self, req: pb::StartJsChunkFetchRequest) {
+        self.call("StartJsChunkFetch", move |mut c| async move {
+            let job = c.start_js_chunk_fetch(req).await?.into_inner();
+            Ok(Reply::JsChunkFetch(Box::new(job)))
         });
     }
 

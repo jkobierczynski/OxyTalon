@@ -53,6 +53,7 @@ mod hooks;
 pub mod import;
 pub mod intercept_rules;
 pub mod jobs;
+pub mod jschunk_fetch;
 pub mod jsmap_fetch;
 pub mod jsminer;
 pub mod listeners;

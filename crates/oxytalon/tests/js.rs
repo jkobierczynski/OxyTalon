@@ -180,6 +180,25 @@ async fn js_miner_reads_from_the_cli() {
     assert_eq!(out["data"]["kind"], "js_map_fetch", "{out}");
     assert_eq!(out["data"]["total"], 1, "{out}");
 
+    // The scripts loaded later, previewed: none here names one, which is
+    // an error saying so.
+    let (code, text, _) = run(v(&["js", "fetch-chunks", "--dry-run"])).await;
+    assert_ne!(code, 0, "{text}");
+    assert!(text.contains("names a file it loads later"), "{text}");
+    engine
+        .record_flow(flow(
+            "/runtime.js",
+            r#"var r={};r.u=e=>"js/"+{1:"admin"}[e]+".js";r.p="/";"#,
+        ))
+        .unwrap();
+    assert!(engine.passive_idle(Duration::from_secs(10)).await);
+    let (code, text, _) = run(v(&["js", "fetch-chunks", "--dry-run"])).await;
+    assert_eq!(code, 0, "{text}");
+    let out = json(&[], &text);
+    assert_eq!(out["data"]["state"], "preview", "{out}");
+    assert_eq!(out["data"]["kind"], "js_chunk_fetch", "{out}");
+    assert!(out.to_string().contains("/js/admin.js"), "{out}");
+
     let file = dir.path().join("x.js");
     std::fs::write(
         &file,

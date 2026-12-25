@@ -231,6 +231,7 @@ A `job` step chains the workflow with OxyTalon's tools:
 | `smuggle` | `flows` or `url`, `techniques`, `max_requests`, `rate`, `per_endpoint`, `max_duration_ms` | |
 | `api_authz` | `api` (a stored model's id), `identities`, `operations`, `tags`, `path`, `include_unsafe`, `max_requests`, `rate`, `max_duration_ms` | |
 | `js_map_fetch` | `host` (fetch the source maps scripts of this host reference) or `assets`, `guess` (also try `<script>.map`), `max_requests`, `rate`, `max_duration_ms`, `session_profile` | |
+| `js_chunk_fetch` | `host` (fetch the script files the scripts of this host load only later) or `assets`, `retry`, `follow` (default true), `max_requests`, `rate`, `max_duration_ms`, `session_profile`; only files on hosts the policy allows | |
 | `api_undocumented` | `api`, `server`, `kinds`, `include_unsafe`, `max_requests`, `rate`, `max_duration_ms`, `session_profile` | |
 | `api_rematch` | `api`, `limit` (no job, sends nothing: refreshes the model's coverage from stored flows) | the coverage answer |
 | `api_infer` | `hosts`, `title`, `limit` (no job, sends nothing: builds an API model from the captured traffic of the hosts) | `id`, `operations`, `servers`, ... |
