@@ -30,6 +30,7 @@ pub mod raw;
 pub mod rule;
 pub mod rules;
 pub mod timing;
+pub mod upload_locate;
 pub mod util;
 
 /// Proofs and verifiers (`Finding::proof`).
