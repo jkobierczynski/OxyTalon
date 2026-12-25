@@ -1085,8 +1085,20 @@ impl App {
             ui.separator();
             let url = t.spec.mode() == "url";
             kinds_menu(ui, &mut t.spec.kinds, url);
-            ui.checkbox(&mut t.spec.group, "Group")
+            let group = ui
+                .checkbox(&mut t.spec.group, "Group")
                 .on_hover_text("One result per different value, with the places it was seen in");
+            // The same results shown another way: no need to press Search.
+            if group.changed()
+                && ready
+                && t.run.as_ref().is_some_and(|r| {
+                    let group = t.spec.group;
+                    let shown = r.spec.clone();
+                    Spec { group, ..shown } == t.spec
+                })
+            {
+                *act = Some(Act::Start(t.spec.clone(), PER_KIND));
+            }
             let narrowed = t.spec.in_scope
                 || t.spec.invert
                 || !(t.spec.host.trim().is_empty() && t.spec.filter.trim().is_empty());
@@ -1774,7 +1786,7 @@ fn kinds_menu(ui: &mut egui::Ui, kinds: &mut Vec<String>, url: bool) {
         .config(config)
         .ui(ui, |ui| {
             let mut all = kinds.is_empty();
-            let everywhere = if url { "Links" } else { "Everywhere" };
+            let everywhere = if url { "Links (default)" } else { "Everywhere" };
             let r = ui.checkbox(&mut all, everywhere);
             let r = if url {
                 r
