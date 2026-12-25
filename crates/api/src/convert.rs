@@ -4190,6 +4190,7 @@ mod tests {
             s::SOURCE_DOM,
             s::SOURCE_VULN,
             s::SOURCE_EVERYWHERE,
+            s::SOURCE_UPLOAD,
         ];
         assert_eq!(stored.len(), super::FINDING_SOURCES.len());
         for src in stored {
