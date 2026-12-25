@@ -234,9 +234,14 @@ oxytalon sitemap --filter 'status&gt;=500'                  <span class="c"># fi
 <pre>oxytalon search find acme-staging                       <span class="c"># everywhere</span>
 oxytalon search find -E 'sk_(live|test)_\w+' -k secret,js,response
 oxytalon search find -x 'de ad ?? ef'                   <span class="c"># bytes in hex, ?? is any byte</span>
+oxytalon search find -k code_comment -g                 <span class="c"># every comment in code</span>
+oxytalon search find -u app.example.com/admin           <span class="c"># what links to it</span>
+oxytalon search find -v csrf_token -k response          <span class="c"># responses without the text</span>
+oxytalon search export -k parameter -g --out params.csv
 oxytalon search save "staging tenant" acme-staging --alert
 oxytalon search alerts --unseen                         <span class="c"># what came in since</span></pre>
 <p>Pick a kind on the left; the same thing seen again is one result with a count. <kbd>Enter</kbd> or a double-click opens a result where it lives, with the text in the message's Find bar. <strong>History ▾</strong> lists past searches. <strong>Save…</strong> keeps one under a name and can tell you about new matches: the tab then shows how many are new. The credentials the project keeps for its own use (profile secrets, proxy passwords, client keys) are never searched.</p>
+<p>Choose kinds and leave the field empty to list all of them: every parameter, header, cookie, or the comments, scripts and links read out of the responses. <strong>Group</strong> gives one result for each different value with the places it was seen in, <strong>Links to</strong> finds what points at a URL, <strong>Narrow</strong> has in-scope only and the messages <em>without</em> a text, <strong>Watch</strong> goes on with what comes in, and <strong>Export…</strong> writes a CSV file. Each search has its own tab. In the Site map, <strong>Find references</strong> on a node searches for links to it.</p>
 <figure>
 <img src="screenshots/desktop/search.png" alt="The Search view: kinds, saved searches and alerts on the left, results with the match highlighted, and the selected result's matches below" style="max-width:100%;border:1px solid #2a3550;border-radius:8px">
 <figcaption>One search over the whole project.</figcaption>
