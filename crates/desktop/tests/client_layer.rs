@@ -941,13 +941,52 @@ fn fuzz_and_race_through_the_client_layer() {
     assert_eq!(results.rows.len(), 4);
     assert!(results.rows.iter().all(|r| timing(r).ttfb_us.is_some()));
 
+    // Script attack: a Turbo Intruder-style script drives the sending; it
+    // substitutes each payload into the §…§ marker of the base request.
+    seen.lock().unwrap().clear();
+    h.backend.start_script_attack(pb::StartScriptAttackRequest {
+        source: Some(pb::JobSource {
+            source: Some(pb::job_source::Source::Raw(pb::RawReplaySource {
+                url: form.url.clone(),
+                request: base.clone().into_bytes(),
+                sni: None,
+                http_version: Some("HTTP/1.1".into()),
+            })),
+        }),
+        code: "engine({concurrency:1, maxRequests:10});\n\
+               function handleResponse(req, resp){ return resp.status != 404; }\n\
+               queue('a'); queue('b');"
+            .into(),
+        pool: None,
+        session_profile: None,
+        timeout_ms: 0,
+        max_duration_ms: 0,
+        dry_run: false,
+    });
+    let script = h.reply("script started", |r| match r {
+        Reply::JobStarted(j) => Some(j.clone()),
+        _ => None,
+    });
+    assert_eq!(script.kind, "script_attack");
+    h.wait("script done", |_, m| match m {
+        Msg::Event(pb::Event {
+            kind: Some(pb::event::Kind::JobUpdated(u)),
+            ..
+        }) if u.id == script.id && !matches!(u.state.as_str(), "queued" | "running") => {
+            assert_eq!(u.state, "done", "{u:?}");
+            Some(())
+        }
+        _ => None,
+    });
+    assert_eq!(seen.lock().unwrap().len(), 2);
+
     // Jobs list, and control of a finished job is a conflict.
     h.backend.list_jobs();
     let jobs = h.reply("jobs", |r| match r {
         Reply::Jobs(j) => Some(j.clone()),
         _ => None,
     });
-    assert_eq!(jobs.len(), 2);
+    assert_eq!(jobs.len(), 3);
     h.backend.control_job(job.id, "cancel");
     let err = h.wait("control error", |_, m| match m {
         Msg::Error {
@@ -970,7 +1009,7 @@ fn fuzz_and_race_through_the_client_layer() {
         Reply::JobsDeleted(d) => Some(d.clone()),
         _ => None,
     });
-    assert_eq!(r.deleted.len(), 1);
+    assert_eq!(r.deleted.len(), 2);
     h.backend.list_jobs();
     let jobs = h.reply("jobs", |r| match r {
         Reply::Jobs(j) => Some(j.clone()),
