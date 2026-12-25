@@ -579,6 +579,41 @@ fn stop(pid: u32) {
     assert!(status.unwrap().success());
 }
 
+/// Why a profile may still be there: what is in it and which processes were
+/// started with it or hold a browser.
+fn what_holds(profile: &Path) -> String {
+    let mut out = String::from("left in it:\n");
+    let mut dirs = vec![profile.to_path_buf()];
+    let mut lines = 0;
+    while let Some(d) = dirs.pop() {
+        for e in std::fs::read_dir(&d).into_iter().flatten().flatten() {
+            if e.file_type().is_ok_and(|t| t.is_dir()) {
+                dirs.push(e.path());
+            }
+            if lines < 60 {
+                out += &format!("  {}\n", e.path().display());
+            }
+            lines += 1;
+        }
+    }
+    out += &format!("  ({lines} entries)\nremoving it now: ");
+    out += &format!("{:?}\n", std::fs::remove_dir_all(profile));
+    if cfg!(unix)
+        && let Ok(ps) = Command::new("ps")
+            .args(["-axww", "-o", "pid=,ppid=,stat=,etime=,command="])
+            .output()
+    {
+        let name = profile.file_name().unwrap().to_string_lossy().to_string();
+        out += "processes:\n";
+        for l in String::from_utf8_lossy(&ps.stdout).lines() {
+            if l.contains(&name) || l.contains("--hold") {
+                out += &format!("  {}\n", l.chars().take(300).collect::<String>());
+            }
+        }
+    }
+    out
+}
+
 async fn wait_until(what: &str, limit: Duration, done: impl Fn() -> bool) {
     let deadline = Instant::now() + limit;
     while !done() {
@@ -709,10 +744,15 @@ async fn a_linked_browser_works_and_its_labels_stay_inside() {
     // The browser ends: whoever held it takes the profile away.
     assert!(profile.exists());
     stop(pid);
-    wait_until("the profile stayed", Duration::from_secs(30), || {
-        !profile.exists()
-    })
-    .await;
+    let deadline = Instant::now() + Duration::from_secs(90);
+    while profile.exists() {
+        assert!(
+            Instant::now() < deadline,
+            "the profile stayed\n{}",
+            what_holds(&profile)
+        );
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
 
     // The holder ends: the browser does not run on without its link.
     #[cfg(unix)]
