@@ -23,6 +23,8 @@ const REFRESH_MAX: u32 = 1000;
 pub enum Mode {
     Fuzz,
     Race,
+    /// Turbo Intruder-style: a sandboxed JavaScript script drives the engine.
+    Script,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -30,6 +32,8 @@ enum Tab {
     Positions,
     Payloads,
     Settings,
+    /// The script code (script mode only).
+    Script,
     Results,
 }
 
@@ -657,6 +661,8 @@ pub struct Attack {
     pub(crate) mode: Mode,
     pub(crate) form: Form,
     pub(crate) editor: ByteEditor,
+    /// The Turbo Intruder-style script (script mode only).
+    script_code: String,
     /// Repeater-style versions of the base request (client-side, this window).
     versions: crate::versions::Versions,
     base_label: String,
@@ -671,6 +677,56 @@ pub struct Attack {
     renaming: Option<(String, bool)>,
 }
 
+/// The script a fresh Script attack starts with.
+fn default_script() -> &'static str {
+    STARTERS[0].1
+}
+
+/// Starter scripts offered from the Script tab's menu: (title, code).
+const STARTERS: &[(&str, &str)] = &[
+    (
+        "Number range",
+        "// A sandboxed JavaScript engine drives the attack.\n\
+         // engine(...)       sets concurrency, rate and the request cap.\n\
+         // queue(payload)    sends the base request with the payload at its\n\
+         //                   \u{a7}\u{2026}\u{a7} marker (mark bytes in the request first).\n\
+         // handleResponse(req, resp)  judges each answer: return true to flag it,\n\
+         //                   a string to tag it, or nothing to ignore.\n\n\
+         engine({ concurrency: 5, rate: 20, maxRequests: 1000 });\n\n\
+         for (let i = 0; i < 100; i++) {\n    \
+         queue(i.toString());\n\
+         }\n\n\
+         function handleResponse(req, resp) {\n    \
+         return resp.status !== 404;\n\
+         }\n",
+    ),
+    (
+        "Word list",
+        "engine({ concurrency: 10, rate: 50, maxRequests: 5000 });\n\n\
+         const words = [\"admin\", \"login\", \"config\", \"backup\", \"test\"];\n\
+         for (const w of words) {\n    \
+         queue(w);\n\
+         }\n\n\
+         function handleResponse(req, resp) {\n    \
+         // Flag anything that is not a 404, and tag redirects.\n    \
+         if (resp.status >= 300 && resp.status < 400) return \"redirect\";\n    \
+         return resp.status !== 404;\n\
+         }\n",
+    ),
+    (
+        "Flag by content",
+        "engine({ concurrency: 5, rate: 20, maxRequests: 1000 });\n\n\
+         for (let i = 0; i < 50; i++) {\n    \
+         queue(i.toString());\n\
+         }\n\n\
+         function handleResponse(req, resp) {\n    \
+         if (resp.body.indexOf(\"error\") !== -1) return { interesting: true, mark: \"error\" };\n    \
+         log(\"tried \" + req.label + \" -> \" + resp.status);\n    \
+         return false;\n\
+         }\n",
+    ),
+];
+
 impl Attack {
     fn new(id: u64) -> Self {
         Self {
@@ -681,6 +737,7 @@ impl Attack {
             editor: ByteEditor::new("fuzz-base", false)
                 .with_section_signs()
                 .with_tags_button(),
+            script_code: default_script().to_string(),
             versions: Default::default(),
             base_label: String::new(),
             session_pick: None,
@@ -689,6 +746,27 @@ impl Attack {
             starting: false,
             renaming: None,
         }
+    }
+
+    /// The `StartScriptAttack` request for `request` (the editor's bytes, the
+    /// base the script's `queue(...)` substitutes payloads into).
+    fn script_request(
+        &self,
+        request: Vec<u8>,
+        dry_run: bool,
+    ) -> Result<pb::StartScriptAttackRequest, String> {
+        if self.script_code.trim().is_empty() {
+            return Err("the script is empty".into());
+        }
+        Ok(pb::StartScriptAttackRequest {
+            source: Some(self.form.source(request)?),
+            code: self.script_code.clone(),
+            pool: Some(self.form.pool.trim().to_string()).filter(|p| !p.is_empty()),
+            session_profile: Some(self.form.session_profile.clone()).filter(|p| !p.is_empty()),
+            timeout_ms: self.form.timeout_ms()?,
+            max_duration_ms: 0,
+            dry_run,
+        })
     }
 }
 
@@ -1267,26 +1345,39 @@ impl App {
         ui.separator();
         // Attack-level header: fuzz/race, where the base comes from, the target.
         self.base_bar(ui);
-        // The attack's four stages, Burp-Intruder style. The request pane on
-        // the left stays put; the right pane follows the sub-tab.
+        // The attack's stages, Burp-Intruder style. The request pane on the
+        // left stays put; the right pane follows the sub-tab. Script mode has
+        // its own Script tab in place of Positions/Payloads/Settings.
+        let script = self.fuzzer.cur().mode == Mode::Script;
+        // Keep the selected sub-tab valid for the current mode.
+        let tab = self.fuzzer.tab;
+        if script && !matches!(tab, Tab::Script | Tab::Results) {
+            self.fuzzer.tab = Tab::Script;
+        } else if !script && tab == Tab::Script {
+            self.fuzzer.tab = Tab::Positions;
+        }
         let results_badge = self.results_badge();
         ui.horizontal(|ui| {
             let f = &mut self.fuzzer;
-            ui.selectable_value(
-                &mut f.tab,
-                Tab::Positions,
-                RichText::new("Positions").strong(),
-            );
-            ui.selectable_value(
-                &mut f.tab,
-                Tab::Payloads,
-                RichText::new("Payloads").strong(),
-            );
-            ui.selectable_value(
-                &mut f.tab,
-                Tab::Settings,
-                RichText::new("Settings").strong(),
-            );
+            if script {
+                ui.selectable_value(&mut f.tab, Tab::Script, RichText::new("Script").strong());
+            } else {
+                ui.selectable_value(
+                    &mut f.tab,
+                    Tab::Positions,
+                    RichText::new("Positions").strong(),
+                );
+                ui.selectable_value(
+                    &mut f.tab,
+                    Tab::Payloads,
+                    RichText::new("Payloads").strong(),
+                );
+                ui.selectable_value(
+                    &mut f.tab,
+                    Tab::Settings,
+                    RichText::new("Settings").strong(),
+                );
+            }
             ui.selectable_value(&mut f.tab, Tab::Results, RichText::new("Results").strong());
             if let Some(badge) = results_badge {
                 ui.label(RichText::new(badge).weak());
@@ -1310,6 +1401,7 @@ impl App {
                         Tab::Positions => self.positions_config(ui),
                         Tab::Payloads => self.payloads_config(ui),
                         Tab::Settings => self.settings_config(ui),
+                        Tab::Script => self.script_config(ui),
                         Tab::Results => {}
                     });
             });
@@ -1462,34 +1554,40 @@ impl App {
             let f = self.fuzzer.cur_mut();
             ui.horizontal_wrapped(|ui| {
                 ui.strong("Request");
-                if mode == Mode::Fuzz {
-                    ui.label("· attack type");
-                    egui::ComboBox::from_id_salt("fuzz-attack")
-                        .selected_text(f.form.attack.replace('_', " "))
-                        .show_ui(ui, |ui| {
-                            for a in ATTACKS {
-                                changed |= ui
-                                    .selectable_value(
-                                        &mut f.form.attack,
-                                        a.to_string(),
-                                        a.replace('_', " "),
-                                    )
-                                    .changed();
-                            }
-                        })
-                        .response
-                        .on_hover_text(
-                            "sniper: each point in turn, one set\nbattering ram: the same payload everywhere\npitchfork: sets in step, one per point\ncluster bomb: every combination",
-                        );
-                } else {
-                    ui.label("· copies");
-                    changed |= ui
-                        .add_enabled(
-                            !f.form.race_variants,
-                            egui::TextEdit::singleline(&mut f.form.race_count)
-                                .desired_width(crate::panes::z(40.0)),
-                        )
-                        .changed();
+                match mode {
+                    Mode::Fuzz => {
+                        ui.label("· attack type");
+                        egui::ComboBox::from_id_salt("fuzz-attack")
+                            .selected_text(f.form.attack.replace('_', " "))
+                            .show_ui(ui, |ui| {
+                                for a in ATTACKS {
+                                    changed |= ui
+                                        .selectable_value(
+                                            &mut f.form.attack,
+                                            a.to_string(),
+                                            a.replace('_', " "),
+                                        )
+                                        .changed();
+                                }
+                            })
+                            .response
+                            .on_hover_text(
+                                "sniper: each point in turn, one set\nbattering ram: the same payload everywhere\npitchfork: sets in step, one per point\ncluster bomb: every combination",
+                            );
+                    }
+                    Mode::Race => {
+                        ui.label("· copies");
+                        changed |= ui
+                            .add_enabled(
+                                !f.form.race_variants,
+                                egui::TextEdit::singleline(&mut f.form.race_count)
+                                    .desired_width(crate::panes::z(40.0)),
+                            )
+                            .changed();
+                    }
+                    Mode::Script => {
+                        ui.label(RichText::new("· script drives the sending").weak());
+                    }
                 }
                 ui.label(RichText::new(format!("· {positions}")).weak());
 
@@ -1541,10 +1639,10 @@ impl App {
                 .add_enabled(
                     !busy,
                     egui::Button::new(
-                        RichText::new(if mode == Mode::Fuzz {
-                            "Start attack"
-                        } else {
-                            "Race"
+                        RichText::new(match mode {
+                            Mode::Fuzz => "Start attack",
+                            Mode::Race => "Race",
+                            Mode::Script => "Run script",
                         })
                         .strong()
                         .color(GREEN),
@@ -1620,6 +1718,8 @@ impl App {
             ui.radio_value(&mut f.mode, Mode::Fuzz, RichText::new("Fuzz").strong());
             ui.radio_value(&mut f.mode, Mode::Race, RichText::new("Race").strong())
                 .on_hover_text("Send copies (or variants) so they arrive together: HTTP/1.1 last-byte sync, HTTP/2 single packet");
+            ui.radio_value(&mut f.mode, Mode::Script, RichText::new("Script").strong())
+                .on_hover_text("Turbo Intruder-style: a sandboxed JavaScript script drives the engine (queue, handleResponse)");
             ui.separator();
             ui.label("Base:");
             let current = f
@@ -2009,6 +2109,73 @@ impl App {
         }
     }
 
+    /// The Script tab: a starter menu, the code editor, and the few settings a
+    /// script run honours (pool, timeout, session profile). The script itself
+    /// sets concurrency, rate and the request cap through `engine({...})`.
+    fn script_config(&mut self, ui: &mut egui::Ui) {
+        let names = self.profiles.names();
+        let pool_names = self.pools.names();
+        let f = self.fuzzer.cur_mut();
+        let mut changed = false;
+        ui.horizontal(|ui| {
+            ui.strong("Script");
+            ui.menu_button("Starters ▾", |ui| {
+                for (title, code) in STARTERS {
+                    if ui.button(*title).clicked() {
+                        f.script_code = (*code).to_string();
+                        changed = true;
+                        ui.close();
+                    }
+                }
+            });
+            ui.label(
+                RichText::new("engine({concurrency, rate, maxRequests}) · queue(payload) · handleResponse(req, resp)")
+                    .weak(),
+            );
+        });
+        changed |= ui
+            .add(
+                egui::TextEdit::multiline(&mut f.script_code)
+                    .code_editor()
+                    .desired_rows(18)
+                    .desired_width(f32::INFINITY)
+                    .id_salt("script-code"),
+            )
+            .changed();
+        ui.separator();
+        ui.strong("Settings");
+        ui.horizontal(|ui| {
+            ui.label("Timeout s").on_hover_text("Per-request timeout");
+            changed |= ui
+                .add(
+                    egui::TextEdit::singleline(&mut f.form.timeout_s)
+                        .desired_width(crate::panes::z(80.0))
+                        .hint_text("15"),
+                )
+                .changed();
+        });
+        ui.horizontal(|ui| {
+            ui.label("Resource pool");
+            let before = f.form.pool.clone();
+            super::pools::pool_picker(ui, "script-pool", &mut f.form.pool, &pool_names);
+            changed |= f.form.pool != before;
+        });
+        ui.horizontal(|ui| {
+            ui.label("Session profile").on_hover_text(
+                "Every request the script sends gets the profile's cookies and variables; its macros run as configured (Sessions view)",
+            );
+            changed |= super::sessions::picker(
+                ui,
+                "script-session-profile",
+                &mut f.form.session_profile,
+                &names,
+            );
+        });
+        if changed {
+            f.preview = None;
+        }
+    }
+
     fn start_job(&mut self, dry_run: bool) {
         let f = self.fuzzer.cur_mut();
         let request = f.editor.bytes().to_vec();
@@ -2021,6 +2188,9 @@ impl App {
                 .form
                 .race_request(request, dry_run, &read_file)
                 .map(|r| self.backend.start_race(r)),
+            Mode::Script => f
+                .script_request(request, dry_run)
+                .map(|r| self.backend.start_script_attack(r)),
         };
         match built {
             Ok(()) => f.starting = true,
@@ -2145,12 +2315,16 @@ impl App {
                     a.form.url = scheme_host.to_string();
                     a.form.http_version = version.to_string();
                 }
-                a.mode = if job.kind == "race" {
-                    Mode::Race
-                } else {
-                    Mode::Fuzz
+                a.mode = match job.kind.as_str() {
+                    "race" => Mode::Race,
+                    "script_attack" => Mode::Script,
+                    _ => Mode::Fuzz,
                 };
-                self.fuzzer.tab = Tab::Positions;
+                self.fuzzer.tab = if a.mode == Mode::Script {
+                    Tab::Script
+                } else {
+                    Tab::Positions
+                };
             }
         });
         let frac = if job.total > 0 {
@@ -3180,6 +3354,27 @@ mod tests {
             .race_request(b"POST /redeem".to_vec(), false, &no_files)
             .unwrap();
         assert_eq!(r.variants.unwrap().sources.len(), 1);
+    }
+
+    #[test]
+    fn script_forms() {
+        let mut a = Attack::new(0);
+        a.form.url = "https://example.test:8443".into();
+        a.form.pool = "  ".into();
+        // A fresh attack carries a starter script and a 15 s default timeout.
+        let r = a.script_request(b"GET /x".to_vec(), true).unwrap();
+        assert!(r.dry_run);
+        assert!(r.code.contains("engine("));
+        assert_eq!(r.timeout_ms, 15_000);
+        assert!(r.pool.is_none(), "blank pool is dropped");
+        assert!(r.session_profile.is_none());
+        assert!(matches!(
+            r.source.unwrap().source,
+            Some(pb::job_source::Source::Raw(_))
+        ));
+        // An empty script is refused before anything is sent.
+        a.script_code = "   \n".into();
+        assert!(a.script_request(b"GET /x".to_vec(), false).is_err());
     }
 
     fn page(seqs: &[u64]) -> pb::ListJobResultsReply {

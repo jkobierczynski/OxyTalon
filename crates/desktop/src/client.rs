@@ -2993,6 +2993,13 @@ impl Backend {
         });
     }
 
+    pub fn start_script_attack(&self, req: pb::StartScriptAttackRequest) {
+        self.call("StartScriptAttack", move |mut c| async move {
+            let j = c.start_script_attack(req).await?.into_inner();
+            Ok(Reply::JobStarted(Box::new(j)))
+        });
+    }
+
     pub fn start_template_scan(&self, req: pb::StartTemplateScanRequest) {
         self.call("StartTemplateScan", move |mut c| async move {
             let j = c.start_template_scan(req).await?.into_inner();
