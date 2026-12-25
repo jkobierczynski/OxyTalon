@@ -65,6 +65,7 @@ mod smuggle;
 mod suppress;
 mod templates;
 mod transform;
+mod upload;
 mod vuln;
 mod vuln_feed;
 mod wordlists;
@@ -307,6 +308,12 @@ enum Command {
     /// results, cancel, techniques. Intrusive and opt-in.
     #[command(subcommand)]
     Smuggle(smuggle::SmuggleCmd),
+    /// Upload scanner: vary the file part of captured multipart uploads
+    /// (filter bypass, traversal, OAST-confirmed execution/XXE/SSRF) over
+    /// flows, a site-map subtree or a raw request; status, results, cancel,
+    /// techniques. Intrusive and opt-in.
+    #[command(subcommand)]
+    Upload(upload::UploadCmd),
     /// Crawl: walk a site from seed URLs through the scope-checked
     /// connector, recording each page as a flow; status, results, cancel.
     #[command(subcommand)]
@@ -2484,6 +2491,7 @@ waiting for the browser to exit..."
         Command::Payloads(cmd) => payloads::payloads(cmd, &mut client().await?, out).await?,
         Command::Active(cmd) => active::active(cmd, &mut client().await?, out).await?,
         Command::Smuggle(cmd) => smuggle::smuggle(cmd, &mut client().await?, out).await?,
+        Command::Upload(cmd) => upload::upload(cmd, &mut client().await?, out).await?,
         Command::Crawl(cmd) => crawl::crawl(cmd, &mut client().await?, out).await?,
         Command::Discover(cmd) => discover::discover(cmd, &mut client().await?, out).await?,
         Command::Dom(cmd) => dom::dom(cmd, &mut client().await?, out).await?,

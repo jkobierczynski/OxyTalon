@@ -703,6 +703,36 @@ pub(super) fn tools() -> Vec<Tool> {
             open_world: true,
         },
         Tool {
+            name: "upload_scan_start",
+            title: "Scan file uploads",
+            description: "File-upload scan (kind upload_scan): for each captured multipart upload, vary the file part through the scope-checked connector to find unrestricted-upload bugs. Techniques (upload_techniques_list): served-active (a file served back as active content — stored XSS), filename-traversal (a path in the filename lands the file elsewhere), and the out-of-band ones extension-bypass, content-type-bypass, xxe-upload and ssrf-url, whose payloads do nothing but call the project's OAST host. Hard rule: a filter bypass that merely lands a file is NOT proven execution — it is reported tentative (Low confidence) with a per-variant OAST token, and only an out-of-band callback keyed to that token confirms execution/XXE/SSRF (confirmed tier). served-active and filename-traversal are judged from the response. Targets: from_flows (captured flow ids), subtree (the newest flow per route under a site-map host and path prefix), raw (url with request) or an api model; a target with no multipart file part is skipped. Each probe is a flow with component upload; issues become findings (findings_list source=upload). Intrusive and opt-in: needs the upload module on (off by default); the OAST techniques need the OAST listener running. Under policy ask a person approves the whole scan once (targets, techniques, request estimate); your hourly budget must cover the estimate. Out-of-scope requests are refused, counted and never sent. Use dry_run first to see the plan and the estimate.",
+            input_schema: obj(
+                merge(
+                    json!({
+                        "from_flows": { "type": "array", "items": { "type": "integer" }, "description": "Captured upload flow ids to scan." },
+                        "subtree": { "type": "object", "properties": { "host": { "type": "string" }, "path": { "type": "string", "description": "Path prefix, e.g. /upload (empty: the whole host)." } }, "required": ["host"], "additionalProperties": false, "description": "Scan the newest flow per route under a site-map subtree." },
+                        "raw": { "type": "object", "properties": { "url": { "type": "string" }, "request": { "type": "string" }, "encoding": { "type": "string", "enum": ["utf8", "escaped"] }, "http_version": { "type": "string", "enum": ["1.1", "1.0", "2"] } }, "required": ["url", "request"], "additionalProperties": false, "description": "Scan one raw multipart request." },
+                        "api": { "type": "object", "properties": { "api": { "type": "integer", "description": "A stored API model id (api_list)." }, "operations": { "type": "array", "items": { "type": "string" } }, "tags": { "type": "array", "items": { "type": "string" } }, "path": { "type": "string" }, "include_unsafe": { "type": "boolean" } }, "required": ["api"], "additionalProperties": false, "description": "The requests an import built for a stored API model's operations." },
+                        "field": { "type": "string", "description": "The multipart field to attack; empty: the first field with a filename." },
+                        "techniques": { "type": "array", "items": { "type": "string" }, "description": "Technique ids to try (upload_techniques_list); empty: the whole catalogue." },
+                        "strength": { "type": "string", "enum": ["low", "medium", "high", "insane"], "description": "Payload strength (default medium)." },
+                        "rate_per_s": { "type": "number", "exclusiveMinimum": 0, "maximum": 1000, "description": "Requests per second (default 10)." },
+                        "max_requests": { "type": "integer", "minimum": 1, "maximum": 20000, "description": "Hard cap (default 2000; at most 20000)." },
+                        "timeout_ms": { "type": "integer", "minimum": 0, "description": "Per-request read timeout, ms (0: a default)." },
+                        "max_duration_s": { "type": "number", "minimum": 0, "description": "Stop after this long (0: no limit)." },
+                        "session_profile": { "type": "string", "description": super::SESSION_PROFILE },
+                        "dry_run": { "type": "boolean", "description": "Describe the scan (targets, techniques, request estimate); send nothing." }
+                    }),
+                    wait.clone(),
+                ),
+                &[],
+            ),
+            read_only: false,
+            destructive: true,
+            idempotent: false,
+            open_world: true,
+        },
+        Tool {
             name: "retest_start",
             title: "Retest findings",
             description: "Retest recorded findings (kind retest): each one's proof runs again with fresh canaries and controls (active findings verified by their scan; out-of-band ones ask a fresh callback), a passive finding's check runs on a fresh answer, and other findings' evidence is looked for. Each request goes through the scope-checked connector and is a flow with component verify. Each finding gets a verification row: still present (confirmed/reproduced, the tier follows), not_reproduced (perhaps fixed, perhaps not reached; the tier stays) or inconclusive; finding_get shows it and findings_list/findings_diff rows carry last_retest. A fixed finding still present is reopened; with mark_fixed, findings not reproduced are marked fixed. Smuggler, access-control, Param Miner, auth and sequencer findings are skipped (run their scan again); requests other than GET/HEAD/OPTIONS only with allow_unsafe. Give finding_ids, or a filter. Under policy ask a person approves it once, with the findings fixed; your budget must cover the planned requests. Use dry_run first.",
@@ -888,6 +918,12 @@ pub(super) fn tools() -> Vec<Tool> {
             "The HTTP request-smuggling detection techniques: id, label, description and CWE (444 for every one) — CL.TE, TE.CL and the TE.TE header obfuscations. Use the ids with smuggle_scan_start's techniques.",
             obj(json!({}), &[]),
         ),
+        ro(
+            "upload_techniques_list",
+            "List file-upload scan techniques",
+            "The file-upload scan techniques: id, title, description and whether it needs the OAST listener (served-active, extension-bypass, content-type-bypass, filename-traversal, xxe-upload, ssrf-url). The OAST ones only confirm on an out-of-band callback. Use the ids with upload_scan_start's techniques.",
+            obj(json!({}), &[]),
+        ),
     ]
 }
 
@@ -916,10 +952,12 @@ pub(super) async fn call(ctx: &Ctx, name: &str, a: &Args<'_>) -> Option<R> {
         "vuln_confirm_start" => vuln_confirm_start(ctx, a).await,
         "version_probe_start" => version_probe_start(ctx, a).await,
         "smuggle_scan_start" => smuggle_scan_start(ctx, a).await,
+        "upload_scan_start" => upload_scan_start(ctx, a).await,
         "browser_crawl_start" => browser_crawl_start(ctx, a).await,
         "dom_scan_start" => dom_scan_start(ctx, a).await,
         "browser_crawl_settings" => browser_crawl_settings(ctx, a).await,
         "smuggle_techniques_list" => smuggle_techniques_list(ctx, a).await,
+        "upload_techniques_list" => upload_techniques_list(ctx, a).await,
         "js_map_fetch_start" => js_map_fetch_start(ctx, a).await,
         "js_chunk_fetch_start" => js_chunk_fetch_start(ctx, a).await,
         "retest_start" => retest_start(ctx, a).await,
@@ -2534,6 +2572,65 @@ async fn smuggle_techniques_list(ctx: &Ctx, _a: &Args<'_>) -> R {
             "label": t.label,
             "description": t.description,
             "cwe": t.cwe,
+        })).collect::<Vec<_>>()
+    }))
+}
+
+async fn upload_scan_start(ctx: &Ctx, a: &Args<'_>) -> R {
+    use pb::start_active_scan_request::Targets as A;
+    use pb::start_upload_scan_request::Targets as U;
+    let targets = match active_targets(a)? {
+        A::Flows(f) => U::Flows(f),
+        A::Subtree(s) => U::Subtree(s),
+        A::Raw(r) => U::Raw(r),
+        A::Api(x) => U::Api(x),
+    };
+    let dry_run = a.flag("dry_run")?;
+    let req = pb::StartUploadScanRequest {
+        targets: Some(targets),
+        field: a.str("field")?.unwrap_or_default(),
+        techniques: a.strs("techniques")?,
+        strength: a.str("strength")?.unwrap_or_default(),
+        rate_per_s: a.num("rate_per_s")?.unwrap_or(0.0),
+        max_requests: a.uint("max_requests")?.unwrap_or(0),
+        timeout_ms: a.uint("timeout_ms")?.unwrap_or(0),
+        max_duration_ms: match a.num("max_duration_s")? {
+            Some(s) if s > 0.0 => (s * 1000.0).round() as u64,
+            _ => 0,
+        },
+        session_profile: a.str("session_profile")?,
+        dry_run,
+    };
+    let r = ctx.client().start_upload_scan(ctx.req(req)).await;
+    if dry_run {
+        let j = r?.into_inner();
+        return Ok(json!({
+            "dry_run": true,
+            "job": job_json(&j),
+            "next": "nothing was sent; call upload_scan_start again without dry_run to start it",
+        }));
+    }
+    let mut v = started(ctx, a, r).await?;
+    if let Some(id) = job_id_of(&v) {
+        v["next"] = json!(format!(
+            "follow it with job_status id={id} (wait_s to wait for the end); read findings with findings_list source=upload; job_cancel id={id} stops it"
+        ));
+    }
+    Ok(v)
+}
+
+async fn upload_techniques_list(ctx: &Ctx, _a: &Args<'_>) -> R {
+    let r = ctx
+        .client()
+        .list_upload_techniques(ctx.req(pb::ListUploadTechniquesRequest {}))
+        .await?
+        .into_inner();
+    Ok(json!({
+        "techniques": r.techniques.iter().map(|t| json!({
+            "id": t.id,
+            "title": t.title,
+            "description": t.description,
+            "needs_oast": t.needs_oast,
         })).collect::<Vec<_>>()
     }))
 }

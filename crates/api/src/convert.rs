@@ -2266,6 +2266,70 @@ pub fn smuggle_technique_info_to_pb(
     }
 }
 
+pub fn upload_spec_from_pb(
+    r: pb::StartUploadScanRequest,
+) -> Result<oxytalon_core::upload::UploadSpec, Error> {
+    use pb::start_upload_scan_request::Targets;
+    let d = oxytalon_core::upload::UploadSpec::default();
+    let targets = match r.targets {
+        Some(Targets::Flows(f)) => ActiveTargetSel::Flows(f.ids),
+        Some(Targets::Subtree(s)) => ActiveTargetSel::Subtree {
+            host: s.host,
+            path: s.path,
+        },
+        Some(Targets::Api(a)) => api_target(a),
+        Some(Targets::Raw(raw)) => raw_target(raw)?,
+        None => {
+            return Err(Error::invalid(
+                "an upload scan needs targets (flows, subtree, raw or api)",
+            ));
+        }
+    };
+    Ok(oxytalon_core::upload::UploadSpec {
+        targets,
+        field: Some(r.field).filter(|f| !f.trim().is_empty()),
+        techniques: r
+            .techniques
+            .into_iter()
+            .map(|t| t.trim().to_string())
+            .filter(|t| !t.is_empty())
+            .collect(),
+        strength: if r.strength.trim().is_empty() {
+            d.strength
+        } else {
+            active_strength(&r.strength)?
+        },
+        rate: if r.rate_per_s <= 0.0 {
+            d.rate
+        } else {
+            r.rate_per_s
+        },
+        max_requests: if r.max_requests == 0 {
+            d.max_requests
+        } else {
+            r.max_requests
+        },
+        timeout_ms: if r.timeout_ms == 0 {
+            d.timeout_ms
+        } else {
+            r.timeout_ms
+        },
+        max_duration_ms: r.max_duration_ms,
+        session: session_sel(r.session_profile),
+    })
+}
+
+pub fn upload_technique_info_to_pb(
+    t: oxytalon_core::upload::TechniqueInfo,
+) -> pb::UploadTechniqueInfo {
+    pb::UploadTechniqueInfo {
+        id: t.id.to_string(),
+        title: t.title.to_string(),
+        description: t.description.to_string(),
+        needs_oast: t.needs_oast,
+    }
+}
+
 pub fn js_map_fetch_spec_from_pb(
     r: pb::StartJsMapFetchRequest,
 ) -> oxytalon_core::jsmap_fetch::JsMapFetchSpec {
