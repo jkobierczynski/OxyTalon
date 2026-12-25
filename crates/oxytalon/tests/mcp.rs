@@ -3043,6 +3043,20 @@ async fn an_agent_reads_what_js_miner_found() {
             json!({ "script": "new WebSocket(\"wss://shop.test/live\")" }),
         );
         assert!(r.to_string().contains("wss://shop.test/live"), "{r}");
+        let b = m.ok("js_beautify", json!({ "flow": flow }));
+        assert_eq!(b["url"], "https://shop.test/static/app.js", "{b}");
+        // A long script comes in pages that fit an answer and miss nothing.
+        let script = "function f(){return g(1)}".repeat(1500);
+        let (mut line, mut pages, mut all) = (json!(1), 0, String::new());
+        while !line.is_null() {
+            let b = m.ok("js_beautify", json!({ "script": script, "from_line": line }));
+            all += b["text"].as_str().unwrap();
+            line = b["next_line"].clone();
+            pages += 1;
+        }
+        assert!(pages > 10, "{pages}");
+        all.retain(|c| !c.is_whitespace());
+        assert_eq!(all, script.replace(' ', ""));
         let err = m.err("js_map_fetch_start", json!({ "dry_run": true }));
         assert!(err.to_string().contains("source map"), "{err}");
         let bad = m.err("js_items_list", json!({ "kind": "nope" }));

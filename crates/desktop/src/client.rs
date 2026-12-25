@@ -4494,6 +4494,32 @@ impl Backend {
         });
     }
 
+    /// The part of a stored script that bytes `offset..offset + length` of a
+    /// flow's response make, laid out as in the whole script (`BeautifyJs`).
+    /// Polled by the flow detail.
+    pub fn beautify_js(
+        &self,
+        flow: i64,
+        original: bool,
+        offset: u64,
+        length: u32,
+    ) -> Receiver<Result<String, String>> {
+        self.polled(move |mut c| async move {
+            let req = serde_json::json!({
+                "flow": flow, "original": original, "offset": offset, "length": length,
+            });
+            let r = c
+                .beautify_js(pb::JsJsonRequest {
+                    json: req.to_string(),
+                })
+                .await?
+                .into_inner();
+            let v: serde_json::Value = serde_json::from_str(&r.json)
+                .map_err(|e| Status::internal(format!("beautify reply: {e}")))?;
+            Ok(v["text"].as_str().unwrap_or_default().to_string())
+        })
+    }
+
     /// A DOM-scan read (module `dom`): `req` is the JSON request.
     pub fn dom_json(&self, kind: DomKind, req: serde_json::Value) {
         let op = match kind {
