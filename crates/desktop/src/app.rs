@@ -80,6 +80,7 @@ mod smuggler;
 mod stepper;
 mod toolbar;
 mod transform;
+mod upload;
 pub mod verification;
 mod vuln;
 mod websockets;
@@ -152,6 +153,8 @@ pub enum View {
     Smuggler,
     /// DOM security: start DOM XSS and open-redirect scans.
     Dom,
+    /// Upload scanner: start file-upload scans and read the techniques.
+    Upload,
     /// Transform tags: write tagged input and preview what it expands to.
     Transform,
     /// The API workbench: coverage of stored API models, undocumented
@@ -202,6 +205,7 @@ impl View {
             "js-miner" | "jsminer" | "js" => View::JsMiner,
             "smuggler" | "smuggle" => View::Smuggler,
             "dom" => View::Dom,
+            "upload" => View::Upload,
             "transform" | "tags" => View::Transform,
             "api" | "apis" => View::Api,
             "components" | "component" | "vuln" => View::Components,
@@ -547,6 +551,7 @@ pub struct App {
     active: active::ActiveUi,
     smuggler: smuggler::SmugglerUi,
     dom: dom::DomUi,
+    upload: upload::UploadUi,
     apiwb: api::ApiUi,
     transform: transform::TransformUi,
     /// Replay: expand transform tags in the request when sending.
@@ -740,6 +745,7 @@ impl App {
             active: active::ActiveUi::default(),
             smuggler: smuggler::SmugglerUi::default(),
             dom: dom::DomUi::default(),
+            upload: upload::UploadUi::default(),
             apiwb: api::ApiUi::default(),
             transform: transform::TransformUi::default(),
             replay_transform: false,
@@ -1365,6 +1371,7 @@ impl App {
             | Reply::HighlightApplied(..)) => self.highlight_reply(r),
             r @ (Reply::ActiveScan(_) | Reply::ActiveRules(..)) => self.active_reply(r),
             r @ (Reply::SmuggleScan(_) | Reply::SmuggleTechniques(_)) => self.smuggle_reply(r),
+            r @ (Reply::UploadScan(_) | Reply::UploadTechniques(_)) => self.upload_reply(r),
             Reply::DomScan(j) => self.dom_reply(*j),
             Reply::Dom(kind, v) => self.dom_read_reply(kind, *v),
             r @ (Reply::Api(..) | Reply::ApiUndocumented(_)) => self.api_reply(r),
@@ -1535,6 +1542,9 @@ impl App {
             return;
         }
         if self.smuggle_error(op, &err) {
+            return;
+        }
+        if self.upload_error(op, &err) {
             return;
         }
         if self.dom_error(op, &err) {
@@ -2868,6 +2878,17 @@ impl App {
                 {
                     self.open_dom_flow(id);
                 }
+                if self.modules.has_action("upload.scan_flow")
+                    && ui
+                        .button("Upload scan…")
+                        .on_hover_text(
+                            "Test this file-upload request for filter bypasses, filename \
+                             traversal and OAST-confirmed execution; intrusive",
+                        )
+                        .clicked()
+                {
+                    self.open_upload_flow(id);
+                }
                 if self.modules.has_action("mine.flows")
                     && ui
                         .button("Mine params…")
@@ -3336,6 +3357,12 @@ impl App {
                         && ui.button(format!("DOM scan #{id}…")).clicked()
                     {
                         self.open_dom_flow(id);
+                        ui.close();
+                    }
+                    if self.modules.has_action("upload.scan_flow")
+                        && ui.button(format!("Upload scan #{id}…")).clicked()
+                    {
+                        self.open_upload_flow(id);
                         ui.close();
                     }
                     if self.modules.has_action("mine.flows")
@@ -5359,6 +5386,7 @@ impl App {
             View::JsMiner => self.jsminer_view(ui),
             View::Smuggler => self.smuggler_view(ui),
             View::Dom => self.dom_view(ui),
+            View::Upload => self.upload_view(ui),
             View::Api => self.api_view(ui),
             View::Components => self.vuln_view(ui),
             View::Transform => self.transform_view(ui),
@@ -5377,6 +5405,7 @@ impl App {
         self.verify_dialogs(&ctx);
         self.active_dialog(&ctx);
         self.smuggle_dialog(&ctx);
+        self.upload_dialog(&ctx);
         self.dom_dialog(&ctx);
         self.vuln_confirm_dialog(&ctx);
         self.graphql_scan_dialog(&ctx);

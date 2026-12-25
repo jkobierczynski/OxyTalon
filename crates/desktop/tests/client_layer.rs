@@ -2532,6 +2532,82 @@ fn smuggler_through_the_client_layer() {
 }
 
 #[test]
+fn upload_scanner_through_the_client_layer() {
+    let dir = tempfile::tempdir().unwrap();
+    // The upload module is off by default; enable every module.
+    let project = oxytalon_core::create_project_with(
+        &dir.path().join("p"),
+        &oxytalon_core::modules::ModuleChoice::All,
+    )
+    .unwrap();
+    let backend = Backend::new(|| {}).unwrap();
+    let one = backend
+        .block_on(oxytalon_api::in_process(
+            &project,
+            SystemScopeSource::Fixed(SystemScope::Absent),
+        ))
+        .unwrap();
+    backend.attach(one.client.clone());
+    let mut h = Harness {
+        backend,
+        history: History::default(),
+        queue: InterceptQueue::default(),
+    };
+    h.wait("connected", |_, m| {
+        matches!(m, Msg::Conn(ConnState::Connected)).then_some(())
+    });
+
+    // The technique catalogue: a response-based one and an OAST-confirmed one.
+    h.backend.upload_techniques();
+    let techs = h.wait("techniques", |_, m| match m {
+        Msg::Reply(Reply::UploadTechniques(t)) => Some(t.clone()),
+        Msg::Error { op, err } if op.contains("Upload") => {
+            panic!("{op}: {}", err.message)
+        }
+        _ => None,
+    });
+    assert!(techs.iter().any(|t| t.id == "served-active"), "{techs:?}");
+    assert!(
+        techs
+            .iter()
+            .any(|t| t.id == "extension-bypass" && t.needs_oast),
+        "{techs:?}"
+    );
+
+    // Preview a raw scan of a multipart upload: state "preview", id 0.
+    let body = "--b\r\nContent-Disposition: form-data; name=\"file\"; \
+                filename=\"p.jpg\"\r\nContent-Type: image/jpeg\r\n\r\nJFIForiginal\r\n--b--\r\n";
+    let request = format!(
+        "POST /upload HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Type: multipart/form-data; \
+         boundary=b\r\nContent-Length: {}\r\n\r\n{body}",
+        body.len()
+    );
+    h.backend.start_upload_scan(pb::StartUploadScanRequest {
+        targets: Some(pb::start_upload_scan_request::Targets::Raw(pb::RawTarget {
+            url: "http://127.0.0.1/upload".into(),
+            request: request.into_bytes(),
+            sni: None,
+            http_version: String::new(),
+        })),
+        techniques: vec!["served-active".into()],
+        dry_run: true,
+        ..Default::default()
+    });
+    let job = h
+        .wait("preview", |_, m| match m {
+            Msg::Reply(Reply::UploadScan(j)) => Some(Ok((**j).clone())),
+            Msg::Error { op, err } if op.contains("Upload") => {
+                Some(Err(format!("{op}: {}", err.message)))
+            }
+            _ => None,
+        })
+        .unwrap();
+    assert_eq!(job.state, "preview", "{job:?}");
+    assert_eq!(job.id, 0, "{job:?}");
+    assert_eq!(job.kind, "upload_scan", "{job:?}");
+}
+
+#[test]
 fn dom_scan_through_the_client_layer() {
     let dir = tempfile::tempdir().unwrap();
     // The dom module is off by default; enable every module.
