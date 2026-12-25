@@ -39,6 +39,7 @@ pub mod search;
 mod sessions;
 mod settings;
 pub mod sitemap;
+mod sources;
 pub mod suppress;
 mod workflows;
 pub mod ws;
@@ -213,6 +214,7 @@ BEGIN SELECT RAISE(ABORT, 'the audit log is append-only'); END;
     components::TESTS_MIGRATION,
     notes::MIGRATION,
     jsminer::CHUNKS_MIGRATION,
+    sources::MIGRATION,
 ];
 
 const GENESIS: &str = "0000000000000000000000000000000000000000000000000000000000000000";

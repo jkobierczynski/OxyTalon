@@ -75,7 +75,12 @@ impl Drop for WsQueue {
 }
 
 /// Record the handshake `flow` and return the queue for its messages.
-pub(crate) fn capture(engine: Weak<Engine>, flow: NewFlow) -> Box<dyn WsSink> {
+/// `source` is the key a linked browser tells its source by.
+pub(crate) fn capture(
+    engine: Weak<Engine>,
+    flow: NewFlow,
+    source: Option<String>,
+) -> Box<dyn WsSink> {
     let (tx, mut rx) = mpsc::channel::<NewWsMessage>(WS_QUEUE);
     let handshake = flow.clone();
     let weak = engine.clone();
@@ -83,7 +88,12 @@ pub(crate) fn capture(engine: Weak<Engine>, flow: NewFlow) -> Box<dyn WsSink> {
         let Some(e) = engine.upgrade() else {
             return;
         };
-        let id = match tokio::task::spawn_blocking(move || e.record_flow(flow)).await {
+        let record = move || {
+            let id = e.record_flow(flow)?;
+            e.flow_arrived(id, source);
+            Ok::<_, Error>(id)
+        };
+        let id = match tokio::task::spawn_blocking(record).await {
             Ok(Ok(id)) => id.0,
             Ok(Err(err)) => {
                 tracing::warn!(error = %err, "could not record websocket handshake");

@@ -269,7 +269,8 @@ impl Connection {
         let t0 = Instant::now();
         let (mut parts, body) = req.into_parts();
         // For the proxy only; see `PAGE_LABEL`.
-        parts.headers.remove(PAGE_LABEL);
+        let label = parts.headers.remove(PAGE_LABEL);
+        let label = label.map(|l| String::from_utf8_lossy(l.as_bytes()).into_owned());
         let mut f = NewFlow {
             origin: Origin::Proxy,
             scheme: Scheme::Https,
@@ -302,7 +303,7 @@ impl Connection {
         if f.ip.is_some() {
             f.duration_ms = Some(t0.elapsed().as_millis() as i64);
         }
-        self.inner.sink.record(f);
+        self.inner.sink.record(f, label);
     }
 
     /// Check scope, run the request stages, pick the upstream, forward.

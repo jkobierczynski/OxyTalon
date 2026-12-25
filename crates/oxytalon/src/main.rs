@@ -5006,6 +5006,28 @@ fn decoding_summary(d: &pb::Decoding) -> String {
     s
 }
 
+/// What in a page sent a flow: one line, then the rest of the call stack.
+fn human_source(s: &pb::RequestSource) -> String {
+    let s = oxytalon_api::convert::request_source_from_pb(s.clone());
+    let mut out = format!("\nsent by {}", s.sent_by());
+    if s.redirected {
+        out += ", after a redirect";
+    }
+    if s.tab > 0 {
+        out += &format!("  tab {}", s.tab);
+    }
+    if !s.page.is_empty() {
+        out += &format!("\npage {}", s.page);
+    }
+    for f in s.stack.iter().skip(1) {
+        if let Some(after) = &f.after {
+            out += &format!("\n  -- {after} --");
+        }
+        out += &format!("\n  from {f}");
+    }
+    out
+}
+
 fn human_flow(f: &pb::Flow) -> String {
     let mut s = format!(
         "flow {}  {} {}://{}:{}{}  {}\norigin {}  started {}  ip {}  ttfb {}  total {}",
@@ -5033,6 +5055,9 @@ fn human_flow(f: &pb::Flow) -> String {
     }
     if let Some(e) = &f.error {
         s += &format!("\nerror {e}");
+    }
+    if let Some(src) = &f.source {
+        s += &human_source(src);
     }
     let message = |title: &str, m: &pb::FlowMessage| {
         let mut out = format!("\n--- {title} ---\n");

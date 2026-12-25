@@ -80,6 +80,7 @@ pub mod proxy;
 pub mod pwnfox;
 pub mod replay;
 pub mod reproduce;
+pub mod request_source;
 mod resign;
 pub mod response_mods;
 pub mod retest;
@@ -475,6 +476,8 @@ pub struct FlowDetail {
     pub original_request: Option<MessageDetail>,
     /// The response as received, when a hook stage changed it.
     pub original_response: Option<MessageDetail>,
+    /// What in a page sent it, when a linked browser said so.
+    pub source: Option<oxytalon_model::RequestSource>,
 }
 
 /// Parse a flow query, for interfaces that want to validate one up front.
@@ -562,6 +565,7 @@ pub struct Engine {
     connection: connection::ConnectionState,
     /// PwnFox container colours, live.
     pwnfox: pwnfox::PwnFoxState,
+    request_sources: request_source::Sources,
     collab_ew: collab_everywhere::CollabEverywhereState,
     /// Session profiles in use: live state and tracked hosts.
     sessions: Mutex<session::Sessions>,
@@ -750,6 +754,7 @@ impl Engine {
             response_mods: response_mods::ModsState::default(),
             connection: connection::ConnectionState::default(),
             pwnfox: pwnfox::PwnFoxState::default(),
+            request_sources: request_source::Sources::default(),
             collab_ew: collab_everywhere::CollabEverywhereState::default(),
             registry: modules::Registry::builtin(),
             module_state: Mutex::new(module_state),
@@ -1087,8 +1092,10 @@ impl Engine {
         let response = flow.response.as_mut().map(detail).transpose()?;
         let original_request = flow.original_request.as_mut().map(detail).transpose()?;
         let original_response = flow.original_response.as_mut().map(detail).transpose()?;
+        let source = reader.flow_source(flow.id.0)?;
         Ok(FlowDetail {
             flow,
+            source,
             request,
             response,
             original_request,

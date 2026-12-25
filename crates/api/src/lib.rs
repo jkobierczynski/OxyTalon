@@ -745,6 +745,27 @@ impl OxyTalon for Service {
         Ok(Response::new(pb::RecordBrowserLaunchReply {}))
     }
 
+    async fn report_request_sources(
+        &self,
+        req: Request<pb::ReportRequestSourcesRequest>,
+    ) -> Result<Response<pb::ReportRequestSourcesReply>, Status> {
+        let actor = self.actor(&req);
+        let reports = req
+            .into_inner()
+            .reports
+            .into_iter()
+            .map(convert::source_report_from_pb)
+            .collect::<Result<_, _>>()
+            .map_err(to_status)?;
+        let stored = blocking(&self.engine, move |e| {
+            e.report_request_sources(&actor, reports)
+        })
+        .await?;
+        Ok(Response::new(pb::ReportRequestSourcesReply {
+            stored: stored as u32,
+        }))
+    }
+
     type SubscribeStream = EventStream;
 
     async fn subscribe(

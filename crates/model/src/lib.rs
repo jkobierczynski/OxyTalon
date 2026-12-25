@@ -5,6 +5,7 @@ pub mod finding;
 pub mod flow;
 pub mod replay;
 pub mod scope;
+pub mod source;
 pub mod target;
 pub mod ui;
 pub mod ws;
@@ -19,6 +20,7 @@ pub use replay::{FollowRedirects, MAX_REDIRECTS, ReplaySettings};
 pub use scope::{
     Decision, HostPattern, Layer, PortRange, Rule, Scope, ScopeLayers, SystemScope, Target,
 };
+pub use source::{RequestSource, SourceFrame, SourceKind};
 pub use ws::{NewWsMessage, WsDirection, WsOpcode};
 
 /// Who caused an action. Recorded on every audit entry and, from phase 1, on every flow.

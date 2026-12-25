@@ -4,7 +4,8 @@
 //! gives each http(s) request a label of its own: a header with a random
 //! part per launch and a number. The project's proxy takes the header out as
 //! the request arrives, so it tells OxyTalon which of the browser's requests
-//! a flow is, and no target ever sees it.
+//! a flow is, and no target ever sees it. What in the page sent each request
+//! is told to the daemon by that label ([`crate::source`]).
 //!
 //! **A label must never reach a target**, so a request gets one only when
 //! the proxy that will carry it is known to take it out: not when the daemon
@@ -28,7 +29,9 @@ use oxytalon_cdp::{CdpError, Connection, Event, Events};
 use oxytalon_model::Error;
 use oxytalon_net::DestPattern;
 use serde_json::{Value, json};
-use tokio::sync::{Mutex, oneshot};
+use tokio::sync::{Mutex, mpsc, oneshot};
+
+use crate::source::{self, Requests};
 
 /// How long the daemon's answer about labels is used before it is asked
 /// again.
@@ -39,6 +42,10 @@ const ASK_TIMEOUT: Duration = Duration::from_secs(2);
 const FIRST_PAGE: Duration = Duration::from_secs(20);
 /// How long one command may take.
 const COMMAND: Duration = Duration::from_secs(30);
+/// How many earlier tasks a call stack goes back.
+const ASYNC_DEPTH: u32 = 16;
+/// After how many logged messages the browser is told to let go of them.
+const RELEASE_LOGGED: u32 = 200;
 
 /// The browser's own developer tools windows: not pages under test.
 fn is_devtools(url: &str) -> bool {
@@ -135,12 +142,18 @@ struct Labels {
     token: String,
     next: AtomicU64,
     policy: Mutex<Option<(Instant, Arc<Policy>)>>,
+    requests: std::sync::Mutex<Requests>,
+    reports: mpsc::Sender<pb::SourceReport>,
 }
 
 impl Labels {
     fn new(client: Client) -> Labels {
+        let (reports, unsent) = mpsc::channel(source::MAX_UNSENT);
+        tokio::spawn(source::report(client.clone(), unsent));
         Labels {
             client,
+            requests: Default::default(),
+            reports,
             token: format!("{:016x}", RandomState::new().build_hasher().finish()),
             next: AtomicU64::new(0),
             policy: Mutex::new(None),
@@ -175,6 +188,17 @@ impl Labels {
         policy
     }
 
+    fn requests(&self) -> std::sync::MutexGuard<'_, Requests> {
+        self.requests.lock().unwrap_or_else(|p| p.into_inner())
+    }
+
+    fn report(&self, reports: impl IntoIterator<Item = pb::SourceReport>) {
+        for r in reports {
+            // Full: the daemon does not keep up, and the page goes first.
+            let _ = self.reports.try_send(r);
+        }
+    }
+
     /// Send a paused request on its way, labelled when it may be.
     async fn release(&self, conn: &Connection, ev: &Event) {
         let request = &ev.params["request"];
@@ -191,6 +215,11 @@ impl Labels {
             policy.header.as_deref(),
             value.as_ref().map(|(name, v)| (*name, v.as_str())),
         );
+        if let (Some((_, label)), Some(id)) = (&value, ev.params["networkId"].as_str()) {
+            let redirected = !ev.params["redirectedRequestId"].is_null();
+            let told = self.requests().labelled(id, label.clone(), redirected);
+            self.report(told);
+        }
         let id = &ev.params["requestId"];
         let mut params = json!({ "requestId": id });
         let changed = headers.is_some();
@@ -232,10 +261,24 @@ async fn attach(conn: &Connection, session: &str, watch: bool) {
         let _ = run.await;
         return;
     }
+    let set =
+        |method: &'static str, params: Value| conn.call_in(Some(session), method, params, COMMAND);
     // Not every target has every domain (a dedicated worker has no Fetch:
     // its requests come by in its page's session), so errors are expected.
     let _ = tokio::join!(
         biased;
+        // What sends each request; the browser need not keep the bodies.
+        set(
+            "Network.enable",
+            json!({ "maxTotalBufferSize": 0, "maxResourceBufferSize": 0, "maxPostDataSize": 0 }),
+        ),
+        // Without this a call stack has its first line only.
+        set("Runtime.enable", json!({})),
+        // Call stacks through `await` and timers need the debugger. It never
+        // stops the page: a `debugger` line in it is passed over.
+        set("Debugger.enable", json!({ "maxScriptsCacheSize": 0 })),
+        set("Debugger.setSkipAllPauses", json!({ "skip": true })),
+        set("Debugger.setAsyncCallStackDepth", json!({ "maxDepth": ASYNC_DEPTH })),
         conn.call_in(
             Some(session),
             "Fetch.enable",
@@ -261,8 +304,27 @@ pub(crate) async fn start(
     let c = conn.clone();
     tokio::spawn(async move {
         let mut first = Some(page_tx);
+        let mut logged = 0u32;
         while let Some(ev) = events.recv().await {
+            let told = labels.requests().event(&ev);
+            labels.report(told);
             match ev.method.as_str() {
+                // The browser keeps what a page logs for as long as a client
+                // may ask about it. Nobody here does.
+                "Runtime.consoleAPICalled" | "Runtime.exceptionThrown" => {
+                    logged += 1;
+                    if logged >= RELEASE_LOGGED {
+                        logged = 0;
+                        let c = c.clone();
+                        tokio::spawn(async move {
+                            let group = json!({ "objectGroup": "console" });
+                            let session = ev.session_id.as_deref();
+                            let _ = c
+                                .call_in(session, "Runtime.releaseObjectGroup", group, COMMAND)
+                                .await;
+                        });
+                    }
+                }
                 "Target.attachedToTarget" => {
                     let Some(session) = ev.params["sessionId"].as_str().map(str::to_string) else {
                         continue;

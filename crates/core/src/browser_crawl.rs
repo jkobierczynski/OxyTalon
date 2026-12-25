@@ -607,7 +607,7 @@ fn split_message(raw: &[u8]) -> (Vec<u8>, Vec<u8>) {
 struct Sink(Arc<Shared>);
 
 impl FlowSink for Sink {
-    fn record(&self, mut flow: NewFlow) {
+    fn record(&self, mut flow: NewFlow, _label: Option<String>) {
         let shared = self.0.clone();
         let Some(engine) = shared.engine.upgrade() else {
             return;

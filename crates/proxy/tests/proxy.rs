@@ -14,9 +14,11 @@ use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::watch;
 
 #[derive(Default)]
-struct Sink(Mutex<Vec<NewFlow>>);
+struct Sink(Mutex<Vec<NewFlow>>, Mutex<Vec<(String, Option<String>)>>);
 impl FlowSink for Sink {
-    fn record(&self, flow: NewFlow) {
+    fn record(&self, flow: NewFlow, label: Option<String>) {
+        let target = flow.target.clone();
+        self.1.lock().unwrap().push((target, label));
         self.0.lock().unwrap().push(flow);
     }
 }
@@ -271,6 +273,10 @@ async fn page_labels_never_leave_the_proxy() {
         let head = String::from_utf8_lossy(&f.request.head).to_ascii_lowercase();
         assert!(!head.contains(PAGE_LABEL), "{head}");
     }
+    // The sink gets the (first) label beside the flow, never in it.
+    let labels = h.sink.1.lock().unwrap().clone();
+    let labels: Vec<_> = labels.iter().map(|(_, l)| l.as_deref()).collect();
+    assert_eq!(labels, [Some("t-1"), Some("t-3")]);
 }
 
 #[tokio::test]

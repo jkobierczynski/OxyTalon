@@ -20,9 +20,11 @@ use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::watch;
 
 #[derive(Default)]
-struct Sink(Mutex<Vec<NewFlow>>);
+struct Sink(Mutex<Vec<NewFlow>>, Mutex<Vec<(String, Option<String>)>>);
 impl FlowSink for Sink {
-    fn record(&self, flow: NewFlow) {
+    fn record(&self, flow: NewFlow, label: Option<String>) {
+        let target = flow.target.clone();
+        self.1.lock().unwrap().push((target, label));
         self.0.lock().unwrap().push(flow);
     }
 }
@@ -435,6 +437,10 @@ async fn h2_client_to_h2_origin() {
     assert_eq!(f.method, "POST");
     let head = String::from_utf8_lossy(&f.request.head);
     assert!(!head.contains(oxytalon_proxy::PAGE_LABEL), "{head}");
+    for (target, label) in h.sink.1.lock().unwrap().iter() {
+        let want = (target == "/upload").then_some("t-1");
+        assert_eq!(label.as_deref(), want, "{target}");
+    }
     assert_eq!(f.request.body.len(), 100_000, "capped at the capture limit");
     assert!(f.request.body_truncated);
     let f = by_target(&flows, "/big");

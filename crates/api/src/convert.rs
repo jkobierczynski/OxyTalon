@@ -9,6 +9,7 @@ use oxytalon_core::replay::{
     BodyDiff, DiffSide, FlowDiff, FollowRedirects, LineOp, ReplaySend, ReplaySendResult,
     ReplaySession, ReplaySettings, TextDiff,
 };
+use oxytalon_core::request_source::{SourceKey, SourceReport};
 use oxytalon_core::templates::{
     TemplateCheck, TemplateFilter, TemplateLimits, TemplateListing, TemplateScanSpec,
     TemplateSettings, TemplateSeverity, TemplateTargets, TemplateView, split_list,
@@ -24,7 +25,8 @@ use oxytalon_core::{
 };
 use oxytalon_model::scope::SystemScope;
 use oxytalon_model::{
-    Error, Evidence, FindingStatus, HttpVersion, Rule, Scope, ScopeLayers, Severity, Tier,
+    Error, Evidence, FindingStatus, HttpVersion, RequestSource, Rule, Scope, ScopeLayers, Severity,
+    SourceFrame, SourceKind, Tier,
 };
 use oxytalon_net::AddressDecision;
 use std::path::PathBuf;
@@ -365,7 +367,67 @@ pub fn flow_summary_to_pb(f: FlowSummary) -> pb::FlowSummary {
         headers: f.headers.into_iter().collect(),
         auto_highlight: f.auto_highlight,
         extracts: f.extracts,
+        sent_by: f.sent_by,
+        page: f.page,
+        tab: f.tab,
     }
+}
+
+pub fn request_source_to_pb(s: RequestSource) -> pb::RequestSource {
+    pb::RequestSource {
+        kind: s.kind.as_str().into(),
+        url: s.url,
+        line: s.line,
+        page: s.page,
+        tab: s.tab,
+        redirected: s.redirected,
+        stack: s
+            .stack
+            .into_iter()
+            .map(|f| pb::SourceFrame {
+                function: f.function,
+                url: f.url,
+                line: f.line,
+                column: f.column,
+                after: f.after,
+            })
+            .collect(),
+    }
+}
+
+pub fn request_source_from_pb(s: pb::RequestSource) -> RequestSource {
+    RequestSource {
+        kind: SourceKind::from_name(&s.kind),
+        url: s.url,
+        line: s.line,
+        page: s.page,
+        tab: s.tab,
+        redirected: s.redirected,
+        stack: s
+            .stack
+            .into_iter()
+            .map(|f| SourceFrame {
+                function: f.function,
+                url: f.url,
+                line: f.line,
+                column: f.column,
+                after: f.after,
+            })
+            .collect(),
+    }
+}
+
+pub fn source_report_from_pb(r: pb::SourceReport) -> Result<SourceReport, Error> {
+    use pb::source_report::Request;
+    let key = match r.request {
+        Some(Request::Label(l)) => SourceKey::Label(l),
+        Some(Request::WebsocketKey(k)) => SourceKey::WebSocket(k),
+        None => return Err(Error::invalid("a report names a label or a websocket_key")),
+    };
+    Ok(SourceReport {
+        key,
+        source: request_source_from_pb(r.source.unwrap_or_default()),
+    })
 }
 
 pub fn highlight_rule_to_pb(r: oxytalon_highlight::Rule) -> pb::HighlightRule {
@@ -677,6 +739,7 @@ pub fn flow_detail_to_pb(d: FlowDetail) -> pb::Flow {
                 detail: h.detail,
             })
             .collect(),
+        source: d.source.map(request_source_to_pb),
     }
 }
 

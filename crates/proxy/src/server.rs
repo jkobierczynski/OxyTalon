@@ -39,13 +39,19 @@ use crate::tls::{self, ALPN_H2, ALPN_HTTP11};
 
 /// Where captured flows go. The engine implements this with its flow store.
 pub trait FlowSink: Send + Sync + 'static {
-    fn record(&self, flow: NewFlow);
+    /// `label` is what a linked browser called the request
+    /// ([`PAGE_LABEL`]); it is not part of the flow.
+    fn record(&self, flow: NewFlow, label: Option<String>);
 
     /// Record the handshake of a WebSocket connection (`101` with
     /// `Upgrade: websocket`) and return where its messages go, or `None` to
     /// relay it without capture. The default does the latter.
-    fn record_websocket(&self, flow: NewFlow) -> Option<Box<dyn crate::ws::WsSink>> {
-        self.record(flow);
+    fn record_websocket(
+        &self,
+        flow: NewFlow,
+        label: Option<String>,
+    ) -> Option<Box<dyn crate::ws::WsSink>> {
+        self.record(flow, label);
         None
     }
 }
@@ -481,7 +487,7 @@ impl Session {
         let inner = self.inner.clone();
         let started_ms = now_ms();
         let t0 = Instant::now();
-        let head = without_page_label(head, inner.config.limits);
+        let (head, label) = without_page_label(head, inner.config.limits);
         let (method, target) = request_summary(&head);
         let flow = |scheme: Scheme, host: &str, port: u16| NewFlow {
             origin: Origin::Proxy,
@@ -514,7 +520,7 @@ impl Session {
                     .map_err(io_err)?;
                 let mut f = flow(Scheme::Http, "", 0);
                 f.error = Some(msg);
-                inner.sink.record(f);
+                inner.sink.record(f, label);
                 return Ok(Next::Close);
             }
         };
@@ -565,7 +571,7 @@ impl Session {
                     .await
                     .map_err(io_err)?;
                 f.error = Some(msg);
-                inner.sink.record(f);
+                inner.sink.record(f, label);
                 return Ok(Next::Close);
             }
         };
@@ -585,7 +591,7 @@ impl Session {
                 redact_out_of_scope(&mut f);
             }
             f.error = Some(e.message);
-            inner.sink.record(f);
+            inner.sink.record(f, label);
             return Ok(Next::Close);
         }
         let ip = self.upstream.as_ref().expect("connected").ip;
@@ -595,7 +601,7 @@ impl Session {
         // Per-request scope: path rules, the Host header, and live scope changes.
         if let Err(msg) = self.request_scope(&dest, ip, &head) {
             redact_out_of_scope(&mut f);
-            return fail(&inner, client, f, 403, "Forbidden", "refused", msg).await;
+            return fail(&inner, client, (f, label), 403, "Forbidden", "refused", msg).await;
         }
 
         if framing != Framing::Empty && head.header_has_token("expect", "100-continue") {
@@ -641,7 +647,16 @@ impl Session {
                 }
                 Err(e) => {
                     let msg = format!("reading request body: {e}");
-                    return fail(&inner, client, f, 400, "Bad Request", "refused", msg).await;
+                    return fail(
+                        &inner,
+                        client,
+                        (f, label),
+                        400,
+                        "Bad Request",
+                        "refused",
+                        msg,
+                    )
+                    .await;
                 }
             }
         }
@@ -650,14 +665,32 @@ impl Session {
             match inner.pipeline.run(&mut msg, &mut f.hooks).await {
                 Ran::Dropped(reason) => {
                     f.request = captured(&original.head, original.body.unwrap_or_default(), false);
-                    return fail(&inner, client, f, 403, "Forbidden", "dropped", reason).await;
+                    return fail(
+                        &inner,
+                        client,
+                        (f, label),
+                        403,
+                        "Forbidden",
+                        "dropped",
+                        reason,
+                    )
+                    .await;
                 }
                 Ran::Forward { changed } => {
                     let parsed = match parse_request(&msg.head, inner.config.limits) {
                         Ok(h) => h,
                         Err(e) => {
                             let e = format!("a hook stage produced an invalid request head: {e}");
-                            return fail(&inner, client, f, 400, "Bad Request", "refused", e).await;
+                            return fail(
+                                &inner,
+                                client,
+                                (f, label),
+                                400,
+                                "Bad Request",
+                                "refused",
+                                e,
+                            )
+                            .await;
                         }
                     };
                     if changed {
@@ -688,8 +721,16 @@ impl Session {
                             } else {
                                 "Bad Gateway"
                             };
-                            return fail(&inner, client, f, code, reason, "refused", e.message)
-                                .await;
+                            return fail(
+                                &inner,
+                                client,
+                                (f, label),
+                                code,
+                                reason,
+                                "refused",
+                                e.message,
+                            )
+                            .await;
                         }
                     }
                     let ip = self.upstream.as_ref().expect("connected").ip;
@@ -697,7 +738,8 @@ impl Session {
                     // Scope again, on what will actually be sent, and as it is now.
                     if let Err(e) = self.request_scope(&dest, ip, &parsed) {
                         redact_out_of_scope(&mut f);
-                        return fail(&inner, client, f, 403, "Forbidden", "refused", e).await;
+                        return fail(&inner, client, (f, label), 403, "Forbidden", "refused", e)
+                            .await;
                     }
                     req_method = parsed.method().to_vec();
                     sent_keeps = parsed.keeps_alive();
@@ -727,7 +769,7 @@ impl Session {
             Ok(truncated) => f.request.body_truncated = truncated,
             Err(e) => {
                 f.error = Some(format!("sending request: {e}"));
-                inner.sink.record(f);
+                inner.sink.record(f, label);
                 self.upstream = None;
                 return Ok(Next::Close);
             }
@@ -751,7 +793,7 @@ impl Session {
                         .map_err(io_err)?;
                     f.error = Some(msg);
                     f.duration_ms = Some(t0.elapsed().as_millis() as i64);
-                    inner.sink.record(f);
+                    inner.sink.record(f, label);
                     self.upstream = None;
                     return Ok(Next::Close);
                 }
@@ -770,7 +812,7 @@ impl Session {
                         .map_err(io_err)?;
                     f.error = Some(msg);
                     f.duration_ms = Some(t0.elapsed().as_millis() as i64);
-                    inner.sink.record(f);
+                    inner.sink.record(f, label);
                     self.upstream = None;
                     return Ok(Next::Close);
                 }
@@ -815,7 +857,16 @@ impl Session {
                         &e,
                         oxytalon_http::failure::When::default(),
                     );
-                    return fail(&inner, client, f, 502, "Bad Gateway", "refused", msg).await;
+                    return fail(
+                        &inner,
+                        client,
+                        (f, label),
+                        502,
+                        "Bad Gateway",
+                        "refused",
+                        msg,
+                    )
+                    .await;
                 }
             }
         }
@@ -830,7 +881,16 @@ impl Session {
                         false,
                     ));
                     f.duration_ms = Some(t0.elapsed().as_millis() as i64);
-                    return fail(&inner, client, f, 403, "Forbidden", "dropped", reason).await;
+                    return fail(
+                        &inner,
+                        client,
+                        (f, label),
+                        403,
+                        "Forbidden",
+                        "dropped",
+                        reason,
+                    )
+                    .await;
                 }
                 Ran::Forward { changed } => {
                     if changed {
@@ -881,9 +941,9 @@ impl Session {
                     && resp.status() == 101
                     && resp.header_has_token("upgrade", "websocket");
                 let ws_sink = if websocket {
-                    inner.sink.record_websocket(f)
+                    inner.sink.record_websocket(f, label)
                 } else {
-                    inner.sink.record(f);
+                    inner.sink.record(f, label);
                     None
                 };
                 if rframing == Framing::Tunnel {
@@ -930,7 +990,7 @@ impl Session {
             Err(e) => {
                 f.error = Some(format!("receiving response: {e}"));
                 f.response = Some(response);
-                inner.sink.record(f);
+                inner.sink.record(f, label);
                 Next::Close
             }
         };
@@ -1094,7 +1154,7 @@ enum Next {
 async fn fail<C: AsyncWrite + Unpin>(
     inner: &Inner,
     client: &mut C,
-    mut f: NewFlow,
+    (mut f, label): (NewFlow, Option<String>),
     code: u16,
     reason: &str,
     tag: &str,
@@ -1104,7 +1164,7 @@ async fn fail<C: AsyncWrite + Unpin>(
         .write_all(&proxy_response(code, reason, tag, &msg))
         .await;
     f.error = Some(msg);
-    inner.sink.record(f);
+    inner.sink.record(f, label);
     written.map_err(io_err)?;
     Ok(Next::Close)
 }
@@ -1152,15 +1212,16 @@ fn strip_proxy_headers(head: &[u8]) -> (Vec<u8>, Vec<String>) {
 }
 
 /// The request as the browser made it, without the [`PAGE_LABEL`] lines a
-/// linked browser adds. Done as soon as the head is read, whoever sent it,
+/// linked browser adds, and the label. Done as soon as the head is read, whoever sent it,
 /// so no label is stored, shown to a stage or sent to a target.
-fn without_page_label(head: RequestHead, limits: Limits) -> RequestHead {
-    if head.header_value(PAGE_LABEL).is_none() {
-        return head;
-    }
+fn without_page_label(head: RequestHead, limits: Limits) -> (RequestHead, Option<String>) {
+    let Some(label) = head.header_value(PAGE_LABEL) else {
+        return (head, None);
+    };
+    let label = String::from_utf8_lossy(label.as_ref()).into_owned();
     let (bytes, _) = strip_headers(head.raw(), &[PAGE_LABEL]);
     // Whole header lines were removed, so what parsed before still parses.
-    parse_request(&bytes, limits).unwrap_or(head)
+    (parse_request(&bytes, limits).unwrap_or(head), Some(label))
 }
 
 /// The head without the header lines of these names (and their obs-fold
@@ -1386,7 +1447,7 @@ fn record_refusal(
         hooks: Vec::new(),
     };
     redact_out_of_scope(&mut f);
-    inner.sink.record(f);
+    inner.sink.record(f, None);
 }
 
 /// A response the proxy itself sends for a refused request.
@@ -1509,7 +1570,7 @@ mod tests {
         let limits = Limits::default();
         let strip = |raw: &[u8]| {
             let head = parse_request(raw, limits).unwrap();
-            without_page_label(head, limits).raw().to_vec()
+            without_page_label(head, limits).0.raw().to_vec()
         };
         // Any case, repeated, folded, with space before the colon; the other
         // bytes are kept as received.

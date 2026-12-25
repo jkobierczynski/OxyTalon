@@ -91,6 +91,13 @@ pub const FIELDS: &[(&str, &str, &str)] = &[
     ("identity", "Identity", "Session profile it was sent as"),
     ("test", "Test", "Test case, such as a payload"),
     ("extracted", "Extracted", "Highlighter rules that matched"),
+    (
+        "sent_by",
+        "Sent by",
+        "What in the page sent it (linked browser)",
+    ),
+    ("page", "Page", "Page it was sent from (linked browser)"),
+    ("tab", "Tab", "Browser tab, per launch (linked browser)"),
     ("comment", "Comment", "Your comment"),
     ("error", "Error", "Why there is no response"),
 ];
@@ -566,6 +573,9 @@ fn field(f: &FlowSummary, key: &str) -> Value {
         "test" => json!(f.test),
         "extracted" if f.extracts.is_empty() => Value::Null,
         "extracted" => json!(f.extracts.join(", ")),
+        "sent_by" => json!(f.sent_by),
+        "page" => json!(f.page),
+        "tab" => json!(f.tab),
         "comment" => json!(f.comment),
         "error" => json!(f.error),
         _ => Value::Null,

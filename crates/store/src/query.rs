@@ -260,6 +260,21 @@ const FIELDS: &[Field] = &[
         kind: Kind::Text(false),
     },
     Field {
+        name: "sent_by",
+        column: "sent_by",
+        kind: Kind::Text(false),
+    },
+    Field {
+        name: "page",
+        column: "page",
+        kind: Kind::Text(false),
+    },
+    Field {
+        name: "tab",
+        column: "tab",
+        kind: Kind::Int,
+    },
+    Field {
         name: "comment",
         column: "comment",
         kind: Kind::Text(false),
