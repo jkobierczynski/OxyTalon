@@ -5329,6 +5329,12 @@ pub struct OneShot {
 }
 
 impl OneShot {
+    /// For tests that must not touch the lock of whoever runs them.
+    #[doc(hidden)]
+    pub fn use_lock_file(&self, file: &std::path::Path, rounds: u32) -> Result<(), Error> {
+        self.engine.use_lock_file(file, rounds)
+    }
+
     /// Record the stop in the audit log and release the project lock.
     pub async fn finish(self) {
         self.engine.drain_intercept(&Origin::System).await;
@@ -5635,7 +5641,7 @@ mod tests {
         let project = oxytalon_core::create_project(&dir.path().join("p")).unwrap();
         let asked = Arc::new(AtomicUsize::new(0));
         let n = asked.clone();
-        let keys = Keys::asking(Box::new(move |again| {
+        let keys = Keys::asking(Box::new(move |again: bool| {
             let i = n.fetch_add(1, Ordering::SeqCst);
             assert_eq!(again, i > 0);
             Some(if i == 0 { "not this one at all" } else { PASS }.into())

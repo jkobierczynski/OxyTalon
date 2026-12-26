@@ -8,6 +8,7 @@
 
 use std::sync::{Arc, Mutex};
 use std::task::{Context, Poll};
+use std::time::Instant;
 
 use http_body_util::{BodyExt, Full};
 use oxytalon_model::{Error, ErrorCode};
@@ -20,16 +21,28 @@ use crate::pb::UnlockRequest;
 use crate::pb::oxy_talon_client::OxyTalonClient;
 use crate::{ASK_KEY, Client, ERROR_CODE_KEY, MAX_MESSAGE, UNLOCK_KEY, from_status, to_status};
 
-/// Asks a person for the passphrase; may block. Called again with `true`
-/// after a wrong one. `None` gives up.
-pub type Asker = Box<dyn Fn(bool) -> Option<String> + Send + Sync>;
+/// Asks a person for the passphrase.
+pub trait Asker: Send + Sync {
+    /// May block. `wrong` after a wrong passphrase. `None` gives up.
+    fn ask(&self, wrong: bool) -> Option<String>;
+    /// The question is over: a passphrase was taken, the person gave up, or
+    /// the daemon takes none now (`error`).
+    fn done(&self, _error: Option<&Error>) {}
+}
+
+impl<F: Fn(bool) -> Option<String> + Send + Sync> Asker for F {
+    fn ask(&self, wrong: bool) -> Option<String> {
+        self(wrong)
+    }
+}
 
 #[derive(Default)]
 struct Inner {
     token: Mutex<Option<MetadataValue<tonic::metadata::Ascii>>>,
-    asker: Option<Asker>,
-    /// One question at a time; `true` once the person gave up.
-    asking: tokio::sync::Mutex<bool>,
+    asker: Option<Box<dyn Asker>>,
+    /// One question at a time, and when the person last gave up: the calls
+    /// that were waiting by then are not asked about again.
+    asking: tokio::sync::Mutex<Option<Instant>>,
 }
 
 /// What this client knows about the owner's passphrase. Clones share it.
@@ -38,7 +51,7 @@ pub struct Keys(Arc<Inner>);
 
 impl Keys {
     /// Ask with `asker` when a call needs the passphrase.
-    pub fn asking(asker: Asker) -> Self {
+    pub fn asking(asker: Box<dyn Asker>) -> Self {
         Self(Arc::new(Inner {
             asker: Some(asker),
             ..Inner::default()
@@ -78,10 +91,11 @@ impl Keys {
     }
 
     /// Ask until the daemon takes a passphrase or the person gives up. `had`
-    /// is the token the refused call carried.
+    /// is the token the refused call carried, `began` when it was made.
     async fn unlock(
         &self,
         channel: &Channel,
+        began: Instant,
         had: Option<MetadataValue<tonic::metadata::Ascii>>,
     ) -> Result<(), Option<Error>> {
         let mut gave_up = self.0.asking.lock().await;
@@ -89,18 +103,29 @@ impl Keys {
         if self.held() != had {
             return Ok(());
         }
-        if *gave_up {
+        if gave_up.is_some_and(|at| at >= began) {
             return Err(None);
         }
+        let r = self.ask(channel).await;
+        if r.is_err() {
+            *gave_up = Some(Instant::now());
+        }
+        if let Some(a) = &self.0.asker {
+            a.done(r.as_ref().err().and_then(Option::as_ref));
+        }
+        r
+    }
+
+    async fn ask(&self, channel: &Channel) -> Result<(), Option<Error>> {
         let mut wrong = None;
         loop {
             let (inner, again) = (self.0.clone(), wrong.is_some());
-            let asked =
-                tokio::task::spawn_blocking(move || inner.asker.as_ref().and_then(|a| a(again)))
-                    .await
-                    .unwrap_or(None);
+            let asked = tokio::task::spawn_blocking(move || {
+                inner.asker.as_ref().and_then(|a| a.ask(again))
+            })
+            .await
+            .unwrap_or(None);
             let Some(passphrase) = asked else {
-                *gave_up = true;
                 return Err(wrong);
             };
             let r = OxyTalonClient::new(channel.clone())
@@ -112,10 +137,7 @@ impl Keys {
                     return Ok(());
                 }
                 Err(e) if e.code == ErrorCode::PermissionDenied => wrong = Some(e),
-                Err(e) => {
-                    *gave_up = true;
-                    return Err(Some(e));
-                }
+                Err(e) => return Err(Some(e)),
             }
         }
     }
@@ -151,7 +173,7 @@ impl tower::Service<http::Request<Body>> for Keyed {
     fn call(&mut self, mut req: http::Request<Body>) -> Self::Future {
         let (channel, keys) = (self.channel.clone(), self.keys.clone());
         Box::pin(async move {
-            let had = keys.held();
+            let (had, began) = (keys.held(), Instant::now());
             put_token(&mut req, had.as_ref());
             if keys.0.asker.is_none() {
                 return Ok(channel.oneshot(req).await?);
@@ -173,7 +195,7 @@ impl tower::Service<http::Request<Body>> for Keyed {
             if !locked {
                 return Ok(reply);
             }
-            match keys.unlock(&channel, had).await {
+            match keys.unlock(&channel, began, had).await {
                 Ok(()) => {
                     let mut again = build(parts);
                     put_token(&mut again, keys.held().as_ref());

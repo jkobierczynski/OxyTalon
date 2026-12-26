@@ -58,6 +58,7 @@ enum Cmd {
     Engagement,
     SuppressRules,
     NewNote,
+    Lock,
     StopAgents,
     Appearance,
     Shortcuts,
@@ -867,6 +868,15 @@ impl App {
             "Suppression rules…",
             "findings false positives",
         );
+        if self.lock.state.is_some() {
+            use super::lock::Shown;
+            let title = match self.lock.shown() {
+                Shown::Off => "Set a passphrase lock…",
+                Shown::Locked => "Unlock with your passphrase…",
+                Shown::Unlocked => "Lock now",
+            };
+            l.add(Cmd::Lock, "lock", title, "passphrase lock unlock");
+        }
         if self.agent.state.policy.as_ref().is_some_and(|p| !p.stopped) {
             let e = l.add(
                 Cmd::StopAgents,
@@ -1048,6 +1058,7 @@ impl App {
             Cmd::SuppressRules => self.open_rule_editor(),
             Cmd::NewNote => self.new_note(),
             Cmd::StopAgents => self.stop_agents(),
+            Cmd::Lock => self.lock_toggle(),
             Cmd::Appearance => self.open_appearance(),
             Cmd::Shortcuts => self.open_shortcuts(),
             Cmd::CustomiseMenu => self.open_customise(),
@@ -1281,6 +1292,7 @@ mod tests {
             "notes.new",
             "findings.suppress",
             "agents.stop",
+            "lock",
             "history.filter",
             "sitemap.filter",
             "history.clear-filter",
@@ -1295,7 +1307,7 @@ mod tests {
             seen += usize::from(source.matches(&format!("\"{id}\",")).count() > 1);
         }
         // nav.* are put together from two parts.
-        assert_eq!(seen, 22);
+        assert_eq!(seen, 23);
         for (id, title) in flow_actions() {
             assert!(keys.knows(&id));
             assert!(!title.contains('#'), "{title}");

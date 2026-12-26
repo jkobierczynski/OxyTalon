@@ -310,6 +310,7 @@ impl App {
             });
         });
         self.import_folder_row(ui, p.import_dir.as_deref());
+        self.lock_row(ui);
     }
 
     /// The folder agents may import API descriptions from without asking.

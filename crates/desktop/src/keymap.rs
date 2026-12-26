@@ -274,6 +274,7 @@ const FIXED: &[Row] = &[
     ("menu.customise", "Customise menu", GROUP_GENERAL, ANY, ""),
     ("log", "Show or hide the log", GROUP_GENERAL, ANY, ""),
     ("agents.stop", "Stop all agents (kill switch)", GROUP_GENERAL, ANY, "Ctrl+Shift+K"),
+    ("lock", "Unlock with your passphrase, or lock now", GROUP_GENERAL, ANY, ""),
     ("browser.open", "Open browser", GROUP_GENERAL, ANY, ""),
     ("engagement.new", "New engagement", GROUP_GENERAL, ANY, ""),
     ("intruder.new", "New Intruder attack", GROUP_GENERAL, ANY, ""),

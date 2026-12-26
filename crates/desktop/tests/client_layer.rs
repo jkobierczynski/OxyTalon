@@ -4487,3 +4487,100 @@ fn notes_and_collections_through_the_client_layer() {
     let gone = gone.recv_timeout(Duration::from_secs(30)).unwrap();
     assert!(gone.unwrap_err().starts_with("not_found"));
 }
+
+/// The passphrase lock as the app uses it: set, lock now, a question when a
+/// call needs it (which ends when the app goes away), remove.
+#[test]
+fn the_passphrase_lock_through_the_client_layer() {
+    const PASS: &str = "correct horse battery";
+    let dir = tempfile::tempdir().unwrap();
+    let project = oxytalon_core::create_project(&dir.path().join("p")).unwrap();
+    let backend = Backend::new(|| {}).unwrap();
+    let one = backend
+        .block_on(oxytalon_api::in_process_with(
+            &project,
+            SystemScopeSource::Fixed(SystemScope::Absent),
+            backend.new_keys(),
+        ))
+        .unwrap();
+    // Never the lock of whoever runs this.
+    let file = dir.path().join("lock.json");
+    one.use_lock_file(&file, 1000).unwrap();
+    backend.attach(one.client.clone());
+    let mut h = Harness {
+        backend,
+        history: History::default(),
+        queue: InterceptQueue::default(),
+    };
+    h.wait("connected", |_, m| {
+        matches!(m, Msg::Conn(ConnState::Connected)).then_some(())
+    });
+    let lock = |m: &Msg| match m {
+        Msg::Reply(Reply::Lock(s)) => Some((s.on, s.unlocked)),
+        _ => None,
+    };
+    let long = Duration::from_secs(20);
+    h.backend.lock_status();
+    assert_eq!(h.wait("off", |_, m| lock(m)), (false, true));
+
+    let r = h.backend.set_lock(None, "short".into());
+    assert!(r.recv_timeout(long).unwrap().is_err());
+    let r = h.backend.set_lock(None, PASS.into());
+    r.recv_timeout(long).unwrap().unwrap();
+    h.backend.lock_status();
+    assert_eq!(h.wait("set", |_, m| lock(m)), (true, true));
+    // Setting it was enough: nothing asks.
+    h.backend.set_agent_policy(Some("auto".into()), None);
+    h.wait("policy", |_, m| match m {
+        Msg::Reply(Reply::AgentPolicy(_)) => Some(()),
+        Msg::Passphrase { .. } => panic!("asked while unlocked"),
+        _ => None,
+    });
+
+    h.backend.lock_now();
+    assert_eq!(h.wait("locked", |_, m| lock(m)), (true, false));
+    let question = |_: &mut Harness, m: &Msg| match m {
+        Msg::Passphrase { wrong, answer } => Some((*wrong, answer.clone())),
+        Msg::Reply(Reply::AgentPolicy(_)) => panic!("done without the passphrase"),
+        _ => None,
+    };
+    // Said no: the call is refused. The next one asks again.
+    h.backend.set_agent_policy(Some("ask".into()), None);
+    let (_, answer) = h.wait("the question", question);
+    answer.send(None).unwrap();
+    let code = h.wait("the refusal's error", |_, m| match m {
+        Msg::Error { err, .. } => Some(err.code.clone()),
+        _ => None,
+    });
+    assert_eq!(code, "locked");
+    h.backend.set_agent_policy(Some("ask".into()), None);
+    let (wrong, answer) = h.wait("another question", question);
+    assert!(!wrong);
+    answer.send(Some("not this one".into())).unwrap();
+    let (wrong, answer) = h.wait("asked again", question);
+    assert!(wrong);
+    answer.send(Some(PASS.into())).unwrap();
+    let mode = h.wait("the change", |_, m| match m {
+        Msg::Reply(Reply::AgentPolicy(p)) => Some(p.mode.clone()),
+        _ => None,
+    });
+    assert_eq!(mode, "ask");
+
+    let r = h.backend.remove_lock("not this one".into());
+    assert!(r.recv_timeout(long).unwrap().is_err());
+    let r = h.backend.remove_lock(PASS.into());
+    r.recv_timeout(long).unwrap().unwrap();
+    h.backend.lock_status();
+    assert_eq!(h.wait("removed", |_, m| lock(m)), (false, true));
+
+    // Closing the app does not wait for an answer.
+    let r = h.backend.set_lock(None, PASS.into());
+    r.recv_timeout(long).unwrap().unwrap();
+    h.backend.lock_now();
+    assert_eq!(h.wait("locked", |_, m| lock(m)), (true, false));
+    h.backend.unlock();
+    let _open = h.wait("a last question", question);
+    let start = Instant::now();
+    drop(h);
+    assert!(start.elapsed() < Duration::from_secs(5));
+}

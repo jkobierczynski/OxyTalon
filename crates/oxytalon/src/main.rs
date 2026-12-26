@@ -1504,14 +1504,23 @@ impl Output {
     }
 
     fn err(&self, e: &Error) {
+        let hint = format!(
+            "{}: run this in a terminal, or give it on standard input with --passphrase-stdin",
+            e.message
+        );
+        let message = match e.code {
+            ErrorCode::Locked => &hint,
+            _ => &e.message,
+        };
         if self.json {
-            let mut v = serde_json::json!({ "ok": false, "error": { "code": e.code, "message": e.message } });
+            let mut v =
+                serde_json::json!({ "ok": false, "error": { "code": e.code, "message": message } });
             if let Some(p) = &self.project {
                 v["project"] = p.as_str().into();
             }
             println!("{v}");
         } else {
-            eprintln!("error: {}", for_terminal(&e.message));
+            eprintln!("error: {}", for_terminal(message));
         }
     }
 }

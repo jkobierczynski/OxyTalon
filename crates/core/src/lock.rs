@@ -96,10 +96,7 @@ pub fn caller(asks: bool, suffix: &str) -> Origin {
 pub fn needed(what: &str) -> Error {
     Error::new(
         ErrorCode::Locked,
-        format!(
-            "your passphrase is needed to {what}: run this in a terminal, \
-             or give it on standard input with --passphrase-stdin"
-        ),
+        format!("your passphrase is needed to {what}"),
     )
 }
 

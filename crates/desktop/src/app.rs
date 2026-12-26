@@ -51,6 +51,7 @@ mod history_filter;
 mod imports;
 mod js_unpack;
 mod jsminer;
+mod lock;
 mod log_table;
 mod logger;
 mod marketplace;
@@ -545,6 +546,7 @@ pub struct App {
     diff_title: String,
     // Agent.
     agent: agent::AgentUi,
+    lock: lock::LockUi,
     // Findings.
     findings: findings::FindingsUi,
     verify: verification::VerifyUi,
@@ -747,6 +749,7 @@ impl App {
             diff_rows: Vec::new(),
             diff_title: String::new(),
             agent: agent::AgentUi::default(),
+            lock: lock::LockUi::default(),
             findings: findings::FindingsUi::default(),
             verify: verification::VerifyUi::default(),
             profiles: sessions::SessionsUi::default(),
@@ -944,6 +947,11 @@ impl App {
                 }
                 self.conn = c;
             }
+            Msg::Passphrase { wrong, answer } => self.lock.asked(wrong, answer),
+            Msg::PassphraseDone(e) => {
+                self.lock.answered(e);
+                self.backend.lock_status();
+            }
             Msg::Event(e) => self.on_event(e),
             Msg::Reply(r) => self.on_reply(r),
             Msg::Error { op, err } => self.on_error(op, err),
@@ -959,6 +967,7 @@ impl App {
         self.extensions.mark_listing();
         self.backend.list_extensions();
         self.ext_cells.clear();
+        self.lock.ask_when_locked = true;
         self.backend.status();
         self.backend.proxy_status();
         // Whether recording is paused (top bar), and the project's History
@@ -1113,7 +1122,9 @@ impl App {
 
     fn on_reply(&mut self, r: Reply) {
         match r {
+            Reply::Lock(s) => self.lock_state(Some(s)),
             Reply::Status(s) => {
+                self.lock_state(s.lock.clone());
                 self.status = Some(*s);
                 self.scope_on_status();
             }
@@ -1522,6 +1533,10 @@ impl App {
     }
 
     fn on_error(&mut self, op: &'static str, err: ApiError) {
+        // The person closed the question, which said what was wrong.
+        if op == "Unlock" && matches!(err.code.as_str(), "locked" | "permission_denied") {
+            return;
+        }
         if op == "SendReplay" {
             self.replay_sending = false;
             // A refused send is still recorded: show it in the send list.
@@ -2238,6 +2253,7 @@ impl App {
             self.proxy_button(ui);
             any = true;
         }
+        any |= self.lock_status(ui);
         if any {
             status_separator(ui);
         }
@@ -5344,6 +5360,7 @@ impl eframe::App for App {
         // a keyboard list (the shortcuts below move those).
         self.places.visit(self.place());
         self.run_shortcuts(&ctx);
+        self.lock_tick(&ctx);
         if !self.palette.is_open() {
             crate::nav::scroll_hovered(&ctx);
             self.list_keys(&ctx);
@@ -5492,6 +5509,8 @@ impl App {
         self.shortcuts_window(&ctx);
         self.customise_window(&ctx);
         self.run_panel_window(&ctx);
+        // Last: any of the above may need the passphrase.
+        self.lock_dialog(&ctx);
         if self.show_log {
             self.log_window(&ctx);
         }

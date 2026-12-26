@@ -99,19 +99,22 @@ fn stdin_line() -> Result<String, Error> {
 
 /// The [`oxytalon_api::Asker`] of this process.
 fn ask(again: bool) -> Option<String> {
-    static ASKED: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+    /// Tries left for this command; none once the person gave up.
+    static LEFT: Mutex<u32> = Mutex::new(TRIES);
     if again {
-        if ASKED.load(std::sync::atomic::Ordering::Relaxed) >= TRIES {
-            return None;
-        }
         eprintln!("wrong passphrase");
     }
-    ASKED.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-    match SOURCE.get()? {
+    let mut left = LEFT.lock().ok()?;
+    *left = left.checked_sub(1)?;
+    let typed = match SOURCE.get()? {
         Source::Terminal => hidden("OxyTalon passphrase: ").ok(),
         Source::Stdin(line) => line.lock().ok()?.take(),
         Source::Nowhere => None,
+    };
+    if typed.is_none() {
+        *left = 0;
     }
+    typed
 }
 
 /// The passphrase for a `lock` command itself.
@@ -162,8 +165,8 @@ pub(crate) async fn lock(cmd: LockCmd, c: &mut Client, out: &Output) -> Result<(
                 format!(
                     "the lock is on, for every project of your account on this computer\n\
                      kept in {}\n\
-                     commands that change or send something now ask for the passphrase\n\
-                     until you give it, the desktop app counts as an agent",
+                     commands that change or send something now ask for the passphrase, \
+                     and so does the desktop app",
                     s.file
                 )
             });
