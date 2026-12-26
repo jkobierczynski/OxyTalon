@@ -18,6 +18,7 @@
 
 pub mod live;
 mod record;
+mod redirect;
 pub mod scan;
 mod snapshot;
 
@@ -25,6 +26,7 @@ pub use record::{
     Candidate, Class, MessageHit, PollutionHit, ProofHit, Signal, Sink, SinkHit, Source, interpret,
     surviving,
 };
+pub use redirect::{Navigation, redirects};
 pub use scan::{
     DEFAULT_DELIMITERS, DomFinding, DomScan, Marker, Options, Phase, Plant, Probe, SeedSource,
     Step, breaks_out,
@@ -47,6 +49,11 @@ pub const BINDING: &str = "__oxdom";
 /// The prefix every tracer the driver seeds carries, so the script can find a
 /// tracer in any source value and any sink argument without being handed a map.
 pub const TRACER_PREFIX: &str = "oxsrc";
+
+/// The host an open redirect is confirmed with: a page that goes there went
+/// where the driver said. Nobody can register it (`.invalid`), so nothing is
+/// ever contacted.
+pub const REDIRECT_HOST: &str = "oxy-redirect.invalid";
 
 #[cfg(test)]
 mod tests;

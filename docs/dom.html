@@ -70,7 +70,7 @@
 <table>
 <tr><th>Check</th><th>What it means</th><th>Confirmed by</th><th>CWE</th></tr>
 <tr><td><code>dom/xss</code></td><td>a source reaches a markup sink (<code>innerHTML</code>, <code>outerHTML</code>, <code>insertAdjacentHTML</code>, <code>document.write</code>) or a code sink (<code>eval</code>, string <code>setTimeout</code>/<code>setInterval</code>)</td><td>a custom element that never runs (<code>&lt;oxy-proof&gt;</code>) appearing in the page's DOM</td><td>79</td></tr>
-<tr><td><code>dom/open-redirect</code></td><td>a source reaches a navigation sink (<code>location.assign</code>/<code>replace</code>, a link's, script's or frame's <code>href</code>/<code>src</code>)</td><td>the sink being given the unregistrable host <code>oxy-redirect.invalid</code>; the navigation is refused by scope, so nothing is contacted</td><td>601</td></tr>
+<tr><td><code>dom/open-redirect</code></td><td>a source reaches a navigation sink (<code>location</code>, <code>location.assign</code>/<code>replace</code>, a link's, script's or frame's <code>href</code>/<code>src</code>)</td><td>the sink being given the unregistrable host <code>oxy-redirect.invalid</code>; the navigation is refused by scope, so nothing is contacted</td><td>601</td></tr>
 <tr><td><code>dom/prototype-pollution</code></td><td>a query or fragment like <code>__proto__[x]=y</code> adds a property to <code>Object.prototype</code></td><td>the planted property, with a fresh name, readable on <code>Object.prototype</code></td><td>1321</td></tr>
 <tr><td><code>dom/postmessage-origin</code></td><td>a <code>message</code> handler that never looks at <code>event.origin</code></td><td>a message posted by the page to itself reaching a sink (otherwise reported as likely)</td><td>346</td></tr>
 </table>
