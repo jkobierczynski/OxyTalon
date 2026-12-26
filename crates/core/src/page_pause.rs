@@ -154,8 +154,9 @@ impl Engine {
                 let points = said.iter().flat_map(|(_, p)| &p.points);
                 let stops = said.iter().flat_map(|(_, p)| &p.stops);
                 let last = points.chain(stops.map(|s| &s.at)).map(|p| p.point).max();
+                let new = last.unwrap_or(0).saturating_add(1);
                 let at = PausePoint {
-                    point: last.unwrap_or(0).saturating_add(1),
+                    point: new,
                     on: on.clone(),
                     keep,
                 };
@@ -165,7 +166,14 @@ impl Engine {
                     .append_audit(actor, "browser.pause", &args, "ok")?;
                 let mut v = pauses_json(&said, notes);
                 let mut points = said.iter().flat_map(|(_, p)| &p.points);
-                v["added"] = json!(points.find(|p| p.on == on).map(|p| p.point));
+                // A place that is for once is gone when a page stopped there already.
+                let mut stops = said.iter().flat_map(|(_, p)| &p.stops);
+                v["added"] = json!(
+                    points
+                        .find(|p| p.on == on)
+                        .or_else(|| stops.find(|s| s.at.point == new).map(|s| &s.at))
+                        .map(|p| p.point)
+                );
                 Ok(v)
             }
             SetPauseReq::Unpause { point } => {
