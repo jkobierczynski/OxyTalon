@@ -474,6 +474,35 @@ pub enum Action {
 }
 
 impl Action {
+    /// Whether a person decides on this in every policy mode: what hides a
+    /// finding, stops a check, switches features or deletes work. A target's
+    /// text could talk an agent into it, and the person would not notice.
+    fn always_asks(&self) -> bool {
+        use oxytalon_model::FindingStatus;
+        match self {
+            Action::FindingSetStatus { status, .. } => {
+                matches!(status, FindingStatus::FalsePositive | FindingStatus::Fixed)
+            }
+            Action::RetestStart(spec) => spec.mark_fixed,
+            Action::CheckSet { enabled, .. } => !enabled,
+            Action::SuppressRulesSet(_)
+            | Action::ModuleSet { .. }
+            | Action::ExtensionSet { .. }
+            | Action::JobsDelete { .. }
+            | Action::ReplayDelete { .. }
+            | Action::OrganizerDelete { .. }
+            | Action::OrganizerDeleteCollection { .. }
+            | Action::NoteDelete { .. }
+            | Action::ApiDelete { .. }
+            | Action::WorkflowDelete { .. } => true,
+            // Replacing a note's text loses what a person wrote there.
+            Action::NoteEdit { edit, .. } => edit.body.is_some(),
+            Action::ApiAuthzPolicySet { policy, .. } => policy.is_none(),
+            Action::SessionChange { change, .. } => matches!(change, SessionChange::Delete),
+            _ => false,
+        }
+    }
+
     pub fn class(&self) -> ActionClass {
         match self {
             Action::ReplaySend { .. }
@@ -1191,8 +1220,9 @@ impl Engine {
         // Session profiles are copied too: the macros the person sees are
         // the ones that run, and the budget counts their requests.
         // `hold` makes an action wait for a person even where the agent
-        // policy would run it (a workflow's `approval: always`).
-        let mut hold = false;
+        // policy would run it (what loses or hides something, a workflow's
+        // `approval: always`).
+        let mut hold = action.always_asks();
         let cost = match &mut action {
             Action::FuzzStart(spec) => {
                 let (target, request) = self.resolve_job_source(&spec.source)?;
@@ -1485,7 +1515,7 @@ impl Engine {
                 // `approval: always` holds every agent run; a definition
                 // the agent wrote itself (not saved by a person) whose
                 // policy widens methods or tools is held too.
-                hold = compiled.policy.approval == oxytalon_workflow::Approval::Always
+                hold |= compiled.policy.approval == oxytalon_workflow::Approval::Always
                     || (spec.workflow.is_none() && !compiled.policy.widens().is_empty());
                 let cost = u64::from(compiled.request_budget());
                 spec.resolved = Some(Box::new(def));
@@ -1521,6 +1551,7 @@ impl Engine {
         // policy would send at once. One that no rule allows is refused here,
         // because even the refusal after a lookup would have sent it out.
         let mut new_names = Vec::new();
+        let mut foreign = None;
         if class == ActionClass::Send && !matches!(verdict, Verdict::Refuse(_)) {
             // Copy what a send would send now: an approval is for these
             // exact bytes.
@@ -1534,7 +1565,8 @@ impl Engine {
             // What these contact is chosen as they run; each send checks it.
             let while_running =
                 matches!(action, Action::WorkflowRun(_) | Action::ExtensionCommand(_));
-            for (host, port) in hosts_of(&self.describe(actor, &action)?) {
+            let described = self.describe(actor, &action)?;
+            for (host, port) in hosts_of(&described) {
                 match self.name_standing(&host, port)? {
                     Standing::Known | Standing::Covered => {}
                     Standing::New => new_names.push(host),
@@ -1542,9 +1574,20 @@ impl Engine {
                     Standing::Refused(_) => self.may_look_up(actor, &host, port)?,
                 }
             }
-            if !new_names.is_empty() {
-                verdict = Verdict::Ask;
-            }
+            foreign = self.foreign_tokens(&action, &described)?;
+        } else if matches!(
+            action,
+            Action::InterceptForward { raw: Some(_), .. }
+                | Action::RuleAdd(_)
+                | Action::RuleUpdate { .. }
+                | Action::WsRuleAdd(_)
+                | Action::WsRuleUpdate { .. }
+        ) {
+            // Changes that put bytes of the agent's into traffic.
+            foreign = self.foreign_tokens(&action, &self.describe(actor, &action)?)?;
+        }
+        if !new_names.is_empty() || (foreign.is_some() && !matches!(verdict, Verdict::Refuse(_))) {
+            verdict = Verdict::Ask;
         }
         match verdict {
             Verdict::Refuse(m) => {
@@ -1571,6 +1614,9 @@ impl Engine {
                         "; looks up {}, new to this project",
                         new_names.join(", ")
                     ));
+                }
+                if let Some(why) = foreign {
+                    approval.summary.push_str(&format!("; {why}"));
                 }
                 let approval = self.enqueue(approval, action)?;
                 Ok(Performed::Pending(approval))
@@ -2865,7 +2911,7 @@ impl Engine {
     /// its outcome.
     pub async fn approve(self: &Arc<Self>, actor: &Origin, id: u64) -> Result<Approval, Error> {
         human_only(actor, "approve actions")?;
-        let (approval, action) = {
+        let (approval, mut action) = {
             let mut a = self.agents();
             let e = a
                 .queue
@@ -2923,6 +2969,11 @@ impl Engine {
             "ok",
         )?;
         self.approve_names(&hosts_of(&approval));
+        match &mut action {
+            Action::WorkflowRun(s) => s.tokens_approved = true,
+            Action::ExtensionCommand(s) => s.tokens_approved = true,
+            _ => {}
+        }
         let result = self.execute(&agent, action).await;
         let outcome = outcome_of(&result);
         let _ = self.store().append_audit(

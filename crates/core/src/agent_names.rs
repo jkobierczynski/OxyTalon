@@ -25,7 +25,7 @@ const MAX_APPROVED: usize = 10_000;
 
 /// Keys of an action's arguments that hold addresses it would contact.
 /// Payloads and texts are left out: nothing looks those up.
-const ADDRESS_KEYS: [&str; 10] = [
+pub(crate) const ADDRESS_KEYS: [&str; 10] = [
     "url",
     "urls",
     "seed",
@@ -153,7 +153,7 @@ pub(crate) fn hosts_of(a: &Approval) -> Vec<(String, u16)> {
     out.into_iter().collect()
 }
 
-fn walk(v: &serde_json::Value, address: bool, out: &mut BTreeSet<(String, u16)>) {
+pub(crate) fn walk(v: &serde_json::Value, address: bool, out: &mut BTreeSet<(String, u16)>) {
     match v {
         serde_json::Value::String(s) if address => urls_in(s, out),
         serde_json::Value::Array(l) => l.iter().for_each(|v| walk(v, address, out)),
@@ -167,7 +167,7 @@ fn walk(v: &serde_json::Value, address: bool, out: &mut BTreeSet<(String, u16)>)
 }
 
 /// Every `scheme://host[:port]` in a text.
-fn urls_in(s: &str, out: &mut BTreeSet<(String, u16)>) {
+pub(crate) fn urls_in(s: &str, out: &mut BTreeSet<(String, u16)>) {
     let mut rest = s;
     while let Some(i) = rest.find("://") {
         let scheme = rest[..i]

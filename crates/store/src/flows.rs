@@ -850,6 +850,34 @@ impl FlowReader {
             .map_err(db_err)
     }
 
+    /// The flows whose text (host, target, heads and indexed bodies) holds
+    /// `text`, in any case, newest first: `each` gets the id, the host and
+    /// whether the flow is real traffic (as [`FlowReader::knows_host`] has
+    /// it), and says whether to go on.
+    pub fn flows_holding(
+        &self,
+        text: &str,
+        mut each: impl FnMut(i64, &str, bool) -> bool,
+    ) -> Result<(), Error> {
+        let mut st = self
+            .conn
+            .prepare_cached(
+                "SELECT f.id, f.host, f.ip IS NOT NULL OR f.origin NOT LIKE 'agent:%'
+                   FROM flows_fts x JOIN flows f ON f.id = x.rowid
+                  WHERE x.flows_fts MATCH ?1 ORDER BY x.rowid DESC",
+            )
+            .map_err(db_err)?;
+        let phrase = format!("\"{}\"", text.replace('"', "\"\""));
+        let mut rows = st.query([phrase]).map_err(db_err)?;
+        while let Some(r) = rows.next().map_err(db_err)? {
+            let host: String = r.get(1).map_err(db_err)?;
+            if !each(r.get(0).map_err(db_err)?, &host, r.get(2).map_err(db_err)?) {
+                break;
+            }
+        }
+        Ok(())
+    }
+
     /// The component that sent a flow (`crawler`, `active`, ...), if tagged.
     pub fn flow_component(&self, id: i64) -> Result<Option<String>, Error> {
         self.conn

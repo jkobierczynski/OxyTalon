@@ -158,7 +158,7 @@ fn base_tools() -> Vec<Tool> {
         ro(
             "status",
             "Project status",
-            "Start here. The project, the engagement, the scope layers (system, engagement, working), whether the proxy runs, and your agent policy: mode (ask: sending or changing actions wait for a person; auto: allowed within budget), budget and use, kill switch, and your pending approvals.",
+            "Start here. The project, the engagement, the scope layers (system, engagement, working), whether the proxy runs, and your agent policy: mode (ask: sending or changing actions wait for a person; auto: allowed within budget, except deleting, hiding findings, switching modules or extensions, and sending one site's tokens to another, which always wait), budget and use, kill switch, and your pending approvals.",
             obj(json!({}), &[]),
         ),
         ro(

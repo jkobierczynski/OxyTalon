@@ -102,6 +102,7 @@ fn spec(id: &str, url: &str) -> ExtCommandSpec {
         command: "ping".into(),
         params: serde_json::to_string(url).unwrap(),
         resolved: None,
+        tokens_approved: false,
     }
 }
 

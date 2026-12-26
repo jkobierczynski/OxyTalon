@@ -189,6 +189,7 @@ fn a_tool_view_renders_and_its_button_runs_the_command() {
                 command,
                 params: Value::Object(params).to_string(),
                 resolved: None,
+                tokens_approved: false,
             },
         )
         .unwrap();
@@ -468,6 +469,7 @@ fn context_actions_surface_on_the_module_and_the_extension() {
                 command: "echo".into(),
                 params: json!({ "finding": 1 }).to_string(),
                 resolved: None,
+                tokens_approved: false,
             },
         )
         .unwrap();

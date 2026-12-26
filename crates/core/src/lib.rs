@@ -20,6 +20,7 @@ pub mod active;
 mod active_forms;
 pub mod agent;
 mod agent_names;
+mod agent_tokens;
 pub mod api_authz;
 pub mod api_infer;
 pub mod api_undocumented;

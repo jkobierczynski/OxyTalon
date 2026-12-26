@@ -1418,6 +1418,7 @@ async fn an_agent_builds_a_session_profile() {
     blocking({
         let received = received.clone();
         let engine = engine.clone();
+        let (pp, dd) = (p.clone(), d.clone());
         move || {
             let mut m = m;
             // One change per call.
@@ -1514,8 +1515,13 @@ async fn an_agent_builds_a_session_profile() {
             assert!(act.contains("Cookie: PHPSESSID=s3cr3t"), "{act}");
             assert!(act.contains("Authorization: Bearer mcp-tok-value"), "{act}");
 
-            let gone = m.ok("session_delete", json!({ "profile": "agent-a" }));
-            assert_eq!(gone["deleted"], "agent-a", "{gone}");
+            // Deleting waits for a person, in `auto` too.
+            let held = m.ok("session_delete", json!({ "profile": "agent-a", "wait_s": 0 }));
+            assert_eq!(held["status"], "pending", "{held}");
+            m.ok("session_get", json!({ "profile": "agent-a" }));
+            let id = held["approval_id"].as_u64().unwrap().to_string();
+            let (code, v) = oxy(&pp, &dd, &["approvals", "approve", &id]);
+            assert_eq!(code, 0, "{v}");
             let l = m.ok("sessions_list", json!({}));
             assert!(l["profiles"].as_array().unwrap().is_empty(), "{l}");
         }

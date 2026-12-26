@@ -655,6 +655,8 @@ impl Engine {
                 .collect(),
             detach: true,
             resolved: Some(Box::new(def.clone())),
+            // A person set the trigger and pinned this definition.
+            tokens_approved: true,
             ..Default::default()
         };
         if hold {

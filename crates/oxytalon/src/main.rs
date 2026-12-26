@@ -799,7 +799,9 @@ enum PolicyCmd {
     /// Change the mode and/or the budget.
     Set {
         /// `ask`: every sending or state-changing agent action waits for a
-        /// person. `auto`: allowed within scope and budget.
+        /// person. `auto`: allowed within scope and budget, except for
+        /// deleting, hiding findings, switching modules and sending one
+        /// site's tokens to another, which always wait.
         #[arg(long, value_parser = ["ask", "auto"])]
         mode: Option<String>,
         /// Requests per agent per rolling hour; 0 means no limit.
