@@ -62,6 +62,7 @@ pub(crate) async fn run_job_step(
     engine: &Arc<Engine>,
     actor: &Origin,
     guard: &mut Guard,
+    tokens_approved: bool,
     req: JobRequest,
     stop: &(dyn Fn() -> bool + Send + Sync),
 ) -> Result<JobDone, HostError> {
@@ -89,6 +90,18 @@ pub(crate) async fn run_job_step(
 
     if INLINE_TOOLS.contains(&req.tool.as_str()) {
         return inline(engine, actor, &req.tool, &params, guard).await;
+    }
+
+    // The tool starts directly, not as an action of its own, so what the
+    // agent policy checks on one is checked here.
+    if !tokens_approved
+        && let Err(why) = engine.may_carry_params(actor, &Value::Object(params.clone()))
+    {
+        guard.note_refusal();
+        return Err(refusal(
+            guard,
+            format!("{why} ({})", crate::workflows::ASK_A_PERSON),
+        ));
     }
 
     let allowance = u64::from(req.requests_left.min(guard.remaining()));
@@ -579,6 +592,9 @@ async fn start(
         for u in urls {
             let parsed = Url::parse(u)
                 .ok_or_else(|| Error::invalid(format!("{u:?} is not an http(s) URL")))?;
+            if let Err(e) = engine.may_look_up(actor, &parsed.host, parsed.port) {
+                return Ok(Some(e.message));
+            }
             if !guard.policy.allows_host(&parsed.host) {
                 return Ok(Some(format!(
                     "{tool} would start at {}, which the policy's hosts do not allow",

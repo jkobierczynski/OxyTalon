@@ -940,6 +940,10 @@ pub struct ExtCommandSpec {
     pub params: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub resolved: Option<ResolvedCommand>,
+    /// A person decided on this run (see
+    /// [`crate::workflows::WorkflowRunSpec::tokens_approved`]).
+    #[serde(skip)]
+    pub tokens_approved: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -983,6 +987,7 @@ struct EngineSender {
     actor: Origin,
     ext: String,
     command: String,
+    tokens_approved: bool,
     flows: Arc<Mutex<Vec<i64>>>,
 }
 
@@ -1006,6 +1011,11 @@ impl Sender for EngineSender {
                 http_version: None,
             })
             .map_err(|e| e.message)?;
+        if !self.tokens_approved {
+            self.engine
+                .may_carry(&self.actor, &target.host, raw)
+                .map_err(|why| format!("{why} (a person can run this command)"))?;
+        }
         let opts = oxytalon_replay::SendOptions::new(self.actor.clone());
         let engine = self.engine.clone();
         let raw = raw.to_vec();
@@ -1134,6 +1144,7 @@ impl Engine {
                     actor: actor.clone(),
                     ext: spec.id.clone(),
                     command: spec.command.clone(),
+                    tokens_approved: spec.tokens_approved,
                     flows: flows.clone(),
                 }),
                 resolved.max_sends,

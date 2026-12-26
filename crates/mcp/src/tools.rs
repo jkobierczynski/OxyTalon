@@ -158,7 +158,7 @@ fn base_tools() -> Vec<Tool> {
         ro(
             "status",
             "Project status",
-            "Start here. The project, the engagement, the scope layers (system, engagement, working), whether the proxy runs, and your agent policy: mode (ask: sending or changing actions wait for a person; auto: allowed within budget), budget and use, kill switch, and your pending approvals.",
+            "Start here. The project, the engagement, the scope layers (system, engagement, working), whether the proxy runs, and your agent policy: mode (ask: sending or changing actions wait for a person; auto: allowed within budget, except deleting, hiding findings, switching modules or extensions, and sending one site's tokens to another, which always wait), budget and use, kill switch, and your pending approvals.",
             obj(json!({}), &[]),
         ),
         ro(
@@ -254,9 +254,10 @@ fn base_tools() -> Vec<Tool> {
         ro(
             "scope_check",
             "Check scope for a URL",
-            "Resolve a URL's host (DNS only; nothing is sent to the target) and report, per address, whether scope allows it and which layer refuses it. Scope is enforced on every send; out-of-scope targets cannot be reached by any tool.",
+            "Resolve a URL's host (DNS only; nothing is sent to the target) and report, per address, whether scope allows it and which layer refuses it. A name goes out in the DNS query, so a name this project has not seen needs a person's approval first (see wait_s), and one the rules refuse whatever its address is answered without a lookup (not_looked_up). Never put captured data in a name. Scope is enforced on every send; out-of-scope targets cannot be reached by any tool.",
             obj(
-                json!({ "url": { "type": "string", "description": "https://host[:port]/path, or host[:port]" } }),
+                json!({ "url": { "type": "string", "description": "https://host[:port]/path, or host[:port]" },
+                    "wait_s": { "type": "integer", "minimum": 0, "description": WAIT_S } }),
                 &["url"],
             ),
         ),
@@ -1822,6 +1823,7 @@ async fn status(ctx: &Ctx) -> R {
             },
             "max_requests_per_hour": p.max_requests_per_hour,
             "requests_last_hour": used,
+            "import_dir": p.import_dir,
             "stopped": p.stopped,
             "pending_approvals": mine,
         },
@@ -1838,8 +1840,11 @@ async fn scope_check(ctx: &Ctx, a: &Args<'_>) -> R {
             port: t.port.into(),
             path: t.path.clone(),
         }))
-        .await?
-        .into_inner();
+        .await;
+    let r = match r {
+        Ok(r) => r.into_inner(),
+        Err(s) => return pending_or(ctx, a, s, 0).await,
+    };
     Ok(json!({
         "host": t.host,
         "port": t.port,
@@ -1848,6 +1853,7 @@ async fn scope_check(ctx: &Ctx, a: &Args<'_>) -> R {
         "host_override": r.overridden,
         "upstream_proxy": if r.upstream.is_empty() { Value::Null } else { json!(r.upstream) },
         "addresses": r.addresses,
+        "not_looked_up": Some(r.not_looked_up).filter(|w| !w.is_empty()),
     }))
 }
 

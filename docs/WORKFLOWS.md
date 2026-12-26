@@ -474,6 +474,8 @@ Gaps: the routes an `endpoint` trigger has seen are kept in memory (a restarted 
 
 Saving and deleting a workflow are changes: an agent's call waits for approval under policy `ask`. Running a workflow that sends is one approval whose cost is its `max_sends` capped by its policy's `max_requests`; under the default policy (`approval: always`) it is held even when the agent policy is `auto`. The definition is fixed when the run is held, so the run that is approved is the one the person saw. A workflow that never sends only reads and raises findings, so it runs at once. A workflow with a `command` step always needs approval under `ask`, whatever the commands' risk, and the approval lists the commands (`ext/command`); `workflow_check` lists them too. The approval fixes the workflow, not the extension: the commands run as the extension is loaded when the run starts, and their sends still count against `max_sends`.
 
+Deleting a workflow waits for a person under `auto` too. A send in an agent's run that would carry a token captured from one site to another site is refused and fails the step, unless a person approved that run or set the trigger that started it; to be asked beforehand, give the workflow `approval: always`.
+
 ## Interfaces
 
 - CLI: `oxytalon workflow list|show|check|save|rm|run [--trace]|debug start|step|continue|pause|stop|state|break|hooks|triggers list|add|rm|enable|disable|pin|clear|library|copy|chain|reading`, `oxytalon fuzz start --payload-workflow`. `show`/`run` accept a built-in's name; `copy NAME [--as NEW]` saves an editable copy.

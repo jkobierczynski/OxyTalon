@@ -195,8 +195,15 @@ impl Host for DebugHost {
         let stop = move || session.lock().stop;
         let engine = self.inner.engine.clone();
         let actor = self.inner.actor.clone();
-        crate::workflow_tools::run_job_step(&engine, &actor, &mut self.inner.guard, req, &stop)
-            .await
+        crate::workflow_tools::run_job_step(
+            &engine,
+            &actor,
+            &mut self.inner.guard,
+            self.inner.tokens_approved,
+            req,
+            &stop,
+        )
+        .await
     }
 
     async fn read(&mut self, req: ReadRequest) -> Result<String, HostError> {

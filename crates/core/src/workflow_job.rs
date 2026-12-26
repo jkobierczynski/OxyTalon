@@ -369,9 +369,15 @@ impl Host for JobHost {
         let actor = self.actor.clone();
         let (step, tool) = (req.step.clone(), req.tool.clone());
         let before = self.inner.guard.remaining();
-        let done =
-            crate::workflow_tools::run_job_step(&engine, &actor, &mut self.inner.guard, req, &stop)
-                .await;
+        let done = crate::workflow_tools::run_job_step(
+            &engine,
+            &actor,
+            &mut self.inner.guard,
+            self.inner.tokens_approved,
+            req,
+            &stop,
+        )
+        .await;
         // A cancelled child still sent requests: the guard counted them.
         let sent = before.saturating_sub(self.inner.guard.remaining());
         if sent > 0 || matches!(&done, Ok(d) if d.job_id.is_some()) {

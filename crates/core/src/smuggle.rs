@@ -450,6 +450,7 @@ async fn run_smuggle(
 
             let run = run_probe(
                 engine.connector(),
+                &live.actor,
                 &pt.target,
                 &pt.request_target,
                 &probe,
@@ -809,6 +810,7 @@ struct ProbeRun {
 /// read that times out is the desync hang signal.
 async fn run_probe(
     connector: &oxytalon_net::Connector,
+    actor: &Origin,
     target: &Target,
     request_target: &str,
     probe: &SmuggleProbe,
@@ -848,7 +850,7 @@ async fn run_probe(
     };
 
     // Connect through the one outbound path.
-    let (tcp, addr) = match connector.connect(&target.host, target.port).await {
+    let (tcp, addr) = match connector.connect_as(actor, &target.host, target.port).await {
         Ok(v) => v,
         Err(e) => {
             run.refused = e.code == oxytalon_model::ErrorCode::OutOfScope;

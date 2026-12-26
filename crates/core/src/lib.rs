@@ -19,6 +19,8 @@ pub mod access;
 pub mod active;
 mod active_forms;
 pub mod agent;
+mod agent_names;
+mod agent_tokens;
 pub mod api_authz;
 pub mod api_infer;
 pub mod api_undocumented;
@@ -561,6 +563,8 @@ pub struct Engine {
     intercept: Mutex<hooks::Intercept>,
     /// Agent policy, approval queue and budgets.
     agents: Mutex<agent::AgentState>,
+    /// New host names a person let agents look up.
+    approved_names: Mutex<std::collections::BTreeSet<String>>,
     /// Running jobs' control handles.
     jobs: Mutex<jobs::LiveJobs>,
     /// Hosts a throttled fuzz job paused (`host:port` to until when), so
@@ -772,6 +776,7 @@ impl Engine {
             rules: Mutex::new(Arc::new(rules)),
             ws_rules: Mutex::new(Arc::new(ws_rules)),
             intercept: Mutex::new(hooks::Intercept::default()),
+            approved_names: Mutex::default(),
             agents: Mutex::new(agent::AgentState::new(agent_policy)),
             jobs: Mutex::new(jobs::LiveJobs::new()),
             host_pauses: Mutex::new(fuzz_run::HostPauses::new()),
@@ -801,6 +806,13 @@ impl Engine {
             store_held: lockwatch::Holder::default(),
             reader_held: lockwatch::Holder::default(),
         });
+        let weak = Arc::downgrade(&engine);
+        engine
+            .connector
+            .set_name_gate(move |actor, host, port| match weak.upgrade() {
+                Some(e) => e.may_look_up(actor, host, port),
+                None => Ok(()),
+            });
         lockwatch::start(&engine);
         engine.load_session_tracking()?;
         engine.load_workflow_hooks()?;

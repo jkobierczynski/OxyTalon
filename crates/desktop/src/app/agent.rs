@@ -19,6 +19,7 @@ pub struct AgentUi {
     reject_reason: String,
     pub(super) focus_reason: bool,
     budget_input: String,
+    import_dir_input: String,
     stop_reason: String,
     /// An approve or reject is on its way for this id.
     deciding: Option<u64>,
@@ -34,6 +35,7 @@ impl Default for AgentUi {
             reject_reason: String::new(),
             focus_reason: false,
             budget_input: String::new(),
+            import_dir_input: String::new(),
             stop_reason: String::new(),
             deciding: None,
         }
@@ -123,6 +125,7 @@ impl App {
             }
             Reply::AgentPolicy(p) => {
                 self.agent.budget_input = p.max_requests_per_hour.to_string();
+                self.agent.import_dir_input = p.import_dir.clone().unwrap_or_default();
                 self.agent.state.policy = Some(p);
             }
             Reply::AgentFeed(flows, audit) => self.agent.state.set_feed(&flows, &audit),
@@ -305,6 +308,32 @@ impl App {
                     );
                 }
             });
+        });
+        self.import_folder_row(ui, p.import_dir.as_deref());
+    }
+
+    /// The folder agents may import API descriptions from without asking.
+    fn import_folder_row(&mut self, ui: &mut egui::Ui, current: Option<&str>) {
+        ui.horizontal(|ui| {
+            ui.label("Import folder").on_hover_text(
+                "Agents may import API descriptions from this folder without asking. Any other file waits here for you, also with Auto.",
+            );
+            ui.add(
+                egui::TextEdit::singleline(&mut self.agent.import_dir_input)
+                    .id_salt("agent-import-dir")
+                    .hint_text("none: every file waits for you")
+                    .desired_width(crate::panes::z(320.0)),
+            );
+            let typed = self.agent.import_dir_input.trim();
+            if ui
+                .add_enabled(typed != current.unwrap_or_default(), egui::Button::new("Set"))
+                .clicked()
+            {
+                // The MCP server names files by their real path.
+                let dir = std::fs::canonicalize(typed)
+                    .map_or_else(|_| typed.to_string(), |d| d.to_string_lossy().into_owned());
+                self.backend.set_agent_import_dir(dir);
+            }
         });
     }
 

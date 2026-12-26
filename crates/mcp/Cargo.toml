@@ -11,6 +11,7 @@ publish.workspace = true
 oxytalon-api.workspace = true
 oxytalon-highlight.workspace = true
 oxytalon-model.workspace = true
+regex.workspace = true
 serde_json.workspace = true
 # io-std: the stdio transport.
 tokio = { workspace = true, features = ["io-std"] }

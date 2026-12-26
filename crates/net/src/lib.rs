@@ -6,11 +6,11 @@
 
 use std::collections::HashMap;
 use std::net::{IpAddr, SocketAddr};
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
 use oxytalon_model::scope::normalize_host;
-use oxytalon_model::{Decision, Error, ErrorCode, ScopeLayers, Target};
+use oxytalon_model::{Decision, Error, ErrorCode, NameScope, Origin, ScopeLayers, Target};
 use serde::Serialize;
 use tokio::net::TcpStream;
 use tokio::sync::watch;
@@ -186,6 +186,10 @@ pub struct Resolution {
     /// The addresses come from a hostname resolution override, not DNS.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub overridden: bool,
+    /// Why the name was not looked up: the scope rules refuse it whatever
+    /// its address (only for agents, see `agent_names` in the engine).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub not_looked_up: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -195,6 +199,17 @@ pub struct AddressDecision {
 }
 
 impl Resolution {
+    /// A refusal by name alone: no DNS query was made.
+    pub fn not_looked_up(host: &str, port: u16, why: String) -> Self {
+        Self {
+            host: normalize_host(host),
+            port,
+            addresses: Vec::new(),
+            overridden: false,
+            not_looked_up: Some(why),
+        }
+    }
+
     pub fn allowed(&self) -> impl Iterator<Item = IpAddr> + '_ {
         self.addresses
             .iter()
@@ -219,16 +234,23 @@ impl Resolution {
                     .unwrap_or_default();
                 format!("{} ({}): {layer}{}", self.host, a.ip, a.decision.reason)
             })
-            .unwrap_or_else(|| self.host.clone());
+            .unwrap_or_else(|| match &self.not_looked_up {
+                Some(why) => format!("{}: {why}", self.host),
+                None => self.host.clone(),
+            });
         Error::out_of_scope(format!("out of scope: {why}"))
     }
 }
+
+/// Says whether an actor may have a name looked up (host, port).
+type NameGate = Box<dyn Fn(&Origin, &str, u16) -> Result<(), Error> + Send + Sync>;
 
 #[derive(Clone)]
 pub struct Connector {
     scope: watch::Receiver<Arc<ScopeLayers>>,
     resolver: Resolver,
     net: watch::Receiver<Arc<NetConfig>>,
+    name_gate: Arc<OnceLock<NameGate>>,
 }
 
 impl Connector {
@@ -239,7 +261,31 @@ impl Connector {
             scope,
             resolver,
             net,
+            name_gate: Arc::default(),
         }
+    }
+
+    /// Set the gate [`Connector::connect_as`] asks before a DNS query. Set
+    /// once, for this connector and its clones; a second call changes nothing.
+    pub fn set_name_gate(
+        &self,
+        gate: impl Fn(&Origin, &str, u16) -> Result<(), Error> + Send + Sync + 'static,
+    ) {
+        let _ = self.name_gate.set(Box::new(gate));
+    }
+
+    /// [`Connector::connect`] for an actor: the name gate decides before the
+    /// name leaves the machine. It can only refuse; scope is checked as always.
+    pub async fn connect_as(
+        &self,
+        actor: &Origin,
+        host: &str,
+        port: u16,
+    ) -> Result<(TcpStream, SocketAddr), Error> {
+        if let Some(gate) = self.name_gate.get() {
+            gate(actor, host, port)?;
+        }
+        self.connect(host, port).await
     }
 
     /// Follow these network settings (the engine's live copy).
@@ -293,7 +339,14 @@ impl Connector {
             port,
             addresses,
             overridden,
+            not_looked_up: None,
         })
+    }
+
+    /// Judge a name against the live scope without looking it up. It can only
+    /// refuse; anything else still needs [`Connector::check`].
+    pub fn check_name(&self, host: &str, port: u16) -> NameScope {
+        self.scope.borrow().check_name(&normalize_host(host), port)
     }
 
     /// Decide one already-resolved target against the live scope, without

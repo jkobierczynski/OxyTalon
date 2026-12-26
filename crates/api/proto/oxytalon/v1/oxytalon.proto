@@ -2943,6 +2943,9 @@ message SetAgentPolicyRequest {
   optional string mode = 1;
   // Sends per agent per rolling hour; 0 means no limit; unset keeps it.
   optional uint32 max_requests_per_hour = 2;
+  // The folder agents may import API descriptions from without asking, on
+  // the machine their MCP server runs on; empty closes it, unset keeps it.
+  optional string import_dir = 3;
 }
 message StopAgentsRequest { string reason = 1; }
 message ResumeAgentsRequest {}
@@ -2958,6 +2961,8 @@ message AgentPolicy {
   optional string stop_reason = 6;
   // Sends in the last hour, per agent that made any.
   repeated AgentUsage usage = 7;
+  // Files outside this folder need approval before an agent imports them.
+  optional string import_dir = 8;
 }
 message AgentUsage {
   // "agent:NAME".
@@ -3118,6 +3123,9 @@ message CheckScopeReply {
   // The upstream proxy a connection would go through (no password);
   // empty when direct.
   string upstream = 4;
+  // Set when an agent asked about a name the scope rules refuse whatever its
+  // address: why. No DNS query was made, so there are no addresses.
+  string not_looked_up = 5;
 }
 message AddressDecision {
   string ip = 1;
@@ -5077,6 +5085,9 @@ message ImportApiRequest {
   // A Postman environment file's contents; its enabled values override the
   // collection's own `variable` entries (Postman only).
   bytes env = 6;
+  // The files `data` and `env` were read from, as real paths. An agent's
+  // import from outside the agent policy's import_dir waits for approval.
+  repeated string files = 7;
 }
 message ImportSummary {
   int64 id = 1;

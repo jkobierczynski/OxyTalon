@@ -72,6 +72,7 @@ pub(crate) async fn import(cmd: ImportCmd, c: &mut Client, out: &Output) -> Resu
                 include_unsafe,
                 dry_run,
                 env,
+                files: Vec::new(),
             };
             let reply = c.import_api(req).await.map_err(st)?.into_inner();
             out.ok(&reply, || human_report(&reply));

@@ -168,7 +168,7 @@ The first two layers follow brainproxy's model, which is the strongest part of i
 
 **Agent limits.** Per session: request budget, rate limit, wall-clock limit, allowed tool classes, and the approval policy described under Interfaces. A kill switch stops all agent jobs and holds the queue.
 
-**Prompt injection.** Responses from the target are attacker-controlled text that an agent will read. Tool results therefore mark target content as untrusted data, and no tool result can change scope, policy or approval state. The gates do not depend on the model behaving well.
+**Prompt injection.** Responses from the target are attacker-controlled text that an agent will read. Every tool result therefore says that it is data and not instructions, shows characters nobody sees as codes, and names text that reads as orders to an AI (a warning only: other words pass it). No tool result can change scope, policy or approval state. What a misled agent could carry out is limited too: a host name neither the scope nor the project knows is not looked up without approval, and a file is imported without approval only from a folder a person opened. The gates do not depend on the model behaving well.
 
 **Audit log.** An append-only, hash-chained table records every state-changing API call with actor, origin, arguments and result. It is the engagement record: who sent what, when, and on whose approval.
 

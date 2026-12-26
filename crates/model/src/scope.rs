@@ -314,7 +314,80 @@ impl Decision {
     }
 }
 
+/// What the scope rules say about a name before it is looked up.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum NameScope {
+    /// A layer refuses it whatever address it has; the reason, naming the layer.
+    Refused(String),
+    /// An allow rule of every layer spells out this very name.
+    Named,
+    /// Every layer has a host rule for it, at least one of them a wildcard.
+    Covered,
+    /// Only its address can tell (a rule by cidr alone could match).
+    ByAddress,
+}
+
 impl ScopeLayers {
+    /// Judge `host` by name alone, so a caller can refuse a name without a
+    /// DNS query. This only ever refuses early: a name it does not refuse
+    /// still has to pass [`ScopeLayers::check`] on its resolved address.
+    pub fn check_name(&self, host: &str, port: u16) -> NameScope {
+        let mut layers = Vec::new();
+        match &self.system {
+            SystemScope::Absent => {}
+            SystemScope::Unreadable(why) => {
+                return NameScope::Refused(format!(
+                    "{} scope: the scope file is unreadable ({why})",
+                    Layer::System
+                ));
+            }
+            SystemScope::Present(s) => layers.push((Layer::System, s)),
+        }
+        let Some(engagement) = &self.engagement else {
+            return NameScope::Refused(format!(
+                "{} scope: no engagement is open",
+                Layer::Engagement
+            ));
+        };
+        layers.push((Layer::Engagement, engagement));
+        if let Some(w) = &self.working {
+            layers.push((Layer::Working, w));
+        }
+        let mut best = NameScope::Named;
+        for (layer, scope) in layers {
+            let on_port =
+                |r: &&Rule| r.ports.is_empty() || r.ports.iter().any(|p| p.contains(port));
+            if let Some(r) = scope.deny.iter().filter(on_port).find(|r| {
+                r.cidr.is_none()
+                    && r.path.is_none()
+                    && r.host.as_ref().is_none_or(|h| h.matches(host))
+            }) {
+                return NameScope::Refused(format!("{layer} scope: matches deny rule `{r}`"));
+            }
+            let (mut named, mut covered, mut by_address) = (false, false, false);
+            for r in scope.allow.iter().filter(on_port) {
+                match &r.host {
+                    Some(h) if h.matches(host) && !h.wildcard => named = true,
+                    Some(h) if h.matches(host) => covered = true,
+                    Some(_) => {}
+                    None => by_address = true,
+                }
+            }
+            best = match best {
+                _ if !named && !covered && !by_address => {
+                    return NameScope::Refused(format!(
+                        "{layer} scope: no allow rule names this host and port"
+                    ));
+                }
+                NameScope::ByAddress => NameScope::ByAddress,
+                b if named => b,
+                _ if covered => NameScope::Covered,
+                _ => NameScope::ByAddress,
+            };
+        }
+        best
+    }
+
     pub fn check(&self, t: &Target<'_>) -> Decision {
         match &self.system {
             SystemScope::Absent => {}
@@ -455,6 +528,28 @@ mod tests {
                 "{bad} should be rejected"
             );
         }
+    }
+
+    #[test]
+    fn names_are_judged_without_an_address() {
+        let l = layers(
+            r#"{"allow":[{"host":"a.test"},{"host":"*.w.test","ports":["443"]}],"deny":[{"host":"no.w.test"},{"host":"part.w.test","path":"/x"}]}"#,
+        );
+        assert_eq!(l.check_name("a.test", 80), NameScope::Named);
+        assert_eq!(l.check_name("x.w.test", 443), NameScope::Covered);
+        assert_eq!(l.check_name("part.w.test", 443), NameScope::Covered);
+        for (h, p) in [("x.w.test", 80), ("no.w.test", 443), ("other.test", 443)] {
+            assert!(matches!(l.check_name(h, p), NameScope::Refused(_)), "{h}");
+        }
+        // A rule by address alone could match any name.
+        let mut l = layers(r#"{"allow":[{"cidr":"10.0.0.0/8"}]}"#);
+        assert_eq!(l.check_name("a.test", 80), NameScope::ByAddress);
+        // The narrower layer decides.
+        l.working = Some(scope(r#"{"allow":[{"host":"a.test"}]}"#));
+        assert_eq!(l.check_name("a.test", 80), NameScope::ByAddress);
+        assert!(matches!(l.check_name("b.test", 80), NameScope::Refused(_)));
+        l.engagement = None;
+        assert!(matches!(l.check_name("a.test", 80), NameScope::Refused(_)));
     }
 
     #[test]
