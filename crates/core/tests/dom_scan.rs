@@ -141,6 +141,15 @@ const SAFE_PROTO: &str = r##"<!doctype html><html><head><title>SafeProto</title>
   new URLSearchParams(location.search).forEach(function (v, k) { setDeep(o, k, v); });
 </script></body></html>"##;
 
+// Served at `/exact` alone: any other path below it is a 404, as on most
+// servers.
+const EXACT: &str = r##"<!doctype html><html><head><title>Search</title></head><body>
+<div id="view"></div>
+<script>
+  var q = new URLSearchParams(location.search).get('q');
+  document.getElementById('view').innerHTML = '<h2>Results for ' + q + '</h2>';
+</script></body></html>"##;
+
 /// A lab serving the vulnerable `/vuln` page and the safe `/safe` twin, plus the
 /// open-redirect pair `/openredir` and `/safe-redir`.
 async fn origin() -> u16 {
@@ -171,7 +180,13 @@ async fn origin() -> u16 {
                     // `/vuln/<tracer>` must still serve the vulnerable page and
                     // every other path (including path-seeded `/safe/...`) the
                     // safe one, never the vulnerable page by accident.
-                    let body = if path.starts_with("/vuln-proto") {
+                    let status = match path.starts_with("/exact/") {
+                        true => "404 Not Found",
+                        false => "200 OK",
+                    };
+                    let body = if path == "/exact" {
+                        EXACT
+                    } else if path.starts_with("/vuln-proto") {
                         VULN_PROTO
                     } else if path.starts_with("/safe-proto") {
                         SAFE_PROTO
@@ -189,7 +204,7 @@ async fn origin() -> u16 {
                         SAFE
                     };
                     let resp = format!(
-                        "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: {}\r\n\r\n{body}",
+                        "HTTP/1.1 {status}\r\nContent-Type: text/html\r\nContent-Length: {}\r\n\r\n{body}",
                         body.len()
                     );
                     if c.write_all(resp.as_bytes()).await.is_err() {
@@ -287,6 +302,25 @@ async fn a_fragment_to_inner_html_dom_xss_is_confirmed() {
             .contains("fragment"),
         "{xss:?}"
     );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_page_served_at_one_exact_path_is_scanned() {
+    if !browser_or_skip() {
+        return;
+    }
+    let port = origin().await;
+    let dir = tempfile::tempdir().unwrap();
+    let e = engine(dir.path(), port);
+    let job = e
+        .start_dom_scan(&me(), spec(port, "/exact?q=rope"))
+        .unwrap();
+    let j = wait_done(&e, job.id).await;
+    assert_eq!(j.state, "done", "{j:?}");
+    let f = dom_findings(&e);
+    let xss = f.iter().find(|f| f.check_id == "dom/xss");
+    let xss = xss.unwrap_or_else(|| panic!("nothing found: {f:?}"));
+    assert_eq!((xss.tier, xss.path.as_str()), (Tier::Confirmed, "/exact"));
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]

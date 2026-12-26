@@ -553,3 +553,33 @@ fn break_out_needs_both_angle_brackets() {
     assert!(!breaks_out("\"';"));
     assert!(!breaks_out(""));
 }
+
+#[test]
+fn a_path_segment_is_seeded_in_a_load_of_its_own() {
+    let seed = |source, tracer: &str| SeedSource {
+        source,
+        name: String::new(),
+        tracer: format!("{}{tracer}", crate::TRACER_PREFIX),
+    };
+    let opts = Options {
+        sources: vec![
+            seed(Source::Fragment, "a"),
+            seed(Source::Path, "b"),
+            seed(Source::Message, "c"),
+        ],
+        ..Default::default()
+    };
+    let planned = DomScan::planned(&opts);
+    let mut scan = DomScan::new("https://app.test/p", opts);
+    let mut loads = Vec::new();
+    while let Step::Probe(p) = scan.step() {
+        assert_eq!(p.phase, Phase::Reach);
+        loads.push(p.plants.iter().map(|p| p.source).collect::<Vec<_>>());
+        scan.record(p.id, &[]);
+    }
+    assert_eq!(
+        loads,
+        [vec![Source::Fragment, Source::Message], vec![Source::Path]]
+    );
+    assert_eq!(planned, 2 + 3);
+}
