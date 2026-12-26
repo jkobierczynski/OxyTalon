@@ -7,6 +7,7 @@
 
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, mpsc};
 use std::time::{Duration, Instant};
 
@@ -1189,6 +1190,10 @@ async fn a_linked_browser_pauses_before_a_request_is_signed() {
     let ca = dir.path().join("other-ca");
     let sent = Arc::new(Mutex::new(Vec::<String>::new()));
     let seen = sent.clone();
+    // The answer to one order has the page load again: only when told to, as
+    // a page that leaves takes a frame that stands still with it.
+    let again = Arc::new(AtomicBool::new(false));
+    let load_again = again.clone();
     let origin = https_site(untrusted_leaf(&ca), move |target| {
         Some(match target.split('?').next().unwrap_or_default() {
             "/start" => (
@@ -1210,7 +1215,9 @@ async fn a_linked_browser_pauses_before_a_request_is_signed() {
                  return fetch('/api/orders?n=' + n + '&s=' + signature + '&b=' + nonce.length);\n\
                  }\n\
                  let n = 0;\n\
-                 setInterval(() => { if (++n === 6) location.href = '/start?again'; order(n); }, 300);\n"
+                 setInterval(() => order(++n).then((r) => r.json()).then((said) => {\n\
+                 if (said.again) location.href = '/start?again';\n\
+                 }), 300);\n"
                     .into(),
             ),
             "/frame" => (
@@ -1219,7 +1226,8 @@ async fn a_linked_browser_pauses_before_a_request_is_signed() {
             ),
             "/api/orders" | "/api/frame" => {
                 seen.lock().unwrap().push(target.to_string());
-                ("application/json", "{}".into())
+                let again = target.contains("/orders") && load_again.swap(false, Ordering::SeqCst);
+                ("application/json", format!("{{\"again\":{again}}}"))
             }
             _ => return None,
         })
@@ -1297,6 +1305,7 @@ async fn a_linked_browser_pauses_before_a_request_is_signed() {
     // Before it is signed, each time, also after the page was loaded again.
     let line = format!("{base}/app.js:7");
     q(&["dom", "pause", "--at", &line, "--keep"]).await;
+    again.store(true, Ordering::SeqCst);
     let deadline = Instant::now() + Duration::from_secs(60);
     loop {
         let v = until("stopped at the line", &one_stop, &["dom", "pauses"]).await;
