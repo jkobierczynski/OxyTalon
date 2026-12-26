@@ -71,6 +71,7 @@ fn browser(engine: &Arc<Engine>, tab: u32, loaded_ms: i64) -> tokio::task::JoinH
                     PageAnswer::Value(StateValue::of("the-value".into()))
                 }
                 PageAsk::Value { .. } => PageAnswer::Failed("it is no longer there".into()),
+                _ => PageAnswer::Failed("this browser never pauses".into()),
             };
             engine.answer_browser(&me(), id, said).unwrap();
         }

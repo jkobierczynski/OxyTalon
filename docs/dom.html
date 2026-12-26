@@ -131,7 +131,23 @@ oxytalon dom clear-leads               <span class="c"># forget them all</span><
 oxytalon dom page-value access_token   <span class="c"># prints one value; --area cookie when a name is there twice</span></pre>
 <p>Agents read names, flags and messages with <code>dom_page_state</code>. They can't read a value.</p>
 
-<h2 id="dom-lab">29.8 Lab walkthrough</h2>
+<h2 id="dom-pauses">29.8 Pause before a request is signed</h2>
+<p>Some apps sign or encrypt what they send. <strong>Pauses</strong> in the <strong>Browser</strong> view stops the page before that request leaves, so you can read what went into it and the key it was signed with.</p>
+<img src="screenshots/desktop/browser-pauses.png" alt="A page paused before a request, with the values its code holds" style="max-width:100%;border:1px solid #2a3550;border-radius:8px">
+<ol>
+<li>Type part of the address, such as <code>/api/orders</code>, and press <strong>Pause</strong>. Then use the site.</li>
+<li>When the page stops, the menu says <strong>Browser (paused)</strong>. Choose a call to see its values; right-click one to copy it or send it to the Decoder.</li>
+<li>To stop before the signature is made, choose an older call and press <strong>Pause next time at the start of this function</strong>. Or open the request in History, choose a call under <strong>Sent by</strong>, and press <strong>Pause here next time</strong>.</li>
+<li>Press <strong>Continue</strong>. Only then is the request sent.</li>
+</ol>
+<p>A pause works once, unless you press <strong>Each time</strong>, and is gone when the browser closes. It works for <code>fetch</code> and XHR. For a request from a worker, pause at a place in its code. Calls from before an <code>await</code> have finished, so their values are gone.</p>
+<pre>oxytalon dom pause --request /api/orders   <span class="c"># or --at URL:LINE:COLUMN, or --flow 95 --frame 1; --keep for each time</span>
+oxytalon dom pauses                        <span class="c"># where pages stop, and which stand still</span>
+oxytalon dom paused-values --frame 1       <span class="c"># what a call holds, 0 the newest</span>
+oxytalon dom continue</pre>
+<p>Values may be keys and logins: they are not saved in the project, its log or its audit log. Agents can see where pages stop with <code>dom_pauses_list</code>. They can't pause or continue a page, or read its values.</p>
+
+<h2 id="dom-lab">29.9 Lab walkthrough</h2>
 <ol>
 <li>Enable the module and make sure a Chromium-family browser is on the daemon's machine (a <code>--dry-run</code> names the browser it found).</li>
 <li>Scan a handful of Mutillidae and DVWA pages that build content in JavaScript, at <code>--rate 5</code>. Metasploitable's apps are mostly server-rendered, so expect few or no DOM findings; the captured structures still show how many distinct page templates each app has.</li>

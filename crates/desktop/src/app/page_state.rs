@@ -15,7 +15,7 @@ use oxytalon_model::page_state::{
 use serde::Deserialize;
 use serde_json::{Value, json};
 
-use super::browser::{Answer, answer, draw_cells, row_h};
+use super::browser::{Answer, Section, answer, draw_cells, row_h};
 use super::history::short_code;
 use super::{AMBER, App, RED, View};
 use crate::client::ConnState;
@@ -24,7 +24,7 @@ use crate::panes::z;
 /// Between two questions while the section is shown.
 const EVERY: Duration = Duration::from_secs(2);
 /// Characters of a value shown when the pointer rests on it.
-const HOVER: usize = 2000;
+pub(super) const HOVER: usize = 2000;
 const ENTRY_COLS: [(&str, f32); 4] = [
     ("Where", 230.0),
     ("Name", 230.0),
@@ -77,8 +77,6 @@ struct Revealed {
 
 #[derive(Default)]
 pub(super) struct PageUi {
-    /// This section is shown, not the live DOM.
-    pub(super) open: bool,
     got: Option<Reply>,
     /// Browser and tab picked; none: the page loaded last.
     picked: Option<(u32, u32)>,
@@ -206,7 +204,7 @@ fn hidden(size: u64) -> String {
 }
 
 /// On one line, and no longer than a row can show.
-fn one_line(s: &str) -> String {
+pub(super) fn one_line(s: &str) -> String {
     s.chars()
         .take(HOVER)
         .map(|c| if c.is_control() { ' ' } else { c })
@@ -247,7 +245,12 @@ fn entry_cells(e: &StateEntry, page: &str, r: Option<&Revealed>) -> [String; 4] 
 }
 
 /// A table's titles and rows as wide as its columns need.
-fn wide(ui: &mut egui::Ui, salt: &str, cols: &[(&str, f32)], rows: impl FnOnce(&mut egui::Ui)) {
+pub(super) fn wide(
+    ui: &mut egui::Ui,
+    salt: &str,
+    cols: &[(&str, f32)],
+    rows: impl FnOnce(&mut egui::Ui),
+) {
     let total: f32 = cols.iter().map(|c| z(c.1)).sum();
     egui::ScrollArea::horizontal()
         .id_salt(salt)
@@ -461,7 +464,9 @@ impl App {
 
     /// Leaving the section, or the view, forgets what it showed.
     pub(super) fn page_state_tick(&mut self) {
-        if (self.view != View::Browser || !self.page.open) && self.page.got.is_some() {
+        if (self.view != View::Browser || self.live.section != Section::PageState)
+            && self.page.got.is_some()
+        {
             self.page.forget();
         }
     }

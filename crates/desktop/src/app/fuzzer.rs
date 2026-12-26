@@ -2937,7 +2937,7 @@ impl App {
                             grpc: self.modules.shows("api"),
                             location: "fuzzer",
                             panes_gen: self.panes_gen,
-                            js_miner: self.modules.has_action("jsminer.analyze_flow"),
+                            offers: super::sent_by::Offers::of(&self.modules),
                         },
                     );
                     if shown.settings_changed {

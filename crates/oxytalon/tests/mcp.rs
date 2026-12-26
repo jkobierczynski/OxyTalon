@@ -3721,7 +3721,28 @@ async fn an_agent_reads_which_code_sent_a_request() {
                     }],
                     ..Default::default()
                 }),
-                PageAsk::Value { .. } => panic!("an agent asked for a value"),
+                PageAsk::Pauses => {
+                    use oxytalon_model::pause::*;
+                    let at = PausePoint {
+                        point: 3,
+                        on: PauseOn::Request {
+                            contains: "/pay".into(),
+                        },
+                        keep: true,
+                    };
+                    PageAnswer::Pauses(Pauses {
+                        points: vec![at.clone()],
+                        stops: vec![PageStop {
+                            stop: 1,
+                            tab: 4,
+                            since_ms: 1,
+                            at,
+                            request: "http://a.test/pay".into(),
+                            calls: Vec::new(),
+                        }],
+                    })
+                }
+                other => panic!("an agent asked for {other:?}"),
             };
             let me = Origin::User("t".into());
             browser.answer_browser(&me, a.id, said).unwrap();
@@ -3797,6 +3818,12 @@ async fn an_agent_reads_which_code_sent_a_request() {
         assert_eq!((&shown["tab"], &shown["entries"][0]["name"]), (&json!(4), &json!("sid")), "{v}");
         assert_eq!(shown["console"][0]["about"], json!(["secret"]), "{v}");
         assert!(!v.to_string().contains("0123456789"), "{v}");
+
+        // Where pages stop: to know why one stands still, not to change it
+        // or to read what its code holds.
+        let v = m.ok("dom_pauses_list", json!({}));
+        assert_eq!(v["points"][0]["text"], "request with /pay in its address", "{v}");
+        assert_eq!((&v["stops"][0]["tab"], &v["stops"][0]["request"]), (&json!(4), &json!("http://a.test/pay")));
     })
     .await;
 }

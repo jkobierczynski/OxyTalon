@@ -63,6 +63,7 @@ mod organizer;
 mod page_state;
 mod palette;
 mod panes_settings;
+mod pauses;
 mod pipes;
 mod playbooks;
 mod pools;
@@ -560,6 +561,7 @@ pub struct App {
     dom: dom::DomUi,
     live: browser::BrowserUi,
     page: page_state::PageUi,
+    pauses: pauses::PauseUi,
     upload: upload::UploadUi,
     apiwb: api::ApiUi,
     transform: transform::TransformUi,
@@ -756,6 +758,7 @@ impl App {
             dom: dom::DomUi::default(),
             live: browser::BrowserUi::default(),
             page: page_state::PageUi::default(),
+            pauses: pauses::PauseUi::default(),
             upload: upload::UploadUi::default(),
             apiwb: api::ApiUi::default(),
             transform: transform::TransformUi::default(),
@@ -915,6 +918,7 @@ impl App {
         self.market = marketplace::MarketUi::default();
         self.live = browser::BrowserUi::default();
         self.page.forget();
+        self.pauses = pauses::PauseUi::default();
         self.ext_form = None;
         self.modules.reset();
         self.ext_views.reset();
@@ -1930,6 +1934,13 @@ impl App {
             View::Sessions => RichText::new(count(self.profiles.list.len())),
             View::Collaborator => RichText::new(count(self.collab.unseen as usize)),
             View::Search => RichText::new(count(self.search.unseen())),
+            View::Browser if self.pauses.stopped() > 0 => {
+                let text = RichText::new(format!("{title} (paused)"));
+                match self.view == View::Browser {
+                    true => text,
+                    false => text.color(AMBER),
+                }
+            }
             View::Browser => RichText::new(count(self.live.unseen)),
             View::Marketplace => self.market_tab_label(title),
             _ => RichText::new(title),
@@ -3675,7 +3686,7 @@ impl App {
                     "history"
                 },
                 panes_gen: self.panes_gen,
-                js_miner: self.modules.has_action("jsminer.analyze_flow"),
+                offers: sent_by::Offers::of(&self.modules),
             },
         );
         if shown.settings_changed {
@@ -5333,6 +5344,7 @@ impl eframe::App for App {
         self.search_tick(&ctx);
         self.notes_tick(&ctx);
         self.page_state_tick();
+        self.pauses_tick(&ctx);
         self.market_news();
         self.menus(ui);
         let zone = view_id(self.view).unwrap_or("view");

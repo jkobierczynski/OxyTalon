@@ -1,7 +1,8 @@
 //! The Browser view: what pages of a linked managed browser did with text
 //! from outside them while a person browsed (`ListDomLeads`). A lead is not
 //! a finding; a DOM scan of its page, started from here, is what confirms it. Its other
-//! section, what an open page holds, is in `page_state.rs`.
+//! sections are in `page_state.rs` (what an open page holds) and `pauses.rs`
+//! (pages that stop before a request).
 
 use std::sync::mpsc::{Receiver, TryRecvError};
 use std::time::{Duration, Instant};
@@ -12,7 +13,7 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 
 use super::history::short_code;
-use super::sent_by::{OpenCode, SentBy};
+use super::sent_by::{Offers, OpenCode, SentBy};
 use super::{AMBER, App, RED, View};
 use crate::client::{CodeOf, ConnState};
 use crate::panes::z;
@@ -46,8 +47,18 @@ struct Row {
     last_ms: i64,
 }
 
+/// What the view shows.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(super) enum Section {
+    #[default]
+    Leads,
+    PageState,
+    Pauses,
+}
+
 #[derive(Default)]
 pub(super) struct BrowserUi {
+    pub(super) section: Section,
     rows: Vec<Row>,
     total: u64,
     /// As typed: any part of the page, the name, the value or the code.
@@ -304,7 +315,7 @@ impl App {
     /// Show one lead, from a search.
     pub(super) fn open_lead(&mut self, id: i64) {
         self.view = View::Browser;
-        self.page.open = false;
+        self.live.section = Section::Leads;
         self.live.only = Some(id);
         self.live.selected = Some(id);
         self.live.fresh = false;
@@ -322,7 +333,10 @@ impl App {
         }
         match answer(&mut b.clearing) {
             Some(Ok(_)) => {
-                *b = BrowserUi::default();
+                *b = BrowserUi {
+                    section: b.section,
+                    ..Default::default()
+                };
             }
             Some(Err(e)) => b.error = Some(e),
             None => {}
@@ -350,14 +364,25 @@ impl App {
                 0 => "Live DOM".to_string(),
                 n => format!("Live DOM ({n})"),
             };
-            ui.selectable_value(&mut self.page.open, false, leads)
+            ui.selectable_value(&mut self.live.section, Section::Leads, leads)
                 .on_hover_text("What pages did with text from outside them");
-            ui.selectable_value(&mut self.page.open, true, "Page state")
+            ui.selectable_value(&mut self.live.section, Section::PageState, "Page state")
                 .on_hover_text("What the open page keeps in storage and cookies, and its console");
+            let pauses = match self.pauses.stopped() {
+                0 => RichText::new("Pauses"),
+                // Amber cannot be read on the selected tab's colour.
+                n if self.live.section == Section::Pauses => RichText::new(format!("Pauses ({n})")),
+                n => RichText::new(format!("Pauses ({n})")).color(AMBER),
+            };
+            ui.selectable_value(&mut self.live.section, Section::Pauses, pauses)
+                .on_hover_text(
+                    "Stop a page before it sends a request, and read what its code holds",
+                );
         });
-        if self.page.open {
-            self.page_state_view(ui);
-            return;
+        match self.live.section {
+            Section::Leads => {}
+            Section::PageState => return self.page_state_view(ui),
+            Section::Pauses => return self.pauses_view(ui),
         }
         self.browser_bar(ui);
         if let Some(e) = &self.live.error {
@@ -522,11 +547,11 @@ impl App {
         if l.stack.is_empty() {
             ui.label(RichText::new("The browser did not say which code did it.").weak());
         } else {
-            let js = self.modules.has_action("jsminer.analyze_flow");
+            let offers = Offers::of(&self.modules);
             let of = CodeOf::Lead(row.id);
             self.live
                 .code
-                .calls(ui, of, &l.stack, &self.backend, js, &mut open);
+                .calls(ui, of, &l.stack, &self.backend, offers, &mut open);
         }
         if scan {
             self.open_dom_url(l.page.clone());
