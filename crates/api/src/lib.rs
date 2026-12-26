@@ -21,6 +21,7 @@ use tokio_stream::Stream;
 use tonic::{Request, Response, Status};
 
 pub mod convert;
+pub mod notebook;
 pub mod remote;
 mod signal;
 mod transport;
@@ -3040,11 +3041,28 @@ impl OxyTalon for Service {
         &self,
         req: Request<pb::NotesJsonRequest>,
     ) -> Result<Response<pb::OrganizerJsonReply>, Status> {
-        let f: notes::NoteFilter = from_json(&req.into_inner().json, "note filter")?;
-        let (content, n) = blocking(&self.engine, move |e| e.export_notes(&f)).await?;
-        Ok(json_reply(
-            &serde_json::json!({ "content": content, "notes": n }),
-        ))
+        let x: notes::ExportNotes = from_json(&req.into_inner().json, "note filter")?;
+        let out = blocking(&self.engine, move |e| e.export_notes(&x)).await?;
+        Ok(json_reply(&out))
+    }
+
+    async fn add_note_picture(
+        &self,
+        req: Request<pb::NotesJsonRequest>,
+    ) -> Result<Response<pb::OrganizerJsonReply>, Status> {
+        let actor = self.actor(&req);
+        let p: notes::AddNotePicture = from_json(&req.into_inner().json, "picture")?;
+        let p = blocking(&self.engine, move |e| e.add_note_picture(&actor, &p)).await?;
+        Ok(json_reply(&p))
+    }
+
+    async fn get_note_picture(
+        &self,
+        req: Request<pb::NotesJsonRequest>,
+    ) -> Result<Response<pb::OrganizerJsonReply>, Status> {
+        let n: notes::NoteId = from_json(&req.into_inner().json, "picture request")?;
+        let p = blocking(&self.engine, move |e| e.note_picture(n.id)).await?;
+        Ok(json_reply(&p))
     }
 
     async fn move_replay_sessions(

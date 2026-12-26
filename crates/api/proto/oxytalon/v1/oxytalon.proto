@@ -801,7 +801,7 @@ service OxyTalon {
   // The notebook: the project's own notes, Markdown in folders. A note
   // refers to a flow, a replay session, a finding or another note as
   // [[flow:12]], [[replay:3]], [[finding:7]] or [[note:4]], with a label
-  // as [[flow:12|the login]]. JSON in and out (oxytalon-core's notes
+  // as [[flow:12|the login]], and shows a picture as [[picture:2]]. JSON in and out (oxytalon-core's notes
   // types).
   // {"folder"?, "text"?, "mentions"?: {"kind", "id"}} gives {"notes",
   // "folders"}: the notes without their text.
@@ -817,8 +817,19 @@ service OxyTalon {
   rpc SaveNote(NotesJsonRequest) returns (OrganizerJsonReply);
   // {"id"}. Follows the agent policy; returns the note without its text.
   rpc DeleteNote(NotesJsonRequest) returns (OrganizerJsonReply);
+  // A picture for a note to show: {"data": a PNG image as base64, at most
+  // 8 MiB}. The same picture again is the one already there. A picture no
+  // note shows is deleted: with the note it was in, or after a day.
+  // Audited, without the image; returns {"id", "width", "height", "size",
+  // "sha256", ...}.
+  rpc AddNotePicture(NotesJsonRequest) returns (OrganizerJsonReply);
+  // {"id"} gives {"picture", "data": the PNG image as base64}.
+  rpc GetNotePicture(NotesJsonRequest) returns (OrganizerJsonReply);
   // The notes a ListNotes filter selects as one Markdown text with the
-  // references written out: {"content", "notes"}.
+  // references written out: {"content", "notes", "pictures"}. With
+  // "pictures": the name of a directory beside the text, the text shows
+  // the pictures from there, and "pictures" ({"id", "file"}) lists what the
+  // client writes into it.
   rpc ExportNotes(NotesJsonRequest) returns (OrganizerJsonReply);
   // Move replay sessions into a collection: {"sessions": [ids], "from"?:
   // a whole collection, "to": its new one, empty for none}. A collection

@@ -1261,9 +1261,11 @@ oxytalon notes add "Login" --folder acme --text "The token is not checked in [[f
 oxytalon notes append 1 --text "Same on the mobile API" --on flow:1507      # adds the reference as a line
 oxytalon notes list [--folder acme] [--find token] [--on flow:1432]         # --on: the notes about this request
 oxytalon notes show 1 [--raw]                                               # with what it refers to and who refers to it
+oxytalon notes append 1 --picture login.png                                 # shows a PNG in the note
+oxytalon notes picture 4 --out login.png                                    # gives one back
 oxytalon notes edit 1 [--title T] [--folder F] [--text T | --file F] [--revision N]
 oxytalon notes rm 1
-oxytalon notes export --out notes.md [--folder acme]                        # one Markdown file, references written out
+oxytalon notes export --out notes.md [--folder acme]                        # one Markdown file, its pictures in notes-pictures beside it
 ```
 
 Every note has a revision, so two writers never overwrite each other unseen: a new text based on an older revision is refused. Notes are saved, changed and deleted with an audit entry (`note.create`, `note.append`, `note.update`, `note.delete`) that never holds the text. Agents read notes, write new ones and add to existing ones freely; changing or deleting one goes through the agent policy, so under `ask` a person approves it.
@@ -1271,10 +1273,11 @@ Every note has a revision, so two writers never overwrite each other unseen: a n
 In the desktop app:
 
 - The **Notes** view lists the notes by folder, with **Read** (formatted, with links to click) and **Write**. A note saves itself when you pause, go elsewhere or press Ctrl+S. When an agent or the CLI adds to the note you are writing, both texts are kept; when both changed the same part, you choose.
+- **Paste a screenshot** with Ctrl+V and it is in the note: `[[picture:4]]` in the text, the picture when you read. Click it for its full size. **Paste a piece of a request, a response, JSON or HTML** and it becomes a code block with its colours and line breaks; other text stays as it is. Ctrl+Shift+V makes a code block of any text, and **Paste ▾** has each choice as a menu item. Undo takes a paste back. **Add to note…** takes pictures too.
 - **Every request, Replay session and finding has a line of its own** with the notes that mention it and **Add to note…**. For a request it also shows and edits its comment and highlight. **Add to note…** is in the message's right-click menu too, where it can take the selected text along as a quote, and in History's row menu and the Command Palette.
 - **Export…** writes all notes, or one folder, to a Markdown file.
 
-Screenshot: `docs/screenshots/desktop/notes.png`. Limits: 10,000 notes, 256 KiB each; no pictures in a note.
+Screenshot: `docs/screenshots/desktop/notes.png`. Limits: 10,000 notes, 256 KiB each; 2,000 pictures, PNG, 8 MiB each. A picture that no note shows any more is deleted: with its last note, or a day after it was taken out of a text. Agents can look at pictures (`note_picture_get`) but not add them.
 
 ### Logger (traffic observability)
 
@@ -1335,7 +1338,7 @@ Any other MCP client (Claude Desktop, Cursor, Codex, ...), in the usual `mcpServ
 
 The server speaks MCP 2026-07-28 (stateless: each request names its protocol version in `_meta`; `server/discover`) and the earlier revisions back to 2024-11-05 (the `initialize` handshake), newline-delimited JSON-RPC 2.0. Requests run concurrently and `notifications/cancelled` stops one. Logs go to stderr.
 
-**Tools.** 208 built in (plus one per command of each loaded extension), grouped by what they work on (all reads unless marked; *send* = puts traffic on the wire and passes the agent policy; *change* = changes project state and passes the policy):
+**Tools.** 209 built in (plus one per command of each loaded extension), grouped by what they work on (all reads unless marked; *send* = puts traffic on the wire and passes the agent policy; *change* = changes project state and passes the policy):
 
 | Area | Tools |
 |---|---|
@@ -1355,7 +1358,7 @@ The server speaks MCP 2026-07-28 (stateless: each request names its protocol ver
 | OAST | `oast_new_payload` (change; sends nothing), `oast_payloads`, `oast_interactions` |
 | Collaborator Everywhere | `collab_everywhere_show` (read-only; a person changes it) |
 | Organizer | `organizer_save`, `organizer_update`, `organizer_collection` (changes; send nothing, not held), `organizer_delete` (change), `organizer_list`, `organizer_get`, `organizer_overview`, `organizer_compare`, `organizer_export` |
-| Notes | `notes_list`, `note_get`; `note_add` (writes a new note or adds to one; not held), `note_edit`, `note_delete` (changes) |
+| Notes | `notes_list`, `note_get`, `note_picture_get` (a picture in a note); `note_add` (writes a new note or adds to one; not held), `note_edit`, `note_delete` (changes) |
 | Logger | `logger_timeline` (requests with component, job, identity and test; findings, callbacks, jobs and audited actions; filtered and paged), `logger_trace` (a flow from request to finding, or a finding back to its flows), `logger_table` (every request in chosen columns: fields, headers, values a regex captures), `logger_views_list` |
 | Discovery | `discover_start`, `mine_start` (sends); `miner_inputs_list`, `miner_words_list`, `miner_auto_show`, `wordlists_show` |
 | Highlighter | `highlight_rules_list`, `extracts_list`, `highlight_rule_test`, `highlight_rules_set` (change) |

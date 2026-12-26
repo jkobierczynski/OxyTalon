@@ -453,8 +453,6 @@ pub enum NotesCall {
     Save,
     /// `DeleteNote`.
     Delete,
-    /// `ExportNotes`.
-    Export,
     /// `MoveReplaySessions`.
     Move,
 }
@@ -2231,11 +2229,55 @@ impl Backend {
                 NotesCall::Get => c.get_note(r).await?,
                 NotesCall::Save => c.save_note(r).await?,
                 NotesCall::Delete => c.delete_note(r).await?,
-                NotesCall::Export => c.export_notes(r).await?,
                 NotesCall::Move => c.move_replay_sessions(r).await?,
             }
             .into_inner();
             serde_json::from_str(&reply.json).map_err(|e| Status::internal(e.to_string()))
+        })
+    }
+
+    /// Write notes and their pictures to files on this computer
+    /// (`ExportNotes`), polled by the caller.
+    pub fn export_notes(
+        &self,
+        filter: serde_json::Value,
+        file: PathBuf,
+    ) -> Receiver<Result<serde_json::Value, String>> {
+        self.polled(move |mut c| async move {
+            oxytalon_api::notebook::export(&mut c, filter, &file)
+                .await
+                .map_err(oxytalon_api::to_status)
+        })
+    }
+
+    /// Keep a pasted picture (`AddNotePicture`), made a PNG off the UI
+    /// thread; gives its id.
+    pub fn add_note_picture(&self, image: Arc<egui::ColorImage>) -> Receiver<Result<i64, String>> {
+        self.polled(move |mut c| async move {
+            let png = tokio::task::spawn_blocking(move || png_of(&image))
+                .await
+                .map_err(|e| Status::internal(e.to_string()))?
+                .map_err(Status::invalid_argument)?;
+            let v = oxytalon_api::notebook::add_picture(&mut c, &png)
+                .await
+                .map_err(oxytalon_api::to_status)?;
+            v["id"]
+                .as_i64()
+                .ok_or_else(|| Status::internal("the picture has no id"))
+        })
+    }
+
+    /// A note's picture (`GetNotePicture`), decoded off the UI thread, at
+    /// most `max_side` pixels each way.
+    pub fn note_picture(&self, id: i64, max_side: usize) -> Receiver<Result<Rendered, String>> {
+        self.polled(move |mut c| async move {
+            let (_, png) = oxytalon_api::notebook::picture(&mut c, id)
+                .await
+                .map_err(oxytalon_api::to_status)?;
+            tokio::task::spawn_blocking(move || decode_png(&png, max_side))
+                .await
+                .map_err(|e| Status::internal(e.to_string()))?
+                .map_err(Status::internal)
         })
     }
 
@@ -5872,11 +5914,35 @@ pub fn picture_of(v: &serde_json::Value, max_side: usize) -> Result<Rendered, St
     )
     .map_err(|e| format!("the attachment is not base64: {e}"))?
     .bytes;
-    let icon = eframe::icon_data::from_png_bytes(&png)
+    decode_png(&png, max_side)
+}
+
+fn decode_png(png: &[u8], max_side: usize) -> Result<Rendered, String> {
+    let icon = eframe::icon_data::from_png_bytes(png)
         .map_err(|e| format!("the picture does not decode: {e}"))?;
     let size = [icon.width as usize, icon.height as usize];
     let (rgba, size, cut) = fit_texture(icon.rgba, size, max_side);
     Ok(Rendered { size, rgba, cut })
+}
+
+/// A picture from the clipboard as a PNG file.
+pub fn png_of(image: &egui::ColorImage) -> Result<Vec<u8>, String> {
+    use eframe::icon_data::IconDataExt;
+    let [width, height] = image.resolution().map(|s| s as u32);
+    if width == 0 || height == 0 {
+        return Err("the picture is empty".into());
+    }
+    let rgba = image
+        .pixels()
+        .iter()
+        .flat_map(egui::Color32::to_srgba_unmultiplied)
+        .collect();
+    egui::IconData {
+        rgba,
+        width,
+        height,
+    }
+    .to_png_bytes()
 }
 
 /// A drawn page: RGBA pixels, `[width, height]`, and whether the page went

@@ -385,6 +385,7 @@ impl App {
                 }
             }
             "notes.save" => self.save_note(),
+            "notes.paste-code" => self.note_paste_text(ctx, true),
             "replay.delete" => {
                 if self.replay_confirm_delete.is_none() {
                     self.replay_ask_delete();

@@ -301,6 +301,7 @@ const FIXED: &[Row] = &[
     ("replay.save", "Save", "Replay", &["replay"], "Ctrl+S"),
     ("replay.delete", "Delete the marked sessions", "Replay", &["replay"], "Delete"),
     ("notes.save", "Save the note", "Notes", &["notes"], "Ctrl+S"),
+    ("notes.paste-code", "Paste as a code block", "Notes", &["notes"], "Ctrl+Shift+V"),
     ("agent.approve", "Approve", "Agent", &["agent"], "Ctrl+Enter"),
     ("agent.reject", "Reject, with the reason typed", "Agent", &["agent"], "Ctrl+D"),
     ("agent.reason", "Go to the reason", "Agent", &["agent"], "Ctrl+R"),

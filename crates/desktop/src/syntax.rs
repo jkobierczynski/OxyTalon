@@ -378,6 +378,39 @@ pub fn code_spans(text: &str, page: bool) -> Vec<(Range<usize>, Tok)> {
     out.0
 }
 
+/// The coloured spans of a snippet in the language named as in Markdown;
+/// none for one that is not known. As [`spans`].
+pub fn snippet_spans(text: &str, lang: &str) -> Vec<(Range<usize>, Tok)> {
+    match lang {
+        "http" => {
+            let found = spans(text);
+            if !found.is_empty() {
+                return found;
+            }
+            // Some headers without the line they stand under.
+            const START: &str = "GET / HTTP/1.1\n";
+            spans(&format!("{START}{text}"))
+                .into_iter()
+                .filter(|(r, _)| r.start >= START.len())
+                .map(|(r, t)| (r.start - START.len()..r.end - START.len(), t))
+                .collect()
+        }
+        "json" => {
+            let mut out = Out(Vec::new());
+            script(text.as_bytes(), 0..text.len(), true, &mut out);
+            out.0
+        }
+        "html" | "xml" | "svg" => code_spans(text, true),
+        "js" | "javascript" | "ts" | "typescript" => code_spans(text, false),
+        "css" => {
+            let mut out = Out(Vec::new());
+            css(text.as_bytes(), 0..text.len(), &mut out);
+            out.0
+        }
+        _ => Vec::new(),
+    }
+}
+
 /// The line starting at `start`, without its line feed and a trailing `␍`,
 /// and where the next line starts.
 fn line_at(b: &[u8], start: usize) -> (Range<usize>, usize) {

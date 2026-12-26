@@ -3875,6 +3875,7 @@ version = "0.8.0"
 dependencies = [
  "hyper-util",
  "oxytalon-active",
+ "oxytalon-codec",
  "oxytalon-core",
  "oxytalon-highlight",
  "oxytalon-model",

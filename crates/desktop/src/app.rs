@@ -57,6 +57,7 @@ mod menu;
 mod mine;
 mod msg_panes;
 mod network;
+mod note_pictures;
 mod notes;
 mod organizer;
 mod palette;

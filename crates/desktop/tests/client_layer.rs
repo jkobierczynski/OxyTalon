@@ -4401,6 +4401,30 @@ fn notes_and_collections_through_the_client_layer() {
     let list = polled(h.backend.notes_json(NotesCall::List, json!({ "text": "" })));
     assert_eq!(list["folders"], json!(["auth"]));
 
+    // A pasted picture is kept, read back as it was and exported beside the
+    // notes.
+    let red = egui::Color32::from_rgb(200, 10, 20);
+    let mut image = egui::ColorImage::filled([3, 2], egui::Color32::WHITE);
+    image[(2, 1)] = red;
+    let picture = polled(h.backend.add_note_picture(image.into()));
+    let shown = polled(h.backend.note_picture(picture, 1024));
+    assert_eq!((shown.size, shown.cut), ([3, 2], false));
+    assert_eq!(shown.rgba[20..], [200, 10, 20, 255]);
+    let req = json!({ "id": id, "append": Ref::picture(picture).markup() });
+    polled(h.backend.notes_json(NotesCall::Save, req));
+    let out = dir.path().join("notes.md");
+    let written = polled(h.backend.export_notes(json!({}), out.clone()));
+    assert_eq!(
+        (&written["notes"], &written["pictures"]),
+        (&json!(1), &json!(1))
+    );
+    let pictures = std::path::PathBuf::from(written["directory"].as_str().unwrap());
+    assert_eq!(std::fs::read_dir(pictures).unwrap().count(), 1);
+    assert!(std::fs::read_to_string(&out).unwrap().contains("!["));
+    let none = h.backend.note_picture(picture + 1, 1024);
+    let none = none.recv_timeout(Duration::from_secs(30)).unwrap();
+    assert!(none.err().unwrap().starts_with("not_found"));
+
     h.backend.create_replay(flow);
     let s = h.reply("a session", |r| match r {
         Reply::ReplayCreated(s) => Some(s.clone()),

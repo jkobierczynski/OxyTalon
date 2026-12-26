@@ -1,11 +1,12 @@
 //! `oxytalon notes`: the project's notebook. Markdown notes in folders that
-//! refer to flows, replay sessions, findings and other notes.
+//! refer to flows, replay sessions, findings and other notes, and show
+//! pictures.
 
-use std::io::Read;
+use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 
 use clap::{Args, Subcommand};
-use oxytalon_api::{Client, pb};
+use oxytalon_api::{Client, notebook, pb};
 use oxytalon_model::{Error, ErrorCode};
 use serde_json::{Map, Value, json};
 
@@ -37,6 +38,13 @@ pub(crate) struct TextArgs {
     file: Option<PathBuf>,
 }
 
+#[derive(Args, Clone, Default)]
+pub(crate) struct PictureArgs {
+    /// Show this PNG image at its end, such as a screenshot. Repeatable.
+    #[arg(long = "picture", value_name = "FILE")]
+    pictures: Vec<PathBuf>,
+}
+
 #[derive(Subcommand)]
 pub(crate) enum NotesCmd {
     /// List the notes, the last changed first.
@@ -64,8 +72,10 @@ pub(crate) enum NotesCmd {
         /// or note:4. Repeatable.
         #[arg(long, value_name = "KIND:ID", value_parser = parse_ref)]
         on: Vec<Value>,
+        #[command(flatten)]
+        pictures: PictureArgs,
     },
-    /// Add text at the end of a note.
+    /// Add text or pictures at the end of a note.
     Append {
         id: i64,
         #[command(flatten)]
@@ -73,6 +83,15 @@ pub(crate) enum NotesCmd {
         /// Refer to this in a line at its end. Repeatable.
         #[arg(long, value_name = "KIND:ID", value_parser = parse_ref)]
         on: Vec<Value>,
+        #[command(flatten)]
+        pictures: PictureArgs,
+    },
+    /// Save a picture of a note ([[picture:4]]) as a PNG file.
+    Picture {
+        id: i64,
+        /// The file to write on this machine; `-` for stdout.
+        #[arg(long, value_name = "FILE")]
+        out: PathBuf,
     },
     /// Change a note's title or folder, or replace its text.
     Edit {
@@ -90,7 +109,8 @@ pub(crate) enum NotesCmd {
     },
     /// Delete a note. What it refers to stays.
     Rm { id: i64 },
-    /// Write notes to one Markdown file.
+    /// Write notes to one Markdown file, and their pictures to a directory
+    /// beside it (NAME-pictures).
     Export {
         #[command(flatten)]
         filter: FilterArgs,
@@ -105,7 +125,7 @@ impl NotesCmd {
     pub(crate) fn raw(&self) -> bool {
         match self {
             NotesCmd::Show { raw, .. } => *raw,
-            NotesCmd::Export { out, .. } => is_stdio(out),
+            NotesCmd::Export { out, .. } | NotesCmd::Picture { out, .. } => is_stdio(out),
             _ => false,
         }
     }
@@ -172,6 +192,27 @@ impl TextArgs {
         std::fs::read_to_string(&path)
             .map(Some)
             .map_err(|e| Error::invalid(format!("cannot read {}: {e}", path.display())))
+    }
+}
+
+impl PictureArgs {
+    /// Hand the pictures to the daemon; the references that show them.
+    async fn add(self, c: &mut Client) -> Result<Vec<Value>, Error> {
+        let mut images = Vec::new();
+        for path in &self.pictures {
+            let png = std::fs::read(path)
+                .map_err(|e| Error::invalid(format!("cannot read {}: {e}", path.display())))?;
+            images.push((path, png));
+        }
+        let mut out = Vec::new();
+        for (path, png) in images {
+            let p = notebook::add_picture(c, &png).await.map_err(|mut e| {
+                e.message = format!("{}: {}", path.display(), e.message);
+                e
+            })?;
+            out.push(json!({ "kind": "picture", "id": p["id"] }));
+        }
+        Ok(out)
     }
 }
 
@@ -274,20 +315,49 @@ pub(crate) async fn notes(cmd: NotesCmd, c: &mut Client, out: &Output) -> Result
             title,
             folder,
             text: body,
-            on,
+            mut on,
+            pictures,
         } => {
-            let body = with_refs(body.read()?, &on);
+            let body = body.read()?;
+            on.extend(pictures.add(c).await?);
+            let body = with_refs(body, &on);
             let spec = json!({ "title": title, "folder": folder, "body": body });
             let v = read(c.save_note(req(&spec)).await)?;
             out.ok(&v, || format!("wrote note {}", row(&v).trim_start()));
         }
-        NotesCmd::Append { id, text: body, on } => {
-            let body = with_refs(body.read()?, &on);
+        NotesCmd::Append {
+            id,
+            text: body,
+            mut on,
+            pictures,
+        } => {
+            let body = body.read()?;
+            on.extend(pictures.add(c).await?);
+            let body = with_refs(body, &on);
             if body.is_empty() {
-                return Err(Error::invalid("give --text, --file or --on"));
+                return Err(Error::invalid("give --text, --file, --on or --picture"));
             }
             let v = read(c.save_note(req(&json!({ "id": id, "append": body }))).await)?;
             out.ok(&v, || format!("added to note {}", row(&v).trim_start()));
+        }
+        NotesCmd::Picture { id, out: file } => {
+            let (mut v, png) = notebook::picture(c, id).await?;
+            let wrote = |r: std::io::Result<()>| {
+                r.map_err(|e| Error::invalid(format!("cannot write {}: {e}", file.display())))
+            };
+            if is_stdio(&file) {
+                return wrote(std::io::stdout().write_all(&png));
+            }
+            wrote(std::fs::write(&file, &png))?;
+            v["file"] = json!(file);
+            out.ok(&v, || {
+                format!(
+                    "picture {id} ({} × {}) written to {}",
+                    v["width"],
+                    v["height"],
+                    file.display()
+                )
+            });
         }
         NotesCmd::Edit {
             id,
@@ -320,17 +390,18 @@ pub(crate) async fn notes(cmd: NotesCmd, c: &mut Client, out: &Output) -> Result
             out.ok(&v, || format!("deleted note {}", row(&v).trim_start()));
         }
         NotesCmd::Export { filter, out: file } => {
-            let v = read(c.export_notes(req(&filter.json())).await)?;
-            let content = text(&v["content"]);
             if is_stdio(&file) {
-                print!("{content}");
+                let v = read(c.export_notes(req(&filter.json())).await)?;
+                print!("{}", text(&v["content"]));
                 return Ok(());
             }
-            std::fs::write(&file, content)
-                .map_err(|e| Error::invalid(format!("cannot write {}: {e}", file.display())))?;
-            let r = json!({ "file": file, "notes": v["notes"], "bytes": content.len() });
-            out.ok(&r, || {
-                format!("exported {} notes to {}", v["notes"], file.display())
+            let v = notebook::export(c, filter.json(), &file).await?;
+            out.ok(&v, || {
+                let done = format!("exported {} notes to {}", v["notes"], file.display());
+                match v["directory"].as_str() {
+                    Some(d) => format!("{done}, and {} pictures to {d}", v["pictures"]),
+                    None => done,
+                }
             });
         }
     }

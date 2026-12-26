@@ -131,6 +131,50 @@ fn steps(p: &Path) {
         md.contains("## Roles") && md.contains("(replay #1: one)"),
         "{md}"
     );
+
+    // A picture in, out by itself and with an export.
+    let png = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../desktop/assets/icon-256.png"
+    );
+    fails(&["notes", "append", &id, "--picture", file.to_str().unwrap()]);
+    let n = ok(&[
+        "notes",
+        "append",
+        &id,
+        "--text",
+        "looks like",
+        "--picture",
+        png,
+    ]);
+    assert!(
+        n["body"]
+            .as_str()
+            .unwrap()
+            .ends_with("looks like\n\n[[picture:1]]\n"),
+        "{n}"
+    );
+    let same = |path: &str| assert_eq!(std::fs::read(path).unwrap(), std::fs::read(png).unwrap());
+    let copy = p.join("copy.png");
+    let copy = copy.to_str().unwrap();
+    let r = ok(&["notes", "picture", "1", "--out", copy]);
+    assert_eq!(
+        (&r["width"], &r["height"]),
+        (&256.into(), &256.into()),
+        "{r}"
+    );
+    same(copy);
+    let md = p.join("all notes.md");
+    let r = ok(&["notes", "export", "--out", md.to_str().unwrap()]);
+    assert_eq!(r["pictures"], 1, "{r}");
+    let text = std::fs::read_to_string(&md).unwrap();
+    assert!(
+        text.contains("![picture](<all notes-pictures/picture-1.png>)"),
+        "{text}"
+    );
+    same(p.join("all notes-pictures/picture-1.png").to_str().unwrap());
+
     ok(&["notes", "rm", &id]);
     fails(&["notes", "show", &id]);
+    fails(&["notes", "picture", "1", "--out", copy]);
 }

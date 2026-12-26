@@ -9,6 +9,8 @@ use serde_json::{Map, Value, json};
 use tonic::Status;
 
 use crate::Ctx;
+pub(crate) use notes::take_picture;
+
 use crate::render::{self, DEFAULT_PART_BYTES, MAX_FIELD, MAX_PART_BYTES, clip};
 
 mod access;

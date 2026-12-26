@@ -1,6 +1,6 @@
 //! The notebook (migration 46): a project's own notes, as Markdown text in
 //! folders. A note can refer to what the project holds (`[[flow:12]]`,
-//! `[[replay:3]]`, `[[finding:7]]`, `[[note:4]]`, each also with a label:
+//! `[[replay:3]]`, `[[finding:7]]`, `[[note:4]]`, `[[picture:2]]`, each also with a label:
 //! `[[flow:12|the login]]`); the references of every note are kept in a
 //! table of their own, so a flow can name the notes that mention it.
 //!
@@ -15,7 +15,7 @@ use rusqlite::{OptionalExtension, Row, Transaction, params};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
-use crate::{Store, append_audit_tx, db_err, now_ms};
+use crate::{Store, append_audit_tx, db_err, note_pictures, now_ms};
 
 pub(crate) const MIGRATION: &str = r#"
 CREATE TABLE notes (
@@ -57,14 +57,17 @@ pub enum RefKind {
     Replay,
     Finding,
     Note,
+    /// See [`crate::note_pictures`].
+    Picture,
 }
 
 impl RefKind {
-    pub const ALL: [RefKind; 4] = [
+    pub const ALL: [RefKind; 5] = [
         RefKind::Flow,
         RefKind::Replay,
         RefKind::Finding,
         RefKind::Note,
+        RefKind::Picture,
     ];
 
     pub fn as_str(self) -> &'static str {
@@ -73,6 +76,7 @@ impl RefKind {
             RefKind::Replay => "replay",
             RefKind::Finding => "finding",
             RefKind::Note => "note",
+            RefKind::Picture => "picture",
         }
     }
 
@@ -82,6 +86,7 @@ impl RefKind {
             RefKind::Replay => "replay_sessions",
             RefKind::Finding => "findings",
             RefKind::Note => "notes",
+            RefKind::Picture => "note_pictures",
         }
     }
 }
@@ -333,7 +338,7 @@ fn write_refs(tx: &Transaction<'_>, id: i64, body: &str) -> Result<(), Error> {
         )
         .map_err(db_err)?;
     }
-    Ok(())
+    note_pictures::mark_used(tx)
 }
 
 fn audit(
@@ -476,6 +481,12 @@ impl Store {
         let tx = self.conn.transaction().map_err(db_err)?;
         tx.execute("DELETE FROM notes WHERE id = ?1", [id])
             .map_err(db_err)?;
+        let pictures: Vec<i64> = note_refs(&n.body)
+            .into_iter()
+            .filter(|r| r.kind == RefKind::Picture)
+            .map(|r| r.id)
+            .collect();
+        note_pictures::drop_unused(&tx, &pictures)?;
         let s = &n.summary;
         audit(&tx, actor, "note.delete", id, &s.title, &s.folder, &n.body)?;
         tx.commit().map_err(db_err)?;
@@ -539,6 +550,9 @@ impl Store {
             RefKind::Replay => "name",
             RefKind::Finding => "title || ' (' || severity || ') on ' || host",
             RefKind::Note => "title",
+            RefKind::Picture => {
+                "width || ' × ' || height || ', ' || ((size + 1023) / 1024) || ' KiB'"
+            }
         };
         self.conn
             .query_row(
