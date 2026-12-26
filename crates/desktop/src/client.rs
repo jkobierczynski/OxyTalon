@@ -4972,6 +4972,21 @@ impl Backend {
                 .set_agent_policy(pb::SetAgentPolicyRequest {
                     mode,
                     max_requests_per_hour,
+                    import_dir: None,
+                })
+                .await?;
+            Ok(Reply::AgentPolicy(r.into_inner()))
+        });
+    }
+
+    /// Set the folder agents may import from without asking; empty closes it.
+    pub fn set_agent_import_dir(&self, dir: String) {
+        self.call("SetAgentPolicy", move |mut c| async move {
+            let r = c
+                .set_agent_policy(pb::SetAgentPolicyRequest {
+                    mode: None,
+                    max_requests_per_hour: None,
+                    import_dir: Some(dir),
                 })
                 .await?;
             Ok(Reply::AgentPolicy(r.into_inner()))
@@ -5070,6 +5085,7 @@ impl Backend {
                     include_unsafe,
                     dry_run,
                     env,
+                    files: Vec::new(),
                 })
                 .await?;
             Ok(Reply::Imported(Box::new(r.into_inner())))

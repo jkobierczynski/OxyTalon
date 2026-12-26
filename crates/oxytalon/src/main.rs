@@ -804,6 +804,14 @@ enum PolicyCmd {
         /// Requests per agent per rolling hour; 0 means no limit.
         #[arg(long)]
         max_requests_per_hour: Option<u32>,
+        /// Agents may import API descriptions from this folder without
+        /// asking. Any other file on the machine waits for approval, in
+        /// every mode.
+        #[arg(long, value_name = "DIR", conflicts_with = "no_import_dir")]
+        import_dir: Option<PathBuf>,
+        /// Close the import folder again.
+        #[arg(long)]
+        no_import_dir: bool,
     },
 }
 
@@ -2907,6 +2915,16 @@ async fn approvals(cmd: ApprovalsCmd, c: &mut Client, out: &Output) -> Result<()
     Ok(())
 }
 
+/// The real path of the folder agents may import from.
+fn import_folder(dir: &Path) -> Result<String, Error> {
+    let real = std::fs::canonicalize(dir)
+        .map_err(|e| Error::invalid(format!("{}: {e}", dir.display())))?;
+    if !real.is_dir() {
+        return Err(Error::invalid(format!("{} is not a folder", dir.display())));
+    }
+    Ok(real.to_string_lossy().into_owned())
+}
+
 fn human_policy(p: &pb::AgentPolicy) -> String {
     let mut s = format!(
         "mode: {} ({})\nbudget: {} requests per agent per hour\nkill switch: {}",
@@ -2934,6 +2952,10 @@ fn human_policy(p: &pb::AgentPolicy) -> String {
             "off".to_string()
         }
     );
+    s.push_str(&match &p.import_dir {
+        Some(d) => format!("\nimports: agents may read {d}; other files wait for approval"),
+        None => "\nimports: every file waits for approval".to_string(),
+    });
     for u in &p.usage {
         s.push_str(&format!(
             "\n  {}: {} requests in the last hour",
@@ -2949,13 +2971,22 @@ async fn agent(cmd: AgentCmd, c: &mut Client, out: &Output) -> Result<(), Error>
         AgentCmd::Policy(PolicyCmd::Set {
             mode,
             max_requests_per_hour,
+            import_dir,
+            no_import_dir,
         }) => {
-            if mode.is_none() && max_requests_per_hour.is_none() {
-                return Err(Error::invalid("give --mode and/or --max-requests-per-hour"));
+            let import_dir = match import_dir {
+                Some(d) => Some(import_folder(&d)?),
+                None => no_import_dir.then(String::new),
+            };
+            if mode.is_none() && max_requests_per_hour.is_none() && import_dir.is_none() {
+                return Err(Error::invalid(
+                    "give --mode, --max-requests-per-hour or --import-dir",
+                ));
             }
             c.set_agent_policy(pb::SetAgentPolicyRequest {
                 mode,
                 max_requests_per_hour,
+                import_dir,
             })
             .await
         }

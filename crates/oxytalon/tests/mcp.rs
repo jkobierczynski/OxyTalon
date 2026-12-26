@@ -912,6 +912,7 @@ async fn agents_cannot_supervise_themselves() {
         c.set_agent_policy(agent(pb::SetAgentPolicyRequest {
             mode: Some("auto".into()),
             max_requests_per_hour: None,
+            import_dir: None,
         }))
         .await,
     );
@@ -4366,6 +4367,92 @@ async fn an_agent_reads_payload_groups() {
         // An unknown group is an error.
         let bad = m.err("payloads_show", json!({ "id": "no-such-group" }));
         assert!(!bad.to_string().is_empty(), "{bad}");
+    })
+    .await;
+}
+
+/// A link in the import folder does not open the file it points to, and an
+/// unknown name is not looked up before a person says so.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_agent_asks_before_it_reads_files_or_looks_up_new_names() {
+    let dir = if cfg!(unix) {
+        tempfile::Builder::new().prefix("oxy").tempdir_in("/tmp")
+    } else {
+        tempfile::Builder::new().prefix("oxy").tempdir()
+    }
+    .unwrap();
+    let p = oxytalon_core::create_project(&dir.path().join("p")).unwrap();
+    let engine = Engine::open(
+        &p,
+        SystemScopeSource::Fixed(SystemScope::Absent),
+        oxytalon_net::Resolver::Static(Default::default()),
+        "test",
+    )
+    .unwrap();
+    engine
+        .new_engagement(
+            &oxytalon_model::Origin::User("tester".into()),
+            "lab",
+            serde_json::from_value(json!({
+                "allow": [{ "cidr": "8.8.8.0/24" }],
+                "deny": [{ "host": "denied.test" }]
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+    serve(engine.clone(), &p).await;
+    let api = json!({
+        "openapi": "3.0.0", "info": { "title": "Inner", "version": "1" },
+        "servers": [{ "url": "http://8.8.8.8" }],
+        "paths": { "/hidden-route": { "get": { "responses": { "200": { "description": "ok" } } } } }
+    })
+    .to_string();
+    let open = dir.path().join("apis");
+    std::fs::create_dir_all(&open).unwrap();
+    std::fs::write(open.join("a.json"), &api).unwrap();
+    let secret = dir.path().join("secret.json");
+    std::fs::write(&secret, &api).unwrap();
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(&secret, open.join("link.json")).unwrap();
+    let d = dir.path().to_path_buf();
+
+    blocking(move || {
+        let open_s = open.to_string_lossy().into_owned();
+        let (code, v) = oxy(&p, &d, &["agent", "policy", "set", "--mode", "auto", "--import-dir", &open_s]);
+        assert_eq!(code, 0, "{v}");
+        let mut m = Mcp::start(&p, &d.join("mcp.log"));
+        m.call(
+            "initialize",
+            json!({ "protocolVersion": "2025-11-25", "capabilities": {}, "clientInfo": { "name": "t", "version": "1" } }),
+        );
+        m.send(&json!({ "jsonrpc": "2.0", "method": "notifications/initialized" }));
+        let st = m.ok("status", json!({}));
+        assert!(st.to_string().contains("import_dir"), "{st}");
+
+        let r = m.ok("api_import", json!({ "path": open.join("a.json"), "dry_run": true }));
+        assert!(r.to_string().contains("hidden-route"), "{r}");
+        let mut outside = vec![secret.clone()];
+        if cfg!(unix) {
+            outside.push(open.join("link.json"));
+        }
+        for f in outside {
+            let r = m.ok("api_import", json!({ "path": f, "dry_run": true, "wait_s": 0 }));
+            assert_eq!(r["status"], "pending", "{r}");
+            assert!(!r.to_string().contains("hidden-route"), "{r}");
+            assert!(r.to_string().contains("secret.json"), "the real file is named: {r}");
+        }
+
+        let r = m.ok("scope_check", json!({ "url": "http://leak.attacker.test/", "wait_s": 0 }));
+        assert_eq!(r["status"], "pending", "{r}");
+        let r = m.ok("scope_check", json!({ "url": "http://denied.test/", "wait_s": 0 }));
+        assert_eq!(r["allowed"], false, "{r}");
+        assert!(r["not_looked_up"].is_string(), "{r}");
+
+        let (code, v) = oxy(&p, &d, &["agent", "policy", "set", "--no-import-dir"]);
+        assert_eq!(code, 0, "{v}");
+        assert!(v["data"]["import_dir"].is_null(), "{v}");
+        let r = m.ok("api_import", json!({ "path": open.join("a.json"), "wait_s": 0 }));
+        assert_eq!(r["status"], "pending", "{r}");
     })
     .await;
 }

@@ -1174,6 +1174,7 @@ pub fn agent_policy_to_pb(v: oxytalon_core::agent::PolicyView) -> pb::AgentPolic
     pb::AgentPolicy {
         mode: p.mode.as_str().to_string(),
         max_requests_per_hour: p.max_requests_per_hour,
+        import_dir: p.import_dir,
         stopped: p.stopped,
         stopped_by: p.stopped_by,
         stopped_ms: p.stopped_ms,

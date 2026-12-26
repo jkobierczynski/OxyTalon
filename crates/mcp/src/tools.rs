@@ -1823,6 +1823,7 @@ async fn status(ctx: &Ctx) -> R {
             },
             "max_requests_per_hour": p.max_requests_per_hour,
             "requests_last_hour": used,
+            "import_dir": p.import_dir,
             "stopped": p.stopped,
             "pending_approvals": mine,
         },
@@ -1852,8 +1853,8 @@ async fn scope_check(ctx: &Ctx, a: &Args<'_>) -> R {
         "host_override": r.overridden,
         "upstream_proxy": if r.upstream.is_empty() { Value::Null } else { json!(r.upstream) },
         "addresses": r.addresses,
-    }))
         "not_looked_up": Some(r.not_looked_up).filter(|w| !w.is_empty()),
+    }))
 }
 
 async fn flows_query(ctx: &Ctx, a: &Args<'_>) -> R {

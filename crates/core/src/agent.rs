@@ -80,6 +80,11 @@ pub struct AgentPolicy {
     /// Sends (requests put on the wire) per agent name in any rolling hour.
     /// 0 means no limit.
     pub max_requests_per_hour: u32,
+    /// The folder an agent may import API descriptions from without asking
+    /// (on the machine its MCP server runs on). Any other file needs a
+    /// person's approval, in every mode.
+    #[serde(default)]
+    pub import_dir: Option<String>,
     /// The kill switch: every agent call is refused.
     pub stopped: bool,
     pub stopped_by: Option<String>,
@@ -92,6 +97,7 @@ impl Default for AgentPolicy {
         Self {
             mode: PolicyMode::Ask,
             max_requests_per_hour: DEFAULT_MAX_REQUESTS_PER_HOUR,
+            import_dir: None,
             stopped: false,
             stopped_by: None,
             stopped_ms: None,
@@ -355,6 +361,14 @@ pub enum Action {
         port: u16,
         path: Option<String>,
     },
+    /// Import API descriptions read from `files`, outside the folder the
+    /// agent policy opens. Always held: a file on the tester's machine may
+    /// be anything. The bytes are those read when the agent asked, and the
+    /// agent sees nothing of them before a person approves.
+    ApiImport {
+        spec: Box<crate::import::ImportSpec>,
+        files: Vec<String>,
+    },
     JobControl {
         id: i64,
         op: JobOp,
@@ -590,6 +604,7 @@ impl Action {
             Action::TemplateScanStart(_) => "template_scan.start",
             Action::TemplateDirsSet { .. } => "templates.dirs.set",
             Action::ScopeCheck { .. } => "scope.check",
+            Action::ApiImport { .. } => "api.import",
             Action::JobControl {
                 op: JobOp::Pause, ..
             } => "job.pause",
@@ -660,6 +675,7 @@ pub enum Outcome {
     Suppress(Box<crate::suppress::SuppressRules>),
     TemplateSettings(Box<crate::templates::TemplateSettings>),
     ScopeChecked(Box<oxytalon_net::Resolution>),
+    Imported(Box<crate::import::ImportReport>),
     InterceptRules(Box<crate::intercept_rules::InterceptRulesView>),
     Module(Box<crate::modules::ModuleInfo>),
     Extension(Box<crate::extensions::ExtensionView>),
@@ -1070,6 +1086,47 @@ impl Engine {
         self.store_policy(actor, next, "agent.policy.set", args)
     }
 
+    /// Set the folder agents may import API descriptions from without
+    /// asking; `None` closes it. People only.
+    pub fn set_agent_import_dir(
+        &self,
+        actor: &Origin,
+        dir: Option<&str>,
+    ) -> Result<PolicyView, Error> {
+        human_only(actor, "choose the folder agents import from")?;
+        let dir = dir
+            .map(str::trim)
+            .filter(|d| !d.is_empty())
+            .map(crate::import::check_import_dir)
+            .transpose()?;
+        let mut next = self.agents().policy.clone();
+        next.import_dir = dir;
+        let args = serde_json::json!({ "import_dir": next.import_dir });
+        self.store_policy(actor, next, "agent.policy.set", args)
+    }
+
+    /// Import an API description for `actor`. An agent's import that was
+    /// read from files outside the policy's folder waits for a person.
+    pub async fn import_api_from(
+        self: &Arc<Self>,
+        actor: &Origin,
+        spec: crate::import::ImportSpec,
+        files: Vec<String>,
+    ) -> Result<Performed, Error> {
+        let dir = self.agents().policy.import_dir.clone();
+        let free = |f: &String| {
+            dir.as_deref()
+                .is_some_and(|d| crate::import::is_inside(d, f))
+        };
+        if !matches!(actor, Origin::Agent(_)) || files.iter().all(free) {
+            let r = self.import_api(actor, spec).await?;
+            return Ok(Performed::Done(Outcome::Imported(Box::new(r))));
+        }
+        self.require_module("import")?;
+        let spec = Box::new(spec);
+        self.perform(actor, Action::ApiImport { spec, files }).await
+    }
+
     /// The kill switch: refuse every agent call from now on and reject
     /// everything pending. People only. Persisted: a restarted daemon keeps
     /// agents stopped.
@@ -1340,6 +1397,10 @@ impl Engine {
             }
             Action::ScopeCheck { host, port, .. } => {
                 hold = self.name_standing(host, *port)? == Standing::New;
+                0
+            }
+            Action::ApiImport { .. } => {
+                hold = true;
                 0
             }
             Action::TemplateDirsSet { dirs } => {
@@ -2207,6 +2268,12 @@ impl Engine {
                 ),
                 serde_json::json!({ "host": host, "port": port, "path": path }),
             ),
+            Action::ApiImport { spec, files } => (
+                format!(
+                    "{} as an API description and read its contents: {}",
+                    if spec.dry_run { "preview" } else { "import" },
+                    files.join(", ")
+                ),
                 serde_json::json!({
                     "files": files,
                     "bytes": spec.data.len() + spec.env.len(),
@@ -3189,6 +3256,10 @@ impl Engine {
                 .check(&host, port, path.as_deref())
                 .await
                 .map(|r| Outcome::ScopeChecked(Box::new(r))),
+            Action::ApiImport { spec, .. } => self
+                .import_api(&a, *spec)
+                .await
+                .map(|r| Outcome::Imported(Box::new(r))),
             Action::TemplateDirsSet { dirs } => {
                 blocking(Box::new(move |e| {
                     e.set_template_dirs(&a, dirs)
