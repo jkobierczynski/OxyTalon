@@ -1790,6 +1790,10 @@ async fn run(cli: Cli, out: &Output) -> Result<ExitCode, Error> {
     result
 }
 
+/// How long `browser --hold` goes on trying to remove the profile of a
+/// browser that has exited.
+const HOLD_CLEANUP: std::time::Duration = std::time::Duration::from_secs(60);
+
 /// `browser --hold`: open a linked browser and stay until it exits. The two
 /// lines are what `oxytalon_browser::holder` reads. Whoever started this may
 /// be gone by the second, so failing to write it is no error.
@@ -1811,6 +1815,16 @@ async fn hold_browser(c: &mut Client, opts: &oxytalon_browser::Options) -> Resul
         .await
         .map_err(|e| Error::internal(e.to_string()))??;
     say(serde_json::json!({ "launched": launched, "waited": true, "exited": exited }));
+    if !exited.profile_removed {
+        // Nobody waits for this process any more, so it can be patient with
+        // helper processes of a browser that was killed. A profile that
+        // stays even so goes with a later launch.
+        let _ = tokio::task::spawn_blocking(move || {
+            let dir = std::path::Path::new(&launched.profile_dir);
+            oxytalon_browser::profile::remove_retrying(dir, HOLD_CLEANUP)
+        })
+        .await;
+    }
     Ok(ExitCode::SUCCESS)
 }
 
@@ -5006,6 +5020,28 @@ fn decoding_summary(d: &pb::Decoding) -> String {
     s
 }
 
+/// What in a page sent a flow: one line, then the rest of the call stack.
+fn human_source(s: &pb::RequestSource) -> String {
+    let s = oxytalon_api::convert::request_source_from_pb(s.clone());
+    let mut out = format!("\nsent by {}", s.sent_by());
+    if s.redirected {
+        out += ", after a redirect";
+    }
+    if s.tab > 0 {
+        out += &format!("  tab {}", s.tab);
+    }
+    if !s.page.is_empty() {
+        out += &format!("\npage {}", s.page);
+    }
+    for f in s.stack.iter().skip(1) {
+        if let Some(after) = &f.after {
+            out += &format!("\n  -- {after} --");
+        }
+        out += &format!("\n  from {f}");
+    }
+    out
+}
+
 fn human_flow(f: &pb::Flow) -> String {
     let mut s = format!(
         "flow {}  {} {}://{}:{}{}  {}\norigin {}  started {}  ip {}  ttfb {}  total {}",
@@ -5033,6 +5069,9 @@ fn human_flow(f: &pb::Flow) -> String {
     }
     if let Some(e) = &f.error {
         s += &format!("\nerror {e}");
+    }
+    if let Some(src) = &f.source {
+        s += &human_source(src);
     }
     let message = |title: &str, m: &pb::FlowMessage| {
         let mut out = format!("\n--- {title} ---\n");

@@ -134,7 +134,8 @@ async fn https_origin(key: Arc<rustls::sign::CertifiedKey>) -> Origin2 {
 }
 
 /// [`https_origin`] with pages of its own: `page` gives the content type and
-/// body for a request target, or `None` for the small page.
+/// body for a request target (`redirect` and where to), or `None` for the
+/// small page.
 async fn https_site(
     key: Arc<rustls::sign::CertifiedKey>,
     page: impl Fn(&str) -> Option<(&'static str, String)> + Send + Sync + 'static,
@@ -209,10 +210,15 @@ async fn https_site(
                             ("text/html", small.to_string())
                         });
                     heads.lock().unwrap().push(head);
-                    let resp = format!(
-                        "HTTP/1.1 200 OK\r\nContent-Type: {kind}\r\nContent-Length: {}\r\n\r\n{body}",
-                        body.len()
-                    );
+                    let resp = match kind {
+                        "redirect" => format!(
+                            "HTTP/1.1 302 Found\r\nLocation: {body}\r\nContent-Length: 0\r\n\r\n"
+                        ),
+                        _ => format!(
+                            "HTTP/1.1 200 OK\r\nContent-Type: {kind}\r\nContent-Length: {}\r\n\r\n{body}",
+                            body.len()
+                        ),
+                    };
                     if s.write_all(resp.as_bytes()).await.is_err() {
                         return;
                     }
@@ -573,6 +579,42 @@ fn stop(pid: u32) {
     assert!(status.unwrap().success());
 }
 
+/// Why a profile may still be there: what is in it and which processes were
+/// started with it or hold a browser.
+fn what_holds(profile: &Path) -> String {
+    let mut out = String::from("left in it:\n");
+    let mut dirs = vec![profile.to_path_buf()];
+    let mut lines = 0;
+    while let Some(d) = dirs.pop() {
+        for e in std::fs::read_dir(&d).into_iter().flatten().flatten() {
+            if e.file_type().is_ok_and(|t| t.is_dir()) {
+                dirs.push(e.path());
+            }
+            if lines < 60 {
+                out += &format!("  {}\n", e.path().display());
+            }
+            lines += 1;
+        }
+    }
+    out += &format!("  ({lines} entries)\nremoving it now: ");
+    out += &format!("{:?}\n", std::fs::remove_dir_all(profile));
+    if cfg!(unix)
+        && let Ok(ps) = Command::new("ps")
+            .args(["-axww", "-o", "pid=,ppid=,stat=,etime=,command="])
+            .output()
+    {
+        let name = profile.file_name().unwrap().to_string_lossy().to_string();
+        out += "processes:\n";
+        for l in String::from_utf8_lossy(&ps.stdout).lines() {
+            if l.contains(&name) || l.contains("--hold") {
+                out += &format!("  {}\n", l.chars().take(300).collect::<String>());
+            }
+        }
+    }
+    out
+}
+
+#[cfg(unix)]
 async fn wait_until(what: &str, limit: Duration, done: impl Fn() -> bool) {
     let deadline = Instant::now() + limit;
     while !done() {
@@ -703,10 +745,15 @@ async fn a_linked_browser_works_and_its_labels_stay_inside() {
     // The browser ends: whoever held it takes the profile away.
     assert!(profile.exists());
     stop(pid);
-    wait_until("the profile stayed", Duration::from_secs(30), || {
-        !profile.exists()
-    })
-    .await;
+    let deadline = Instant::now() + Duration::from_secs(90);
+    while profile.exists() {
+        assert!(
+            Instant::now() < deadline,
+            "the profile stayed\n{}",
+            what_holds(&profile)
+        );
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
 
     // The holder ends: the browser does not run on without its link.
     #[cfg(unix)]
@@ -724,6 +771,131 @@ async fn a_linked_browser_works_and_its_labels_stay_inside() {
         })
         .await;
     }
+}
+
+/// Every flow of a linked browser says what in the page sent it: the
+/// function and the calls before it, also from before an `await`, a line of
+/// HTML, a worker, a redirect, a preflight and a WebSocket. A `debugger`
+/// line does not stop the page although the link uses the debugger.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_linked_browser_says_which_code_sent_each_request() {
+    if browser().is_none() {
+        return;
+    }
+    let dir = tempdir();
+    let (p, _engine) = serve_project(dir.path()).await;
+    let ca = dir.path().join("other-ca");
+    let other = https_origin(untrusted_leaf(&ca)).await;
+    let elsewhere = format!("https://127.0.0.1:{}/elsewhere", other.port);
+    let origin = https_site(untrusted_leaf(&ca), move |target| match target {
+        "/start" => Some((
+            "text/html",
+            "<!doctype html>\n<title>t</title>\n<img src=/picture>\n<script src=/app.js></script>\n\
+             <iframe src=/frame></iframe>"
+                .into(),
+        )),
+        "/frame" => Some(("text/html", "<script>fetch('/framed')</script>".into())),
+        "/app.js" => Some((
+            "text/javascript",
+            format!(
+                "async function checkout() {{\n  await new Promise(r => setTimeout(r, 20));\n  sign();\n}}\n\
+                 function sign() {{\n  debugger;\n  fetch('/signed');\n  fetch('/moved');\n}}\n\
+                 function connect() {{ new WebSocket('wss://' + location.host + '/socket') }}\n\
+                 function ask() {{ fetch('{elsewhere}', {{ headers: {{ 'X-A': '1' }} }}).catch(() => 0) }}\n\
+                 checkout(); connect(); ask(); new Worker('/worker.js');\n"
+            ),
+        )),
+        "/moved" => Some(("redirect", "/landed".into())),
+        "/worker.js" => Some((
+            "text/javascript",
+            "function work() { fetch('/worked') }\nwork()".into(),
+        )),
+        _ => None,
+    })
+    .await;
+    let base = format!("https://127.0.0.1:{}", origin.port);
+    let (pp, url) = (p.clone(), format!("{base}/start"));
+    let (code, v) = blocking(move || {
+        let args = ["browser", "--url", &url, "--browser-arg=--headless=new"];
+        oxy(&pp, &args, Duration::from_secs(90))
+    })
+    .await;
+    assert_eq!(code, 0, "{v}");
+    let pid = v["data"]["launched"]["pid"].as_u64().unwrap() as u32;
+
+    let paths = [
+        "/start",
+        "/picture",
+        "/app.js",
+        "/signed",
+        "/moved",
+        "/landed",
+        "/socket",
+        "/elsewhere",
+        "/worked",
+        "/framed",
+    ];
+    let q = async |args: Vec<String>| {
+        let pp = p.clone();
+        blocking(move || {
+            let args: Vec<&str> = args.iter().map(String::as_str).collect();
+            let (code, v) = oxy(&pp, &args, Duration::from_secs(30));
+            assert_eq!(code, 0, "{v}");
+            v["data"].clone()
+        })
+        .await
+    };
+    let deadline = Instant::now() + Duration::from_secs(60);
+    let mut flows = std::collections::HashMap::new();
+    for path in paths {
+        let row = loop {
+            let found = q(vec![
+                "flows".into(),
+                "query".into(),
+                format!("path:{path} AND sent_by:*"),
+            ])
+            .await;
+            if let Some(f) = found["flows"].get(0) {
+                break f.clone();
+            }
+            assert!(Instant::now() < deadline, "nobody sent {path}: {found}");
+            tokio::time::sleep(Duration::from_millis(200)).await;
+        };
+        let id = row["id"].to_string();
+        let shown = q(vec!["flows".into(), "show".into(), id]).await;
+        let source = shown["source"].clone();
+        assert!(source.is_object(), "{shown}");
+        flows.insert(path, (row, source));
+    }
+    let sent_by = |path: &str| flows[path].0["sent_by"].as_str().unwrap().to_string();
+    assert_eq!(sent_by("/start"), "browser");
+    assert_eq!(sent_by("/picture"), format!("{base}/start:3"));
+    assert_eq!(sent_by("/app.js"), format!("{base}/start:4"));
+    assert_eq!(sent_by("/signed"), format!("sign ({base}/app.js:7:3)"));
+    assert_eq!(sent_by("/moved"), format!("sign ({base}/app.js:8:3)"));
+    assert_eq!(sent_by("/landed"), sent_by("/moved"));
+    assert_eq!(flows["/landed"].1["redirected"], true);
+    assert_eq!(flows["/moved"].1["redirected"], false);
+    assert!(sent_by("/socket").starts_with("connect ("));
+    // The browser asks first on its own; it names the code it asks for.
+    assert_eq!(flows["/elsewhere"].0["method"], "OPTIONS");
+    assert_eq!(flows["/elsewhere"].1["kind"], "preflight");
+    assert!(sent_by("/elsewhere").starts_with("ask ("));
+    assert!(sent_by("/worked").starts_with(&format!("work ({base}/worker.js:1:")));
+    // Through the `await`, back to who called it.
+    let stack = flows["/signed"].1["stack"].as_array().unwrap();
+    let calls: Vec<_> = stack
+        .iter()
+        .map(|f| f["function"].as_str().unwrap())
+        .collect();
+    assert_eq!(calls[..2], ["sign", "checkout"], "{stack:?}");
+    assert!(stack.iter().any(|f| f["after"] == "await"), "{stack:?}");
+    for path in paths {
+        assert_eq!(flows[path].0["tab"], 1, "{path}");
+    }
+    assert_eq!(flows["/signed"].0["page"], format!("{base}/start"));
+    assert_eq!(flows["/framed"].0["page"], format!("{base}/frame"));
+    stop(pid);
 }
 
 /// Why a browser cannot be opened comes from the background process in its

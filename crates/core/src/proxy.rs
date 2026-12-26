@@ -12,6 +12,7 @@ pub use oxytalon_proxy::CaInfo;
 use oxytalon_proxy::{CaHandle, CertificateAuthority, FlowSink, Proxy, ProxyConfig};
 use tokio::sync::oneshot;
 
+use crate::request_source::source_key;
 use crate::{Engine, EventKind};
 
 /// The most PEM text a CA import takes, certificate and key each.
@@ -53,7 +54,7 @@ struct Sink(Weak<Engine>);
 impl FlowSink for Sink {
     /// Storing is synchronous SQLite and file I/O, so it runs on the blocking
     /// pool, never on the proxy's async workers.
-    fn record(&self, flow: NewFlow) {
+    fn record(&self, flow: NewFlow, label: Option<String>) {
         let Some(engine) = self.0.upgrade() else {
             return;
         };
@@ -61,21 +62,26 @@ impl FlowSink for Sink {
         if !engine.keep_proxy_flow(&mut flow) {
             return;
         }
-        tokio::task::spawn_blocking(move || {
-            if let Err(e) = engine.record_flow(flow) {
-                tracing::warn!(error = %e, "could not record flow");
-            }
+        let key = source_key(&flow, label);
+        tokio::task::spawn_blocking(move || match engine.record_flow(flow) {
+            Ok(id) => engine.flow_arrived(id, key),
+            Err(e) => tracing::warn!(error = %e, "could not record flow"),
         });
     }
 
     /// The handshake is recorded and the messages stored off the relay's path.
     /// Not recorded under history logging: relayed without capture.
-    fn record_websocket(&self, flow: NewFlow) -> Option<Box<dyn oxytalon_proxy::WsSink>> {
+    fn record_websocket(
+        &self,
+        flow: NewFlow,
+        label: Option<String>,
+    ) -> Option<Box<dyn oxytalon_proxy::WsSink>> {
         let mut flow = flow;
         if !self.0.upgrade()?.keep_proxy_flow(&mut flow) {
             return None;
         }
-        Some(crate::ws::capture(self.0.clone(), flow))
+        let key = source_key(&flow, label);
+        Some(crate::ws::capture(self.0.clone(), flow, key))
     }
 }
 

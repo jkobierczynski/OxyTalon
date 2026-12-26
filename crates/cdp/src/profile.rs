@@ -165,7 +165,9 @@ impl Profile {
     }
 }
 
-fn remove_retrying(dir: &Path, patience: Duration) -> std::io::Result<()> {
+/// Remove the profile directory `dir`, trying again for `patience` while
+/// helper processes of its browser still write to it.
+pub fn remove_retrying(dir: &Path, patience: Duration) -> std::io::Result<()> {
     let deadline = std::time::Instant::now() + patience;
     loop {
         match std::fs::remove_dir_all(dir) {

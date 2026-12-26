@@ -3642,6 +3642,100 @@ async fn an_agent_lists_and_previews_transform_tags() {
     .await;
 }
 
+/// An agent reads what in a page sent a request of a linked browser: in a
+/// list, by a query, and with the call stack.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_agent_reads_which_code_sent_a_request() {
+    use oxytalon_core::request_source::{SourceKey, SourceReport};
+    use oxytalon_model::{RequestSource, SourceFrame, SourceKind};
+    let dir = if cfg!(unix) {
+        tempfile::Builder::new().prefix("oxy").tempdir_in("/tmp")
+    } else {
+        tempfile::Builder::new().prefix("oxy").tempdir()
+    }
+    .unwrap();
+    let p = oxytalon_core::create_project(&dir.path().join("p")).unwrap();
+    let engine = Engine::open(
+        &p,
+        SystemScopeSource::Fixed(SystemScope::Absent),
+        oxytalon_net::Resolver::System,
+        "test",
+    )
+    .unwrap();
+    let me = Origin::User("t".into());
+    let scope: Scope = serde_json::from_str(r#"{"allow":[{"cidr":"127.0.0.1/32"}]}"#).unwrap();
+    engine.new_engagement(&me, "source", scope).unwrap();
+    let frame = |function: &str, after: Option<&str>| SourceFrame {
+        function: function.into(),
+        url: "http://a.test/app.js".into(),
+        line: 12,
+        column: 7,
+        after: after.map(Into::into),
+    };
+    let source = RequestSource {
+        kind: SourceKind::Script,
+        page: "http://a.test/cart".into(),
+        tab: 2,
+        stack: vec![frame("sign", None), frame("checkout", Some("await"))],
+        ..Default::default()
+    };
+    let key = SourceKey::Label("t-1".into());
+    engine
+        .report_request_sources(&me, vec![SourceReport { key, source }])
+        .unwrap();
+    let port = origin(Default::default()).await;
+    let proxy = engine
+        .start_proxy(&me, "127.0.0.1:0".parse().unwrap(), false)
+        .await
+        .unwrap();
+    let mut s = tokio::net::TcpStream::connect(proxy).await.unwrap();
+    let req = format!(
+        "GET http://127.0.0.1:{port}/pay HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\n\
+         X-OxyTalon-Page: t-1\r\nConnection: close\r\n\r\n"
+    );
+    s.write_all(req.as_bytes()).await.unwrap();
+    s.read_to_end(&mut Vec::new()).await.unwrap();
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while engine
+        .query_flows("sent_by:*", 1, None, false)
+        .unwrap()
+        .flows
+        .is_empty()
+    {
+        assert!(Instant::now() < deadline, "the flow got no source");
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    serve(engine.clone(), &p).await;
+    let d = dir.path().to_path_buf();
+
+    blocking(move || {
+        let mut m = Mcp::start(&p, &d.join("mcp.log"));
+        m.call(
+            "initialize",
+            json!({ "protocolVersion": "2025-11-25", "capabilities": {}, "clientInfo": { "name": "t", "version": "1" } }),
+        );
+        m.send(&json!({ "jsonrpc": "2.0", "method": "notifications/initialized" }));
+        let sign = "sign (http://a.test/app.js:12:7)";
+        let list = m.ok("flows_query", json!({ "query": "sent_by~sign AND tab=2" }));
+        let row = &list["flows"][0];
+        assert_eq!(row["sent_by"], sign, "{list}");
+        assert_eq!(row["page"], "http://a.test/cart");
+        let f = m.ok("flow_get", json!({ "id": row["id"] }));
+        assert_eq!(
+            f["flow"]["source"],
+            json!({
+                "kind": "script",
+                "sent_by": sign,
+                "page": "http://a.test/cart",
+                "tab": 2,
+                "stack": [sign, "(await) checkout (http://a.test/app.js:12:7)"],
+            }),
+            "{f}"
+        );
+    })
+    .await;
+}
+
 /// An agent lists the built-in playbooks and previews the new-target sweep
 /// by name without starting anything.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

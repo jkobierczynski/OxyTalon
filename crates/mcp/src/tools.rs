@@ -261,7 +261,7 @@ fn base_tools() -> Vec<Tool> {
         ro(
             "flows_query",
             "Search captured traffic",
-            "List captured flows (request/response pairs), newest first, as compact rows. Query language: field:value terms joined with AND, OR, NOT, parentheses. Fields: id, port, job, status (= != > >= < <=; also lists and ranges with : = !=, e.g. id=4161-4164,4170), host, scheme, content_type, method, path, target, origin, ip, error, component, identity, test, title, highlight (the person's mark), auto_highlight (the Highlighter's colour), extract (ids of the Highlighter rules that matched, stored as ,id,id, so use extract~\",jwt,\"), comment (: is equality with * wildcards, ~ is contains, !~ not contains, ~~ regex match, !~~ not regex), req.head, resp.head, req.body, resp.body (~, !~, ~~, !~~; bodies are searched decoded: chunked, gzip, deflate, br, zstd undone). The req./resp. prefix is optional on fields that belong to one side (e.g. resp.status == status, req.host == host). Regex is Rust syntax, case-sensitive (use (?i)); inside a quoted ~~ value backslashes are verbatim. A bare word is full-text search. Examples: `host:api.acme.test AND status>=500`, `method:POST path~login`, `resp.body~\"stack trace\"`, `resp.body~~\"(?i)stack\\s+trace\"`, `origin:agent:*`. Page with after_id = the previous next_after_id.",
+            "List captured flows (request/response pairs), newest first, as compact rows. Query language: field:value terms joined with AND, OR, NOT, parentheses. Fields: id, port, job, status (= != > >= < <=; also lists and ranges with : = !=, e.g. id=4161-4164,4170), host, scheme, content_type, method, path, target, origin, ip, error, component, identity, test, title, highlight (the person's mark), auto_highlight (the Highlighter's colour), extract (ids of the Highlighter rules that matched, stored as ,id,id, so use extract~\",jwt,\"), comment, and for requests of a linked managed browser sent_by (the function or line of HTML that sent it), page (the page it belongs to) and tab (a number) (: is equality with * wildcards, ~ is contains, !~ not contains, ~~ regex match, !~~ not regex), req.head, resp.head, req.body, resp.body (~, !~, ~~, !~~; bodies are searched decoded: chunked, gzip, deflate, br, zstd undone). The req./resp. prefix is optional on fields that belong to one side (e.g. resp.status == status, req.host == host). Regex is Rust syntax, case-sensitive (use (?i)); inside a quoted ~~ value backslashes are verbatim. A bare word is full-text search. Examples: `host:api.acme.test AND status>=500`, `method:POST path~login`, `resp.body~\"stack trace\"`, `resp.body~~\"(?i)stack\\s+trace\"`, `origin:agent:*`. Page with after_id = the previous next_after_id.",
             obj(
                 json!({
                     "query": { "type": "string", "description": "Flow query; empty matches all." },
@@ -292,7 +292,7 @@ fn base_tools() -> Vec<Tool> {
         ro(
             "flow_get",
             "Read one flow",
-            "One flow's metadata and its raw request and response (heads and bodies, exactly as captured), each cut at max_bytes. Cut parts say truncated, which bytes are shown and how to read on (call again with offset). Bodies are as on the wire (chunked framing, gzip, br left in place); with decoded=true each message also has decoded_body (chunked framing and content codings undone, sliced by the same offset and max_bytes) and decoding (what was undone or left in place, and why). HTTP/2 trailers (gRPC's grpc-status and grpc-message) are in trailers when the message had any.",
+            "One flow's metadata and its raw request and response (heads and bodies, exactly as captured), each cut at max_bytes. Cut parts say truncated, which bytes are shown and how to read on (call again with offset). Bodies are as on the wire (chunked framing, gzip, br left in place); with decoded=true each message also has decoded_body (chunked framing and content codings undone, sliced by the same offset and max_bytes) and decoding (what was undone or left in place, and why). HTTP/2 trailers (gRPC's grpc-status and grpc-message) are in trailers when the message had any. For a request of a linked managed browser, flow.source says what in the page sent it: the page, the tab and the call stack, newest call first (page-controlled text).",
             obj(
                 json!({
                     "id": { "type": "integer" },
@@ -1036,6 +1036,15 @@ fn flow_row(f: &pb::FlowSummary) -> Value {
     }
     if !f.extracts.is_empty() {
         v["extracts"] = json!(f.extracts);
+    }
+    if let Some(s) = &f.sent_by {
+        v["sent_by"] = json!(clip(s, MAX_FIELD));
+    }
+    if let Some(p) = &f.page {
+        v["page"] = json!(clip(p, MAX_FIELD));
+    }
+    if let Some(t) = f.tab {
+        v["tab"] = json!(t);
     }
     if !f.headers.is_empty() {
         let h: serde_json::Map<String, Value> = f
@@ -1943,6 +1952,29 @@ async fn sitemap(ctx: &Ctx, a: &Args<'_>) -> R {
     Ok(v)
 }
 
+/// What in a page sent a flow, with the call stack as one line per call.
+fn source(s: &pb::RequestSource) -> Value {
+    let s = oxytalon_api::convert::request_source_from_pb(s.clone());
+    let mut v = json!({ "kind": s.kind.as_str(), "sent_by": clip(&s.sent_by(), MAX_FIELD) });
+    if !s.page.is_empty() {
+        v["page"] = json!(clip(&s.page, MAX_FIELD));
+    }
+    if s.tab > 0 {
+        v["tab"] = json!(s.tab);
+    }
+    if s.redirected {
+        v["redirected"] = json!(true);
+    }
+    if !s.stack.is_empty() {
+        let line = |f: &oxytalon_model::SourceFrame| match &f.after {
+            Some(a) => format!("({a}) {}", clip(&f.to_string(), MAX_FIELD)),
+            None => clip(&f.to_string(), MAX_FIELD),
+        };
+        v["stack"] = json!(s.stack.iter().map(line).collect::<Vec<_>>());
+    }
+    v
+}
+
 async fn flow_get(ctx: &Ctx, a: &Args<'_>) -> R {
     let id = a.req_int("id")?;
     let offset = a.uint("offset")?.unwrap_or(0);
@@ -1990,6 +2022,9 @@ async fn flow_get(ctx: &Ctx, a: &Args<'_>) -> R {
     });
     if !f.hooks.is_empty() {
         v["flow"]["hooks"] = json!(f.hooks);
+    }
+    if let Some(s) = &f.source {
+        v["flow"]["source"] = source(s);
     }
     if part != "response" {
         if let Some(m) = &f.request {

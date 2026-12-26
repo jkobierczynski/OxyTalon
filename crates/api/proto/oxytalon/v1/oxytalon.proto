@@ -221,6 +221,11 @@ service OxyTalon {
   // The daemon cannot see the launch; this call writes it to the audit log
   // (`browser.launch`) so the engagement record shows it.
   rpc RecordBrowserLaunch(RecordBrowserLaunchRequest) returns (RecordBrowserLaunchReply);
+  // What in a page sent each request of a linked managed browser, by the
+  // label the browser put on it (`ProxyStatusReply.page_label`). Stored with
+  // the flow that carried the label, before or after it was recorded; a
+  // flow's source is never replaced. People only; nothing is sent.
+  rpc ReportRequestSources(ReportRequestSourcesRequest) returns (ReportRequestSourcesReply);
 
   // Live events from the daemon's event bus.
   rpc Subscribe(SubscribeRequest) returns (stream Event);
@@ -3511,6 +3516,54 @@ message RecordBrowserLaunchRequest {
   bool linked = 6;
 }
 message RecordBrowserLaunchReply {}
+// One call of a call stack.
+message SourceFrame {
+  // Empty: a function without a name, or code outside any function.
+  string function = 1;
+  string url = 2;
+  // From 1; 0: not known.
+  uint32 line = 3;
+  uint32 column = 4;
+  // On the first call of an earlier task: what the calls above it waited
+  // for (`await`, `setTimeout`, ...).
+  optional string after = 5;
+}
+// What in a page of a linked managed browser sent a request. The names and
+// addresses are the page's own: untrusted text.
+message RequestSource {
+  // script (the call stack says which), parser (the page's HTML or CSS),
+  // preload, preflight or other (the browser itself: an address typed, a
+  // link followed).
+  string kind = 1;
+  // The document that asked and its line (from 1; 0: not known), for parser.
+  string url = 2;
+  uint32 line = 3;
+  // The page it was sent from.
+  string page = 4;
+  // The browser tab, counted from 1 in each launch; 0: none (a service worker).
+  uint32 tab = 5;
+  // It follows a redirect: the rest is about the first request.
+  bool redirected = 6;
+  // Newest call first, at most 50.
+  repeated SourceFrame stack = 7;
+}
+message SourceReport {
+  oneof request {
+    // The label the browser put on the request.
+    string label = 1;
+    // The `Sec-WebSocket-Key` of a WebSocket handshake.
+    string websocket_key = 2;
+  }
+  RequestSource source = 3;
+}
+message ReportRequestSourcesRequest {
+  // At most 1000.
+  repeated SourceReport reports = 1;
+}
+message ReportRequestSourcesReply {
+  // Flows that got their source now; the other reports wait for theirs.
+  uint32 stored = 1;
+}
 message Lagged { uint64 missed = 1; }
 // Text fields are cut to 2048 bytes.
 message FlowRecorded {
@@ -3594,6 +3647,12 @@ message FlowSummary {
   // not set), and the ids of the rules that matched.
   optional string auto_highlight = 33;
   repeated string extracts = 34;
+  // What in a page of a linked browser sent it (`sign (https://.../app.js:12:7)`,
+  // a line of HTML, `browser`), that page, and the browser tab, counted from
+  // 1 in each launch. Unset: not known. `GetFlow` has the call stack.
+  optional string sent_by = 35;
+  optional string page = 36;
+  optional uint32 tab = 37;
 }
 
 message HighlightRule {
@@ -3871,6 +3930,8 @@ message Flow {
   optional FlowMessage original_response = 20;
   // What the hook pipeline did, in order.
   repeated HookEvent hooks = 21;
+  // What in a page sent it, when a linked browser said so.
+  optional RequestSource source = 22;
 }
 message HookEvent {
   // "match_replace", "intercept" or "pipeline".

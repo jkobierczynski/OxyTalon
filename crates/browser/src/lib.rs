@@ -45,6 +45,7 @@ use oxytalon_model::{Error, ErrorCode};
 pub use oxytalon_cdp::snapshot;
 pub mod holder;
 pub mod link;
+mod source;
 pub mod spawn;
 
 /// Browser discovery, profiles and the command line live in `oxytalon-cdp`,

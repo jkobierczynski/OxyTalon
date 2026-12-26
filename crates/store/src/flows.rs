@@ -170,6 +170,15 @@ pub struct FlowSummary {
     /// Ids of the Highlighter rules that matched.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub extracts: Vec<String>,
+    /// What in a page of a linked browser sent it (a function and its place
+    /// in a script, a line of HTML), that page's address, and the browser
+    /// tab, counted from 1 in each launch.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub sent_by: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub page: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub tab: Option<u32>,
     /// Header values asked for with [`FlowReader::query_with_headers`],
     /// by the name as asked (`Server`, `req:Authorization`); repeated
     /// headers joined with `, `. Absent headers are left out.
@@ -668,8 +677,8 @@ const SUMMARY_COLS: &str = "id, origin, scheme, host, port, method, path, target
     started_ms, duration_ms, resp_content_type, has_response, resp_body_len, error, http_version, \
     ip, tls, req_content_type, req_body_len, ttfb_ms, \
     COALESCE(component, CASE WHEN origin = 'proxy' THEN 'proxy' END), job_id, identity, test, \
-    title, highlight, comment, resp_head, auto_highlight, extracts";
-const N_SUMMARY: usize = 31;
+    title, highlight, comment, resp_head, auto_highlight, extracts, sent_by, page, tab";
+const N_SUMMARY: usize = 34;
 /// The body hashes are those of the body search sees: the decoded body when
 /// decoding changed it (NULL when that is empty), else the raw body.
 const CONFIRM_COLS: &str = "req_head, resp_head, \
@@ -723,6 +732,9 @@ fn summary(r: &Row<'_>) -> rusqlite::Result<FlowSummary> {
         comment: r.get::<_, Option<String>>(27)?.map(&mut t),
         auto_highlight: r.get(29)?,
         extracts: crate::highlight::extracts_ids(r.get::<_, Option<String>>(30)?.as_deref()),
+        sent_by: r.get::<_, Option<String>>(31)?.map(&mut t),
+        page: r.get::<_, Option<String>>(32)?.map(&mut t),
+        tab: r.get(33)?,
         ..Default::default()
     };
     let (server, location, set_cookies) = r
