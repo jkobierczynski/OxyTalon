@@ -137,7 +137,7 @@ Each module links to its section in **[docs/FEATURES.md](docs/FEATURES.md)**, wh
 | [**Param Miner**](docs/FEATURES.md#param-miner-hidden-inputs) | Hidden query, body, JSON, header and cookie inputs; names learned from traffic; cache-key (poisoning) analysis. |
 | [**API import**](docs/FEATURES.md#api-import-openapi-swagger-har-postman-graphql) | OpenAPI, Swagger, HAR, Postman, GraphQL and gRPC (`.proto`) as ready-to-scan requests. |
 | [**API security workbench**](docs/FEATURES.md#api-security-workbench) | Stored API models (imported or inferred from traffic), coverage and conformance, undocumented endpoints, an authorization matrix (BOLA, BFLA, missing authentication), GraphQL and gRPC testing. |
-| [**JS Miner**](docs/FEATURES.md#js-miner) | Endpoints, parameters, secrets, DOM XSS sinks and source maps from every script seen. |
+| [**JS Miner**](docs/FEATURES.md#js-miner) | Endpoints, parameters, secrets, DOM XSS sinks and source maps from every script seen; bundles split into modules, obfuscated strings decoded. |
 | [**Components and CVEs**](docs/FEATURES.md#components-and-cves) | Names the libraries, frameworks and server software in traffic and lists the published advisories of their versions; a version match is never a confirmed vulnerability. |
 
 ### 📋 Findings and evidence
@@ -156,7 +156,7 @@ Each module links to its section in **[docs/FEATURES.md](docs/FEATURES.md)**, wh
 
 | Module | What it does |
 | --- | --- |
-| [**MCP server**](docs/FEATURES.md#ai-agents-mcp) | 209 tools for Claude Code, Codex, Cursor or any MCP client, with bounded results. |
+| [**MCP server**](docs/FEATURES.md#ai-agents-mcp) | 211 tools for Claude Code, Codex, Cursor or any MCP client, with bounded results. |
 | [**Agent policy**](docs/FEATURES.md#approvals-and-agent-policy) | Ask or auto mode, approval queue with exact bytes, hourly budgets, kill switch; every action attributed and audited. |
 
 ### 🧩 Modules and extensibility

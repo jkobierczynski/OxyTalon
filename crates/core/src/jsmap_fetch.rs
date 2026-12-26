@@ -174,7 +174,7 @@ impl Engine {
         for a in scripts {
             let (url, guessed) = match a.map_url.as_deref() {
                 Some(m) => (m.to_string(), false),
-                None if spec.guess && a.kind == "script" => {
+                None if spec.guess && a.kind == "script" && a.parent.is_none() => {
                     match oxytalon_jsminer::sourcemap::guess_map_url(&a.url) {
                         Some(g) => (g, true),
                         None => continue,

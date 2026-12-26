@@ -124,6 +124,10 @@ impl Lexer<'_> {
     /// until the `}` that closes it, which is consumed.
     fn run(&mut self, out: &mut Vec<Token>, in_expr: bool) {
         let mut depth = 0usize;
+        // For each open `(`, whether it is the head of an `if`, `while`,
+        // `for` or `with`: after such a head a `/` starts a statement.
+        let mut heads: Vec<bool> = Vec::new();
+        let mut after_head = false;
         while self.pos < self.b.len() {
             if self.tokens.len() + out.len() >= self.max {
                 self.truncated = true;
@@ -190,9 +194,14 @@ impl Lexer<'_> {
                 out.push(tok(Kind::Num, start, self.pos, String::new()));
                 continue;
             }
-            if c == b'/' && self.regex_allowed(out) && self.regex() {
+            if c == b'/' && self.regex_allowed(out, after_head) && self.regex() {
                 out.push(tok(Kind::Regex, start, self.pos, String::new()));
                 continue;
+            }
+            match c {
+                b'(' => heads.push(self.control_head(out)),
+                b')' => after_head = heads.pop().unwrap_or(false),
+                _ => {}
             }
             if in_expr {
                 if c == b'{' {
@@ -222,16 +231,42 @@ impl Lexer<'_> {
     }
 
     /// A `/` here starts a regular expression, judged by the previous token.
-    fn regex_allowed(&self, out: &[Token]) -> bool {
+    fn regex_allowed(&self, out: &[Token], after_head: bool) -> bool {
         let Some(prev) = out.last() else {
             return true;
         };
         let text = &self.src[prev.start..prev.end];
         match prev.kind {
             Kind::Num | Kind::Str | Kind::Template | Kind::Regex => false,
-            Kind::Ident => REGEX_AFTER.contains(&text),
-            Kind::Punct => !matches!(text, ")" | "]" | "}" | "++" | "--"),
+            Kind::Ident => REGEX_AFTER.contains(&text) && !self.is_property(out, out.len() - 1),
+            Kind::Punct if text == ")" => after_head,
+            // A block ends here far more often than an object literal that
+            // somebody divides.
+            Kind::Punct => !matches!(text, "]" | "++" | "--"),
         }
+    }
+
+    /// The token at `i` is the name in `object.name`.
+    fn is_property(&self, out: &[Token], i: usize) -> bool {
+        i.checked_sub(1)
+            .and_then(|p| out.get(p))
+            .is_some_and(|t| matches!(&self.src[t.start..t.end], "." | "?."))
+    }
+
+    /// The `(` that comes next is the head of a control statement.
+    fn control_head(&self, out: &[Token]) -> bool {
+        let Some(last) = out.last() else {
+            return false;
+        };
+        let mut i = out.len() - 1;
+        let mut text = &self.src[last.start..last.end];
+        if text == "await" && i > 0 {
+            i -= 1;
+            text = &self.src[out[i].start..out[i].end];
+        }
+        out[i].kind == Kind::Ident
+            && matches!(text, "if" | "while" | "for" | "with")
+            && !self.is_property(out, i)
     }
 
     /// Consume a regular expression literal starting at `/`; false (and
@@ -324,6 +359,18 @@ impl Lexer<'_> {
                         }
                     }
                 } else if let Some(v) = self.hex(4) {
+                    // Two escapes may make one character.
+                    if (0xd800..0xdc00).contains(&v) && self.b[self.pos..].starts_with(b"\\u") {
+                        let back = self.pos;
+                        self.pos += 2;
+                        match self.hex(4) {
+                            Some(low) if (0xdc00..0xe000).contains(&low) => {
+                                push_code(out, 0x10000 + ((v - 0xd800) << 10) + (low - 0xdc00));
+                                return;
+                            }
+                            _ => self.pos = back,
+                        }
+                    }
                     push_code(out, v);
                 }
             }

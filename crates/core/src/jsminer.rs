@@ -9,7 +9,8 @@
 //! operations, secrets (also the passive scanner's general patterns),
 //! source-map references, weaknesses and chunks. A map inlined as a `data:` URL is
 //! analysed as an asset of its own, and so is each application source a
-//! map carries, linked to their parent. The analysis's hints become
+//! map carries, linked to their parent. So is what an obfuscated or packed
+//! script says once its strings are decoded (`<url>#unpacked`). The analysis's hints become
 //! findings (source `jsminer`, values redacted), and the parameter names go
 //! to Param Miner's learned words while Discovery is on.
 //!
@@ -343,6 +344,20 @@ impl Engine {
                 header_map: None,
             };
             self.mine_derived(ff, src_job, out);
+        }
+        if job.parent.is_none()
+            && let Some(text) = unpacked_text(job.kind, job.body)
+        {
+            let text_job = Job {
+                url: format!("{}#unpacked", job.url.split('#').next().unwrap_or("")),
+                kind: AssetKind::Script,
+                body: text.as_bytes(),
+                hash: sha256_hex(text.as_bytes()),
+                link: None,
+                parent: Some(job.hash.clone()),
+                header_map: None,
+            };
+            self.mine_derived(ff, text_job, out);
         }
     }
 
@@ -688,6 +703,44 @@ impl Engine {
         }))
     }
 
+    /// A flow's response as a person sees it, or `original`: as received
+    /// before a hook changed it. One that cannot be decoded is an error.
+    pub(crate) fn shown_response(
+        &self,
+        id: i64,
+        original: bool,
+        notes: &mut Vec<String>,
+    ) -> Result<Decoded, Error> {
+        let reader = self.reader();
+        let flow = reader.flow(id)?;
+        let resp = original
+            .then_some(flow.original_response.as_ref())
+            .flatten()
+            .or(flow.response.as_ref())
+            .ok_or_else(|| Error::invalid(format!("flow {id} has no response")))?;
+        let raw = reader.body(resp.body_hash.as_deref())?;
+        let decoded = oxytalon_http::decode_message(
+            &resp.head,
+            &raw,
+            resp.body_truncated,
+            &self.decode_limits(),
+        );
+        if !decoded.remaining.is_empty() {
+            return Err(Error::invalid(format!(
+                "the response of flow {id} could not be decoded: {}",
+                decoded.remaining.join(", ")
+            )));
+        }
+        if resp.body_truncated || decoded.limited {
+            notes.push("the stored script is incomplete: its end is missing".into());
+        }
+        Ok(Decoded {
+            content_type: oxytalon_store::content_type(&resp.head).unwrap_or_default(),
+            body: decoded.body,
+            flow,
+        })
+    }
+
     /// `BeautifyJs`: the script with one statement per line and its blocks
     /// indented; only white space differs. A read: nothing is stored, sent
     /// or audited. It is a way to look at a message, so it does not need the
@@ -702,32 +755,12 @@ impl Engine {
             (None, None) => return Err(Error::invalid("give a flow or a script")),
             (None, Some(text)) => (None, text.into_bytes()),
             (Some(id), None) => {
-                let reader = self.reader();
-                let flow = reader.flow(id)?;
-                let resp = r
-                    .original
-                    .then_some(flow.original_response.as_ref())
-                    .flatten()
-                    .or(flow.response.as_ref())
-                    .ok_or_else(|| Error::invalid(format!("flow {id} has no response")))?;
-                let raw = reader.body(resp.body_hash.as_deref())?;
-                let decoded = oxytalon_http::decode_message(
-                    &resp.head,
-                    &raw,
-                    resp.body_truncated,
-                    &self.decode_limits(),
-                );
-                if !decoded.remaining.is_empty() {
-                    return Err(Error::invalid(format!(
-                        "the response of flow {id} could not be decoded: {}",
-                        decoded.remaining.join(", ")
-                    )));
-                }
-                if resp.body_truncated || decoded.limited {
-                    notes.push("the stored script is incomplete: its end is missing".into());
-                }
-                let url = asset_url(flow.scheme, &flow.host, flow.port, &flow.target);
-                (Some(url), decoded.body)
+                let d = self.shown_response(id, r.original, &mut notes)?;
+                let f = &d.flow;
+                (
+                    Some(asset_url(f.scheme, &f.host, f.port, &f.target)),
+                    d.body,
+                )
             }
         };
         if body.len() > MAX_INPUT {
@@ -777,22 +810,45 @@ impl Engine {
     }
 }
 
+/// The code of a script, or of a page's inline scripts one after another.
+pub(crate) fn code_of(kind: AssetKind, body: &[u8]) -> String {
+    let text = String::from_utf8_lossy(body);
+    if kind != AssetKind::Inline {
+        return text.into_owned();
+    }
+    let scripts: Vec<&str> = oxytalon_jsminer::inline_scripts(&text)
+        .iter()
+        .map(|(_, s)| *s)
+        .collect();
+    scripts.join("\n;\n")
+}
+
+/// What a script says once its strings are decoded, when it hides any.
+fn unpacked_text(kind: AssetKind, body: &[u8]) -> Option<String> {
+    if !matches!(kind, AssetKind::Script | AssetKind::Inline)
+        || body.len() > oxytalon_jsminer::MAX_ASSET
+    {
+        return None;
+    }
+    oxytalon_jsminer::unpack::decoded(&code_of(kind, body))
+}
+
 /// Some lines of a text.
-struct Page<'a> {
-    text: &'a str,
+pub(crate) struct Page<'a> {
+    pub text: &'a str,
     /// Lines count from 1.
-    from: usize,
-    lines: usize,
-    total: usize,
-    next: Option<usize>,
+    pub from: usize,
+    pub lines: usize,
+    pub total: usize,
+    pub next: Option<usize>,
     /// The only line returned did not fit.
-    line_cut: bool,
+    pub line_cut: bool,
 }
 
 /// At most `lines` lines from line `from` on, stopping before one that would
 /// pass `max_bytes` (0: no limit, for each). A first line that is longer by
 /// itself is cut, so paging always gets on.
-fn page_lines(text: &str, from: usize, lines: usize, max_bytes: usize) -> Page<'_> {
+pub(crate) fn page_lines(text: &str, from: usize, lines: usize, max_bytes: usize) -> Page<'_> {
     let from = from.max(1);
     let limit = |n: usize| if n == 0 { usize::MAX } else { n };
     let (lines, max_bytes) = (limit(lines), limit(max_bytes));
@@ -858,10 +914,10 @@ fn is_absolute(target: &str) -> bool {
 }
 
 /// A stored response with its codings undone.
-struct Decoded {
-    flow: oxytalon_store::FlowRecord,
-    content_type: String,
-    body: Vec<u8>,
+pub(crate) struct Decoded {
+    pub flow: oxytalon_store::FlowRecord,
+    pub content_type: String,
+    pub body: Vec<u8>,
 }
 
 /// The map a `SourceMap` / `X-SourceMap` response header names, resolved.

@@ -1114,6 +1114,9 @@ oxytalon js assets --host app.acme.test
 oxytalon js items --kind endpoint --values > endpoints.txt   # a wordlist
 oxytalon js analyze --flow 42                                 # or --file bundle.js
 oxytalon js beautify --flow 42 --out bundle.js                # or --file bundle.min.js: laid out for reading
+oxytalon js unpack --flow 42                                  # or --file: a bundle's modules, obfuscated strings decoded
+oxytalon js unpack --flow 42 --contains /api/admin            # which module calls it; --module ID prints one
+oxytalon js unpack --flow 42 --out modules/                   # every module in a file of its own
 oxytalon js fetch-maps --guess --dry-run                      # sends: fetch referenced source maps
 oxytalon js fetch-chunks --dry-run                            # sends: fetch the scripts no page loaded yet
 ```
@@ -1125,6 +1128,22 @@ Values are kept whole in the project and redacted in findings and reports. The d
 **Beautifier.** Minified JavaScript is laid out for reading: a statement per line, blocks indented, long expressions broken at their operators. Only white space changes, so the code still does the same, and the stored flow keeps its bytes. In the desktop app, **Pretty** does this by itself for a minified script response (**Raw** has it as sent), Replay and Intercept have a **Beautified** tab beside **Message**, the Decoder has it as a step and any selection under **Convert selection**. On the command line it is `oxytalon js beautify`, or `oxytalon decode js-beautify --in FILE` without a project. Agents read long scripts a page at a time with `js_beautify`. Inline scripts in an HTML page are shown as they are.
 
 ![A minified script beautified in Pretty](screenshots/desktop/history-js-beautified.png)
+
+**Unpacker.** Beautified code can still be one file of ten thousand lines with its strings hidden. The unpacker takes it apart:
+
+- **Bundles are split into modules**: webpack (chunks and development builds too), rspack, Browserify, Parcel, esbuild and similar formats. Each module is listed with what it requires and exports, its source file name where the bundle has it, and its licence line. The bundler's short parameter names are written as `module`, `exports` and `require` again.
+- **Obfuscated strings are decoded and written in place**: the shuffled string tables of obfuscator.io and its relatives (plain, base64 and RC4, with wrapper functions), `\x41` escapes, strings put together from pieces, and `atob` or `String.fromCharCode` on fixed values. `obj["name"]` becomes `obj.name`.
+- **Code kept in strings is written out**: `eval("...")` and packers that hand their code to `eval`, layer by layer.
+
+Nothing of the script runs. OxyTalon works the values out from the text, and what depends on something it cannot know stays as it was. The result is for reading: the names and lines are not those of the served file, and the stored flow keeps its bytes.
+
+In the desktop app it is **Unpack JavaScript** on a flow in History (its toolbar, right-click menu and the Command Palette) or **Unpack** on a script in the JS Miner view. The modules are on the left, with a search over their names and code; the chosen module is on the right, with the usual find bar; **Decoded strings** lists every decoded string. On the command line it is `oxytalon js unpack`, and agents use `js_unpack`.
+
+JS Miner does this by itself as well: when a captured script has obfuscated strings, their decoded text is analysed as an asset of its own, named `<script URL>#unpacked`, so hidden endpoints and keys show up in the results. Scripts analysed before this version are not looked at again.
+
+What it does not do: minified Rollup and Vite output has no borders between modules, so it stays one part. JSFuck, JJencode and AAencode are not decoded, and shuffled control flow is not put in order again.
+
+![A webpack bundle split into modules](screenshots/desktop/js-unpack.png)
 
 ### Components and CVEs
 
@@ -1368,7 +1387,7 @@ The server speaks MCP 2026-07-28 (stateless: each request names its protocol ver
 | Highlighter | `highlight_rules_list`, `extracts_list`, `highlight_rule_test`, `highlight_rules_set` (change) |
 | Auth workbench | `auth_inspect_token`, `auth_analyze_oauth`, `auth_check_pkce`, `auth_inspect_saml`, `auth_verify_saml`, `auth_saml_replay`, `auth_mint_token`, `auth_redirect_mutations`; `oauth_redirect_start` (send) |
 | Components and CVEs | `components_list`, `component_get`, `vulnerability_lookup`, `vulnerability_feed_status` (read-only) |
-| JS Miner | `js_assets_list`, `js_asset_get`, `js_items_list`, `js_analyze`, `js_beautify`; `js_map_fetch_start`, `js_chunk_fetch_start` (send) |
+| JS Miner | `js_assets_list`, `js_asset_get`, `js_items_list`, `js_analyze`, `js_beautify`, `js_unpack`; `js_map_fetch_start`, `js_chunk_fetch_start` (send) |
 | Request smuggling | `smuggle_techniques_list`; `smuggle_scan_start` (send) |
 | Transform tags | `transform_tags_list`, `transform_expand` |
 | External tools | `pipes_list` (running one is for people) |

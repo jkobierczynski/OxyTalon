@@ -38,6 +38,11 @@ const STATIC: &[&str] = &[
     "woff", "woff2", "ttf", "otf", "eot", "mp3", "mp4", "webm", "ogg", "wav",
 ];
 
+/// Extensions of source files.
+const SOURCES: &[&str] = &[
+    "js", "mjs", "cjs", "jsx", "ts", "mts", "cts", "tsx", "vue", "svelte",
+];
+
 /// Extensions that make a relative path (`api.php`, `data/list.json`) worth
 /// listing even without a leading `/`.
 const DYNAMIC: &[&str] = &[
@@ -289,6 +294,9 @@ fn literals(cx: &Cx<'_>, c: &mut Collector<'_>) {
             }
         }
         if let Some(v) = join(cx, from, to) {
+            if is_module_name(&v) {
+                continue;
+            }
             if let Some(e) = normalize(&v) {
                 add_endpoint(c, &e, cx.offset(from), None, None);
             } else {
@@ -301,6 +309,14 @@ fn literals(cx: &Cx<'_>, c: &mut Collector<'_>) {
         let text = cx.lx.comment(com);
         urls_in(c, text, com.start, true);
     }
+}
+
+/// `./src/api/client.js`: how a bundle names its modules. A script file that
+/// is really loaded is a chunk (`crate::chunks`).
+fn is_module_name(v: &str) -> bool {
+    (v.starts_with("./") || v.starts_with("../"))
+        && v.rsplit_once('.')
+            .is_some_and(|(_, ext)| SOURCES.contains(&ext))
 }
 
 /// The token range of the `+` chain around literal `i`.

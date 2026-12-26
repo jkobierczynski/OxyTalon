@@ -303,6 +303,9 @@ pub struct ByteEditor {
     /// the drawing changes: the bytes, the cursor (still one step per byte)
     /// and the hex pane stay exact.
     pub section_signs: bool,
+    /// The bytes are JavaScript and no message: colour them as that, instead
+    /// of by what they start with.
+    pub script: bool,
     /// Show a "→ Decoder" button (see [`ByteEditor::take_to_decoder`]).
     pub decoder_button: bool,
     /// Show a **Tags** menu that wraps the selection in a transform tag
@@ -372,6 +375,7 @@ impl ByteEditor {
             enter_crlf: true,
             wrap: true,
             section_signs: false,
+            script: false,
             decoder_button: false,
             tags_button: false,
             payloads: None,
@@ -1254,6 +1258,7 @@ impl ByteEditor {
         }
         let wrap = self.wrap;
         let section_signs = self.section_signs;
+        let script = self.script;
         // Colour the byte markers, and the message's syntax (start line,
         // headers, HTML, scripts, JSON, CSS) in the scheme in use.
         let palette = crate::syntax::palette(ui);
@@ -1278,7 +1283,10 @@ impl ByteEditor {
             ];
             let text = buf.as_str();
             let spans = palette
-                .map(|_| crate::syntax::spans(text))
+                .map(|_| match script {
+                    true => crate::syntax::code_spans(text, false),
+                    false => crate::syntax::spans(text),
+                })
                 .unwrap_or_default();
             let mut next = 0;
             // Where the current run starts in `text`.

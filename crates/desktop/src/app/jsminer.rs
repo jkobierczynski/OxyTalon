@@ -200,7 +200,7 @@ pub(crate) fn parse_items(v: &Value) -> (Vec<JsItem>, Option<i64>) {
     (items, v.get("next_after").and_then(Value::as_i64))
 }
 
-fn cut(s: &str, n: usize) -> String {
+pub(super) fn cut(s: &str, n: usize) -> String {
     let s = s.replace(['\n', '\r'], " ");
     if s.chars().count() <= n {
         s
@@ -211,7 +211,7 @@ fn cut(s: &str, n: usize) -> String {
     }
 }
 
-fn size_text(n: i64) -> String {
+pub(super) fn size_text(n: i64) -> String {
     if n >= 1 << 20 {
         format!("{:.1} MiB", n as f64 / (1 << 20) as f64)
     } else if n >= 1 << 10 {
@@ -240,6 +240,10 @@ fn combo(ui: &mut egui::Ui, id: &str, label: &str, opts: &[&str], sel: &mut usiz
 
 impl App {
     pub(super) fn jsminer_view(&mut self, ui: &mut egui::Ui) {
+        if self.unpack.is_some() {
+            self.unpack_view(ui);
+            return;
+        }
         if !self.js.loaded && self.backend.is_connected() {
             self.reload_js();
         }
@@ -408,13 +412,34 @@ impl App {
         let mut open_flow = None;
         let mut pick = None;
         let mut clear = false;
+        let mut unpack = None;
         ui.horizontal(|ui| {
             ui.label(RichText::new("Asset").strong());
             ui.label(RichText::new(&sel[..sel.len().min(16)]).monospace());
             if ui.button("All assets").clicked() {
                 clear = true;
             }
+            // Maps, and what came out of another asset, are not responses
+            // with a script.
+            let script = self.js.detail.as_ref().filter(|d| {
+                d.asset.parent.is_none() && matches!(d.asset.kind.as_str(), "script" | "inline")
+            });
+            if let Some(flow) = script.and_then(|d| d.flows.first())
+                && ui
+                    .button("Unpack")
+                    .on_hover_text(
+                        "Split the bundle into its modules and decode the strings of \
+                         obfuscated code",
+                    )
+                    .clicked()
+            {
+                unpack = Some(*flow);
+            }
         });
+        if let Some(flow) = unpack {
+            self.unpack_flow(flow);
+            return;
+        }
         match &self.js.detail {
             None => {
                 ui.label(RichText::new("loading…").weak());
