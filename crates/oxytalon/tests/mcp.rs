@@ -3693,6 +3693,40 @@ async fn an_agent_reads_which_code_sent_a_request() {
         stack: vec![frame("showNote", None)],
     };
     engine.report_dom_leads(&me, vec![lead]).unwrap();
+    // A linked browser with one page open.
+    let mut asks = engine.attach_browser(&me, "Chrome/1").unwrap();
+    let browser = engine.clone();
+    tokio::spawn(async move {
+        use oxytalon_model::page_state::*;
+        while let Some(a) = asks.recv().await {
+            let said = match a.ask {
+                PageAsk::Tabs => PageAnswer::Tabs(vec![BrowserTab {
+                    tab: 4,
+                    ..Default::default()
+                }]),
+                PageAsk::State { .. } => PageAnswer::State(PageState {
+                    entries: vec![StateEntry {
+                        key: StateKey {
+                            area: StateArea::Cookie,
+                            of: "a.test".into(),
+                            path: "/".into(),
+                            name: "sid".into(),
+                        },
+                        size: 5,
+                        cookie: Some(CookieFlags::default()),
+                    }],
+                    console: vec![ConsoleEntry {
+                        text: "token: abcdef0123456789".into(),
+                        ..Default::default()
+                    }],
+                    ..Default::default()
+                }),
+                PageAsk::Value { .. } => panic!("an agent asked for a value"),
+            };
+            let me = Origin::User("t".into());
+            browser.answer_browser(&me, a.id, said).unwrap();
+        }
+    });
     let port = origin(Default::default()).await;
     let proxy = engine
         .start_proxy(&me, "127.0.0.1:0".parse().unwrap(), false)
@@ -3755,6 +3789,14 @@ async fn an_agent_reads_which_code_sent_a_request() {
         let code = m.ok("flow_source_code", json!({ "lead": row["id"] }));
         assert_eq!(code["function"], "showNote", "{code}");
         assert_eq!(m.ok("flows_query", json!({ "query": "" }))["flows"].as_array().unwrap().len(), 1);
+
+        // What an open page holds: names and what matters in its console,
+        // never a value.
+        let v = m.ok("dom_page_state", json!({}));
+        let shown = &v["shown"];
+        assert_eq!((&shown["tab"], &shown["entries"][0]["name"]), (&json!(4), &json!("sid")), "{v}");
+        assert_eq!(shown["console"][0]["about"], json!(["secret"]), "{v}");
+        assert!(!v.to_string().contains("0123456789"), "{v}");
     })
     .await;
 }

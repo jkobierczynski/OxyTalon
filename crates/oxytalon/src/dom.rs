@@ -6,7 +6,7 @@ use std::time::Duration;
 
 use clap::Subcommand;
 use oxytalon_api::{Client, pb};
-use oxytalon_model::Error;
+use oxytalon_model::{Error, ErrorCode};
 use serde_json::{Value, json};
 
 use super::{Output, clip, st};
@@ -113,6 +113,44 @@ pub(crate) enum DomCmd {
     LeadCode(LeadCodeArgs),
     /// Forget every lead.
     ClearLeads,
+    /// What a page open in the linked managed browser holds now: the names in
+    /// its storage, its cookies, and the console messages that matter for
+    /// security. Values are left out (see `page-value`); secrets in messages
+    /// are hidden.
+    PageState {
+        /// The browser's number, when several are open.
+        #[arg(long)]
+        browser: Option<u32>,
+        /// Default: the tab whose page loaded last.
+        #[arg(long)]
+        tab: Option<u32>,
+        /// List every console message.
+        #[arg(long)]
+        all_console: bool,
+    },
+    /// Print the value of one storage entry or cookie of such a page. It may
+    /// be a login.
+    PageValue(PageValueArgs),
+}
+
+#[derive(clap::Args)]
+pub(crate) struct PageValueArgs {
+    /// The entry's name, as `page-state` lists it.
+    name: String,
+    /// local_storage, session_storage or cookie; needed when more than one
+    /// entry has the name.
+    #[arg(long)]
+    area: Option<String>,
+    /// The origin of the storage or the domain of the cookie, likewise.
+    #[arg(long)]
+    of: Option<String>,
+    /// The path of the cookie, likewise.
+    #[arg(long)]
+    path: Option<String>,
+    #[arg(long)]
+    browser: Option<u32>,
+    #[arg(long)]
+    tab: Option<u32>,
 }
 
 #[derive(clap::Args)]
@@ -293,6 +331,31 @@ pub(crate) async fn dom(cmd: DomCmd, c: &mut Client, out: &Output) -> Result<(),
             let v = call(c, Op::ClearLeads, json!({})).await?;
             out.ok(&v, || format!("{} lead(s) forgotten", v["cleared"]));
         }
+        DomCmd::PageState {
+            browser,
+            tab,
+            all_console,
+        } => {
+            let req = json!({ "browser": browser, "tab": tab, "all_console": all_console });
+            let v = call(c, Op::PageState, req).await?;
+            out.ok(&v, || page_state_text(&v));
+        }
+        DomCmd::PageValue(a) => {
+            let v = page_value(&a, c).await?;
+            out.ok(&v, || {
+                let mut t: String = v["value"]
+                    .as_str()
+                    .unwrap_or_default()
+                    .split('\n')
+                    .map(super::source::harmless)
+                    .collect::<Vec<_>>()
+                    .join("\n");
+                if v["cut"] == true {
+                    t += &format!("\n(cut; the whole value is {} bytes)", v["size"]);
+                }
+                t
+            });
+        }
         DomCmd::Snapshot { id, dom } => {
             let v = call(c, Op::Snapshot, json!({ "id": id, "dom": dom })).await?;
             out.ok(&v, || snapshot_text(&v));
@@ -307,6 +370,8 @@ enum Op {
     Snapshot,
     Leads,
     ClearLeads,
+    PageState,
+    PageValue,
 }
 
 async fn call(c: &mut Client, op: Op, req: Value) -> Result<Value, Error> {
@@ -319,9 +384,157 @@ async fn call(c: &mut Client, op: Op, req: Value) -> Result<Value, Error> {
         Op::Snapshot => c.dom_snapshot(r).await,
         Op::Leads => c.list_dom_leads(r).await,
         Op::ClearLeads => c.clear_dom_leads(r).await,
+        Op::PageState => c.get_page_state(r).await,
+        Op::PageValue => c.get_page_value(r).await,
     };
     serde_json::from_str(&reply.map_err(st)?.into_inner().json)
         .map_err(|e| Error::internal(format!("bad reply: {e}")))
+}
+
+/// The one entry the arguments name, then its value.
+async fn page_value(a: &PageValueArgs, c: &mut Client) -> Result<Value, Error> {
+    let req = json!({ "browser": a.browser, "tab": a.tab });
+    let state = call(c, Op::PageState, req).await?;
+    let shown = &state["shown"];
+    let is = |e: &Value, k: &str, want: &Option<String>| {
+        want.as_ref().is_none_or(|w| e[k].as_str() == Some(w))
+    };
+    let found: Vec<&Value> = shown["entries"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|e| {
+            e["name"] == a.name.as_str()
+                && is(e, "area", &a.area)
+                && is(e, "of", &a.of)
+                && is(e, "path", &a.path)
+        })
+        .collect();
+    let entry = match found.as_slice() {
+        [e] => *e,
+        [] if shown.is_null() => {
+            return Err(Error::new(
+                ErrorCode::NotFound,
+                "no page is open in a linked browser",
+            ));
+        }
+        [] => {
+            return Err(Error::new(
+                ErrorCode::NotFound,
+                format!("tab {} holds no such entry", shown["tab"]),
+            ));
+        }
+        many => {
+            let list: Vec<String> = many
+                .iter()
+                .map(|e| {
+                    let s = |k: &str| super::source::harmless(e[k].as_str().unwrap_or_default());
+                    let mut t = format!("--area {} --of {}", s("area"), s("of"));
+                    if e["area"] == "cookie" {
+                        t += &format!(" --path {}", s("path"));
+                    }
+                    t
+                })
+                .collect();
+            return Err(Error::invalid(format!(
+                "several entries have that name; add one of: {}",
+                list.join("; ")
+            )));
+        }
+    };
+    let key: serde_json::Map<String, Value> = ["area", "of", "path", "name"]
+        .iter()
+        .map(|k| (k.to_string(), entry[k].clone()))
+        .collect();
+    let req = json!({ "browser": shown["browser"], "tab": shown["tab"], "entry": key });
+    call(c, Op::PageValue, req).await
+}
+
+fn page_state_text(v: &Value) -> String {
+    // The page's own text: nothing in it may steer the terminal.
+    let s = |v: &Value, k: &str| super::source::harmless(v[k].as_str().unwrap_or_default());
+    let list = |v: &Value, k: &str| v[k].as_array().cloned().unwrap_or_default();
+    let mut t = String::new();
+    let shown = &v["shown"];
+    let several = list(v, "browsers").len() > 1;
+    for tab in list(v, "tabs") {
+        let here = tab["tab"] == shown["tab"] && tab["browser"] == shown["browser"];
+        t += if here { "* " } else { "  " };
+        if several {
+            t += &format!("browser {} ", tab["browser"]);
+        }
+        t += &format!(
+            "tab {}  {}  {}\n",
+            tab["tab"],
+            s(&tab, "url"),
+            s(&tab, "title")
+        );
+    }
+    for n in list(v, "notes").iter().chain(&list(shown, "notes")) {
+        let n = n.as_str().unwrap_or_default();
+        t += &format!("note: {}\n", super::source::harmless(n));
+    }
+    if shown.is_null() {
+        return t + "no page is open in a linked browser (`oxytalon browser` opens one)";
+    }
+    t += &format!("\n{:<16} {:<32} {:>7}  {}", "WHERE", "NAME", "BYTES", "OF");
+    for e in list(shown, "entries") {
+        let mut of = s(&e, "of") + &s(&e, "path");
+        let c = &e["cookie"];
+        for (on, word) in [
+            (c["http_only"] == true, "HttpOnly"),
+            (c["secure"] == true, "Secure"),
+        ] {
+            if on {
+                of += &format!(" {word}");
+            }
+        }
+        if c.is_object() && !s(c, "same_site").is_empty() {
+            of += &format!(" SameSite={}", s(c, "same_site"));
+        }
+        t += &format!(
+            "\n{:<16} {:<32} {:>7}  {of}",
+            s(&e, "area"),
+            clip(&s(&e, "name"), 32),
+            e["size"],
+        );
+    }
+    let more = |k: &str| shown[k].as_u64().unwrap_or(0);
+    if more("more_entries") > 0 {
+        t += &format!("\n{} more entries are not listed", more("more_entries"));
+    }
+    let console = list(shown, "console");
+    if !console.is_empty() {
+        t += "\n\nCONSOLE";
+    }
+    for c in &console {
+        let about: Vec<String> = list(c, "about")
+            .iter()
+            .filter_map(|a| a.as_str().map(str::to_string))
+            .collect();
+        t += &format!("\n{:<8} {:<16} ", s(c, "level"), about.join(","));
+        if c["count"].as_u64().unwrap_or(1) > 1 {
+            t += &format!("({}x) ", c["count"]);
+        }
+        t += &clip(&s(c, "text"), 300);
+        let at = &c["stack"][0];
+        if at.is_object() {
+            t += &format!(
+                "\n{:25} {}:{}:{}",
+                "",
+                s(at, "url"),
+                at["line"],
+                at["column"]
+            );
+        }
+    }
+    if more("quiet_console") > 0 {
+        t += &format!(
+            "\n{} other console message(s): --all-console",
+            more("quiet_console")
+        );
+    }
+    t
 }
 
 fn leads_text(v: &Value) -> String {

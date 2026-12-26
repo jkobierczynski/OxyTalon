@@ -288,6 +288,7 @@ fn admission(
     }
 }
 
+type AskStream = Pin<Box<dyn Stream<Item = Result<pb::BrowserAsk, Status>> + Send>>;
 type EventStream = Pin<Box<dyn Stream<Item = Result<pb::Event, Status>> + Send>>;
 
 /// Run a store-bound engine call off the async workers: flow queries can scan.
@@ -776,6 +777,65 @@ impl OxyTalon for Service {
         let leads = leads.into_iter().map(convert::dom_lead_from_pb).collect();
         let new = blocking(&self.engine, move |e| e.report_dom_leads(&actor, leads)).await?;
         Ok(Response::new(pb::ReportDomLeadsReply { new: new as u32 }))
+    }
+
+    type AttachBrowserStream = AskStream;
+
+    async fn attach_browser(
+        &self,
+        req: Request<pb::AttachBrowserRequest>,
+    ) -> Result<Response<AskStream>, Status> {
+        let actor = self.actor(&req);
+        let mut asks = self
+            .engine
+            .attach_browser(&actor, &req.into_inner().name)
+            .map_err(to_status)?;
+        let mut events = self.engine.subscribe();
+        let (tx, out) = tokio::sync::mpsc::channel(1);
+        tokio::spawn(async move {
+            use tokio::sync::broadcast::error::RecvError;
+            loop {
+                let asked = tokio::select! {
+                    a = asks.recv() => match a {
+                        Some(a) => a,
+                        None => break,
+                    },
+                    // The browser's side is gone.
+                    _ = tx.closed() => break,
+                    // An open stream would hold up a daemon that stops.
+                    e = events.recv() => match e {
+                        Ok(e) if matches!(e.kind, EventKind::ShuttingDown) => break,
+                        Err(RecvError::Closed) => break,
+                        _ => continue,
+                    },
+                };
+                let ask = pb::BrowserAsk {
+                    id: asked.id,
+                    json: serde_json::to_string(&asked.ask).unwrap_or_default(),
+                };
+                if tx.send(Ok(ask)).await.is_err() {
+                    break;
+                }
+            }
+        });
+        Ok(Response::new(Box::pin(
+            tokio_stream::wrappers::ReceiverStream::new(out),
+        )))
+    }
+
+    async fn answer_browser(
+        &self,
+        req: Request<pb::AnswerBrowserRequest>,
+    ) -> Result<Response<pb::AnswerBrowserReply>, Status> {
+        let actor = self.actor(&req);
+        let r = req.into_inner();
+        // The message of a failed parse could quote a value.
+        let answer = serde_json::from_str(&r.json)
+            .map_err(|_| Status::invalid_argument("the answer is not a page answer"))?;
+        self.engine
+            .answer_browser(&actor, r.id, answer)
+            .map_err(to_status)?;
+        Ok(Response::new(pb::AnswerBrowserReply {}))
     }
 
     type SubscribeStream = EventStream;
@@ -3666,6 +3726,25 @@ impl OxyTalon for Service {
         Ok(json_reply(
             &blocking(&self.engine, move |e| e.clear_dom_leads(&actor)).await?,
         ))
+    }
+
+    async fn get_page_state(
+        &self,
+        req: Request<pb::DomJsonRequest>,
+    ) -> Result<Response<pb::OrganizerJsonReply>, Status> {
+        let r = from_json(&req.into_inner().json, "page state request")?;
+        let v = self.engine.page_state_json(r).await.map_err(to_status)?;
+        Ok(json_reply(&v))
+    }
+
+    async fn get_page_value(
+        &self,
+        req: Request<pb::DomJsonRequest>,
+    ) -> Result<Response<pb::OrganizerJsonReply>, Status> {
+        let actor = self.actor(&req);
+        let r = from_json(&req.into_inner().json, "page value request")?;
+        let v = self.engine.page_value_json(&actor, r).await;
+        Ok(json_reply(&v.map_err(to_status)?))
     }
 
     async fn get_message_panes(

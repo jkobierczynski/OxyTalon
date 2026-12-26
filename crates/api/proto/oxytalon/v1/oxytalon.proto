@@ -229,6 +229,12 @@ service OxyTalon {
   // What pages of a linked managed browser did with text from outside them
   // (the live DOM). People only.
   rpc ReportDomLeads(ReportDomLeadsRequest) returns (ReportDomLeadsReply);
+  // The holder of a linked managed browser offers to answer questions about
+  // its pages, for as long as the stream is open. People only.
+  rpc AttachBrowser(AttachBrowserRequest) returns (stream BrowserAsk);
+  // Its answer to one of them. Passed on to whoever asked, never kept.
+  // People only.
+  rpc AnswerBrowser(AnswerBrowserRequest) returns (AnswerBrowserReply);
 
   // Live events from the daemon's event bus.
   rpc Subscribe(SubscribeRequest) returns (stream Event);
@@ -445,6 +451,16 @@ service OxyTalon {
   rpc ListDomLeads(DomJsonRequest) returns (OrganizerJsonReply);
   // Forget them all. People only.
   rpc ClearDomLeads(DomJsonRequest) returns (OrganizerJsonReply);
+  // The tabs of the linked managed browsers and what the page in one of them
+  // holds right now: names in storage, cookies, console messages; never values.
+  // Asked of the running browser, kept nowhere (crates/core/src/page_state.rs).
+  // JSON {"browser"?, "tab"?, "all_console"?}; no tab: the page loaded last.
+  // Secrets in console messages are hidden, and without all_console those that
+  // do not matter for security are only counted.
+  rpc GetPageState(DomJsonRequest) returns (OrganizerJsonReply);
+  // The value of one entry of it. People only. JSON {"browser"?, "tab",
+  // "entry": {"area", "of", "path"?, "name"}}.
+  rpc GetPageValue(DomJsonRequest) returns (OrganizerJsonReply);
   // Message panes (Caido's Panes): view tabs of the project's own on
   // messages. The panes in effect, the defaults and whether any are saved
   // (a read). JSON {}.
@@ -3620,6 +3636,22 @@ message DomLead {
   // Newest call first, at most 50.
   repeated SourceFrame stack = 7;
 }
+message AttachBrowserRequest {
+  // The browser's name, for people.
+  string name = 1;
+}
+message BrowserAsk {
+  uint64 id = 1;
+  // oxytalon_model::page_state::PageAsk.
+  string json = 2;
+}
+message AnswerBrowserRequest {
+  // The question's id.
+  uint64 id = 1;
+  // oxytalon_model::page_state::PageAnswer.
+  string json = 2;
+}
+message AnswerBrowserReply {}
 message ReportDomLeadsRequest {
   // At most 1000.
   repeated DomLead leads = 1;

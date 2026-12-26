@@ -4658,6 +4658,38 @@ impl Backend {
         })
     }
 
+    /// What a page open in a linked browser holds (`GetPageState`): names
+    /// and console messages, no values. Polled by the Browser view.
+    pub fn page_state(
+        &self,
+        req: serde_json::Value,
+    ) -> Receiver<Result<serde_json::Value, String>> {
+        self.polled(move |mut c| async move {
+            let r = pb::DomJsonRequest {
+                json: req.to_string(),
+            };
+            let reply = c.get_page_state(r).await?.into_inner();
+            serde_json::from_str(&reply.json)
+                .map_err(|e| Status::internal(format!("page state reply: {e}")))
+        })
+    }
+
+    /// One value of it, which somebody clicked to see (`GetPageValue`).
+    pub fn page_value(
+        &self,
+        req: serde_json::Value,
+    ) -> Receiver<Result<serde_json::Value, String>> {
+        self.polled(move |mut c| async move {
+            let r = pb::DomJsonRequest {
+                json: req.to_string(),
+            };
+            let reply = c.get_page_value(r).await?.into_inner();
+            // The reply is not named in an error: it holds the value.
+            serde_json::from_str(&reply.json)
+                .map_err(|_| Status::internal("the value could not be read"))
+        })
+    }
+
     /// The code of call `frame` in the stack that sent a flow or made a
     /// lead (`GetRequestCode`). Polled by the view that shows it.
     pub fn request_code(

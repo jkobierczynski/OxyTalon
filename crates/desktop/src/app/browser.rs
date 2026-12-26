@@ -1,6 +1,7 @@
 //! The Browser view: what pages of a linked managed browser did with text
 //! from outside them while a person browsed (`ListDomLeads`). A lead is not
-//! a finding; a DOM scan of its page, started from here, is what confirms it.
+//! a finding; a DOM scan of its page, started from here, is what confirms it. Its other
+//! section, what an open page holds, is in `page_state.rs`.
 
 use std::sync::mpsc::{Receiver, TryRecvError};
 use std::time::{Duration, Instant};
@@ -30,7 +31,7 @@ const COLS: [(&str, f32); 6] = [
     ("Page", 260.0),
 ];
 
-type Answer = Receiver<Result<Value, String>>;
+pub(super) type Answer = Receiver<Result<Value, String>>;
 
 /// A lead as the daemon lists it.
 #[derive(Debug, Clone, Default, PartialEq, Deserialize)]
@@ -106,7 +107,7 @@ impl BrowserUi {
     }
 }
 
-fn answer(rx: &mut Option<Answer>) -> Option<Result<Value, String>> {
+pub(super) fn answer(rx: &mut Option<Answer>) -> Option<Result<Value, String>> {
     let r = match rx.as_ref()?.try_recv() {
         Ok(r) => r,
         Err(TryRecvError::Empty) => return None,
@@ -171,26 +172,27 @@ fn cells(r: &Row) -> [String; 6] {
     ]
 }
 
-fn row_h() -> f32 {
+pub(super) fn row_h() -> f32 {
     z(20.0)
 }
 
-/// One line of cells, cut at their columns; gives the cell's index under
+/// One line of cells under the titles `cols`, cut at their columns; gives the cell's index under
 /// the pointer.
-fn draw_cells(
+pub(super) fn draw_cells(
     ui: &egui::Ui,
     rect: egui::Rect,
+    cols: &[(&str, f32)],
     cells: &[&str],
     font: &egui::FontId,
-    color: Color32,
+    color: impl Fn(usize) -> Color32,
     pointer: Option<egui::Pos2>,
 ) -> Option<usize> {
     let mut x = rect.left() + 4.0;
     let mut under = None;
     for (i, text) in cells.iter().enumerate() {
-        let right = match i + 1 == COLS.len() {
-            true => rect.right().max(x + z(COLS[i].1)),
-            false => x + z(COLS[i].1),
+        let right = match i + 1 == cols.len() {
+            true => rect.right().max(x + z(cols[i].1)),
+            false => x + z(cols[i].1),
         };
         let cell = egui::Rect::from_min_max(
             egui::pos2(x, rect.top()),
@@ -207,7 +209,7 @@ fn draw_cells(
                 egui::Align2::LEFT_CENTER,
                 text,
                 font.clone(),
-                color,
+                color(i),
             );
     }
     under
@@ -224,7 +226,15 @@ fn table(ui: &mut egui::Ui, b: &mut BrowserUi) {
             let (rect, _) = ui.allocate_exact_size(size, Sense::hover());
             let color = ui.visuals().text_color();
             let titles = COLS.map(|c| c.0);
-            draw_cells(ui, rect, &titles, &crate::fonts::body(13.0), color, None);
+            draw_cells(
+                ui,
+                rect,
+                &COLS,
+                &titles,
+                &crate::fonts::body(13.0),
+                |_| color,
+                None,
+            );
             rows(ui, b, color);
         });
 }
@@ -260,7 +270,7 @@ fn rows(ui: &mut egui::Ui, b: &mut BrowserUi, color: Color32) {
             }
             let cells = cells(row);
             let text = cells.each_ref().map(String::as_str);
-            let under = draw_cells(ui, rect, &text, &font, color, resp.hover_pos());
+            let under = draw_cells(ui, rect, &COLS, &text, &font, |_| color, resp.hover_pos());
             if resp.clicked() {
                 picked = Some(k);
             }
@@ -294,6 +304,7 @@ impl App {
     /// Show one lead, from a search.
     pub(super) fn open_lead(&mut self, id: i64) {
         self.view = View::Browser;
+        self.page.open = false;
         self.live.only = Some(id);
         self.live.selected = Some(id);
         self.live.fresh = false;
@@ -334,6 +345,20 @@ impl App {
 
     pub(super) fn browser_view(&mut self, ui: &mut egui::Ui) {
         self.browser_load(ui.ctx());
+        ui.horizontal(|ui| {
+            let leads = match self.live.total {
+                0 => "Live DOM".to_string(),
+                n => format!("Live DOM ({n})"),
+            };
+            ui.selectable_value(&mut self.page.open, false, leads)
+                .on_hover_text("What pages did with text from outside them");
+            ui.selectable_value(&mut self.page.open, true, "Page state")
+                .on_hover_text("What the open page keeps in storage and cookies, and its console");
+        });
+        if self.page.open {
+            self.page_state_view(ui);
+            return;
+        }
         self.browser_bar(ui);
         if let Some(e) = &self.live.error {
             ui.label(RichText::new(e).color(RED));
@@ -353,17 +378,21 @@ impl App {
         crate::panes::rest(ui, "browser-lead", true, |ui| table(ui, &mut self.live));
     }
 
+    pub(super) fn open_browser_button(&mut self, ui: &mut egui::Ui) {
+        let connected = self.conn == ConnState::Connected;
+        let can = connected && self.modules.has_action("browser.open");
+        if ui
+            .add_enabled(can, egui::Button::new("Open browser"))
+            .on_hover_text("The managed browser, linked: it tells OxyTalon what its pages do")
+            .clicked()
+        {
+            self.open_managed_browser();
+        }
+    }
+
     fn browser_bar(&mut self, ui: &mut egui::Ui) {
         ui.horizontal_wrapped(|ui| {
-            let connected = self.conn == ConnState::Connected;
-            let can = connected && self.modules.has_action("browser.open");
-            if ui
-                .add_enabled(can, egui::Button::new("Open browser"))
-                .on_hover_text("The managed browser, linked: it tells OxyTalon what its pages do")
-                .clicked()
-            {
-                self.open_managed_browser();
-            }
+            self.open_browser_button(ui);
             ui.separator();
             let b = &mut self.live;
             let mut changed = false;

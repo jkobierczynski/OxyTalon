@@ -2480,6 +2480,20 @@ fn js_miner_through_the_client_layer() {
     let got = rx.recv_timeout(Duration::from_secs(20)).unwrap().unwrap();
     assert_eq!(got["cleared"], 0, "{got}");
 
+    // What an open page holds: no linked browser, so nothing to show.
+    let rx = h.backend.page_state(serde_json::json!({}));
+    let got = rx.recv_timeout(Duration::from_secs(20)).unwrap().unwrap();
+    assert!(
+        got["shown"].is_null() && got["browsers"] == serde_json::json!([]),
+        "{got}"
+    );
+    let entry = serde_json::json!({ "area": "cookie", "of": "a.test", "path": "/", "name": "sid" });
+    let rx = h
+        .backend
+        .page_value(serde_json::json!({ "tab": 1, "entry": entry }));
+    let got = rx.recv_timeout(Duration::from_secs(20)).unwrap();
+    assert!(got.is_err());
+
     // An unknown kind is refused by name.
     h.backend
         .js_json(JsKind::Items, serde_json::json!({ "kind": "nope" }));

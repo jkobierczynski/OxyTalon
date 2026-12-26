@@ -222,7 +222,7 @@ pub(crate) fn text(v: &Value) -> String {
 }
 
 /// A line or column, which the browser counts from 0; 0 when it gave none.
-fn place(v: &Value) -> u32 {
+pub(crate) fn place(v: &Value) -> u32 {
     v.as_u64()
         .and_then(|n| u32::try_from(n + 1).ok())
         .unwrap_or(0)
