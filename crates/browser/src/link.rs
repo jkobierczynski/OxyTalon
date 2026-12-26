@@ -5,7 +5,8 @@
 //! part per launch and a number. The project's proxy takes the header out as
 //! the request arrives, so it tells OxyTalon which of the browser's requests
 //! a flow is, and no target ever sees it. What in the page sent each request
-//! is told to the daemon by that label ([`crate::source`]).
+//! is told to the daemon by that label ([`crate::source`]), and so is what
+//! pages do with text from outside them ([`crate::live`]).
 //!
 //! **A label must never reach a target**, so a request gets one only when
 //! the proxy that will carry it is known to take it out: not when the daemon
@@ -26,11 +27,12 @@ use std::time::{Duration, Instant};
 
 use oxytalon_api::{Client, pb};
 use oxytalon_cdp::{CdpError, Connection, Event, Events};
-use oxytalon_model::Error;
+use oxytalon_model::{DomLead, Error};
 use oxytalon_net::DestPattern;
 use serde_json::{Value, json};
 use tokio::sync::{Mutex, mpsc, oneshot};
 
+use crate::live::{self, Heard, Made, Pages};
 use crate::source::{self, Requests};
 
 /// How long the daemon's answer about labels is used before it is asked
@@ -144,14 +146,28 @@ struct Labels {
     policy: Mutex<Option<(Instant, Arc<Policy>)>>,
     requests: std::sync::Mutex<Requests>,
     reports: mpsc::Sender<pb::SourceReport>,
+    pages: std::sync::Mutex<Pages>,
+    leads: mpsc::Sender<pb::DomLead>,
 }
 
 impl Labels {
     fn new(client: Client) -> Labels {
         let (reports, unsent) = mpsc::channel(source::MAX_UNSENT);
-        tokio::spawn(source::report(client.clone(), unsent));
+        let mut c = client.clone();
+        tokio::spawn(source::report(unsent, async move |reports| {
+            c.report_request_sources(pb::ReportRequestSourcesRequest { reports })
+                .await
+        }));
+        let (leads, unsent) = mpsc::channel(source::MAX_UNSENT);
+        let mut c = client.clone();
+        tokio::spawn(source::report(unsent, async move |leads| {
+            c.report_dom_leads(pb::ReportDomLeadsRequest { leads })
+                .await
+        }));
         Labels {
             client,
+            pages: Default::default(),
+            leads,
             requests: Default::default(),
             reports,
             token: format!("{:016x}", RandomState::new().build_hasher().finish()),
@@ -196,6 +212,33 @@ impl Labels {
         for r in reports {
             // Full: the daemon does not keep up, and the page goes first.
             let _ = self.reports.try_send(r);
+        }
+    }
+
+    fn pages(&self) -> std::sync::MutexGuard<'_, Pages> {
+        self.pages.lock().unwrap_or_else(|p| p.into_inner())
+    }
+
+    fn lead(&self, session: &str, l: DomLead) {
+        let tab = self.requests().tab(Some(session));
+        let _ = self.leads.try_send(live::lead(tab, l));
+    }
+
+    /// Read the code a page made and see what outside text is in it.
+    async fn read_code(&self, conn: &Connection, made: Made) {
+        let session = made.session.clone();
+        let script = json!({ "scriptId": made.script });
+        let source = conn
+            .call_in(Some(&session), "Debugger.getScriptSource", script, COMMAND)
+            .await;
+        // Gone already: the page was left.
+        let Ok(source) = source else {
+            return;
+        };
+        let code = source["scriptSource"].as_str().unwrap_or("");
+        let lead = self.pages().code(made, code);
+        if let Some(l) = lead {
+            self.lead(&session, l);
         }
     }
 
@@ -250,7 +293,7 @@ fn auto_attach() -> Value {
 /// Set up a page, frame or worker the browser just opened, then let it run.
 /// The commands are sent in this order without waiting in between: some are
 /// answered only once the target runs.
-async fn attach(conn: &Connection, session: &str, watch: bool) {
+async fn attach(conn: &Connection, session: &str, watch: bool, document: bool) {
     let run = conn.call_in(
         Some(session),
         "Runtime.runIfWaitingForDebugger",
@@ -263,6 +306,12 @@ async fn attach(conn: &Connection, session: &str, watch: bool) {
     }
     let set =
         |method: &'static str, params: Value| conn.call_in(Some(session), method, params, COMMAND);
+    let script = async {
+        if document {
+            let [page, binding, script] = live::setup().map(|(m, p)| set(m, p));
+            let _ = tokio::join!(biased; page, binding, script);
+        }
+    };
     // Not every target has every domain (a dedicated worker has no Fetch:
     // its requests come by in its page's session), so errors are expected.
     let _ = tokio::join!(
@@ -286,6 +335,7 @@ async fn attach(conn: &Connection, session: &str, watch: bool) {
             COMMAND,
         ),
         conn.call_in(Some(session), "Target.setAutoAttach", auto_attach(), COMMAND),
+        script,
         run,
     );
 }
@@ -308,6 +358,15 @@ pub(crate) async fn start(
         while let Some(ev) = events.recv().await {
             let told = labels.requests().event(&ev);
             labels.report(told);
+            let heard = labels.pages().event(&ev);
+            match heard {
+                Some(Heard::Lead(session, l)) => labels.lead(&session, l),
+                Some(Heard::Made(made)) => {
+                    let (c, labels) = (c.clone(), labels.clone());
+                    tokio::spawn(async move { labels.read_code(&c, made).await });
+                }
+                None => {}
+            }
             match ev.method.as_str() {
                 // The browser keeps what a page logs for as long as a client
                 // may ask about it. Nobody here does.
@@ -334,9 +393,10 @@ pub(crate) async fn start(
                     let page = (watch && info["type"] == "page")
                         .then(|| first.take())
                         .flatten();
+                    let document = live::has_document(info["type"].as_str().unwrap_or(""));
                     let c = c.clone();
                     tokio::spawn(async move {
-                        attach(&c, &session, watch).await;
+                        attach(&c, &session, watch, document).await;
                         if let Some(tx) = page {
                             let _ = tx.send(session);
                         }

@@ -26,7 +26,7 @@ use crate::client::SearchCall;
 use crate::panes::z;
 
 /// The daemon's kinds of result, in the order they are listed.
-const KINDS: [(&str, &str); 20] = [
+const KINDS: [(&str, &str); 21] = [
     ("url", "URLs and endpoints"),
     ("header", "Headers"),
     ("parameter", "Parameters"),
@@ -37,6 +37,7 @@ const KINDS: [(&str, &str); 20] = [
     ("js", "JavaScript"),
     ("secret", "Extracted secrets"),
     ("component", "Components and CVEs"),
+    ("lead", "Live DOM leads"),
     ("finding", "Findings"),
     ("comment", "Comments"),
     ("note", "Notes"),
@@ -293,6 +294,8 @@ enum Goto {
     WebSocket(i64, i64),
     Organizer(i64),
     Note(i64),
+    /// A live DOM lead.
+    Lead(i64),
 }
 
 impl Goto {
@@ -308,6 +311,7 @@ impl Goto {
             Goto::WebSocket(..) => "Open in WebSockets",
             Goto::Organizer(_) => "Open in Organizer",
             Goto::Note(_) => "Open in Notes",
+            Goto::Lead(_) => "Open in Browser",
         }
     }
 }
@@ -353,6 +357,7 @@ fn opens(t: &Value, first: Option<&Hit>) -> Vec<Goto> {
             .map(|(f, s)| Goto::WebSocket(f, s)),
         "organizer" => num("id").map(Goto::Organizer),
         "note" => num("id").map(Goto::Note),
+        "lead" => num("id").map(Goto::Lead),
         _ => None,
     };
     let part = t["part"].as_str().unwrap_or_default();
@@ -996,6 +1001,7 @@ impl App {
             }
             Goto::Organizer(id) => self.open_organizer_item(id),
             Goto::Note(id) => self.open_note(id),
+            Goto::Lead(id) => self.open_lead(id),
         }
     }
 
@@ -2037,6 +2043,7 @@ mod tests {
         let p = at(json!({"type": "finding", "id": 3, "flow": 9}));
         assert_eq!(p[0], Goto::Finding(3));
         assert!(matches!(p[1], Goto::Flow { id: 9, .. }));
+        assert_eq!(at(json!({"type": "lead", "id": 4})), [Goto::Lead(4)]);
         let p = at(json!({"type": "component", "id": 1, "finding": 3, "flow": 9}));
         assert_eq!(p[0], Goto::Finding(3));
         let p = at(json!({"type": "component", "id": 1, "finding": null, "flow": 9}));

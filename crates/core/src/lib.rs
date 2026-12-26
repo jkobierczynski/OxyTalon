@@ -34,6 +34,7 @@ pub mod console;
 pub mod crawl;
 pub mod defaults;
 pub mod discover;
+pub mod dom_leads;
 pub mod dom_scan;
 pub mod ext_hooks;
 pub mod ext_install;
@@ -349,6 +350,12 @@ pub enum EventKind {
     /// It may come before or after their `FlowRecorded`.
     FlowSourcesKnown {
         flows: Vec<FlowSource>,
+    },
+    /// A linked browser saw pages use text from outside them, or the leads
+    /// were cleared (see [`dom_leads`]).
+    DomLeadsChanged {
+        /// Leads that were not known before.
+        new: u64,
     },
 }
 

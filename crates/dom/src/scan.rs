@@ -10,7 +10,8 @@
 //!
 //! The scan runs in three phases per page:
 //!   1. **Reach** — seed a distinct opaque tracer into every source and load
-//!      the page once; a tracer that arrives at a sink is a *reach* (the
+//!      the page (once, and once more for a segment added to its path, which
+//!      most servers answer with another page); a tracer that arrives at a sink is a *reach* (the
 //!      source flows into that sink, unescaped enough to carry the tracer).
 //!      Markup, code and library sinks are DOM XSS; a navigation sink
 //!      ([`Class::OpenRedirect`]) is a client-side open redirect.
@@ -245,7 +246,8 @@ pub struct DomScan {
     url: String,
     opts: Options,
     next_id: u32,
-    reach_sent: bool,
+    /// Reach loads not sent yet, each a set of sources to seed together.
+    reach: Vec<Vec<SeedSource>>,
     cands: Vec<Cand>,
     poisons: Vec<Poison>,
     poisons_built: bool,
@@ -256,14 +258,25 @@ pub struct DomScan {
     msg_unchecked: bool,
 }
 
+/// The sources of each reach load, the last first. A segment added to the
+/// path gives another page, or none, on most servers: it gets a load of its
+/// own, after the page as it is.
+fn reach_loads(sources: &[SeedSource]) -> Vec<Vec<SeedSource>> {
+    let (path, page): (Vec<_>, Vec<_>) = sources
+        .iter()
+        .cloned()
+        .partition(|s| s.source == Source::Path);
+    [path, page].into_iter().filter(|l| !l.is_empty()).collect()
+}
+
 impl DomScan {
     /// A scan of the page at `url` with `opts`.
     pub fn new(url: impl Into<String>, opts: Options) -> Self {
         DomScan {
             url: url.into(),
+            reach: reach_loads(&opts.sources),
             opts,
             next_id: 1,
-            reach_sent: false,
             cands: Vec::new(),
             poisons: Vec::new(),
             poisons_built: false,
@@ -274,13 +287,14 @@ impl DomScan {
     }
 
     /// The most probes a scan with these options could make (for budgets and
-    /// approval costs): the reach probe, plus one survive and one confirm per
+    /// approval costs): the reach probes, plus one survive and one confirm per
     /// source and one per prototype-pollution (source, template), capped at
     /// `max_probes`.
     pub fn planned(opts: &Options) -> usize {
         let per = if opts.markers.is_empty() { 1 } else { 2 };
         let pollute = opts.pollution_sources.len() * opts.pollution.len();
-        1 + (opts.sources.len() * per + pollute).min(opts.max_probes)
+        reach_loads(&opts.sources).len().max(1)
+            + (opts.sources.len() * per + pollute).min(opts.max_probes)
     }
 
     fn id(&mut self) -> u32 {
@@ -291,17 +305,15 @@ impl DomScan {
 
     /// The next thing to do.
     pub fn step(&mut self) -> Step {
-        // 1. Reach: one load that seeds every source.
-        if !self.reach_sent {
-            self.reach_sent = true;
-            if self.opts.sources.is_empty() {
-                return Step::Done;
-            }
+        if self.opts.sources.is_empty() {
+            return Step::Done;
+        }
+        // 1. Reach: every source seeded, in as few loads as can be.
+        if let Some(sources) = self.reach.pop() {
             let id = self.id();
             self.jobs.insert(id, Job::Reach);
-            let plants = self
-                .opts
-                .sources
+            let note = format!("reach, {} source(s)", sources.len());
+            let plants = sources
                 .iter()
                 .map(|s| Plant {
                     source: s.source,
@@ -314,7 +326,7 @@ impl DomScan {
                 id,
                 phase: Phase::Reach,
                 plants,
-                note: format!("reach, {} source(s)", self.opts.sources.len()),
+                note,
             });
         }
         // 2. Survive: one load per reached candidate.

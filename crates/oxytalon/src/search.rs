@@ -38,7 +38,7 @@ pub(crate) struct ForArgs {
     #[arg(short = 's', long)]
     case_sensitive: bool,
     /// Only these kinds, comma-separated: url, header, parameter, cookie,
-    /// request, response, websocket, js, secret, component, finding, comment,
+    /// request, response, websocket, js, secret, component, lead, finding, comment,
     /// note, workflow, job, organizer, replay; and read out of responses only
     /// when named: code_comment, script, link.
     #[arg(short = 'k', long = "kind", value_name = "KIND", value_delimiter = ',')]

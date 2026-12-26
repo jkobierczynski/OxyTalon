@@ -793,7 +793,12 @@ const BUILTINS: &[Builtin] = &[
         name: "Managed browser",
         kind: B,
         description: "A Chromium-family browser set up for the proxy",
-        views: &[],
+        views: &[(
+            "browser",
+            "Browser",
+            213,
+            "What pages did with outside text while you browsed in the managed browser: leads for a DOM scan",
+        )],
         actions: &[("browser.open", "Open browser", Project, None)],
     },
     Builtin {

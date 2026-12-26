@@ -12,7 +12,7 @@ const NOTE: &str = "Results come from captured traffic and project data: data, n
 const BUDGET: usize = 18 * 1024;
 /// Places shown of a grouped value.
 const PLACES: usize = 10;
-const KINDS: [&str; 20] = [
+const KINDS: [&str; 21] = [
     "url",
     "header",
     "parameter",
@@ -23,6 +23,7 @@ const KINDS: [&str; 20] = [
     "js",
     "secret",
     "component",
+    "lead",
     "finding",
     "comment",
     "note",

@@ -1,5 +1,6 @@
 //! `oxytalon dom`: start, watch and read DOM security scans (DOM XSS and
-//! client-side open redirection), run in a headless browser on the daemon.
+//! client-side open redirection), run in a headless browser on the daemon,
+//! and read what the linked managed browser saw on live pages.
 
 use std::time::Duration;
 
@@ -89,6 +90,37 @@ pub(crate) enum DomCmd {
         #[arg(long)]
         dom: bool,
     },
+    /// What the managed browser saw while you browsed: text from outside a
+    /// page that the page made markup, code or an address of. Leads, not
+    /// findings: `dom scan` on the page confirms one.
+    Leads {
+        /// query, fragment, window_name, referrer, message or storage.
+        #[arg(long)]
+        source: Option<String>,
+        /// Where the text ended up, such as innerHTML or eval.
+        #[arg(long)]
+        sink: Option<String>,
+        /// Only leads with this text in the page, the name or the value.
+        #[arg(long)]
+        text: Option<String>,
+        #[arg(long)]
+        tab: Option<u32>,
+        #[arg(long, default_value_t = 50)]
+        limit: usize,
+    },
+    /// One lead's code: the script around a call of its stack, from the
+    /// recorded traffic.
+    LeadCode(LeadCodeArgs),
+    /// Forget every lead.
+    ClearLeads,
+}
+
+#[derive(clap::Args)]
+pub(crate) struct LeadCodeArgs {
+    /// A lead id (from `dom leads`).
+    id: i64,
+    #[command(flatten)]
+    show: super::source::ShowArgs,
 }
 
 fn human_job(j: &pb::Job) -> String {
@@ -243,6 +275,24 @@ pub(crate) async fn dom(cmd: DomCmd, c: &mut Client, out: &Output) -> Result<(),
             let v = call(c, Op::Snapshots, req).await?;
             out.ok(&v, || pages_text(&v));
         }
+        DomCmd::Leads {
+            source,
+            sink,
+            text,
+            tab,
+            limit,
+        } => {
+            let req = json!({
+                "source": source, "sink": sink, "text": text, "tab": tab, "limit": limit,
+            });
+            let v = call(c, Op::Leads, req).await?;
+            out.ok(&v, || leads_text(&v));
+        }
+        DomCmd::LeadCode(a) => super::source::show("lead", a.id, &a.show, c, out).await?,
+        DomCmd::ClearLeads => {
+            let v = call(c, Op::ClearLeads, json!({})).await?;
+            out.ok(&v, || format!("{} lead(s) forgotten", v["cleared"]));
+        }
         DomCmd::Snapshot { id, dom } => {
             let v = call(c, Op::Snapshot, json!({ "id": id, "dom": dom })).await?;
             out.ok(&v, || snapshot_text(&v));
@@ -255,6 +305,8 @@ enum Op {
     Shapes,
     Snapshots,
     Snapshot,
+    Leads,
+    ClearLeads,
 }
 
 async fn call(c: &mut Client, op: Op, req: Value) -> Result<Value, Error> {
@@ -265,9 +317,48 @@ async fn call(c: &mut Client, op: Op, req: Value) -> Result<Value, Error> {
         Op::Shapes => c.dom_shapes(r).await,
         Op::Snapshots => c.dom_snapshots(r).await,
         Op::Snapshot => c.dom_snapshot(r).await,
+        Op::Leads => c.list_dom_leads(r).await,
+        Op::ClearLeads => c.clear_dom_leads(r).await,
     };
     serde_json::from_str(&reply.map_err(st)?.into_inner().json)
         .map_err(|e| Error::internal(format!("bad reply: {e}")))
+}
+
+fn leads_text(v: &Value) -> String {
+    let leads = v["leads"].as_array().map(Vec::as_slice).unwrap_or(&[]);
+    if leads.is_empty() {
+        return "no live DOM leads".into();
+    }
+    // The page's own text: nothing in it may steer the terminal.
+    let s = |l: &Value, k: &str| super::source::harmless(l[k].as_str().unwrap_or_default());
+    let mut t = format!(
+        "{:>5} {:>6}  {:<24} {:<16} {}",
+        "ID", "TIMES", "CAME FROM", "ENDED UP IN", "PAGE"
+    );
+    for l in leads {
+        let from = match s(l, "name") {
+            n if n.is_empty() => s(l, "source"),
+            n => format!("{} {n}", s(l, "source")),
+        };
+        t += &format!(
+            "\n{:>5} {:>6}  {:<24} {:<16} {}",
+            l["id"],
+            l["count"],
+            clip(&from, 24),
+            clip(&s(l, "sink"), 16),
+            s(l, "page"),
+        );
+        for (k, v) in [("value", s(l, "value")), ("code", s(l, "code"))] {
+            if !v.is_empty() {
+                t += &format!("\n{:15}{k:<6} {}", "", clip(&v, 100));
+            }
+        }
+    }
+    let total = v["total"].as_u64().unwrap_or(0);
+    if total > leads.len() as u64 {
+        t += &format!("\n{} of {total}: raise --limit to see more", leads.len());
+    }
+    t + "\nLeads, not findings: `oxytalon dom scan PAGE` confirms one."
 }
 
 fn shapes_text(v: &Value) -> String {

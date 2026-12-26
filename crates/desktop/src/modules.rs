@@ -172,6 +172,11 @@ pub const KNOWN_VIEWS: &[(&str, &str, &str)] = &[
         "DOM security scans: DOM XSS and client-side open redirection, run in a headless browser",
     ),
     (
+        "browser",
+        "Browser",
+        "What pages did with outside text while you browsed in the managed browser: leads for a DOM scan",
+    ),
+    (
         "upload",
         "Upload",
         "File-upload scans: filter bypasses, filename traversal and OAST-confirmed execution (intrusive)",

@@ -1,4 +1,5 @@
-//! `oxytalon flows source`: the code that sent a flow.
+//! `oxytalon flows source` and `oxytalon dom lead-code`: the code that sent
+//! a flow or led to a live DOM lead.
 
 use oxytalon_api::{Client, pb};
 use oxytalon_model::Error;
@@ -9,7 +10,13 @@ use super::{Output, st};
 #[derive(clap::Args)]
 pub(crate) struct SourceArgs {
     id: i64,
-    /// Which call of the stack `flows show` lists, 0 the newest.
+    #[command(flatten)]
+    show: ShowArgs,
+}
+
+#[derive(clap::Args)]
+pub(crate) struct ShowArgs {
+    /// Which call of the stack, 0 the newest.
     #[arg(long, default_value_t = 0)]
     frame: usize,
     /// Lines to show, the call in the middle (at most 1000).
@@ -21,8 +28,19 @@ pub(crate) struct SourceArgs {
 }
 
 pub(crate) async fn source(a: SourceArgs, c: &mut Client, out: &Output) -> Result<(), Error> {
+    show("flow", a.id, &a.show, c, out).await
+}
+
+/// `of` is what the id names: `flow` or `lead`.
+pub(crate) async fn show(
+    of: &str,
+    id: i64,
+    a: &ShowArgs,
+    c: &mut Client,
+    out: &Output,
+) -> Result<(), Error> {
     let req = json!({
-        "flow": a.id, "frame": a.frame, "lines": a.lines, "as_served": a.as_served,
+        of: id, "frame": a.frame, "lines": a.lines, "as_served": a.as_served,
     });
     let r = c
         .get_request_code(pb::JsJsonRequest {
@@ -35,6 +53,15 @@ pub(crate) async fn source(a: SourceArgs, c: &mut Client, out: &Output) -> Resul
         serde_json::from_str(&r.json).map_err(|e| Error::internal(format!("bad reply: {e}")))?;
     out.ok(&v, || human(&v));
     Ok(())
+}
+
+/// The page's own text, with nothing left in it that steers the terminal.
+pub(crate) fn harmless(text: &str) -> String {
+    let c = |c: char| match c {
+        c if c.is_control() && c != '\t' => '\u{fffd}',
+        c => c,
+    };
+    text.chars().map(c).collect()
 }
 
 fn human(v: &Value) -> String {
@@ -62,17 +89,7 @@ fn human(v: &Value) -> String {
     let from = v["from_line"].as_u64().unwrap_or(1);
     for (n, l) in (from..).zip(s("text").lines()) {
         let mark = if v["mark"]["line"] == n { '>' } else { ' ' };
-        // The page's own text: nothing in it may steer the terminal.
-        let l: String = l
-            .chars()
-            .map(|c| {
-                if c.is_control() && c != '\t' {
-                    '\u{fffd}'
-                } else {
-                    c
-                }
-            })
-            .collect();
+        let l = harmless(l);
         t += &format!("\n{mark}{n:>6}  {l}");
     }
     t

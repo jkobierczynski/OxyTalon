@@ -92,7 +92,7 @@ pub struct RequestSource {
 }
 
 /// `s` without control characters and cut to `max` bytes.
-fn clean(s: &str, max: usize) -> String {
+pub(crate) fn clean(s: &str, max: usize) -> String {
     let mut out = String::new();
     for c in s.chars().filter(|c| !c.is_control()) {
         if out.len() + c.len_utf8() > max {
@@ -105,12 +105,26 @@ fn clean(s: &str, max: usize) -> String {
 
 /// An address to keep: `data:` addresses hold whole files, so only their
 /// type is.
-fn clean_url(s: &str) -> String {
+pub(crate) fn clean_url(s: &str) -> String {
     let s = match s.split_once(',') {
         Some((head, _)) if head.starts_with("data:") => head,
         _ => s,
     };
     clean(s, SOURCE_URL_MAX)
+}
+
+/// A call stack within the limits of this module.
+pub(crate) fn bounded_stack(stack: Vec<SourceFrame>) -> Vec<SourceFrame> {
+    stack
+        .into_iter()
+        .take(SOURCE_FRAMES_MAX)
+        .map(|f| SourceFrame {
+            function: clean(&f.function, SOURCE_NAME_MAX),
+            url: clean_url(&f.url),
+            after: f.after.map(|a| clean(&a, SOURCE_NAME_MAX)),
+            ..f
+        })
+        .collect()
 }
 
 impl RequestSource {
@@ -119,17 +133,7 @@ impl RequestSource {
         RequestSource {
             url: clean_url(&self.url),
             page: clean_url(&self.page),
-            stack: self
-                .stack
-                .into_iter()
-                .take(SOURCE_FRAMES_MAX)
-                .map(|f| SourceFrame {
-                    function: clean(&f.function, SOURCE_NAME_MAX),
-                    url: clean_url(&f.url),
-                    after: f.after.map(|a| clean(&a, SOURCE_NAME_MAX)),
-                    ..f
-                })
-                .collect(),
+            stack: bounded_stack(self.stack),
             ..self
         }
     }

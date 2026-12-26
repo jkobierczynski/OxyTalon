@@ -106,6 +106,8 @@ pub enum Kind {
     Js,
     Secret,
     Component,
+    /// What pages did with text from outside them, as a linked browser saw.
+    Lead,
     Finding,
     Comment,
     Note,
@@ -122,7 +124,7 @@ pub enum Kind {
 }
 
 impl Kind {
-    pub const ALL: [Kind; 20] = [
+    pub const ALL: [Kind; 21] = [
         Kind::Url,
         Kind::Header,
         Kind::Parameter,
@@ -133,6 +135,7 @@ impl Kind {
         Kind::Js,
         Kind::Secret,
         Kind::Component,
+        Kind::Lead,
         Kind::Finding,
         Kind::Comment,
         Kind::Note,
@@ -185,6 +188,7 @@ impl Kind {
             Kind::Js => "js",
             Kind::Secret => "secret",
             Kind::Component => "component",
+            Kind::Lead => "lead",
             Kind::Finding => "finding",
             Kind::Comment => "comment",
             Kind::Note => "note",
@@ -210,6 +214,7 @@ impl Kind {
             Kind::Js => "JavaScript",
             Kind::Secret => "Extracted secrets",
             Kind::Component => "Components and CVEs",
+            Kind::Lead => "Live DOM leads",
             Kind::Finding => "Findings",
             Kind::Comment => "Comments",
             Kind::Note => "Notes",
@@ -239,6 +244,7 @@ impl Kind {
             Kind::Js => &[G::JsAssets, G::JsItems],
             Kind::Secret => &[G::JsItems, G::Extracts],
             Kind::Component => &[G::Components],
+            Kind::Lead => &[G::DomLeads],
             Kind::Finding => &[G::Findings],
             Kind::Comment => &[G::Comments],
             Kind::Note => &[G::Notes],
@@ -1023,6 +1029,7 @@ impl<'a> Scan<'a> {
             SearchGroup::JsItems | SearchGroup::JsAssets => Kind::Js,
             SearchGroup::Extracts => Kind::Secret,
             SearchGroup::Components => Kind::Component,
+            SearchGroup::DomLeads => Kind::Lead,
             SearchGroup::Findings => Kind::Finding,
             SearchGroup::Organizer => Kind::Organizer,
             SearchGroup::Workflows => Kind::Workflow,
@@ -1873,6 +1880,7 @@ fn module_of(g: SearchGroup) -> Option<&'static str> {
         SearchGroup::JsAssets | SearchGroup::JsItems => Some("jsminer"),
         SearchGroup::Components => Some(crate::vuln::MODULE),
         SearchGroup::Extracts => Some("highlighter"),
+        SearchGroup::DomLeads => Some("browser"),
         SearchGroup::ApiOperations => Some("api"),
         _ => None,
     }

@@ -3926,6 +3926,7 @@ version = "0.8.0"
 dependencies = [
  "oxytalon-api",
  "oxytalon-cdp",
+ "oxytalon-dom",
  "oxytalon-model",
  "oxytalon-net",
  "oxytalon-winsec",
@@ -4101,6 +4102,7 @@ dependencies = [
 name = "oxytalon-dom"
 version = "0.8.0"
 dependencies = [
+ "oxytalon-model",
  "serde",
  "serde_json",
 ]

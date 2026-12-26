@@ -9,8 +9,9 @@
 use std::ops::Range;
 
 use oxytalon_codec::beautify::{MAX_INPUT, beautify_at, looks_minified};
+use oxytalon_http::DecodeLimits;
 use oxytalon_model::{Error, ErrorCode, RequestSource};
-use oxytalon_store::{FlowReader, FlowRecord};
+use oxytalon_store::FlowReader;
 use serde::Deserialize;
 use serde_json::{Value, json};
 
@@ -32,6 +33,9 @@ const CANDIDATES: usize = 100;
 pub struct RequestCodeReq {
     /// The request.
     pub flow: i64,
+    /// Instead of a request: a lead of the live DOM
+    /// ([`crate::dom_leads`]).
+    pub lead: i64,
     /// The call in its stack, 0 the newest. Without a stack (a request the
     /// HTML itself asked for) 0 is the line of the page.
     pub frame: usize,
@@ -85,6 +89,29 @@ impl Engine {
     /// the script or page recorded nearest before the request. A minified
     /// script is laid out in lines and the place found again in it.
     pub fn request_code_json(&self, r: RequestCodeReq) -> Result<Value, Error> {
+        match (r.flow, r.lead) {
+            (_, 0) => self.flow_code(r),
+            (0, _) => self.lead_code(r),
+            _ => Err(Error::invalid("name a flow or a lead, not both")),
+        }
+    }
+
+    fn lead_code(&self, r: RequestCodeReq) -> Result<Value, Error> {
+        let l = self.dom_lead(r.lead)?;
+        // Only frames: a lead has no line of its own.
+        let source = RequestSource {
+            stack: l.lead.stack,
+            ..Default::default()
+        };
+        let place = place_of(&source, r.frame)?;
+        let out = place_json(json!({ "lead": r.lead }), &place, r.frame);
+        if source.stack.is_empty() {
+            return missing(out, "the browser did not say which code did this");
+        }
+        self.code_at(out, &place, l.last_ms, &r)
+    }
+
+    fn flow_code(&self, r: RequestCodeReq) -> Result<Value, Error> {
         let reader = self.reader();
         let request = reader.flow(r.flow)?;
         let source = reader.flow_source(r.flow)?.ok_or_else(|| {
@@ -97,26 +124,25 @@ impl Engine {
             )
         })?;
         let place = place_of(&source, r.frame)?;
-        let mut out = json!({
-            "flow": r.flow,
-            "frame": r.frame,
-            "function": place.function,
-            "url": place.url,
-            "line": place.line,
-            "column": place.column,
-            "found": false,
-            "notes": [],
-        });
-        let missing = |mut out: Value, why: &str| {
-            out["notes"] = json!([why]);
-            Ok(out)
-        };
+        drop(reader);
+        let out = place_json(json!({ "flow": r.flow }), &place, r.frame);
         if source.stack.is_empty() && place.url.is_empty() {
             return missing(
                 out,
                 "the browser sent this itself: nothing in a page asked for it",
             );
         }
+        self.code_at(out, &place, request.started_ms, &r)
+    }
+
+    /// The code at a place, from the file recorded nearest before `at_ms`.
+    fn code_at(
+        &self,
+        mut out: Value,
+        place: &Place<'_>,
+        at_ms: i64,
+        r: &RequestCodeReq,
+    ) -> Result<Value, Error> {
         let url = place.url.split('#').next().unwrap_or_default();
         if !url.starts_with("http://") && !url.starts_with("https://") {
             return missing(
@@ -128,7 +154,8 @@ impl Engine {
         if place.line == 0 {
             return missing(out, "the browser gave no line");
         }
-        let Some(file) = self.recorded_file(&reader, &request, url)? else {
+        let reader = self.reader();
+        let Some(file) = recorded_file(&reader, &self.decode_limits(), at_ms, url)? else {
             return missing(
                 out,
                 "no answer with this address was recorded (the browser may have had it in its \
@@ -188,51 +215,63 @@ impl Engine {
         out["notes"] = json!(notes);
         Ok(out)
     }
+}
 
-    /// The answer with this address the browser had when it sent `request`:
-    /// of those recorded, the one asked for last before it.
-    fn recorded_file(
-        &self,
-        reader: &FlowReader,
-        request: &FlowRecord,
-        url: &str,
-    ) -> Result<Option<File>, Error> {
-        let Some((host, path)) = host_and_path(url) else {
-            return Ok(None);
-        };
-        for id in reader.answers_near(host, path, request.started_ms, CANDIDATES)? {
-            let flow = reader.flow(id)?;
-            let asked = asset_url(flow.scheme, &flow.host, flow.port, &flow.target);
-            if asked.split('#').next() != Some(url) {
-                continue;
-            }
-            // What the browser got, after any change by a rule.
-            let Some(resp) = flow.response.as_ref() else {
-                continue;
-            };
-            let raw = reader.body(resp.body_hash.as_deref())?;
-            let d = oxytalon_http::decode_message(
-                &resp.head,
-                &raw,
-                resp.body_truncated,
-                &self.decode_limits(),
-            );
-            if !d.remaining.is_empty() {
-                continue;
-            }
-            let ct = oxytalon_store::content_type(&resp.head)
-                .unwrap_or_default()
-                .to_ascii_lowercase();
-            let text = String::from_utf8_lossy(&d.body);
-            return Ok(Some(File {
-                flow: id,
-                html: ct.contains("html"),
-                text: text.strip_prefix('\u{feff}').unwrap_or(&text).to_string(),
-                incomplete: resp.body_truncated || d.limited,
-            }));
+/// What every answer says of the place asked for.
+fn place_json(mut of: Value, place: &Place<'_>, frame: usize) -> Value {
+    of["frame"] = json!(frame);
+    of["function"] = json!(place.function);
+    of["url"] = json!(place.url);
+    of["line"] = json!(place.line);
+    of["column"] = json!(place.column);
+    of["found"] = json!(false);
+    of["notes"] = json!([]);
+    of
+}
+
+fn missing(mut out: Value, why: &str) -> Result<Value, Error> {
+    out["notes"] = json!([why]);
+    Ok(out)
+}
+
+/// The answer with this address the browser had at `at_ms`:
+/// of those recorded, the one asked for last before it.
+fn recorded_file(
+    reader: &FlowReader,
+    limits: &DecodeLimits,
+    at_ms: i64,
+    url: &str,
+) -> Result<Option<File>, Error> {
+    let Some((host, path)) = host_and_path(url) else {
+        return Ok(None);
+    };
+    for id in reader.answers_near(host, path, at_ms, CANDIDATES)? {
+        let flow = reader.flow(id)?;
+        let asked = asset_url(flow.scheme, &flow.host, flow.port, &flow.target);
+        if asked.split('#').next() != Some(url) {
+            continue;
         }
-        Ok(None)
+        // What the browser got, after any change by a rule.
+        let Some(resp) = flow.response.as_ref() else {
+            continue;
+        };
+        let raw = reader.body(resp.body_hash.as_deref())?;
+        let d = oxytalon_http::decode_message(&resp.head, &raw, resp.body_truncated, limits);
+        if !d.remaining.is_empty() {
+            continue;
+        }
+        let ct = oxytalon_store::content_type(&resp.head)
+            .unwrap_or_default()
+            .to_ascii_lowercase();
+        let text = String::from_utf8_lossy(&d.body);
+        return Ok(Some(File {
+            flow: id,
+            html: ct.contains("html"),
+            text: text.strip_prefix('\u{feff}').unwrap_or(&text).to_string(),
+            incomplete: resp.body_truncated || d.limited,
+        }));
     }
+    Ok(None)
 }
 
 /// `app.test` and `/a.js` of `https://app.test:8443/a.js?v=1`.

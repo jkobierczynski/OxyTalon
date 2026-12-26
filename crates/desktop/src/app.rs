@@ -26,6 +26,7 @@ mod api_graphql;
 mod api_grpc;
 mod appearance;
 mod auth;
+mod browser;
 mod collaborator;
 mod compare;
 mod console;
@@ -154,6 +155,8 @@ pub enum View {
     Smuggler,
     /// DOM security: start DOM XSS and open-redirect scans.
     Dom,
+    /// The linked managed browser: what pages did with outside text.
+    Browser,
     /// Upload scanner: start file-upload scans and read the techniques.
     Upload,
     /// Transform tags: write tagged input and preview what it expands to.
@@ -206,6 +209,7 @@ impl View {
             "js-miner" | "jsminer" | "js" => View::JsMiner,
             "smuggler" | "smuggle" => View::Smuggler,
             "dom" => View::Dom,
+            "browser" => View::Browser,
             "upload" => View::Upload,
             "transform" | "tags" => View::Transform,
             "api" | "apis" => View::Api,
@@ -552,6 +556,7 @@ pub struct App {
     active: active::ActiveUi,
     smuggler: smuggler::SmugglerUi,
     dom: dom::DomUi,
+    live: browser::BrowserUi,
     upload: upload::UploadUi,
     apiwb: api::ApiUi,
     transform: transform::TransformUi,
@@ -746,6 +751,7 @@ impl App {
             active: active::ActiveUi::default(),
             smuggler: smuggler::SmugglerUi::default(),
             dom: dom::DomUi::default(),
+            live: browser::BrowserUi::default(),
             upload: upload::UploadUi::default(),
             apiwb: api::ApiUi::default(),
             transform: transform::TransformUi::default(),
@@ -903,6 +909,7 @@ impl App {
         self.search_reset();
         self.extensions_reset();
         self.market = marketplace::MarketUi::default();
+        self.live = browser::BrowserUi::default();
         self.ext_form = None;
         self.modules.reset();
         self.ext_views.reset();
@@ -988,6 +995,7 @@ impl App {
             K::CaChanged(_) => self.ca_changed(),
             K::SessionChanged(_) | K::OrganizerChanged(_) => {}
             K::NotesChanged(_) => self.notes_changed(),
+            K::DomLeadsChanged(c) => self.browser_leads_changed(c.new),
             K::FlowSourcesKnown(k) => {
                 self.history.on_sources(&k.flows);
                 if let Some(id) = self.selected_flow
@@ -1917,6 +1925,7 @@ impl App {
             View::Sessions => RichText::new(count(self.profiles.list.len())),
             View::Collaborator => RichText::new(count(self.collab.unseen as usize)),
             View::Search => RichText::new(count(self.search.unseen())),
+            View::Browser => RichText::new(count(self.live.unseen)),
             View::Marketplace => self.market_tab_label(title),
             _ => RichText::new(title),
         }
@@ -5406,6 +5415,7 @@ impl App {
             View::Dom => self.dom_view(ui),
             View::Upload => self.upload_view(ui),
             View::Api => self.api_view(ui),
+            View::Browser => self.browser_view(ui),
             View::Components => self.vuln_view(ui),
             View::Transform => self.transform_view(ui),
             View::Marketplace => self.marketplace_view(ui),

@@ -81,6 +81,7 @@ pub enum SearchGroup {
     JsAssets,
     JsItems,
     Components,
+    DomLeads,
     Extracts,
     Jobs,
     JobResults,
@@ -90,7 +91,7 @@ pub enum SearchGroup {
 
 impl SearchGroup {
     /// In the order a search walks them: small tables first, traffic last.
-    pub const ALL: [SearchGroup; 15] = [
+    pub const ALL: [SearchGroup; 16] = [
         SearchGroup::Findings,
         SearchGroup::Organizer,
         SearchGroup::Workflows,
@@ -101,6 +102,7 @@ impl SearchGroup {
         SearchGroup::JsAssets,
         SearchGroup::JsItems,
         SearchGroup::Components,
+        SearchGroup::DomLeads,
         SearchGroup::Extracts,
         SearchGroup::Jobs,
         SearchGroup::JobResults,
@@ -120,6 +122,7 @@ impl SearchGroup {
             SearchGroup::JsAssets => "js_assets",
             SearchGroup::JsItems => "js_items",
             SearchGroup::Components => "components",
+            SearchGroup::DomLeads => "dom_leads",
             SearchGroup::Extracts => "extracts",
             SearchGroup::Jobs => "jobs",
             SearchGroup::JobResults => "job_results",
@@ -136,6 +139,7 @@ impl SearchGroup {
             SearchGroup::Workflows => ("workflows", "id", "1"),
             SearchGroup::Comments => ("flows", "id", "comment IS NOT NULL"),
             SearchGroup::Notes => ("notes", "id", "1"),
+            SearchGroup::DomLeads => ("dom_leads", "id", "1"),
             SearchGroup::ApiOperations => ("api_operations", "rowid", "1"),
             SearchGroup::Replay => ("replay_sessions", "id", "1"),
             SearchGroup::JsAssets => ("js_assets", "rowid", "1"),
@@ -396,6 +400,32 @@ impl FlowReader {
                     d.field("title", Some(title));
                     d.field("folder", Some(folder));
                     d.field("text", r.get(3)?);
+                    Ok(d)
+                },
+            ),
+            SearchGroup::DomLeads => self.docs(
+                &format!(
+                    "SELECT id, last_ms, host, page, source, name, sink, value, code \
+                     FROM dom_leads WHERE {}",
+                    span.sql("id")
+                ),
+                |r| {
+                    let id: i64 = r.get(0)?;
+                    let (source, name): (String, String) = (r.get(4)?, r.get(5)?);
+                    let mut d = SearchDoc {
+                        at: id,
+                        ts_ms: r.get(1)?,
+                        key: format!("lead:{id}"),
+                        target: json!({"type": "lead", "id": id}),
+                        title: format!("{source} {name} → {}", r.get::<_, String>(6)?),
+                        detail: "Live DOM".into(),
+                        host: r.get(2)?,
+                        ..Default::default()
+                    };
+                    d.field("page", r.get(3)?);
+                    d.field("name", Some(name));
+                    d.field("text", r.get(7)?);
+                    d.field("code", r.get(8)?);
                     Ok(d)
                 },
             ),

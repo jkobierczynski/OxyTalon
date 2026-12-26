@@ -25,8 +25,8 @@ use oxytalon_core::{
 };
 use oxytalon_model::scope::SystemScope;
 use oxytalon_model::{
-    Error, Evidence, FindingStatus, HttpVersion, RequestSource, Rule, Scope, ScopeLayers, Severity,
-    SourceFrame, SourceKind, Tier,
+    DomLead, Error, Evidence, FindingStatus, HttpVersion, RequestSource, Rule, Scope, ScopeLayers,
+    Severity, SourceFrame, SourceKind, Tier,
 };
 use oxytalon_net::AddressDecision;
 use std::path::PathBuf;
@@ -255,6 +255,7 @@ pub fn event_to_pb(e: Event) -> pb::Event {
             new,
         }),
         EventKind::NotesChanged { id } => Kind::NotesChanged(pb::NotesChanged { id }),
+        EventKind::DomLeadsChanged { new } => Kind::DomLeadsChanged(pb::DomLeadsChanged { new }),
         EventKind::FlowSourcesKnown { flows } => Kind::FlowSourcesKnown(pb::FlowSourcesKnown {
             flows: flows
                 .into_iter()
@@ -384,6 +385,50 @@ pub fn flow_summary_to_pb(f: FlowSummary) -> pb::FlowSummary {
     }
 }
 
+fn frame_to_pb(f: SourceFrame) -> pb::SourceFrame {
+    pb::SourceFrame {
+        function: f.function,
+        url: f.url,
+        line: f.line,
+        column: f.column,
+        after: f.after,
+    }
+}
+
+fn frame_from_pb(f: pb::SourceFrame) -> SourceFrame {
+    SourceFrame {
+        function: f.function,
+        url: f.url,
+        line: f.line,
+        column: f.column,
+        after: f.after,
+    }
+}
+
+pub fn dom_lead_to_pb(l: DomLead) -> pb::DomLead {
+    pb::DomLead {
+        page: l.page,
+        tab: l.tab,
+        source: l.source,
+        name: l.name,
+        sink: l.sink,
+        value: l.value,
+        stack: l.stack.into_iter().map(frame_to_pb).collect(),
+    }
+}
+
+pub fn dom_lead_from_pb(l: pb::DomLead) -> DomLead {
+    DomLead {
+        page: l.page,
+        tab: l.tab,
+        source: l.source,
+        name: l.name,
+        sink: l.sink,
+        value: l.value,
+        stack: l.stack.into_iter().map(frame_from_pb).collect(),
+    }
+}
+
 pub fn request_source_to_pb(s: RequestSource) -> pb::RequestSource {
     pb::RequestSource {
         kind: s.kind.as_str().into(),
@@ -392,17 +437,7 @@ pub fn request_source_to_pb(s: RequestSource) -> pb::RequestSource {
         page: s.page,
         tab: s.tab,
         redirected: s.redirected,
-        stack: s
-            .stack
-            .into_iter()
-            .map(|f| pb::SourceFrame {
-                function: f.function,
-                url: f.url,
-                line: f.line,
-                column: f.column,
-                after: f.after,
-            })
-            .collect(),
+        stack: s.stack.into_iter().map(frame_to_pb).collect(),
     }
 }
 
@@ -414,17 +449,7 @@ pub fn request_source_from_pb(s: pb::RequestSource) -> RequestSource {
         page: s.page,
         tab: s.tab,
         redirected: s.redirected,
-        stack: s
-            .stack
-            .into_iter()
-            .map(|f| SourceFrame {
-                function: f.function,
-                url: f.url,
-                line: f.line,
-                column: f.column,
-                after: f.after,
-            })
-            .collect(),
+        stack: s.stack.into_iter().map(frame_from_pb).collect(),
     }
 }
 
