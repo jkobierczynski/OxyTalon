@@ -215,7 +215,7 @@ impl Endpoint {
     pub async fn connect(&self) -> Result<Client, ApiError> {
         match self {
             Endpoint::Local(p) => oxytalon_api::connect(p).await.map_err(ApiError::from),
-            Endpoint::Remote(r) => oxytalon_api::connect_remote(r)
+            Endpoint::Remote(r) => oxytalon_api::connect_remote(r, Default::default())
                 .await
                 .map_err(ApiError::from),
         }
@@ -836,7 +836,7 @@ pub struct ExtCellKey {
 /// A reply from the daemon.
 #[derive(Debug, Clone)]
 pub enum Reply {
-    Status(pb::StatusReply),
+    Status(Box<pb::StatusReply>),
     Proxy(pb::ProxyStatusReply),
     Page(PageRequest, pb::QueryFlowsReply),
     /// A `QueryFlows` error, with the request (a filter syntax error
@@ -1409,9 +1409,8 @@ impl Backend {
 
     pub fn status(&self) {
         self.call("Status", |mut c| async move {
-            Ok(Reply::Status(
-                c.status(pb::StatusRequest {}).await?.into_inner(),
-            ))
+            let status = c.status(pb::StatusRequest {}).await?.into_inner();
+            Ok(Reply::Status(Box::new(status)))
         });
     }
 
@@ -1811,7 +1810,7 @@ impl Backend {
             if let Some(project) = project {
                 let o = opts.clone();
                 let r = tokio::task::spawn_blocking(move || {
-                    Holder::open(&crate::daemon::cli_binary(), &project, &o)
+                    Holder::open(&crate::daemon::cli_binary(), &project, &o, None)
                 })
                 .await
                 .map_err(|e| ApiError::local(e.to_string()))?;

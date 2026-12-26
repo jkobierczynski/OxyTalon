@@ -1114,7 +1114,7 @@ impl App {
     fn on_reply(&mut self, r: Reply) {
         match r {
             Reply::Status(s) => {
-                self.status = Some(s);
+                self.status = Some(*s);
                 self.scope_on_status();
             }
             Reply::Proxy(p) => {

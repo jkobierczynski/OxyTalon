@@ -27,6 +27,7 @@ use windows_sys::Win32::Security::{
     OBJECT_SECURITY_INFORMATION, OWNER_SECURITY_INFORMATION, PROTECTED_DACL_SECURITY_INFORMATION,
     PSECURITY_DESCRIPTOR, PSID, SECURITY_ATTRIBUTES, TOKEN_QUERY, TOKEN_USER, TokenUser,
 };
+use windows_sys::Win32::System::Console::{ENABLE_ECHO_INPUT, GetConsoleMode, SetConsoleMode};
 use windows_sys::Win32::System::Pipes::GetNamedPipeServerProcessId;
 use windows_sys::Win32::System::Threading::{
     CREATE_UNICODE_ENVIRONMENT, CreateProcessW, DeleteProcThreadAttributeList,
@@ -745,5 +746,32 @@ mod tests {
             with_ours < std::time::Duration::from_secs(2),
             "the child held the pipe ({with_ours:?})"
         );
+    }
+}
+
+/// Puts the console back as it was.
+#[derive(Debug)]
+pub struct TypingHidden {
+    console: File,
+    mode: u32,
+}
+
+/// Do not show what is typed at this process's console until the returned
+/// guard is dropped. An error when there is no console.
+pub fn hide_typing() -> io::Result<TypingHidden> {
+    // The console itself, whatever standard input is.
+    let console = File::options().read(true).write(true).open("CONIN$")?;
+    let mut mode = 0;
+    // SAFETY: the handle is open for the call and `mode` is a valid u32.
+    check(unsafe { GetConsoleMode(console.as_raw_handle(), &mut mode) })?;
+    // SAFETY: the handle is open for the call.
+    check(unsafe { SetConsoleMode(console.as_raw_handle(), mode & !ENABLE_ECHO_INPUT) })?;
+    Ok(TypingHidden { console, mode })
+}
+
+impl Drop for TypingHidden {
+    fn drop(&mut self) {
+        // SAFETY: the handle is open for the call.
+        let _ = unsafe { SetConsoleMode(self.console.as_raw_handle(), self.mode) };
     }
 }

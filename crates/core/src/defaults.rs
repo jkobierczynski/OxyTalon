@@ -209,12 +209,17 @@ pub fn read(file: &Path) -> Result<Option<DefaultsFile>, Error> {
 /// Write the file whole: a temporary file next to it (owner-only on Unix),
 /// then a rename, so a reader never sees half of it.
 fn write(file: &Path, d: &DefaultsFile) -> Result<(), Error> {
+    let mut bytes = serde_json::to_vec_pretty(d).map_err(|e| Error::internal(e.to_string()))?;
+    bytes.push(b'\n');
+    write_whole(file, &bytes)
+}
+
+/// Write `bytes` to `file` through a temporary file, owner-only on Unix.
+pub(crate) fn write_whole(file: &Path, bytes: &[u8]) -> Result<(), Error> {
     let io = |e: std::io::Error| Error::internal(format!("cannot write {}: {e}", file.display()));
     if let Some(dir) = file.parent().filter(|d| !d.as_os_str().is_empty()) {
         std::fs::create_dir_all(dir).map_err(io)?;
     }
-    let mut bytes = serde_json::to_vec_pretty(d).map_err(|e| Error::internal(e.to_string()))?;
-    bytes.push(b'\n');
     let tmp = file.with_extension("json.tmp");
     {
         use std::io::Write;
@@ -226,7 +231,7 @@ fn write(file: &Path, d: &DefaultsFile) -> Result<(), Error> {
             o.mode(0o600);
         }
         let mut f = o.open(&tmp).map_err(io)?;
-        f.write_all(&bytes).map_err(io)?;
+        f.write_all(bytes).map_err(io)?;
         f.sync_all().map_err(io)?;
     }
     std::fs::rename(&tmp, file).map_err(io)
