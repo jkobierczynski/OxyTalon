@@ -353,9 +353,81 @@ oxytalon agent resume</pre>
 <img src="screenshots/agent-stopped.png" alt="Agents stopped by the kill switch" style="max-width:100%;border:1px solid #2a3550;border-radius:8px">
 <figcaption>The kill switch on: every agent call is refused until you resume.</figcaption>
 </figure>
-<div class="note"><strong>Attribution is for the record, not a security boundary.</strong> On the local socket the caller declares itself. Anything that can open the socket already has the owner's rights. The policy, approvals and kill switch keep an honest agent, and any instructions injected into it through target content, under supervision. They do not contain a hostile local process.</div>
+<div class="note"><strong>Attribution is for the record, not a security boundary.</strong> On the local socket the caller declares itself. Anything that can open the socket already has the owner's rights. The policy, approvals and kill switch keep an honest agent, and any instructions injected into it through target content, under supervision. They do not contain a hostile local process. An AI that can also run commands belongs in an account of its own: <a href="#agent-account">§37.4</a>.</div>
 
-<h3 id="agent-lab">37.4 Lab walkthrough</h3>
+<h3 id="agent-account">37.4 An agent that has a shell</h3>
+<p>An AI that can run commands on your own account can do what you can: run <code>oxytalon approvals approve</code>, change the scope, or edit the project's files. A target can try to talk it into that. The way to rule it out is to run the AI under <strong>an account of its own</strong>, and to let that account reach OxyTalon through one SSH key that can start <code>oxytalon mcp</code> and nothing else. The project, the approvals and the policy stay yours.</p>
+<p>In the steps below you are <code>me</code>, the AI's account is <code>ai</code> and the project is <code>acme</code> in your home folder. Three things make it work:</p>
+<ul>
+<li><code>ai</code> is an ordinary account: no <code>sudo</code>, not an administrator, and not in a group that can write your files.</li>
+<li>The <code>oxytalon</code> program is in a folder <code>ai</code> cannot write to. If it could replace the program, its replacement would run as you.</li>
+<li>The key's line in your <code>authorized_keys</code> starts with <code>restrict</code> and <code>command="…"</code>. The SSH server then runs that command whatever the AI asks for: no other command, no terminal, no file transfer and no forwarding. <code>from=</code> makes the key work from this computer only. Use paths without spaces for the project.</li>
+</ul>
+
+<h4>Linux</h4>
+<pre><span class="c"># 1. The account, an SSH server, and the program where only root can write</span>
+sudo useradd --create-home --shell /bin/bash ai
+sudo apt install openssh-server                  <span class="c"># or your distribution's package</span>
+sudo install -m 755 oxytalon /usr/local/bin/oxytalon
+chmod 700 ~                                      <span class="c"># keeps the rest of your files from ai too</span>
+
+<span class="c"># 2. A key for ai</span>
+sudo -u ai mkdir -p -m 700 /home/ai/.ssh
+sudo -u ai ssh-keygen -q -t ed25519 -N '' -f /home/ai/.ssh/oxytalon
+
+<span class="c"># 3. Let that key start the MCP server of this project, and nothing else</span>
+mkdir -p -m 700 ~/.ssh
+echo 'restrict,from="127.0.0.1,::1",command="/usr/local/bin/oxytalon --project /home/me/acme mcp --agent-name sandbox"' \
+  "$(sudo cat /home/ai/.ssh/oxytalon.pub)" &gt;&gt; ~/.ssh/authorized_keys
+chmod 600 ~/.ssh/authorized_keys</pre>
+
+<h4>macOS</h4>
+<p>The same, with these differences (these steps follow from the Linux ones and were not tried on a Mac):</p>
+<ul>
+<li>Make the account in <strong>System Settings &gt; Users &amp; Groups</strong>, as a <strong>Standard</strong> user. Its home is <code>/Users/ai</code>, yours <code>/Users/me</code>.</li>
+<li>Switch on <strong>System Settings &gt; General &gt; Sharing &gt; Remote Login</strong>, for your own account only.</li>
+<li>Keep the project out of Desktop, Documents and Downloads: macOS does not let programs started over SSH read those by default.</li>
+</ul>
+
+<h4>Windows</h4>
+<p>In PowerShell as administrator. Put <code>oxytalon.exe</code> in <code>C:\Program Files\OxyTalon</code>: a new folder directly under <code>C:\</code> can be written by every account.</p>
+<pre><span class="c"># 1. The SSH server (included in Windows; on some versions an optional feature), closed to other computers</span>
+Add-WindowsCapability -Online -Name OpenSSH.Server~~~~0.0.1.0
+Set-Service sshd -StartupType Automatic; Start-Service sshd
+Disable-NetFirewallRule -Name OpenSSH-Server-In-TCP
+
+<span class="c"># 2. The account, and a key for it (type its password when asked)</span>
+New-LocalUser ai -Password (Read-Host -AsSecureString "Password for ai")
+Add-LocalGroupMember -SID S-1-5-32-545 -Member ai
+runas /user:ai cmd
+<span class="c">#    in the window that opens:</span>
+cd %USERPROFILE%
+mkdir .ssh
+ssh-keygen -t ed25519 -N "" -f .ssh\oxytalon
+
+<span class="c"># 3. Back in the administrator's PowerShell: let that key start the MCP server, and nothing else</span>
+$keys = "$env:ProgramData\ssh\administrators_authorized_keys"
+$line = 'restrict,from="127.0.0.1,::1",command="\"C:\Program Files\OxyTalon\oxytalon.exe\" --project C:\Users\me\acme --no-start mcp --agent-name sandbox" ' + (Get-Content C:\Users\ai\.ssh\oxytalon.pub)
+Add-Content -Encoding ascii $keys $line
+icacls $keys /inheritance:r /grant "*S-1-5-32-544:F" /grant "*S-1-5-18:F"</pre>
+<ul>
+<li>That file is for accounts that are administrators. If yours is not, the line goes in <code>C:\Users\me\.ssh\authorized_keys</code> instead, without the <code>icacls</code> step, and where Windows has a group <code>OpenSSH Users</code> your account must be in it.</li>
+<li><strong>Open the project before the AI connects</strong>, in the desktop app or with <code>oxytalon --project … status</code>. Windows ends what an SSH connection started when the connection closes, so the daemon must be yours; <code>--no-start</code> makes the AI's side say so instead of starting one.</li>
+</ul>
+
+<h4>Try it, then connect the AI</h4>
+<p>As <code>ai</code> (<code>sudo -iu ai</code>, or the <code>runas</code> window), ask for a command. The answer must be the MCP server's start line, never your account's name; <kbd>Ctrl</kbd>+<kbd>C</kbd> ends it. The first time, accept the host key.</p>
+<pre>ssh -T -i ~/.ssh/oxytalon me@localhost whoami    <span class="c"># Windows: -i .ssh\oxytalon</span>
+<span class="c"># … INFO oxytalon: MCP server on stdio</span></pre>
+<p>Then run the AI as <code>ai</code>, with SSH as its MCP command:</p>
+<pre>claude mcp add oxytalon -- ssh -T -i /home/ai/.ssh/oxytalon me@localhost
+<span class="c"># the mcpServers form</span>
+{ "mcpServers": { "oxytalon": { "command": "ssh", "args": ["-T", "-i", "/home/ai/.ssh/oxytalon", "me@localhost"] } } }</pre>
+<p>It has every tool of §37.2 and is always <code>agent:sandbox</code>, whatever name it gives. You approve in the desktop app or the CLI on your own account. To take the access away, delete the line from <code>authorized_keys</code>.</p>
+<p><strong>In a container</strong> it works the same: put the private key in the container, connect to the host's address instead of <code>localhost</code>, and put the container's address in <code>from=</code>. Do not mount your home folder, the project or the Docker socket into it.</p>
+<div class="note"><strong>What this does not stop.</strong> The AI's account still has its own network: it can send requests with <code>curl</code>, outside OxyTalon, its scope and its records. If the proxy runs, that account can also send through it, within the scope and recorded, but as proxy traffic rather than under the agent's name. Use a firewall rule for that account, or a container without a network of its own, if that matters.</div>
+
+<h3 id="agent-lab">37.5 Lab walkthrough</h3>
 <ol>
 <li>Connect Claude Code (or any client) to the lab project as above, with the policy left at <code>ask</code>.</li>
 <li>Ask it to look at what you captured and find injectable parameters in DVWA. It reads with <code>flows_query</code>, <code>sitemap</code> and <code>flow_get</code>; none of that needs approval.</li>
