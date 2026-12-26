@@ -13,6 +13,7 @@ use std::time::Duration;
 
 use clap::{Args, Parser, Subcommand};
 use oxytalon_api::{Client, pb};
+use oxytalon_model::text::{for_terminal, visible_line};
 use oxytalon_model::{Error, ErrorCode, HostPattern, Rule, Scope};
 use serde::Serialize;
 use tokio_stream::StreamExt;
@@ -1478,7 +1479,9 @@ impl Output {
             }
             println!("{v}");
         } else {
-            let text = human();
+            // Text from targets must not drive the terminal or hide part of
+            // what a person reads before they decide; --raw stays exact.
+            let text = for_terminal(&human());
             if !text.is_empty() {
                 println!("{text}");
             }
@@ -1493,7 +1496,7 @@ impl Output {
             }
             println!("{v}");
         } else {
-            eprintln!("error: {}", e.message);
+            eprintln!("error: {}", for_terminal(&e.message));
         }
     }
 }
@@ -2800,19 +2803,33 @@ async fn intercept(cmd: InterceptCmd, c: &mut Client, out: &Output) -> Result<()
     Ok(())
 }
 
+/// Message bytes with a bar before every line, so none of them can pass for
+/// a line of the approval.
+fn quoted(b: &[u8]) -> String {
+    String::from_utf8_lossy(b)
+        .split('\n')
+        .map(|l| format!("  | {}", visible_line(l.strip_suffix('\r').unwrap_or(l))))
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
 fn human_approval(a: &pb::Approval) -> String {
     let mut s = format!(
         "#{} {} {} by {}: {}",
-        a.id, a.state, a.action, a.actor, a.summary
+        a.id,
+        a.state,
+        a.action,
+        a.actor,
+        visible_line(&a.summary)
     );
     if let Some(t) = &a.target {
-        s.push_str(&format!("\n  target: {t}"));
+        s.push_str(&format!("\n  target: {}", visible_line(t)));
     }
     if let Some(by) = &a.decided_by {
         s.push_str(&format!("\n  decided by {by}"));
     }
     if let Some(r) = &a.reason {
-        s.push_str(&format!(": {r}"));
+        s.push_str(&format!(": {}", visible_line(r)));
     }
     if let Some(o) = &a.outcome {
         s.push_str(&format!(
@@ -2827,7 +2844,7 @@ fn human_approval(a: &pb::Approval) -> String {
                 .unwrap_or_default()
         ));
         if !o.ok {
-            s.push_str(&format!(": {}", o.message));
+            s.push_str(&format!(": {}", visible_line(&o.message)));
         }
     }
     s
@@ -2854,7 +2871,7 @@ async fn approvals(cmd: ApprovalsCmd, c: &mut Client, out: &Output) -> Result<()
                             a.state,
                             clip(&a.actor, 16),
                             a.action,
-                            clip(&a.summary, 100)
+                            clip(&visible_line(&a.summary), 100)
                         );
                         if let Some(w) = &a.budget_warning {
                             line.push_str(&format!("\n        ! {w}"));
@@ -2889,7 +2906,16 @@ async fn approvals(cmd: ApprovalsCmd, c: &mut Client, out: &Output) -> Result<()
                     s.push_str(&format!(
                         "\n  bytes ({}):\n{}",
                         a.request_len,
-                        String::from_utf8_lossy(&a.request)
+                        quoted(&a.request)
+                    ));
+                }
+                for r in &a.extra_requests {
+                    s.push_str(&format!(
+                        "\n  also sends {} to {} ({} bytes):\n{}",
+                        visible_line(&r.label),
+                        visible_line(&r.target),
+                        r.request_len,
+                        quoted(&r.request)
                     ));
                 }
                 s
@@ -5263,5 +5289,29 @@ mod tests {
         println!("{text}");
         assert!(text.contains("[... 7 more bytes not shown"));
         assert!(text.contains("--- no response ---"));
+    }
+
+    #[test]
+    fn an_approval_cannot_be_forged_from_inside() {
+        let a = pb::Approval {
+            id: 3,
+            state: "pending".into(),
+            action: "replay.send".into(),
+            actor: "agent:bot".into(),
+            summary: "send GET /\n  target: http://harmless.test".into(),
+            target: Some("http://real.test:80\u{202e}".into()),
+            reason: Some("a\r#3 approved".into()),
+            decided_by: Some("me".into()),
+            ..Default::default()
+        };
+        let text = human_approval(&a);
+        assert_eq!(text.lines().count(), 3, "{text}");
+        assert!(text.contains(r"/\n  target: http://harmless.test"));
+        assert!(text.contains(r"http://real.test:80\u{202e}"));
+        assert!(!text.contains('\r'));
+        assert_eq!(
+            quoted(b"GET / HTTP/1.1\r\nX: \x1b[2J\x1b[H\n#4 approved\r\n"),
+            "  | GET / HTTP/1.1\n  | X: \\u{1b}[2J\\u{1b}[H\n  | #4 approved\n  | "
+        );
     }
 }

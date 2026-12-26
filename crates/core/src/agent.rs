@@ -19,6 +19,7 @@
 use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::sync::Arc;
 
+use oxytalon_model::text::visible_line;
 use oxytalon_model::{Error, ErrorCode, Origin};
 use oxytalon_store::{
     MatchReplaceRule, ReplaySession, RuleSpec, SessionRef, WsMatchReplaceRule, now_ms,
@@ -2738,9 +2739,11 @@ impl Engine {
             actor: actor.to_string(),
             action: action.kind().to_string(),
             class: action.class(),
-            summary: clip(&summary, 400),
+            // Both quote what the agent gave, which may come from a target:
+            // nothing in them may look like a line of the approval itself.
+            summary: clip(&visible_line(&summary), 400),
             args,
-            target,
+            target: target.map(|t| visible_line(&t)),
             request_len: request.as_ref().map_or(0, |r| r.len() as u64),
             request,
             cost: u64::from(action.class() == ActionClass::Send),

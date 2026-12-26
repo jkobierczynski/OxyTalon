@@ -226,7 +226,7 @@ pub(crate) async fn logger(cmd: LoggerCmd, c: &mut Client, out: &Output) -> Resu
                 if out.json {
                     println!("{e}");
                 } else {
-                    println!("{}", line(e));
+                    println!("{}", oxytalon_model::text::for_terminal(&line(e)));
                 }
             };
             let page = timeline(c, filter.filter(None, false, last.max(1))).await?;
