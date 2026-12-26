@@ -4588,6 +4588,29 @@ impl Backend {
         })
     }
 
+    /// The code of call `frame` in the stack that sent a flow
+    /// (`GetRequestCode`). Polled by the flow detail.
+    pub fn request_code(
+        &self,
+        flow: i64,
+        frame: usize,
+        as_served: bool,
+    ) -> Receiver<Result<serde_json::Value, String>> {
+        self.polled(move |mut c| async move {
+            let req = serde_json::json!({
+                "flow": flow, "frame": frame, "lines": 200, "as_served": as_served,
+            });
+            let r = c
+                .get_request_code(pb::JsJsonRequest {
+                    json: req.to_string(),
+                })
+                .await?
+                .into_inner();
+            serde_json::from_str(&r.json)
+                .map_err(|e| Status::internal(format!("request code reply: {e}")))
+        })
+    }
+
     /// A DOM-scan read (module `dom`): `req` is the JSON request.
     pub fn dom_json(&self, kind: DomKind, req: serde_json::Value) {
         let op = match kind {

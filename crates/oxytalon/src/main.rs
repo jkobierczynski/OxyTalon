@@ -62,6 +62,7 @@ mod search;
 mod sequencer;
 mod session;
 mod smuggle;
+mod source;
 mod suppress;
 mod templates;
 mod transform;
@@ -1235,6 +1236,10 @@ enum FlowsCmd {
     /// each match with the bytes around it (bodies decoded unless --raw):
     /// `oxytalon flows grep -E 'value="([^"]+)"' -g 1 --id 42`.
     Grep(grep::GrepArgs),
+    /// The code that sent a flow (requests of a linked managed browser): the
+    /// script around one call of its stack, from the recorded traffic. The
+    /// line of the call is marked `>`. Minified script is laid out in lines.
+    Source(source::SourceArgs),
     /// Highlight flows with a colour and/or put a comment on them. The
     /// desktop History list shows both; `highlight:red` and
     /// `comment~"csrf"` find them again. Audited.
@@ -2484,6 +2489,7 @@ waiting for the browser to exit..."
                 n => format!("marked {} flow(s); {n} not found", r.marked),
             });
         }
+        Command::Flows(FlowsCmd::Source(a)) => source::source(a, &mut client().await?, out).await?,
         Command::Flows(FlowsCmd::Grep(a)) => grep::grep(a, &mut client().await?, out).await?,
         Command::Flows(FlowsCmd::Reindex { batch }) => {
             let mut c = client().await?;

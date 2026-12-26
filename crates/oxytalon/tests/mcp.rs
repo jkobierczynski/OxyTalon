@@ -3732,6 +3732,11 @@ async fn an_agent_reads_which_code_sent_a_request() {
             }),
             "{f}"
         );
+        // Its script was not recorded, which is said and nothing is fetched.
+        let code = m.ok("flow_source_code", json!({ "flow": row["id"] }));
+        assert_eq!((&code["found"], &code["line"]), (&json!(false), &json!(12)));
+        assert!(code["notes"][0].as_str().unwrap().contains("recorded"), "{code}");
+        assert_eq!(m.ok("flows_query", json!({ "query": "" }))["flows"].as_array().unwrap().len(), 1);
     })
     .await;
 }

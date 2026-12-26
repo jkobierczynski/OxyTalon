@@ -2937,6 +2937,7 @@ impl App {
                             grpc: self.modules.shows("api"),
                             location: "fuzzer",
                             panes_gen: self.panes_gen,
+                            js_miner: self.modules.has_action("jsminer.analyze_flow"),
                         },
                     );
                     if shown.settings_changed {
@@ -2945,6 +2946,7 @@ impl App {
                     if let Some(a) = shown.action {
                         self.flow_message_action(&fl, a);
                     }
+                    self.open_code(shown.code);
                     if let Some(off) = shown.nav {
                         self.fuzzer.flow_view.offset = off;
                         self.backend

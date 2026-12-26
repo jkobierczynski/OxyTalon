@@ -872,6 +872,13 @@ async fn a_linked_browser_says_which_code_sent_each_request() {
     assert_eq!(sent_by("/picture"), format!("{base}/start:3"));
     assert_eq!(sent_by("/app.js"), format!("{base}/start:4"));
     assert_eq!(sent_by("/signed"), format!("sign ({base}/app.js:7:3)"));
+    // The code itself, from the traffic recorded.
+    let id = flows["/signed"].0["id"].to_string();
+    let code = q(vec!["flows".into(), "source".into(), id]).await;
+    assert_eq!(code["code_flow"], flows["/app.js"].0["id"], "{code}");
+    let at = code["mark"]["at"].as_u64().unwrap() as usize;
+    let text = code["text"].as_str().unwrap();
+    assert!(text[at..].starts_with("fetch('/signed'"), "{code}");
     assert_eq!(sent_by("/moved"), format!("sign ({base}/app.js:8:3)"));
     assert_eq!(sent_by("/landed"), sent_by("/moved"));
     assert_eq!(flows["/landed"].1["redirected"], true);

@@ -418,3 +418,22 @@ fn windows_into_a_script_are_laid_out_as_in_the_whole() {
     assert!(beautify_range(b"x=\"aaaaaaaaaaaaaaaaaaaa\"", 8..12).is_none());
     assert!(beautify_range(b"x", 5..9).is_none());
 }
+
+#[test]
+fn a_place_in_a_script_is_found_again() {
+    let src = b"  function f(a){if(a){g(\"one two\");h(1)}return a} /* end */ ";
+    let whole = beautify(src).bytes;
+    for at in 0..=src.len() {
+        let (b, to) = beautify_at(src, at);
+        assert_eq!(b.bytes, whole);
+        assert!(to <= whole.len());
+        // On a token the same character is there.
+        if at < src.len() && !src[at].is_ascii_whitespace() {
+            assert_eq!(whole[to], src[at], "byte {at}");
+        }
+    }
+    let (b, to) = beautify_at(src, 35);
+    assert!(b.bytes[to..].starts_with(b"h(1)"));
+    assert_eq!(beautify_at(b"", 0).1, 0);
+    assert_eq!(beautify_at(b"a;b", 99).1, beautify(b"a;b").bytes.len());
+}

@@ -3579,6 +3579,16 @@ impl OxyTalon for Service {
         ))
     }
 
+    async fn get_request_code(
+        &self,
+        req: Request<pb::JsJsonRequest>,
+    ) -> Result<Response<pb::OrganizerJsonReply>, Status> {
+        let r = from_json(&req.into_inner().json, "request code request")?;
+        Ok(json_reply(
+            &blocking(&self.engine, move |e| e.request_code_json(r)).await?,
+        ))
+    }
+
     async fn dom_shapes(
         &self,
         req: Request<pb::DomJsonRequest>,

@@ -127,6 +127,10 @@ pub(super) struct FlowView {
     pub offset: u64,
     /// In the tabs layout: the response is shown.
     show_response: bool,
+    /// Show what sent the request in place of the response, for flows where
+    /// that is known. Stays on from flow to flow.
+    show_source: bool,
+    source: super::sent_by::SentBy,
     inspector: Option<(InspectKey, Vec<Section>)>,
     /// The values the highlight rules extracted from a flow (its id), shown
     /// as the Inspector's first section.
@@ -146,6 +150,8 @@ pub(super) struct Shown {
     pub settings_changed: bool,
     /// A message action chosen in a side's right-click menu.
     pub action: Option<MessageAction>,
+    /// The script that sent the request, to open elsewhere.
+    pub code: Option<super::sent_by::OpenCode>,
 }
 
 impl FlowView {
@@ -165,6 +171,8 @@ impl FlowView {
             resp: DetailPane::new(resp_salt, crate::theme::MessagePane::Response),
             offset: 0,
             show_response: false,
+            show_source: false,
+            source: Default::default(),
             inspector: None,
             extracted: None,
             selection: SelectionUi::default(),
@@ -223,6 +231,7 @@ impl FlowView {
         }
         if let Some(r) = response {
             self.show_response = r;
+            self.show_source &= !r;
         }
     }
 
@@ -243,8 +252,25 @@ impl FlowView {
         let before_render = (*env.scripts, *env.resources);
         ui.horizontal(|ui| {
             if *layout == MessageLayout::Tabs {
-                ui.selectable_value(&mut self.show_response, false, RichText::new("Request").strong());
-                ui.selectable_value(&mut self.show_response, true, RichText::new("Response").strong());
+                let now = match (self.show_response, self.show_source && f.source.is_some()) {
+                    (false, _) => 0,
+                    (true, false) => 1,
+                    (true, true) => 2,
+                };
+                let tabs = [("Request", ""), ("Response", ""), ("Sent by", SOURCE_HELP)];
+                let n = if f.source.is_some() { 3 } else { 2 };
+                for (i, (name, help)) in tabs.into_iter().enumerate().take(n) {
+                    let mut r = ui.selectable_label(now == i, RichText::new(name).strong());
+                    if !help.is_empty() {
+                        r = r.on_hover_text(help);
+                    }
+                    if r.clicked() {
+                        self.show_response = i > 0;
+                        if i > 0 {
+                            self.show_source = i == 2;
+                        }
+                    }
+                }
             }
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 let mut shown = !*inspector_hidden;
@@ -296,6 +322,7 @@ impl FlowView {
 
         let offset = self.offset;
         let nav = &mut out.nav;
+        let code = &mut out.code;
         let runs = &self.runs;
         match *layout {
             MessageLayout::Columns => {
@@ -310,7 +337,7 @@ impl FlowView {
                         detail_pane(
                             ui,
                             &mut self.req,
-                            Some("Request"),
+                            Some(Title::Text("Request")),
                             f,
                             false,
                             offset,
@@ -322,12 +349,13 @@ impl FlowView {
                 crate::panes::rest(ui, "flow-request-column", false, |ui| {
                     // The pane's margin, so both sides line up.
                     beside_pane(ui).show(ui, |ui| {
-                        detail_pane(
+                        second_side(
                             ui,
                             &mut self.resp,
-                            Some("Response"),
+                            &mut self.source,
+                            &mut self.show_source,
+                            code,
                             f,
-                            true,
                             offset,
                             nav,
                             &mut env,
@@ -346,7 +374,7 @@ impl FlowView {
                         detail_pane(
                             ui,
                             &mut self.req,
-                            Some("Request"),
+                            Some(Title::Text("Request")),
                             f,
                             false,
                             offset,
@@ -356,12 +384,13 @@ impl FlowView {
                         );
                     });
                 crate::panes::rest(ui, "flow-request", true, |ui| {
-                    detail_pane(
+                    second_side(
                         ui,
                         &mut self.resp,
-                        Some("Response"),
+                        &mut self.source,
+                        &mut self.show_source,
+                        code,
                         f,
-                        true,
                         offset,
                         nav,
                         &mut env,
@@ -370,7 +399,12 @@ impl FlowView {
                 });
             }
             MessageLayout::Tabs => {
-                if self.show_response {
+                if self.show_response
+                    && self.show_source
+                    && let Some(source) = &f.source
+                {
+                    self.source.show(ui, f.id, source, &env, code);
+                } else if self.show_response {
                     detail_pane(
                         ui,
                         &mut self.resp,
@@ -433,6 +467,49 @@ fn side(f: &pb::Flow, response: bool, original: bool) -> Option<pb::FlowMessage>
     }
 }
 
+const SOURCE_HELP: &str = "Which code in the page sent this request: the call stack and the \
+                           script around each call";
+
+/// How a side is headed.
+enum Title<'a> {
+    Text(&'a str),
+    /// The response, or what sent the request (true).
+    Choice(&'a mut bool),
+}
+
+fn response_or_source(ui: &mut egui::Ui, source: &mut bool) {
+    ui.selectable_value(source, false, RichText::new("Response").strong());
+    ui.selectable_value(source, true, RichText::new("Sent by").strong())
+        .on_hover_text(SOURCE_HELP);
+}
+
+/// The side beside or below the request: the response, or what sent the
+/// request when that is known and chosen.
+#[allow(clippy::too_many_arguments)]
+fn second_side(
+    ui: &mut egui::Ui,
+    resp: &mut DetailPane,
+    panel: &mut super::sent_by::SentBy,
+    show_source: &mut bool,
+    code: &mut Option<super::sent_by::OpenCode>,
+    f: &pb::Flow,
+    offset: u64,
+    nav: &mut Option<u64>,
+    env: &mut RenderEnv<'_>,
+    runs: &super::msg_panes::PaneRuns,
+) {
+    let title = match &f.source {
+        Some(source) if *show_source => {
+            ui.horizontal(|ui| response_or_source(ui, show_source));
+            panel.show(ui, f.id, source, env, code);
+            return;
+        }
+        Some(_) => Title::Choice(show_source),
+        None => Title::Text("Response"),
+    };
+    detail_pane(ui, resp, Some(title), f, true, offset, nav, env, runs);
+}
+
 /// One side of the detail: view tabs, sent/original, and the content as
 /// pretty text, raw bytes, hex or (responses) rendered HTML. `offset` is the
 /// shared capture window; the pane's navigation feeds back through `nav`.
@@ -440,7 +517,7 @@ fn side(f: &pb::Flow, response: bool, original: bool) -> Option<pb::FlowMessage>
 fn detail_pane(
     ui: &mut egui::Ui,
     pane: &mut DetailPane,
-    title: Option<&str>,
+    title: Option<Title<'_>>,
     f: &pb::Flow,
     response: bool,
     offset: u64,
@@ -457,9 +534,16 @@ fn detail_pane(
         pane.mode = DetailMode::Pretty;
     }
     ui.horizontal_wrapped(|ui| {
-        if let Some(t) = title {
-            ui.strong(t);
-            ui.separator();
+        match title {
+            Some(Title::Text(t)) => {
+                ui.strong(t);
+                ui.separator();
+            }
+            Some(Title::Choice(source)) => {
+                response_or_source(ui, source);
+                ui.separator();
+            }
+            None => {}
         }
         let custom = pane.tabs.selected.is_some();
         let grpc_mode = grpc.then_some(DetailMode::Grpc);

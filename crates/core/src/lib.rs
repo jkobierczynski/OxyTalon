@@ -93,6 +93,7 @@ pub mod search;
 pub mod sequencer;
 pub mod session;
 pub mod smuggle;
+pub mod source_code;
 pub mod suppress;
 pub mod templates;
 pub mod transform;
@@ -344,6 +345,21 @@ pub enum EventKind {
     NotesChanged {
         id: i64,
     },
+    /// A linked browser said what sent these flows (see [`request_source`]).
+    /// It may come before or after their `FlowRecorded`.
+    FlowSourcesKnown {
+        flows: Vec<FlowSource>,
+    },
+}
+
+/// What a flow list shows of a flow's source.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct FlowSource {
+    pub id: i64,
+    pub sent_by: String,
+    pub page: String,
+    /// 0: no tab.
+    pub tab: u32,
 }
 
 #[derive(Debug, Clone, Serialize)]

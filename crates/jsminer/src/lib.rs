@@ -24,7 +24,7 @@ use serde_json::{Map, Value};
 pub mod chunks;
 mod endpoints;
 mod graphql;
-mod html;
+pub mod html;
 pub mod lex;
 mod secrets;
 pub mod sourcemap;

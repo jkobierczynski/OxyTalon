@@ -845,6 +845,30 @@ impl FlowReader {
             .map_err(db_err)
     }
 
+    /// The successful answers with a body recorded for a path of a host: those
+    /// asked for before `at_ms`, the last one first, then later ones.
+    pub fn answers_near(
+        &self,
+        host: &str,
+        path: &str,
+        at_ms: i64,
+        limit: usize,
+    ) -> Result<Vec<i64>, Error> {
+        let mut st = self
+            .conn
+            .prepare_cached(
+                "SELECT id FROM flows
+                  WHERE lower(host) = lower(?1) AND path = ?2 AND method <> 'HEAD'
+                    AND status BETWEEN 200 AND 299 AND resp_body_len > 0
+                  ORDER BY started_ms > ?3, abs(started_ms - ?3), id DESC LIMIT ?4",
+            )
+            .map_err(db_err)?;
+        let rows = st
+            .query_map(params![host, path, at_ms, limit as i64], |r| r.get(0))
+            .map_err(db_err)?;
+        rows.collect::<Result<_, _>>().map_err(db_err)
+    }
+
     pub fn flow(&self, id: i64) -> Result<FlowRecord, Error> {
         self.conn
             .query_row(

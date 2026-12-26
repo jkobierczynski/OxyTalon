@@ -65,6 +65,18 @@ pub struct History {
     pub headers: Vec<String>,
     /// Rows live updates added since [`take_live_added`](Self::take_live_added).
     live_added: usize,
+    /// What sent flows, told while their rows were not loaded: a page asked
+    /// for before may arrive without it. The newest [`SOURCES`].
+    sources: VecDeque<pb::FlowSourceKnown>,
+}
+
+/// Sources kept for rows that may still arrive.
+const SOURCES: usize = 2000;
+
+fn set_source(row: &mut pb::FlowSummary, s: &pb::FlowSourceKnown) {
+    row.sent_by = Some(s.sent_by.clone());
+    row.page = Some(s.page.clone()).filter(|p| !p.is_empty());
+    row.tab = Some(s.tab).filter(|t| *t > 0);
 }
 
 impl History {
@@ -149,9 +161,14 @@ impl History {
         self.newer_pending = true;
     }
 
-    pub fn on_page(&mut self, req: &PageRequest, reply: pb::QueryFlowsReply) {
+    pub fn on_page(&mut self, req: &PageRequest, mut reply: pb::QueryFlowsReply) {
         if req.generation != self.generation {
             return;
+        }
+        for f in reply.flows.iter_mut().filter(|f| f.sent_by.is_none()) {
+            if let Some(s) = self.sources.iter().find(|s| s.id == f.id) {
+                set_source(f, s);
+            }
         }
         self.filter_error = None;
         for f in &reply.flows {
@@ -164,13 +181,16 @@ impl History {
                 self.newer_pending = true;
             }
             for f in reply.flows {
-                if self.ids.insert(f.id) {
+                // Its page is still to come.
+                let below = self.next_after_id.is_some()
+                    && self.rows.back().is_some_and(|last| f.id < last.id);
+                if !below && self.ids.insert(f.id) {
                     self.live_added += 1;
-                    if self.oldest_first {
-                        self.rows.push_back(f);
-                    } else {
-                        self.rows.push_front(f);
-                    }
+                    // Nearly always at the end; between other rows when the
+                    // filter began to match it later (see `on_sources`).
+                    let oldest_first = self.oldest_first;
+                    let at = self.rows.partition_point(|r| (r.id < f.id) == oldest_first);
+                    self.rows.insert(at, f);
                 }
             }
         } else {
@@ -226,6 +246,30 @@ impl History {
             if let Some(c) = &comment {
                 r.comment = c.clone();
             }
+        }
+    }
+
+    /// What sent these flows is known now, which can be after they were
+    /// listed: fill in their rows, and fetch those a filter on it lets in.
+    pub fn on_sources(&mut self, known: &[pb::FlowSourceKnown]) {
+        for r in &mut self.rows {
+            if let Some(s) = known.iter().find(|s| s.id == r.id) {
+                set_source(r, s);
+            }
+        }
+        let missing = |s: &&pb::FlowSourceKnown| !self.ids.contains(&s.id);
+        let first = known.iter().filter(missing).map(|s| s.id).min();
+        self.sources.extend(known.iter().filter(missing).cloned());
+        let over = self.sources.len().saturating_sub(SOURCES);
+        self.sources.drain(..over);
+        let filtered = ["sent_by", "page", "tab"]
+            .iter()
+            .any(|f| self.query.contains(f));
+        if let Some(first) = first
+            && filtered
+        {
+            self.max_id = self.max_id.map(|m| m.min(first - 1));
+            self.newer_pending = true;
         }
     }
 
@@ -612,6 +656,57 @@ mod tests {
         assert!(h.at_end());
         assert!(h.poll().is_none());
         assert_eq!(ids(&h), [10, 9, 8, 7, 6]);
+    }
+
+    fn known(id: i64) -> pb::FlowSourceKnown {
+        pb::FlowSourceKnown {
+            id,
+            sent_by: format!("f{id} (https://a.test/a.js:1:2)"),
+            page: "https://a.test/".into(),
+            tab: 1,
+        }
+    }
+
+    #[test]
+    fn a_source_reaches_its_row_before_or_after_it_is_listed() {
+        let mut h = History::default();
+        let first = h.poll().unwrap();
+        // Told while the page asked for before is on its way.
+        h.on_sources(&[known(4)]);
+        h.on_page(&first, page(&[5, 4, 3], None));
+        let sent =
+            |h: &History| -> Vec<bool> { h.rows.iter().map(|r| r.sent_by.is_some()).collect() };
+        assert_eq!(sent(&h), [false, true, false]);
+        h.on_sources(&[known(5), known(9)]);
+        assert_eq!(sent(&h), [true, true, false]);
+        assert_eq!(h.rows[0].tab, Some(1));
+        // Without a filter on it nothing is fetched again.
+        assert!(h.poll().is_none());
+        for i in 100..100 + 2 * SOURCES as i64 {
+            h.on_sources(&[known(i)]);
+        }
+        assert_eq!(h.sources.len(), SOURCES);
+    }
+
+    #[test]
+    fn a_filter_on_the_source_fetches_flows_it_now_matches() {
+        for (oldest_first, listed, want) in [
+            (false, [8, 4], vec![8, 6, 4]),
+            (true, [4, 8], vec![4, 6, 8]),
+        ] {
+            let mut h = History::default();
+            h.reset("sent_by~\"sign\"", oldest_first);
+            let r = h.poll().unwrap();
+            h.on_page(&r, page(&listed, None));
+            h.on_sources(&[known(6)]);
+            let r = h.poll().expect("asks again");
+            assert_eq!((r.newer, r.after_id), (true, Some(5)));
+            h.on_page(&r, page(&[6, 8], None));
+            assert_eq!(ids(&h), want);
+            // A source of a listed flow asks for nothing.
+            h.on_sources(&[known(8)]);
+            assert!(h.poll().is_none());
+        }
     }
 
     #[test]

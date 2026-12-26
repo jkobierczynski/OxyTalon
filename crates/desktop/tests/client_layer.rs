@@ -2464,6 +2464,11 @@ fn js_miner_through_the_client_layer() {
     let got = rx.recv_timeout(Duration::from_secs(20)).unwrap();
     assert!(got.unwrap_err().contains('7'));
 
+    // Nor the code that sent it.
+    let rx = h.backend.request_code(7, 0, false);
+    let got = rx.recv_timeout(Duration::from_secs(20)).unwrap();
+    assert!(got.unwrap_err().contains('7'));
+
     // An unknown kind is refused by name.
     h.backend
         .js_json(JsKind::Items, serde_json::json!({ "kind": "nope" }));
