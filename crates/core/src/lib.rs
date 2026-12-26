@@ -72,6 +72,7 @@ pub mod notes;
 pub mod oast;
 pub mod oauth_redirect;
 pub mod organizer;
+pub mod page_state;
 pub mod panes;
 pub mod payloads;
 pub mod pipes;
@@ -590,6 +591,8 @@ pub struct Engine {
     /// PwnFox container colours, live.
     pwnfox: pwnfox::PwnFoxState,
     request_sources: request_source::Sources,
+    /// Linked browsers that answer questions about their pages.
+    browsers: Mutex<page_state::Browsers>,
     collab_ew: collab_everywhere::CollabEverywhereState,
     /// Session profiles in use: live state and tracked hosts.
     sessions: Mutex<session::Sessions>,
@@ -779,6 +782,7 @@ impl Engine {
             connection: connection::ConnectionState::default(),
             pwnfox: pwnfox::PwnFoxState::default(),
             request_sources: request_source::Sources::default(),
+            browsers: Default::default(),
             collab_ew: collab_everywhere::CollabEverywhereState::default(),
             registry: modules::Registry::builtin(),
             module_state: Mutex::new(module_state),

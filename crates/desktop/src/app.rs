@@ -59,6 +59,7 @@ mod msg_panes;
 mod network;
 mod notes;
 mod organizer;
+mod page_state;
 mod palette;
 mod panes_settings;
 mod pipes;
@@ -557,6 +558,7 @@ pub struct App {
     smuggler: smuggler::SmugglerUi,
     dom: dom::DomUi,
     live: browser::BrowserUi,
+    page: page_state::PageUi,
     upload: upload::UploadUi,
     apiwb: api::ApiUi,
     transform: transform::TransformUi,
@@ -752,6 +754,7 @@ impl App {
             smuggler: smuggler::SmugglerUi::default(),
             dom: dom::DomUi::default(),
             live: browser::BrowserUi::default(),
+            page: page_state::PageUi::default(),
             upload: upload::UploadUi::default(),
             apiwb: api::ApiUi::default(),
             transform: transform::TransformUi::default(),
@@ -910,6 +913,7 @@ impl App {
         self.extensions_reset();
         self.market = marketplace::MarketUi::default();
         self.live = browser::BrowserUi::default();
+        self.page.forget();
         self.ext_form = None;
         self.modules.reset();
         self.ext_views.reset();
@@ -5327,6 +5331,7 @@ impl eframe::App for App {
         self.workflows_tick();
         self.search_tick(&ctx);
         self.notes_tick(&ctx);
+        self.page_state_tick();
         self.market_news();
         self.menus(ui);
         let zone = view_id(self.view).unwrap_or("view");

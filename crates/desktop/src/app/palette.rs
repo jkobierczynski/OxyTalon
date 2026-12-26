@@ -295,7 +295,9 @@ fn view_words(id: &str) -> &'static str {
         "attack-surface" => "param miner",
         "auth" => "jwt oauth saml",
         "js-miner" => "javascript secrets",
-        "browser" => "live dom invader sinks leads devtools chrome",
+        "browser" => {
+            "live dom invader sinks leads devtools chrome page state storage cookies console"
+        }
         "api" => "openapi graphql grpc",
         _ => "",
     }

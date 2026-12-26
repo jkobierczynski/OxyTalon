@@ -27,6 +27,7 @@ use oxytalon_model::{
 };
 
 pub mod checks;
+pub mod console;
 pub mod redact;
 pub mod report;
 pub mod zap;

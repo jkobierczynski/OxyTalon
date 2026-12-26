@@ -1026,6 +1026,155 @@ async fn a_linked_browser_tells_what_pages_do_with_outside_text() {
     stop(pid);
 }
 
+/// What an open page holds is asked of the running browser: names of storage
+/// and cookies (those scripts cannot read too), a frame of another site
+/// included, and the console messages that matter. Values come one by one,
+/// secrets in messages not at all, and the project keeps nothing of it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_linked_browser_shows_what_an_open_page_holds() {
+    if browser().is_none() {
+        return;
+    }
+    let dir = tempdir();
+    let (p, _engine) = serve_project(dir.path()).await;
+    let ca = dir.path().join("other-ca");
+    let origin = https_site(untrusted_leaf(&ca), |target| {
+        Some(match target {
+            "/start" => (
+                "text/html\r\nset-cookie: sid=cookie-value-1; HttpOnly; Secure; SameSite=Lax; Path=/",
+                "<!doctype html><title>The shop</title><script src=/app.js></script>\n\
+                 <script>document.write('<iframe src=\"https://localhost:' + location.port + '/frame\"></iframe>')\
+                 </script>"
+                    .into(),
+            ),
+            "/app.js" => (
+                "text/javascript",
+                "localStorage.setItem('access_token', 'stored-value-1\\nline two');\n\
+                 sessionStorage.setItem('step', '2');\n\
+                 for (let i = 0; i < 3; i++) console.log('signed in with token', 'abcdef0123456789');\n\
+                 console.log('the cart is ready', { items: 2 });\n\
+                 function broken() { undefined.price }\n\
+                 broken();\n"
+                    .into(),
+            ),
+            "/frame" => (
+                "text/html",
+                "<script>localStorage.setItem('of-the-frame', 'x');\
+                 console.warn('calling http://10.1.2.3/api')</script>"
+                    .into(),
+            ),
+            "/next" => ("text/html", "<title>Next</title><p>here</p>".into()),
+            _ => return None,
+        })
+    })
+    .await;
+    let base = format!("https://127.0.0.1:{}", origin.port);
+    let q = async |args: &[&str]| {
+        let (p, args) = (p.clone(), args.iter().map(|a| a.to_string()));
+        let args: Vec<String> = args.collect();
+        blocking(move || {
+            let args: Vec<&str> = args.iter().map(String::as_str).collect();
+            oxy(&p, &args, Duration::from_secs(90))
+        })
+        .await
+    };
+
+    let (code, v) = q(&["dom", "page-state"]).await;
+    assert_eq!(
+        (code, &v["data"]["shown"]),
+        (0, &serde_json::Value::Null),
+        "{v}"
+    );
+    let url = format!("{base}/start");
+    let (code, v) = q(&["browser", "--url", &url, "--browser-arg=--headless=new"]).await;
+    assert_eq!(code, 0, "{v}");
+    let pid = v["data"]["launched"]["pid"].as_u64().unwrap() as u32;
+
+    let deadline = Instant::now() + Duration::from_secs(60);
+    let state = loop {
+        let (_, v) = q(&["dom", "page-state"]).await;
+        let s = &v["data"]["shown"];
+        let n = |k: &str| s[k].as_array().map_or(0, Vec::len);
+        if n("entries") >= 4 && n("console") >= 3 {
+            break v["data"].clone();
+        }
+        assert!(Instant::now() < deadline, "too little: {v}");
+        tokio::time::sleep(Duration::from_millis(200)).await;
+    };
+    let shown = &state["shown"];
+    assert_eq!(state["tabs"][0]["title"], "The shop", "{state}");
+    assert_eq!(shown["url"], url.as_str(), "{state}");
+    let names: Vec<_> = shown["entries"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|e| {
+            let s = |k: &str| e[k].as_str().unwrap().to_string();
+            (s("area"), s("of"), s("name"))
+        })
+        .collect();
+    // Chrome keeps it apart for each site the frame is shown in.
+    let frame = format!("https://localhost:{} in https://127.0.0.1", origin.port);
+    for (area, of, name) in [
+        ("local_storage", base.as_str(), "access_token"),
+        ("local_storage", &frame, "of-the-frame"),
+        ("session_storage", &base, "step"),
+        ("cookie", "127.0.0.1", "sid"),
+    ] {
+        let want = (area.to_string(), of.to_string(), name.to_string());
+        assert!(names.contains(&want), "no {want:?} in {names:?}");
+    }
+    let mut entries = shown["entries"].as_array().unwrap().iter();
+    let sid = entries.find(|e| e["name"] == "sid").unwrap();
+    let flags = &sid["cookie"];
+    assert_eq!(
+        (&flags["http_only"], &flags["secure"]),
+        (&true.into(), &true.into())
+    );
+    assert_eq!(flags["same_site"], "Lax");
+
+    // What matters comes first; the rest is one switch away.
+    let console = shown["console"].as_array().unwrap();
+    let about: Vec<_> = console.iter().map(|c| c["about"][0].clone()).collect();
+    assert_eq!(about, ["secret", "internal", "error"], "{console:?}");
+    assert_eq!(console[0]["count"], 3, "{console:?}");
+    assert_eq!(console[0]["stack"][0]["line"], 3, "{console:?}");
+    assert!(console[2]["text"].as_str().unwrap().contains("price"));
+    assert_eq!(console[2]["stack"][0]["function"], "broken");
+    assert!(shown["quiet_console"].as_u64().unwrap() >= 1, "{state}");
+    let (_, all) = q(&["dom", "page-state", "--all-console"]).await;
+    let all = all["data"].to_string();
+    assert!(all.contains("the cart is ready {items: 2}"), "{all}");
+    for hidden in ["cookie-value-1", "stored-value-1", "abcdef0123456789"] {
+        assert!(!all.contains(hidden), "{hidden} in {all}");
+    }
+
+    let value = async |name: &str| {
+        let (code, v) = q(&["dom", "page-value", name]).await;
+        assert_eq!(code, 0, "{v}");
+        v["data"]["value"].clone()
+    };
+    assert_eq!(value("access_token").await, "stored-value-1\nline two");
+    assert_eq!(value("sid").await, "cookie-value-1");
+    assert_eq!(value("of-the-frame").await, "x");
+    let (code, v) = q(&["dom", "page-value", "nothing"]).await;
+    assert!(code != 0 && v["error"]["code"] == "not_found", "{v}");
+
+    // Asking left no trace of a value in what the project keeps of its own.
+    let (_, audit) = q(&["audit"]).await;
+    assert!(!audit.to_string().contains("stored-value-1"), "{audit}");
+    stop(pid);
+    let deadline = Instant::now() + Duration::from_secs(20);
+    loop {
+        let (_, v) = q(&["dom", "page-state"]).await;
+        if v["data"]["browsers"].as_array().unwrap().is_empty() {
+            break;
+        }
+        assert!(Instant::now() < deadline, "still linked: {v}");
+        tokio::time::sleep(Duration::from_millis(200)).await;
+    }
+}
+
 /// Why a browser cannot be opened comes from the background process in its
 /// own words, and nothing is left running.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

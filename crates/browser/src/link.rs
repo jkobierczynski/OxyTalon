@@ -6,7 +6,8 @@
 //! the request arrives, so it tells OxyTalon which of the browser's requests
 //! a flow is, and no target ever sees it. What in the page sent each request
 //! is told to the daemon by that label ([`crate::source`]), and so is what
-//! pages do with text from outside them ([`crate::live`]).
+//! pages do with text from outside them ([`crate::live`]). What a page holds
+//! is told when the daemon asks ([`crate::state`]).
 //!
 //! **A label must never reach a target**, so a request gets one only when
 //! the proxy that will carry it is known to take it out: not when the daemon
@@ -34,6 +35,7 @@ use tokio::sync::{Mutex, mpsc, oneshot};
 
 use crate::live::{self, Heard, Made, Pages};
 use crate::source::{self, Requests};
+use crate::state::{self, HasTabs, Tabs};
 
 /// How long the daemon's answer about labels is used before it is asked
 /// again.
@@ -50,7 +52,7 @@ const ASYNC_DEPTH: u32 = 16;
 const RELEASE_LOGGED: u32 = 200;
 
 /// The browser's own developer tools windows: not pages under test.
-fn is_devtools(url: &str) -> bool {
+pub(crate) fn is_devtools(url: &str) -> bool {
     url.starts_with("devtools://")
 }
 
@@ -148,6 +150,13 @@ struct Labels {
     reports: mpsc::Sender<pb::SourceReport>,
     pages: std::sync::Mutex<Pages>,
     leads: mpsc::Sender<pb::DomLead>,
+    tabs: std::sync::Mutex<Tabs>,
+}
+
+impl HasTabs for Labels {
+    fn with<T>(&self, f: impl FnOnce(&Tabs) -> T) -> T {
+        f(&self.tabs.lock().unwrap_or_else(|p| p.into_inner()))
+    }
 }
 
 impl Labels {
@@ -167,6 +176,7 @@ impl Labels {
         Labels {
             client,
             pages: Default::default(),
+            tabs: Default::default(),
             leads,
             requests: Default::default(),
             reports,
@@ -222,6 +232,17 @@ impl Labels {
     fn lead(&self, session: &str, l: DomLead) {
         let tab = self.requests().tab(Some(session));
         let _ = self.leads.try_send(live::lead(tab, l));
+    }
+
+    /// Keep what a tab's console shows, and which tabs there are.
+    fn tab_event(&self, ev: &Event) {
+        let session = match ev.method.as_str() {
+            "Target.attachedToTarget" => ev.params["sessionId"].as_str(),
+            _ => ev.session_id.as_deref(),
+        };
+        let tab = self.requests().tab(session);
+        let mut tabs = self.tabs.lock().unwrap_or_else(|p| p.into_inner());
+        tabs.event(ev, tab);
     }
 
     /// Read the code a page made and see what outside text is in it.
@@ -323,6 +344,8 @@ async fn attach(conn: &Connection, session: &str, watch: bool, document: bool) {
         ),
         // Without this a call stack has its first line only.
         set("Runtime.enable", json!({})),
+        // What the browser itself writes to the console.
+        set("Log.enable", json!({})),
         // Call stacks through `await` and timers need the debugger. It never
         // stops the page: a `debugger` line in it is passed over.
         set("Debugger.enable", json!({ "maxScriptsCacheSize": 0 })),
@@ -355,9 +378,12 @@ pub(crate) async fn start(
     tokio::spawn(async move {
         let mut first = Some(page_tx);
         let mut logged = 0u32;
+        let state = state::serve(c.clone(), labels.clone(), labels.client.clone());
+        let state = tokio::spawn(state);
         while let Some(ev) = events.recv().await {
             let told = labels.requests().event(&ev);
             labels.report(told);
+            labels.tab_event(&ev);
             let heard = labels.pages().event(&ev);
             match heard {
                 Some(Heard::Lead(session, l)) => labels.lead(&session, l),
@@ -369,7 +395,7 @@ pub(crate) async fn start(
             }
             match ev.method.as_str() {
                 // The browser keeps what a page logs for as long as a client
-                // may ask about it. Nobody here does.
+                // may ask about it. What is needed is kept as text.
                 "Runtime.consoleAPICalled" | "Runtime.exceptionThrown" => {
                     logged += 1;
                     if logged >= RELEASE_LOGGED {
@@ -409,6 +435,8 @@ pub(crate) async fn start(
                 _ => {}
             }
         }
+        // The browser is gone, and the daemon should know at once.
+        state.abort();
     });
     conn.call("Target.setAutoAttach", auto_attach()).await?;
     let session = tokio::time::timeout(FIRST_PAGE, page_rx)

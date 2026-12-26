@@ -48,6 +48,7 @@ pub mod link;
 mod live;
 mod source;
 pub mod spawn;
+mod state;
 
 /// Browser discovery, profiles and the command line live in `oxytalon-cdp`,
 /// shared with the daemon's headless browser; re-exported here.

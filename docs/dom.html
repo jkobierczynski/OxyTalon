@@ -122,7 +122,16 @@ oxytalon dom lead-code 7               <span class="c"># the script around the c
 oxytalon dom clear-leads               <span class="c"># forget them all</span></pre>
 <p>Agents read them with <code>dom_leads_list</code>.</p>
 
-<h2 id="dom-lab">29.7 Lab walkthrough</h2>
+<h2 id="dom-page-state">29.7 What an open page holds</h2>
+<p><strong>Page state</strong> in the <strong>Browser</strong> view shows the page you have open in the managed browser as it is now: its storage, its cookies with what protects them, and its console. Values are hidden until you click one; right-click a shown value to copy it or send it to the Decoder.</p>
+<img src="screenshots/desktop/browser-page-state.png" alt="A page's storage and cookies with their values hidden, and its console" style="max-width:100%;border:1px solid #2a3550;border-radius:8px">
+<p>A console holds a lot, so only what matters for a security test is listed: secrets that were logged (hidden themselves), internal and test addresses, what CSP, CORS or mixed-content rules blocked, errors, and signs of a development build. The same message is listed once with a count. <strong>Show every message</strong> lists the rest.</p>
+<p>Nothing of this is kept in the project, its log or its audit log. When the browser closes, it is gone.</p>
+<pre>oxytalon dom page-state                <span class="c"># the page loaded last; --tab N, --all-console</span>
+oxytalon dom page-value access_token   <span class="c"># prints one value; --area cookie when a name is there twice</span></pre>
+<p>Agents read names, flags and messages with <code>dom_page_state</code>. They can't read a value.</p>
+
+<h2 id="dom-lab">29.8 Lab walkthrough</h2>
 <ol>
 <li>Enable the module and make sure a Chromium-family browser is on the daemon's machine (a <code>--dry-run</code> names the browser it found).</li>
 <li>Scan a handful of Mutillidae and DVWA pages that build content in JavaScript, at <code>--rate 5</code>. Metasploitable's apps are mostly server-rendered, so expect few or no DOM findings; the captured structures still show how many distinct page templates each app has.</li>
