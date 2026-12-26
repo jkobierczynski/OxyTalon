@@ -62,7 +62,7 @@
 <p>How to shape OxyTalon for an engagement: switch features on and off per project, write small checks and tools as JSON workflows, chain whole assessments as playbooks, and load sandboxed WebAssembly extensions. All of them go through the same scope check, agent policy and audit log as everything else.</p>
 
 <h2 id="modules">33. Modules</h2>
-<p>Every feature that has a tab or a context action belongs to a module. <strong>Core</strong> modules are always on (proxy and History, Replay, Agents, Findings, Intruder (Fuzzer) and Dashboard, Decoder, Sessions, Organizer, Workflows, Logger). <strong>Built-in</strong> modules can be switched per project; the intrusive or noisy ones start off:</p>
+<p>Every feature that has a tab or a context action belongs to a module. <strong>Core</strong> modules are always on (proxy and History, Replay, Agents, Findings, Intruder (Fuzzer) and Dashboard, Decoder, Sessions, Organizer, Workflows, Logger, Search, Extension marketplace). <strong>Built-in</strong> modules can be switched per project; the intrusive or noisy ones start off:</p>
 <table>
 <tr><th>Module</th><th>Id</th><th>New projects</th></tr>
 <tr><td>Passive scanner</td><td><code>scanner.passive</code></td><td>on</td></tr>
@@ -80,6 +80,8 @@
 <tr><td>Transform tags</td><td><code>transform</code></td><td>on</td></tr>
 <tr><td>Active scanner</td><td><code>scanner.active</code></td><td><strong>off</strong></td></tr>
 <tr><td>Collaborator (OAST)</td><td><code>oast</code></td><td><strong>off</strong></td></tr>
+<tr><td>Collaborator Everywhere (requires Collaborator)</td><td><code>collaborator-everywhere</code></td><td><strong>off</strong></td></tr>
+<tr><td>Upload scanner</td><td><code>upload</code></td><td><strong>off</strong></td></tr>
 <tr><td>Discovery</td><td><code>discover</code></td><td><strong>off</strong></td></tr>
 <tr><td>Attack surface (Param Miner; requires Discovery)</td><td><code>attack-surface</code></td><td><strong>off</strong></td></tr>
 <tr><td>Request smuggling</td><td><code>smuggler</code></td><td><strong>off</strong></td></tr>
@@ -130,7 +132,14 @@ oxytalon fuzz start --from-flow 42 --payloads file:ids.txt --payload-workflow si
 <p>The steps, conditions and templates are documented in <a href="https://github.com/jkobierczynski/OxyTalon/blob/main/docs/WORKFLOWS.md"><code>docs/WORKFLOWS.md</code></a>. The desktop <strong>Workflows</strong> view has the list, a JSON editor with step templates and an outline, Check, Save, Run and the hooks.</p>
 <img src="screenshots/desktop/workflows.png" alt="The Workflows view" style="max-width:100%;border:1px solid #2a3550;border-radius:8px">
 
-<h3>Request chains (Stepper)</h3>
+<h3 id="debug">Debugging and consoles</h3>
+<p>When a workflow does not do what you expect, step through it: the graph editor's <strong>Debug</strong> and <strong>Step</strong> stop before each step and show the variables, and so does the command line.</p>
+<pre>oxytalon workflow debug start jwt-check --flow 42 --break verify   <span class="c"># waits before the first step and at verify</span>
+oxytalon workflow debug step 1                                     <span class="c"># or continue, pause, stop, state</span></pre>
+<p>A <strong>console</strong> runs a command on the daemon's machine and shows its output live, in the desktop's Console view or in your terminal. It takes no input, is off until you allow it, and agents can never open one.</p>
+<pre>oxytalon console allow on
+oxytalon console run nmap -sV 192.168.56.101                       <span class="c"># Ctrl-C stops it; console list, log and stop</span></pre>
+<h3 id="stepper">Request chains (Stepper)</h3>
 <p>The desktop <strong>Stepper</strong> view chains requests that need each other: a token from the first answer goes into the second request. Select requests in History, right-click, <strong>Send N to Stepper</strong>: the values and cookies that link them are found. Or select a value in an answer, press <strong>Use selection as value</strong> and insert it in a later request. A chain is saved as a workflow, so it also runs from right-click menus, triggers, the CLI and agents, and opens as a graph.</p>
 <pre>oxytalon workflow chain --flow 12 --flow 13 --flow 15 --name login --save
 oxytalon workflow run login --url https://shop.test</pre>

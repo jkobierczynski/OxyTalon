@@ -148,6 +148,14 @@ oxytalon diff 101 107 --raw           <span class="c"># captured bytes, no decod
 
 <p><strong>Lab use.</strong> Send <code>/dvwa/vulnerabilities/sqli/?id=1</code> and <code>?id=1'</code> and diff the replies: the MySQL syntax error appears as added lines, the rest unchanged. For a wider, automated differential across many identities, see the Comparer (<a href="comparer.html">chapter&nbsp;18</a>), which ignores dynamic values, and the access checks (<a href="access.html">chapter&nbsp;20</a>).</p>
 
+<h3 id="panes">Message panes</h3>
+<p>A pane is a tab of your own beside Pretty, Raw and Hex. It takes one part of a message, runs a few steps over it and shows the result: a JWT decoded, a field out of a JSON body, a wrapped payload unwrapped. Four are ready to use, and they appear in History, the Site map, Replay, Intercept and Intruder results, only on messages they apply to.</p>
+<pre>oxytalon panes add state --title "View state" --input request_body \
+    --step 'regex:__VIEWSTATE=([^&amp;]+)' --step decode:url --step decode:base64 --render hex
+oxytalon panes run --flow 42                          <span class="c"># what each pane shows for a flow</span>
+oxytalon panes list</pre>
+<p>In the desktop, edit them under <strong>Proxy &gt; Settings &gt; Message panes</strong>, with a test on a flow. A step may also be a shell command, once you allow that (<code>oxytalon panes shell on</code>); those never run for agents.</p>
+
 <h2 id="fuzz">10. Intruder (Fuzzer)</h2>
 <p>The desktop calls it <strong>Intruder</strong>; the command line and the API call it the fuzzer (<code>oxytalon fuzz</code>, <code>fuzz_start</code>). Both are the same jobs.</p>
 <h3>10.1 Insertion points</h3>
@@ -176,8 +184,11 @@ oxytalon diff 101 107 --raw           <span class="c"># captured bytes, no decod
 <tr><td><code>case[upper,lower,…]:BASE</code></td><td>case variants of a base list</td></tr>
 <tr><td><code>flip[0,7]:BASE</code></td><td>bit flipper: each payload with one bit flipped</td></tr>
 <tr><td><code>users:BASE</code></td><td>usernames built from a list of full names</td></tr>
+<tr><td><code>lib:GROUP</code></td><td>a group of the built-in payload library: <code>xss</code>, <code>sqli</code>, <code>nosqli</code>, <code>traversal</code>, <code>cmdi</code>, <code>ssti</code>, <code>ssrf</code>, <code>lfi</code>, <code>xxe</code>, <code>crlf</code>, <code>open-redirect</code>, <code>ldap</code>, <code>xpath</code>, <code>fuzz</code></td></tr>
+<tr><td><code>ext:ID[/NAME][:JSON]</code></td><td>payloads an installed extension generates</td></tr>
 <tr><td><code>copy:POINT</code></td><td>copy the payload placed at another (0-based) point, then run this set's own processors over it (pitchfork or cluster bomb, one set per point)</td></tr>
 </table>
+<p><code>oxytalon payloads list</code> shows the library's groups and <code>payloads show xss</code> one group. All of them are harmless probe strings. In the desktop the same groups are the <strong>Library</strong> kind of an Intruder payload set, and <strong>Insert payload</strong> in the right-click menu of Replay's request and of a held message.</p>
 <p>A base list is <code>file:</code>, <code>list:</code> or <code>-</code>. Join several sources for one set with <code>+</code> (<code>list:admin,root+file:names.txt</code>). <code>--process</code> transforms every set's payloads, in order; <code>--set-process N:PROC</code> adds processors to set N only (counted from 1). Processors: <code>url</code>, <code>url_all</code>, <code>url_chars:CHARS</code>, <code>url_decode</code>, <code>base64</code>, <code>base64url</code>, <code>base64_decode</code>, <code>hex</code>, <code>html</code>, <code>html_decode</code>, <code>upper</code>, <code>lower</code>, <code>capitalize</code>, <code>first_upper</code>, <code>title</code>, <code>swap_case</code>, <code>reverse</code>, <code>hash:sha256</code> (also sha224, sha384, sha512), <code>prefix:TEXT</code>, <code>suffix:TEXT</code>, <code>replace:/REGEX/REPLACEMENT/</code> and <code>skip:REGEX</code> (that payload is not sent; its result says why). <code>--payload-workflow NAME</code> runs each payload through a saved workflow after the processors.</p>
 
 <h3>10.3 Running a job</h3>
@@ -238,7 +249,7 @@ oxytalon fuzz clusters 3 --strict                <span class="c"># ignore nothin
 <p><code>fuzz start --ws --from-flow ID</code> fuzzes a captured WebSocket message. <code>--from-flow</code> is a captured handshake flow; the template is its last client message (mark the points in it), or supply another with <code>--ws-message FILE</code>. Each payload goes out on a <em>new</em> connection that recreates the handshake (through <code>--session-profile</code> if given) and replays the client's earlier messages first; the result counts the server's replies within a quiet window (<code>--ws-settle</code>, default 1&nbsp;s, max 30). <span class="tag">not in Metasploitable — needs a WebSocket target</span></p>
 
 <h3 id="dashboard">10.6 The Dashboard</h3>
-<p>The desktop's <strong>Dashboard</strong> view is where every tool's jobs are listed, not only Intruder's: fuzz and race jobs, active, template, DOM and smuggling scans, crawls, discovery, mining, retests and playbooks. Summary cards show running jobs, requests in the last hour, findings new today (with how many are confirmed High) and agent approvals waiting; below them, findings broken down by severity and by status, and the resource pools in use. The jobs table filters by kind, state and who started it, and each row has <strong>Open in Intruder</strong> (fuzz and race), <strong>Findings</strong>, Pause, Resume, Cancel, <strong>Continue</strong> (an ended fuzz job) and Remove; <strong>Remove finished</strong> clears the list. From the CLI, <code>oxytalon fuzz list</code> lists the same jobs.</p>
+<p>The desktop's <strong>Dashboard</strong> view is where every tool's jobs are listed, not only Intruder's: fuzz, race and script jobs, active, template, upload, DOM and smuggling scans, crawls, discovery, mining, retests and playbooks. Summary cards show running jobs, requests in the last hour, findings new today (with how many are confirmed High) and agent approvals waiting; below them, findings broken down by severity and by status, and the resource pools in use. The jobs table filters by kind, state and who started it, and each row has <strong>Open in Intruder</strong> (fuzz and race), <strong>Findings</strong>, Pause, Resume, Cancel, <strong>Continue</strong> (an ended fuzz job) and Remove; <strong>Remove finished</strong> clears the list. From the CLI, <code>oxytalon fuzz list</code> lists the same jobs.</p>
 
 <h3 id="pools">10.7 Resource pools</h3>
 <p>A resource pool is a named budget of concurrent requests and requests per second that several jobs share, so three scans and an attack against one fragile target together never exceed what it can take. Fuzz jobs, active scans, template scans, mining and smuggling scans draw from a pool when they name one; without a pool a job keeps its own limits.</p>
@@ -250,12 +261,37 @@ oxytalon active scan --subtree 192.168.56.101/dvwa --pool msf --no-wait
 oxytalon pools rm msf</pre>
 <p>Names are <code>[a-z0-9-]</code>, at most 32 pools, concurrency 1 to 64, rate up to 1000/s. Changing pools is person-only and audited; agents can read them (<code>resource_pools_list</code>) and name one in a job. A job whose pool is removed while it runs carries on with a budget of its own. In the desktop, pools are edited in the <strong>Project</strong> view; the Dashboard shows their live use, and every job dialog has a pool picker.</p>
 
+<h3 id="script">10.8 Scripted attacks</h3>
+<p>When payload sets are not enough, write the attack as a short <strong>JavaScript</strong> program, as Turbo Intruder does with Python. The script queues requests, sees every answer and can queue more because of what it saw: stop at the first hit, use a token from one answer in the next request, or walk an id until it ends.</p>
+<pre>engine({ concurrency: 10, rate: 50, maxRequests: 5000 });
+for (let i = 1; i &lt;= 500; i++) queue(String(i));
+
+function handleResponse(req, resp) {
+  if (resp.status === 200 &amp;&amp; resp.body.includes("invoice")) {
+    log("found id " + req.payloads[0]);
+    return "invoice";              // interesting, marked "invoice"
+  }
+  return false;                    // recorded, not marked
+}</pre>
+<pre>oxytalon script --script ids.js --from-flow 42 --dry-run   <span class="c"># reads the script's settings; nothing is sent</span>
+oxytalon script --script ids.js --from-flow 42             <span class="c"># base request with § around the value; or --session, or --target with --raw</span>
+oxytalon fuzz results 7 --anomalies                        <span class="c"># what handleResponse called interesting</span></pre>
+<table>
+<tr><th>In the script</th><th>What it does</th></tr>
+<tr><td><code>engine({…})</code></td><td>settings: <code>concurrency</code> (10, at most 256), <code>rate</code> per second, <code>maxRequests</code> (10,000, at most 1,000,000), <code>requestsPerConnection</code>, <code>pool</code>, <code>fixContentLength</code>, and <code>gate</code> for races</td></tr>
+<tr><td><code>queue(a, b, …)</code></td><td>sends the base request with the payloads at its <code>§…§</code> points: one payload fills every point, several fill them in order. <code>queue({ payloads, raw, label, gate })</code> also takes a whole request as <code>raw</code></td></tr>
+<tr><td><code>handleResponse(req, resp)</code></td><td>called for every answer; <code>req</code> has <code>index</code>, <code>payloads</code>, <code>request</code>, <code>label</code> and <code>gate</code>, <code>resp</code> has <code>status</code>, <code>headers</code>, <code>body</code>, <code>time</code> (ms), <code>length</code>, <code>words</code>, <code>lines</code> and <code>error</code>. Return true or false, a text (interesting, with that mark) or <code>{ interesting, mark }</code>. It may call <code>queue</code>. Without it every answer counts as interesting</td></tr>
+<tr><td><code>log(text)</code></td><td>a line in the job's log</td></tr>
+</table>
+<p><strong>Races.</strong> With <code>gate: "single_packet"</code> (HTTP/2) or <code>gate: "last_byte"</code> (HTTP/1.x) in <code>engine</code>, requests queued under the same <code>gate</code> label are held and released together, at most 100 at a time; what <code>handleResponse</code> queues goes into the next round. Rate and concurrency do not apply inside a race.</p>
+<p><strong>Limits.</strong> The script runs in a sandbox without network, files or timers; its only way out is <code>queue</code>, and every request is checked against the scope like any other. A script is at most 64&nbsp;KiB and its top-level code gets 2 seconds. A throttled answer (429) is handed to the script, not sent again. In the desktop, choose <strong>Script</strong> beside Fuzz and Race in Intruder: an editor with ready <strong>Starters</strong>, the timeout, a resource pool and a session profile. Agents use MCP <code>script_start</code>, with one approval that costs <code>maxRequests</code>.</p>
+
 <h2 id="race">11. Race conditions</h2>
 <p>Send N copies, or N variants, of one request so they land together: HTTP/1.x targets get last-byte synchronisation over N connections; HTTP/2 targets get every stream's final frame in a single TCP write. Races are jobs, so they share <code>fuzz list</code>, pause and cancel.</p>
 <pre>oxytalon race --from-flow 57 --count 20                 <span class="c"># 20 identical copies (2–100, default 10)</span>
 oxytalon race --from-flow 57 --payloads 'list:A,B,C'   <span class="c"># one variant per payload, into every § point</span>
 oxytalon race --from-flow 57 --dry-run                  <span class="c"># show what would be sent</span></pre>
-<p>Each request's release offset and time-to-first-byte are printed, so you can see how tightly they arrived. <code>--count</code> takes 2 to 100; <code>--payloads</code> uses the same specs as the fuzzer and sends one variant per payload instead of copies.</p>
+<p>Each request's release offset and time-to-first-byte are printed, so you can see how tightly they arrived. <code>--count</code> takes 2 to 100; <code>--payloads</code> uses the same specs as the fuzzer and sends one variant per payload instead of copies. For races of different requests, or several rounds that build on each other, write a <a href="#script">script with a race gate</a>.</p>
 <p><strong>Lab use.</strong> On a state-changing POST (a Mutillidae form that increments a counter, or DVWA's CSRF password change), fire 20 copies at once and look for a double effect — two applied where one should be. Compare the response set with <code>fuzz clusters</code> to spot the copy that behaved differently.</p>
 
 <div class="pager"><a href="proxy.html">← Proxy workflow</a><a href="scanning.html">Next: Scanners &amp; crawler →</a></div>

@@ -135,6 +135,25 @@ oxytalon active cancel 5</pre>
 </ol>
 <div class="note">Metasploitable is slow and single-threaded in places. Keep <code>--rate</code> at 5 or less and <code>--concurrency</code> at 2–4, or the time-based rules see noise and report less.</div>
 
+<h3 id="upload">12.5 Upload scanner</h3>
+<p>The active scanner tests the values of a request. The <strong>Upload scanner</strong> tests what a server does with a <em>file</em>. It takes a captured upload, sends it again with files of its own in the file field, and looks at what comes back and where the file ended up. It is a module of its own, off by default because it leaves files on the target: <code>oxytalon modules enable upload</code>.</p>
+<table>
+<tr><th>Technique</th><th>What it tries</th><th>Needs the Collaborator</th></tr>
+<tr><td><code>served-active</code></td><td>an HTML or SVG file with a harmless marker, served back so that a browser would run it (stored XSS)</td><td>no</td></tr>
+<tr><td><code>filename-traversal</code></td><td>a file name with <code>../</code> that lands outside the upload folder</td><td>no</td></tr>
+<tr><td><code>extension-bypass</code></td><td>server-side code behind <code>.phtml</code>, a double extension, a trailing dot or a null byte</td><td>yes</td></tr>
+<tr><td><code>content-type-bypass</code></td><td>the same behind an image's content type or first bytes</td><td>yes</td></tr>
+<tr><td><code>xxe-upload</code></td><td>an external entity in SVG, XML, DOCX or XLSX</td><td>yes</td></tr>
+<tr><td><code>ssrf-url</code></td><td>a form field that takes the address of a file to fetch</td><td>yes</td></tr>
+</table>
+<pre>oxytalon upload techniques
+oxytalon upload scan --from-flow 57 --dry-run                     <span class="c"># the plan; nothing is sent</span>
+oxytalon upload scan --from-flow 57 --technique served-active --technique filename-traversal
+oxytalon upload scan --from-flow 57 --field avatar --strength high --rate 5
+oxytalon upload results                                           <span class="c"># same as findings list --source upload</span></pre>
+<p><strong>What counts.</strong> A file that was merely accepted is <em>tentative</em>. A marker served back active, or a file reached outside its folder, is <em>likely</em>. Execution, XXE and SSRF are <em>confirmed</em>, and only when the target contacts the Collaborator (<a href="oast.html">chapter 16</a>) with the id of that very upload. Without a Collaborator the techniques that need one are left out. The files do nothing but call back or show a marker.</p>
+<p><strong>In the lab.</strong> DVWA's upload page (<code>/dvwa/vulnerabilities/upload/</code>) on <em>low</em> accepts anything: capture one upload and scan that flow. In the desktop, use <strong>Upload scan…</strong> on the flow in History or on a Site map node, or the <strong>Upload</strong> view. Agents use <code>upload_scan_start</code>, with approval. Remember to remove the files from a real target afterwards; each one is in History.</p>
+
 <h2 id="passive">13. Passive checks</h2>
 <p><strong>64 checks</strong> look at every stored flow and send nothing. 58 of them are ports of ZAP passive scan rules (almost all of the <code>pscanrules</code> add-on, most of <code>pscanrulesBeta</code>, and the Retire.js vulnerable-library check), with ZAP's data files embedded. They cover:</p>
 <ul>

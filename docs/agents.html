@@ -99,6 +99,8 @@ mcp_servers:
 <tr><td><code>project_defaults_show</code></td><td>read</td><td>The user's defaults for new projects: where the file is and which proxy-settings sections it holds.</td></tr>
 <tr><th colspan="3">Flows &amp; site map</th></tr>
 <tr><td><code>flows_query</code></td><td>read</td><td>List captured flows (request/response pairs), newest first, as compact rows</td></tr>
+<tr><td><code>message_panes_list</code></td><td>read</td><td>The project's message panes (only a person changes them).</td></tr>
+<tr><td><code>message_panes_run</code></td><td>read</td><td>What each pane shows for a stored flow. Panes with a shell step never run for agents.</td></tr>
 <tr><td><code>flow_get</code></td><td>read</td><td>One flow&#x27;s metadata and its raw request and response (heads and bodies, exactly as captured), each cut at max_bytes</td></tr>
 <tr><td><code>flow_source_code</code></td><td>read</td><td>The code that sent a request of the managed browser: the script around one call of its stack, from the recorded traffic, laid out when minified</td></tr>
 <tr><td><code>flows_grep</code></td><td>read</td><td>Grep with context: find text or a regex in the heads and bodies of stored flows (decoded) and get each match with the bytes around it, its offset, line and column, and optionally a capture group</td></tr>
@@ -138,6 +140,9 @@ mcp_servers:
 <tr><th colspan="3">Jobs: fuzz, race, pools</th></tr>
 <tr><td><code>fuzz_start</code></td><td><strong>send</strong></td><td>Start a fuzz job: send the request many times with payloads in its insertion points, through the scope-checked connector</td></tr>
 <tr><td><code>fuzz_continue</code></td><td><strong>send</strong></td><td>Continue an ended fuzz job: send only the requests it never tested (no result, throttled or unreachable); tested requests are never sent again. Cost = what is left.</td></tr>
+<tr><td><code>script_start</code></td><td><strong>send</strong></td><td>A scripted attack: a sandboxed JavaScript program queues requests and judges each answer (<a href="replay.html#script">10.8</a>). Costs its <code>maxRequests</code>; <code>dry_run</code> reads the settings.</td></tr>
+<tr><td><code>payloads_list</code></td><td>read</td><td>The payload groups a fuzz job can use: the built-in library and those of loaded extensions.</td></tr>
+<tr><td><code>payloads_show</code></td><td>read</td><td>The payloads of one group.</td></tr>
 <tr><td><code>race_start</code></td><td><strong>send</strong></td><td>Send N copies (count, 2 to 100) or N variants (one per payload in variants, put in every § point) of a request so they arrive together: HTTP/1.x targets get last-byte sync over N connections,…</td></tr>
 <tr><td><code>jobs_list</code></td><td>read</td><td>Fuzz jobs and races, newest first: id, kind, state (queued, running, paused, done, cancelled, failed, interrupted), progress, actor</td></tr>
 <tr><td><code>job_status</code></td><td>read</td><td>A job&#x27;s state, progress (sent, refused by scope, errors, of total), why it stopped, its configuration and summary (fuzz baseline; race mode and timing)</td></tr>
@@ -154,6 +159,8 @@ mcp_servers:
 <tr><td><code>templates_dirs</code></td><td>read</td><td>Where template scans read templates on the daemon&#x27;s machine: the project&#x27;s directories (set with templates_dirs_set) and &lt;project&gt;/checks/ (used when it exists)</td></tr>
 <tr><td><code>templates_dirs_set</code></td><td>change</td><td>Set the project&#x27;s template directories: absolute paths on the daemon&#x27;s machine (directories or single template files), each of which must exist</td></tr>
 <tr><th colspan="3">Request smuggling</th></tr>
+<tr><td><code>upload_techniques_list</code></td><td>read</td><td>The upload techniques and which need the Collaborator.</td></tr>
+<tr><td><code>upload_scan_start</code></td><td><strong>send</strong></td><td>An <code>upload_scan</code> job: a captured upload sent again with harmless files of its own (<a href="scanning.html#upload">12.5</a>). Needs the <code>upload</code> module.</td></tr>
 <tr><td><code>smuggle_techniques_list</code></td><td>read</td><td>The 25 detection techniques: id, label, description, CWE-444.</td></tr>
 <tr><td><code>smuggle_scan_start</code></td><td><strong>send</strong></td><td>A <code>smuggle_scan</code> job over flows, a Site map subtree or a raw request: timing then differential probes per technique, each finding re-checked. Needs the <code>smuggler</code> module (off by default); one approval, cost the planned probes.</td></tr>
 <tr><th colspan="3">DOM security</th></tr>
@@ -181,7 +188,7 @@ mcp_servers:
 <tr><td><code>auth_redirect_mutations</code></td><td>read</td><td>The <code>redirect_uri</code> bypass candidates for a registered URI and a marker host. Sends nothing.</td></tr>
 <tr><td><code>oauth_redirect_start</code></td><td><strong>send</strong></td><td>An <code>oauth_redirect</code> job: send each candidate to the authorization endpoint and flag those it honours (findings source <code>auth</code>). Redirects are never followed.</td></tr>
 <tr><th colspan="3">Transform tags</th></tr>
-<tr><td><code>transform_tags_list</code></td><td>read</td><td>The 69 tags by category with arguments and an example. <code>replay_send</code>, <code>fuzz_start</code> and <code>race_start</code> expand them with <code>transform: true</code>.</td></tr>
+<tr><td><code>transform_tags_list</code></td><td>read</td><td>The 70 tags by category with arguments and an example. <code>replay_send</code>, <code>fuzz_start</code> and <code>race_start</code> expand them with <code>transform: true</code>.</td></tr>
 <tr><td><code>transform_expand</code></td><td>read</td><td>Show what tagged text or a tagged raw request becomes, without sending it; a tag error names its byte.</td></tr>
 <tr><th colspan="3">Discovery &amp; Param Miner</th></tr>
 <tr><td><code>discover_start</code></td><td><strong>send</strong></td><td>Content discovery (kind discover): find files, directories, backups, configuration files and exposed artifacts, API descriptions, routes and parameters that nothing links to, under each URL's directory; not-found fingerprints and lookalike clustering keep false positives out</td></tr>
@@ -193,6 +200,8 @@ mcp_servers:
 <tr><td><code>components_list</code></td><td>read</td><td>Software recognised in captured responses, with versions and how many known advisories each version has.</td></tr>
 <tr><td><code>component_get</code></td><td>read</td><td>One component: the text that showed it, where it was seen, and its advisories with CVSS, CWE and fixed version, what each needs besides the version (seen, not seen or unknown), and whether it is on CISA's list of exploited vulnerabilities.</td></tr>
 <tr><td><code>vulnerability_lookup</code></td><td>read</td><td>The advisories known for a product and version; nothing is contacted.</td></tr>
+<tr><td><code>vuln_confirm_start</code></td><td><strong>send</strong></td><td>Run the checks linked to a component's or host's CVEs. Only a check that fires makes one confirmed.</td></tr>
+<tr><td><code>version_probe_start</code></td><td><strong>send</strong></td><td>Ask a host for the few pages that commonly tell a product's version.</td></tr>
 <tr><td><code>vulnerability_feed_status</code></td><td>read</td><td>Which vulnerability data is in use, how old it is, and the feed it came from; only a person can add or update a feed.</td></tr>
 <tr><th colspan="3">JS Miner</th></tr>
 <tr><td><code>js_assets_list</code></td><td>read</td><td>Scripts, inline scripts, source maps and map sources analysed from proxied traffic, with their source-map state.</td></tr>
@@ -261,6 +270,7 @@ mcp_servers:
 <tr><td><code>suppress_rule_suggest</code></td><td>read</td><td>"Suppress similar": a rule built from one finding, with what it would match; saves nothing.</td></tr>
 <tr><td><code>suppress_rules_set</code></td><td>change</td><td>Replace the rule list and apply it to every stored finding (hidden findings become refuted, downgraded ones tentative; ones a removed rule held get their tier back).</td></tr>
 <tr><th colspan="3">Collaborator (OAST)</th></tr>
+<tr><td><code>collab_everywhere_show</code></td><td>read</td><td>The headers and hosts Collaborator Everywhere puts payloads in (only a person changes them).</td></tr>
 <tr><td><code>oast_new_payload</code></td><td>change</td><td>Collaborator: mint a unique out-of-band payload: a callback URL, a bare DNS name (when the host carries the id) and, with interactsh, an e-mail address</td></tr>
 <tr><td><code>oast_payloads</code></td><td>read</td><td>Collaborator payloads, newest first: minted by hand (source manual) and by active scans (source active, with the rule, request and insertion point that carried each), with callback counts, the…</td></tr>
 <tr><td><code>oast_interactions</code></td><td>read</td><td>Recorded out-of-band callbacks (DNS lookups, HTTP requests, SMTP conversations, ...) with their payload&#x27;s label, job, rule, insertion point and finding, the caller&#x27;s address, the delay since the…</td></tr>
@@ -297,6 +307,9 @@ mcp_servers:
 <tr><td><code>workflow_check</code></td><td>read</td><td>Check a definition without saving or running it; every problem names its step.</td></tr>
 <tr><td><code>pipes_list</code></td><td>read</td><td>The project's saved external tools and whether they may run (agents never run them).</td></tr>
 <tr><td><code>workflow_hooks_list</code></td><td>read</td><td>Workflows run as passive hooks on every scanned flow (only a person changes them).</td></tr>
+<tr><td><code>workflow_ports</code></td><td>read</td><td>The typed inputs and outputs of every workflow step.</td></tr>
+<tr><td><code>workflow_debug</code></td><td>read</td><td>Step through a workflow that never sends or runs commands (others: <code>workflow_run</code> with a trace).</td></tr>
+<tr><td><code>workflow_triggers_list</code></td><td>read</td><td>Workflows a person set to start by themselves on an event.</td></tr>
 <tr><td><code>workflow_save</code></td><td>change</td><td>Save a workflow.</td></tr>
 <tr><td><code>workflow_delete</code></td><td>change</td><td>Delete a workflow; its flows and findings stay.</td></tr>
 <tr><td><code>workflow_run</code></td><td><strong>send</strong></td><td>Run a workflow on a flow, a URL, a finding (<code>finding_id</code>), a Fuzzer result (<code>job_id</code> + <code>result_seq</code>) or the newest flow a query selects (<code>filter</code>). The target resolves to its flow and fills the workflow's parameters. One that sends or runs extension commands is one approval whose cost is its <code>max_sends</code>; the approval names the resolved flow.</td></tr>

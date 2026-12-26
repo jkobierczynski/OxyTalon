@@ -20,7 +20,7 @@ Every feature is available from the CLI, the desktop app and (where it makes sen
 3. [Manual testing](#manual-testing)
    [Replay](#replay) · [Decoder](#decoder) · [Transform tags](#transform-tags) · [Comparer (response differential analysis)](#comparer-response-differential-analysis) · [Sequencer (token randomness)](#sequencer-token-randomness) · [Session handling (CSRF tokens, cookie jar, macros)](#session-handling-csrf-tokens-cookie-jar-macros) · [Auth workbench (JWT, OAuth 2.0, OIDC, SAML)](#auth-workbench-jwt-oauth-20-oidc-saml)
 4. [Scanning and attacks](#scanning-and-attacks)
-   [Fuzzer and race mode](#fuzzer-and-race-mode) · [Active scanning](#active-scanning) · [Templates (Nuclei format)](#templates-nuclei-format) · [Request smuggling](#request-smuggling) · [DOM security](#dom-security) · [Access-control comparison](#access-control-comparison) · [Out-of-band testing (OAST)](#out-of-band-testing-oast) · [Collaborator Everywhere](#collaborator-everywhere)
+   [Fuzzer and race mode](#fuzzer-and-race-mode) · [Active scanning](#active-scanning) · [Templates (Nuclei format)](#templates-nuclei-format) · [Request smuggling](#request-smuggling) · [Upload scanner](#upload-scanner) · [DOM security](#dom-security) · [Access-control comparison](#access-control-comparison) · [Out-of-band testing (OAST)](#out-of-band-testing-oast) · [Collaborator Everywhere](#collaborator-everywhere)
 5. [Discovery and attack surface](#discovery-and-attack-surface)
    [Crawler](#crawler) · [Content discovery](#content-discovery) · [Param Miner (hidden inputs)](#param-miner-hidden-inputs) · [API import (OpenAPI, Swagger, HAR, Postman, GraphQL)](#api-import-openapi-swagger-har-postman-graphql) · [API security workbench](#api-security-workbench) · [JS Miner](#js-miner) · [Components and CVEs](#components-and-cves)
 6. [Findings and evidence](#findings-and-evidence)
@@ -519,7 +519,7 @@ The desktop app's **Decoder** view (Ctrl+9) does the same: Decode, Encode and Ha
 
 ### Transform tags
 
-Hackvertor-style tags you write inside a request, expanded when it is sent: `<@base64><@urlencode>admin'--</@urlencode></@base64>` nests encodings inside-out. 69 tags in eight groups: encode, decode, convert, string, hash (SHA-2 and HMAC), compress, generate (random values, timestamps) and variables; `<@grpc(type)>` and `<@protobuf(type)>` turn JSON into a message of a stored gRPC schema. The full table is in [TRANSFORM.md](TRANSFORM.md).
+Hackvertor-style tags you write inside a request, expanded when it is sent: `<@base64><@urlencode>admin'--</@urlencode></@base64>` nests encodings inside-out. 70 tags in eight groups: encode, decode, convert, string, hash (SHA-2 and HMAC), compress, generate (random values, timestamps) and variables; `<@grpc(type)>` and `<@protobuf(type)>` turn JSON into a message of a stored gRPC schema. The full table is in [TRANSFORM.md](TRANSFORM.md).
 
 ```
 oxytalon transform tags --category encode              # the catalogue
@@ -716,6 +716,33 @@ The **Dashboard** view lists every tool's jobs (fuzz, race, active, template, cr
 
 **Agents** start jobs with the MCP tools `fuzz_start` and `race_start`. Under policy `ask` the whole job is one approval showing the base request with its points marked, the payload counts, the planned request count and the limits; the budget counts the planned requests, so a job larger than what is left of the budget is refused. `jobs_list`, `job_status` (with `wait_s`), `job_results` (20 rows by default, at most 100, with `next_offset`) and `job_cancel` follow it; reading needs no approval, and an agent may pause or cancel its own jobs without asking (it cannot touch other jobs).
 
+#### Scripted attacks
+
+`oxytalon script` runs an attack written as a short JavaScript program, like Turbo Intruder's Python scripts. The script queues requests, judges every answer and may queue more because of it.
+
+```js
+engine({ concurrency: 10, rate: 50, maxRequests: 5000 });
+for (let i = 1; i <= 500; i++) queue(String(i));      // fills the §…§ points of the base request
+
+function handleResponse(req, resp) {
+  if (resp.status === 200 && resp.body.includes("invoice")) return "invoice";   // interesting, with a mark
+  return false;
+}
+```
+
+```
+oxytalon script --script ids.js --from-flow 42 --dry-run   # reads the settings; nothing sent
+oxytalon script --script ids.js --from-flow 42             # or --session S, or --target URL --raw FILE
+oxytalon fuzz results 7 --anomalies                        # what the script called interesting
+```
+
+- `engine({...})`: `concurrency` (10, at most 256), `rate`, `maxRequests` (10,000, at most 1,000,000), `requestsPerConnection`, `pool`, `fixContentLength`, `gate`.
+- `queue(a, b, ...)` or `queue({ payloads, raw, label, gate })`, also from `handleResponse(req, resp)`; `log(text)` writes to the job's log.
+- **Races**: `gate: "single_packet"` (HTTP/2) or `"last_byte"` (HTTP/1.x) releases the requests queued under one `gate` label together, at most 100 at a time. Rate and concurrency do not apply inside a race.
+- **Sandbox**: no network, files or timers. Every queued request goes through the scope check. A script is at most 64 KiB; its top-level code gets 2 seconds. Throttled answers go to the script and are not sent again.
+
+The desktop has **Script** beside Fuzz and Race in Intruder, with starters. Agents use `script_start`, one approval at a cost of `maxRequests`.
+
 ### Active scanning
 
 The active scanner sends attack variants of requests you recorded and reports what the responses give away. **69 rules** ship, most ported from ZAP's active scan rules: SQL injection (error, boolean and time-based for MySQL, PostgreSQL, MSSQL, Oracle, SQLite and HSQLDB), NoSQL (MongoDB), LDAP, XPath, HQL, XSLT and SOAP injection; OS command injection (output- and time-based), code and expression-language injection, SSTI (in-band and blind); reflected, stored and out-of-band XSS; path traversal, remote file include, XXE (in-band and out-of-band) and SSRF (out-of-band); CRLF, host-header, open redirect, parameter pollution and tampering; CORS, JWT, GraphQL, padding oracle, 403 bypass, cross-domain policy and web cache deception; exposure checks (backup and hidden files, `.env`, `.git`/`.svn`, `WEB-INF/web.xml`, Spring Actuator, cloud metadata, ELMAH, `trace.axd`); and out-of-band CVE checks for Log4Shell, Text4Shell and httpoxy, plus Shellshock and Spring4Shell. A payload-free **Backslash Powered Scanner**-style rule (`active/backslash`) finds injection by differential probing: it sends harmless character pairs that a parser treats differently and reports a point whose answers split consistently. [docs/CHECKS.md](CHECKS.md#active-scan-rules) lists what each one sends and when it reports.
@@ -781,6 +808,28 @@ oxytalon smuggle results
 ```
 
 Each technique first sends a safe timing probe, then smuggles a harmless prefix and reads it back on the scanner's own follow-up request, never another user's. A finding is confirmed only when the server accepted the attack request and the follow-up came back different, in every verification round; some rounds give a possible finding and timing alone a tentative candidate, each saying so in its title. Findings carry the proof request (CWE-444). The desktop has a **Smuggler** view and **Smuggle scan…** on History flows and Site map nodes.
+
+### Upload scanner
+
+What a server does with an uploaded file. The module `upload` is off by default (`oxytalon modules enable upload`), because it leaves files on the target. It sends a captured upload again with files of its own in the file field.
+
+| Technique | What it tries | Judged by |
+| --- | --- | --- |
+| `served-active` | an HTML or SVG marker served back so that a browser would run it | the response |
+| `filename-traversal` | `../` in the file name, reachable outside the upload folder | the response |
+| `extension-bypass` | `.phtml`, double extensions, a trailing dot, a null byte | OAST callback |
+| `content-type-bypass` | an image's content type or magic bytes over server code | OAST callback |
+| `xxe-upload` | an external entity in SVG, XML, DOCX or XLSX | OAST callback |
+| `ssrf-url` | a field that takes the address of a file to fetch | OAST callback |
+
+```
+oxytalon upload techniques
+oxytalon upload scan --from-flow 57 --dry-run        # or --subtree host/path, --api ID, --target with --raw
+oxytalon upload scan --from-flow 57 --field avatar --technique served-active --strength high --rate 5
+oxytalon upload results
+```
+
+A file that merely lands is tentative; one served back active, or reached outside its folder, is likely; execution, XXE and SSRF are confirmed only by a callback with the id of that very upload. Without OAST the techniques that need it are left out. The files only show a marker or call back. The desktop has the **Upload** view and **Upload scan…** on History flows and Site map nodes; agents use `upload_scan_start` (approval) and `upload_techniques_list`.
 
 ### DOM security
 
@@ -876,8 +925,8 @@ A module (`collaborator-everywhere`, **off** by default, needs OAST) that automa
 
 ```sh
 oxytalon modules enable collaborator-everywhere     # needs OAST configured first
-oxytalon collab-everywhere show                     # the headers injected and host filters
-oxytalon collab-everywhere set --host '*.acme.test' # limit to one host; --header to choose headers, --reset-headers, --clear-hosts
+oxytalon proxy collab-everywhere show                     # the headers injected and host filters
+oxytalon proxy collab-everywhere set --host '*.acme.test' # limit to one host; --header to choose headers, --reset-headers, --clear-hosts
 ```
 
 Only a person changes the settings (MCP `collab_everywhere_show` is read-only). The callbacks arrive and are shown exactly as the OAST Collaborator's are.
@@ -1166,6 +1215,15 @@ oxytalon vuln lookup jquery 1.8.1              # what the data says about any pr
 oxytalon findings list --source vuln
 ```
 
+**Confirming a CVE.** `vuln confirm` runs the active rules and templates that test for a CVE against the host, through the usual scope check, budget and verification. When one fires the advisory becomes *confirmed* and points to the finding; when they stay quiet it says *not reproduced*; a CVE without a check stays at the level of a version. Built-in rules cover CVE-2012-1823, Log4Shell, Text4Shell, Spring4Shell, Shellshock and httpoxy, and your own templates cover the CVEs they name.
+
+```
+oxytalon vuln confirm --host shop.example --dry-run        # which checks, how many requests
+oxytalon vuln confirm --component 3 --cve CVE-2021-44228   # --dir for a template folder, --verify thorough
+```
+
+The desktop's **Components** view lists the components with their advisories and states, looks up any product, and has **Confirm CVEs…**. Agents use `vuln_confirm_start` and `version_probe_start`, with approval.
+
 **Asking a host for its version.** The passive side names only what your traffic already shows. The optional **version probe** asks a host for a short list of files that commonly give a version away: the home page, a path that does not exist (whose error page often carries the server's version footer), `/CHANGELOG.txt`, `/readme.html`, and lock files sometimes left in the web root such as `/composer.lock` or `/package-lock.json`. Each request goes through the scope-checked connector and each answer through the same fingerprint engine as your proxied traffic, so a version it pins down is recorded as a component and compared with the data. A version match is Low at most and never confirmed; `oxytalon vuln confirm` is what demonstrates a CVE. Agents need approval (one request per probe counts against the budget).
 
 ```
@@ -1382,9 +1440,10 @@ The server speaks MCP 2026-07-28 (stateless: each request names its protocol ver
 | Start here | `status` (project, engagement, scope layers, proxy, your policy, budget and pending approvals), `scope_check` |
 | Traffic | `flows_query`, `flow_get`, `flows_grep` (matches with context in stored heads and bodies), `flow_source_code` (the code that sent a request of the managed browser, or that is behind a live DOM lead), `dom_leads_list` (what pages did with outside text while a person browsed), `dom_page_state` (the storage names, cookie flags and telling console messages of a page open in the managed browser; never a value), `dom_pauses_list` (where pages of the managed browser stop, and which stand still now; never a value), `flow_diff`, `sitemap`, `project_search` (everything the project holds), `saved_searches_list`, `search_alerts_list`, `audit_tail`, `flows_mark` (change: highlight and comment flows) |
 | Replay | `replay_list`, `replay_get`, `replay_create` (change), `replay_edit`, `replay_settings` (changes), `replay_send` (send) |
-| Intercept and rules | `intercept_list`, `intercept_get`, `intercept_forward` (send), `intercept_drop` (change), `rules_list`, `rule_add`, `rule_set_enabled`, `rule_remove` (changes) |
-| Jobs | `fuzz_start`, `race_start`, `active_scan_start`, `template_scan_start`, `sequencer_capture` (sends); `jobs_list`, `job_status`, `job_results`, `job_clusters`, `job_cancel`, `jobs_delete` (change); `active_rules_list`, `templates_list`, `templates_dirs`; `templates_dirs_set` (change) |
-| Findings | `findings_list`, `findings_diff`, `finding_get`, `finding_set_status` (change) |
+| Message panes | `message_panes_list`, `message_panes_run` |
+| Intercept and rules | `intercept_list`, `intercept_get`, `intercept_forward` (send), `intercept_drop` (change), `rules_list`, `rule_test`, `rule_add`, `rule_set_enabled`, `rule_remove` (changes) |
+| Jobs | `fuzz_start`, `fuzz_continue`, `race_start`, `script_start`, `upload_scan_start`, `active_scan_start`, `template_scan_start`, `sequencer_capture` (sends); `jobs_list`, `job_status`, `job_results`, `job_clusters`, `job_cancel`, `jobs_delete` (change); `payloads_list`, `payloads_show`, `resource_pools_list`, `upload_techniques_list`; `active_rules_list`, `templates_list`, `templates_dirs`; `templates_dirs_set` (change) |
+| Findings | `findings_list`, `findings_diff`, `finding_get`, `suppress_rules_list`, `suppress_rules_test`, `suppress_rule_suggest`; `finding_set_status`, `suppress_rules_set` (changes) |
 | Access control | `access_run`, `access_horizontal`, `access_vertical` (sends) |
 | Comparer and Sequencer | `compare_flows`, `compare_identities` (send), `sequencer_analyze` |
 | Sessions | `sessions_list`, `session_get`, `session_flows`; `session_create`, `session_update`, `session_delete` (changes; credentials, signers and secrets are for people only); `session_macro_test`, `session_check_test` (sends) |
@@ -1400,14 +1459,14 @@ The server speaks MCP 2026-07-28 (stateless: each request names its protocol ver
 | Discovery | `discover_start`, `mine_start` (sends); `miner_inputs_list`, `miner_words_list`, `miner_auto_show`, `wordlists_show` |
 | Highlighter | `highlight_rules_list`, `extracts_list`, `highlight_rule_test`, `highlight_rules_set` (change) |
 | Auth workbench | `auth_inspect_token`, `auth_analyze_oauth`, `auth_check_pkce`, `auth_inspect_saml`, `auth_verify_saml`, `auth_saml_replay`, `auth_mint_token`, `auth_redirect_mutations`; `oauth_redirect_start` (send) |
-| Components and CVEs | `components_list`, `component_get`, `vulnerability_lookup`, `vulnerability_feed_status` (read-only) |
+| Components and CVEs | `components_list`, `component_get`, `vulnerability_lookup`, `vulnerability_feed_status`; `vuln_confirm_start`, `version_probe_start` (sends) |
 | JS Miner | `js_assets_list`, `js_asset_get`, `js_items_list`, `js_analyze`, `js_beautify`, `js_unpack`; `js_map_fetch_start`, `js_chunk_fetch_start` (send) |
 | Request smuggling | `smuggle_techniques_list`; `smuggle_scan_start` (send) |
 | Transform tags | `transform_tags_list`, `transform_expand` |
 | External tools | `pipes_list` (running one is for people) |
-| Workflows | `workflows_list`, `workflow_get`, `workflow_check`, `workflow_hooks_list`, `workflows_builtins`, `workflow_from_flows`, `workflow_reading`; `workflow_save`, `workflow_copy`, `workflow_delete` (changes); `workflow_run` (send when it sends) |
+| Workflows | `workflows_list`, `workflow_get`, `workflow_check`, `workflow_hooks_list`, `workflows_builtins`, `workflow_from_flows`, `workflow_reading`, `workflow_ports`, `workflow_triggers_list`, `workflow_debug` (workflows that never send); `workflow_save`, `workflow_copy`, `workflow_delete` (changes); `workflow_run` (send when it sends) |
 | Modules and extensions | `modules_list`, `module_set` (change); `extensions_list`, `extension_set` (change), `extension_generate`, `extension_view`, `extension_command`; `marketplace_search`, `marketplace_get`, `extension_updates`, `extension_settings` |
-| Proxy settings | `intercept_rules_list`, `intercept_rules_set` (change), `ca_info`, `proxy_listeners_list`, `proxy_logging_show`, `response_mods_show`, `proxy_connection_show`, `project_defaults_show`, `rule_presets_list`, `network_settings` |
+| Proxy settings | `intercept_rules_list`, `intercept_rules_set` (change), `ca_info`, `proxy_listeners_list`, `proxy_logging_show`, `response_mods_show`, `proxy_connection_show`, `proxy_pwnfox_show`, `project_defaults_show`, `rule_presets_list`, `network_settings` |
 | Approvals | `approval_status` |
 
 Each tool carries `readOnlyHint`, `destructiveHint`, `idempotentHint` and `openWorldHint`; exactly the *send* tools are open-world. Bodies are shown as captured; `decoded: true` on `flow_get` and `intercept_get` adds each body with chunked framing and content codings undone (and what was undone), `intercept_forward` with `decoded: true` sends an edited decoded body re-framed, and `flow_diff` compares decoded bodies unless `raw: true`, as in the CLI. Raw requests are given as text (`encoding: "escaped"` for binary, with `\r \n \t \\ \xNN`); by default bare `\n` line endings in the head become `\r\n` and a missing blank line is added (`normalize_crlf: false` sends the head exactly as written); a body is never changed.
@@ -1471,7 +1530,7 @@ Switch features per project and add your own.
 
 ### Modules
 
-Every feature with a tab or a context action belongs to a module, switched per project. The intrusive or noisy ones start off: the active scanner, OAST, discovery, Attack surface (Param Miner), request smuggling and the browser crawler.
+Every feature with a tab or a context action belongs to a module, switched per project. The intrusive or noisy ones start off: the active scanner, OAST, discovery, Attack surface (Param Miner), request smuggling, the browser crawler, DOM security, the Upload scanner and Collaborator Everywhere.
 
 ```
 oxytalon modules list

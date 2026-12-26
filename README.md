@@ -100,15 +100,15 @@ Each module links to its section in **[docs/FEATURES.md](docs/FEATURES.md)**, wh
 | [**Proxy settings**](docs/FEATURES.md#proxy-settings) | Named listeners, CA import/export, logging filters, response modification, HTTP version forcing, upstream proxies, TLS pass-through, client certificates, PwnFox container colours. |
 | [**WebSockets**](docs/FEATURES.md#websockets) | Captured, intercepted, rewritten, resent and fuzzed. |
 | [**Site map**](docs/FEATURES.md#site-map) | Hosts and paths built from traffic, coloured by scope. |
-| [**Managed browser**](docs/FEATURES.md#managed-browser) | A throwaway Chromium profile wired to the proxy, trusting only the project's leaf key. |
+| [**Managed browser**](docs/FEATURES.md#managed-browser) | A throwaway Chromium profile wired to the proxy, trusting only the project's leaf key. Shows which code sent each request, risky page code as it runs, and an open page's storage and console; pauses a page before a request leaves. |
 
 ### 🛠️ Manual testing
 
 | Module | What it does |
 | --- | --- |
-| [**Replay**](docs/FEATURES.md#replay) | Byte-exact resend with versions, redirects, connection reuse and diffs. |
+| [**Replay**](docs/FEATURES.md#replay) | Byte-exact resend with versions, redirects, connection reuse and diffs; sessions in collections, past sends apart from the draft, a payload library in the right-click menu. |
 | [**Decoder**](docs/FEATURES.md#decoder) | URL, base64, hex, HTML, JS (beautifier included), compression, JWT and SHA-2 chains, with smart decode. |
-| [**Transform tags**](docs/FEATURES.md#transform-tags) | 68 Hackvertor-style tags (`<@base64>…</@base64>`) expanded in Replay, Fuzzer and race sends. |
+| [**Transform tags**](docs/FEATURES.md#transform-tags) | 70 Hackvertor-style tags (`<@base64>…</@base64>`) expanded in Replay, Fuzzer and race sends. |
 | [**Comparer**](docs/FEATURES.md#comparer-response-differential-analysis) | Word and structure diffs with dynamic values masked, across flows and identities. |
 | [**Sequencer**](docs/FEATURES.md#sequencer-token-randomness) | Token capture and randomness analysis (bit-level tests, FIPS 140-2). |
 | [**Session handling**](docs/FEATURES.md#session-handling-csrf-tokens-cookie-jar-macros) | Cookie jar, macros, CSRF tokens, bearer/API-key/OAuth 2 credentials, HMAC and AWS SigV4 signing, and a session check that logs in again. |
@@ -118,10 +118,11 @@ Each module links to its section in **[docs/FEATURES.md](docs/FEATURES.md)**, wh
 
 | Module | What it does |
 | --- | --- |
-| [**Intruder (fuzzer) & race**](docs/FEATURES.md#fuzzer-and-race-mode) | Sniper, battering ram, pitchfork, cluster bomb in attack tabs; generated payloads, per-set processors, grep payloads, recursive grep, redirects; rate-limit retries and `fuzz continue`; response clustering; last-byte and HTTP/2 single-packet races. |
+| [**Intruder (fuzzer) & race**](docs/FEATURES.md#fuzzer-and-race-mode) | Sniper, battering ram, pitchfork, cluster bomb in attack tabs; generated payloads, per-set processors, grep payloads, recursive grep, redirects; rate-limit retries and `fuzz continue`; response clustering; last-byte and HTTP/2 single-packet races; attacks scripted in JavaScript (Turbo Intruder style). |
 | [**Dashboard & resource pools**](docs/FEATURES.md#fuzzer-and-race-mode) | Every tool's jobs in one place, findings at a glance, and named concurrency and rate budgets shared between jobs. |
 | [**Active scanner**](docs/FEATURES.md#active-scanning) | 69 rules (SQLi, XSS, SSTI, XXE, SSRF, command injection, JWT, CORS, a payload-free backslash differential rule, …) with policies, intrusive opt-in and verification of every finding. |
 | [**Templates**](docs/FEATURES.md#templates-nuclei-format) | Nuclei-format HTTP templates from directories you choose. |
+| [**Upload scanner**](docs/FEATURES.md#upload-scanner) | What a server does with an uploaded file: served active, stored outside its folder, executed, XXE, SSRF; confirmed only by a callback. |
 | [**Request smuggling**](docs/FEATURES.md#request-smuggling) | 25 techniques: CL.TE, TE.CL, TE.TE obfuscations, CL.0, 0.CL, client-side desync, HTTP/2 downgrade. |
 | [**DOM security**](docs/FEATURES.md#dom-security) | DOM XSS, client-side open redirect, prototype pollution and postMessage handlers, confirmed in a headless browser with harmless markers. |
 | [**Access control**](docs/FEATURES.md#access-control-comparison) | Replay as other identities: horizontal IDOR and vertical escalation, with a verdict matrix. |
@@ -138,7 +139,7 @@ Each module links to its section in **[docs/FEATURES.md](docs/FEATURES.md)**, wh
 | [**API import**](docs/FEATURES.md#api-import-openapi-swagger-har-postman-graphql) | OpenAPI, Swagger, HAR, Postman, GraphQL and gRPC (`.proto`) as ready-to-scan requests. |
 | [**API security workbench**](docs/FEATURES.md#api-security-workbench) | Stored API models (imported or inferred from traffic), coverage and conformance, undocumented endpoints, an authorization matrix (BOLA, BFLA, missing authentication), GraphQL and gRPC testing. |
 | [**JS Miner**](docs/FEATURES.md#js-miner) | Endpoints, parameters, secrets, DOM XSS sinks and source maps from every script seen; bundles split into modules, obfuscated strings decoded. |
-| [**Components and CVEs**](docs/FEATURES.md#components-and-cves) | Names the libraries, frameworks and server software in traffic and lists the published advisories of their versions; a version match is never a confirmed vulnerability. |
+| [**Components and CVEs**](docs/FEATURES.md#components-and-cves) | Names the libraries, frameworks and server software in traffic and lists the published advisories of their versions; a version match is never a confirmed vulnerability, a check that works is. |
 
 ### 📋 Findings and evidence
 
@@ -157,7 +158,7 @@ Each module links to its section in **[docs/FEATURES.md](docs/FEATURES.md)**, wh
 | Module | What it does |
 | --- | --- |
 | [**MCP server**](docs/FEATURES.md#ai-agents-mcp) | 212 tools for Claude Code, Codex, Cursor or any MCP client, with bounded results. |
-| [**Agent policy**](docs/FEATURES.md#approvals-and-agent-policy) | Ask or auto mode, approval queue with exact bytes, hourly budgets, kill switch; every action attributed and audited. |
+| [**Agent policy**](docs/FEATURES.md#approvals-and-agent-policy) | Ask or auto mode, approval queue with exact bytes, hourly budgets, kill switch; every action attributed and audited; text from targets marked as untrusted, and a passphrase lock for agents that share your account. |
 
 ### 🧩 Modules and extensibility
 
@@ -166,10 +167,11 @@ Each module links to its section in **[docs/FEATURES.md](docs/FEATURES.md)**, wh
 | [**Modules**](docs/FEATURES.md#modules) | Every feature switched per project; intrusive ones start off. |
 | [**Workflows**](docs/FEATURES.md#workflows) | JSON step programs: send, extract, decode, branch, loop, raise findings, run tools and shell commands; a visual graph editor, a step debugger, a starter library of 42, and event-triggered background runs. |
 | [**Stepper**](docs/WORKFLOWS.md#request-chains-stepper) | Chain requests: read a token from one answer, use it in the next; saved as a workflow. |
+| [**External tools**](docs/FEATURES.md#external-tools) | Pipe a message or a selection through a command-line program and back (Piper style); off until you allow it, never for agents. |
 | [**Console**](docs/FEATURES.md#workflows) | Stream a shell command's output live in the app or from a workflow step (person-only, off by default). |
 | [**Playbooks**](docs/FEATURES.md#playbooks) | Chains of jobs (crawl, discovery, mining, scans, API tests, report) under one approval, with four built in. |
 | [**Extensions & marketplace**](docs/FEATURES.md#extensions-webassembly) | Sandboxed WebAssembly components: checks, hooks, active rules, commands and views; signed bundles from a registry with a desktop marketplace; Rust SDK and eleven examples. |
-| [**Desktop app**](docs/FEATURES.md#the-desktop-app) | egui app with dark and light themes, syntax colours, per-pane zoom, find bars, a selection menu, an Inspector and keyboard navigation everywhere. |
+| [**Desktop app**](docs/FEATURES.md#the-desktop-app) | egui app with dark and light themes, syntax colours, per-pane zoom, find bars, a selection menu, an Inspector and keyboard navigation everywhere; shortcuts, both menu bars and themes are yours to change. |
 | [**Remote daemon**](docs/FEATURES.md#remote-daemon-hostingervps) | Run the daemon on a VPS and drive it over ssh from any client. |
 
 ## Install
