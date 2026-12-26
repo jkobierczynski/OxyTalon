@@ -197,14 +197,16 @@ oxytalon notes append 1 --text "Same on the mobile API" --on flow:1507
 oxytalon notes list --on flow:1432                       <span class="c"># the notes about this request</span>
 oxytalon notes show 1                                    <span class="c"># with what it refers to and what refers to it</span>
 oxytalon notes edit 1 --file login.md
-oxytalon notes export --out notes.md --folder acme       <span class="c"># one Markdown file, references written out</span></pre>
+oxytalon notes append 1 --picture login.png              <span class="c"># shows a PNG in the note</span>
+oxytalon notes export --out notes.md --folder acme       <span class="c"># one Markdown file, its pictures beside it</span></pre>
 <ul>
 <li><strong>Writing.</strong> <strong>Write</strong> shows the text, <strong>Read</strong> the formatted note with its links. A note saves itself when you pause, go elsewhere or press Ctrl+S. <strong>Refer to ▾</strong> adds a reference to the selected request, session or finding.</li>
+<li><strong>Screenshots and snippets.</strong> Copy a screenshot and press Ctrl+V in a note: the picture is in it. Click it for its full size. A pasted piece of a request, a response, JSON or HTML becomes a code block with its colours and line breaks; other text stays as it is. Ctrl+Shift+V makes a code block of any text, and <strong>Paste ▾</strong> has each choice as a menu item. Undo takes a paste back. Pictures are PNG, at most 8&nbsp;MiB each.</li>
 <li><strong>From a request.</strong> Every request, Replay session and finding has a line with the notes that mention it and <strong>Add to note…</strong>; a request's line also shows and edits its comment and highlight. Select a part of a message, right-click and choose <strong>Add to note…</strong> to take it along as a quote.</li>
 <li><strong>More than one writer.</strong> When an agent or the CLI adds to the note you are writing, both texts are kept. When both changed the same part, nothing is overwritten: you choose.</li>
-<li><strong>Agents</strong> read notes, write new ones and add to them freely (<code>notes_list</code>, <code>note_get</code>, <code>note_add</code>). Changing or deleting one (<code>note_edit</code>, <code>note_delete</code>) is held under the <code>ask</code> policy. The audit log records each change, never the text.</li>
+<li><strong>Agents</strong> read notes, write new ones and add to them freely (<code>notes_list</code>, <code>note_get</code>, <code>note_picture_get</code>, <code>note_add</code>). Changing or deleting one (<code>note_edit</code>, <code>note_delete</code>) is held under the <code>ask</code> policy. The audit log records each change, never the text.</li>
 </ul>
-<img src="screenshots/desktop/notes.png" alt="The Notes view: notes in folders on the left, a note with links to requests and a finding on the right" style="max-width:100%;border:1px solid #2a3550;border-radius:8px">
+<img src="screenshots/desktop/notes.png" alt="The Notes view: notes in folders on the left, a note with links to two requests, a pasted request and a pasted screenshot on the right" style="max-width:100%;border:1px solid #2a3550;border-radius:8px">
 
 <div class="pager"><a href="findings.html">← Findings &amp; imports</a><a href="logger.html">Next: Logger →</a></div>
 </main>

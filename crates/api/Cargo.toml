@@ -10,6 +10,7 @@ publish.workspace = true
 [dependencies]
 hyper-util.workspace = true
 oxytalon-active.workspace = true
+oxytalon-codec.workspace = true
 oxytalon-core.workspace = true
 oxytalon-store.workspace = true
 oxytalon-highlight.workspace = true

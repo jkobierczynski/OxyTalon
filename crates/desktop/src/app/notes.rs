@@ -11,9 +11,10 @@ use oxytalon_api::pb;
 use serde_json::{Value, json};
 
 use super::collaborator::clock;
+use super::note_pictures::{Into, Pictures, code_block, field};
 use super::organizer::highlight_color;
 use super::{AMBER, App, RED, View};
-use crate::client::NotesCall;
+use crate::client::{Backend, NotesCall};
 use crate::notebook::{Block, Inline, Ref, Text, blocks, grouped};
 use crate::panes::z;
 
@@ -61,16 +62,16 @@ fn text_of(note: &Value) -> Text {
 
 /// The note in the editor.
 #[derive(Default)]
-struct Open {
+pub(super) struct Open {
     /// `None`: not saved yet.
     id: Option<i64>,
     revision: i64,
     /// As the daemon has it.
     base: Text,
-    mine: Text,
+    pub(super) mine: Text,
     /// When it was last typed in.
-    touched: f64,
-    reading: bool,
+    pub(super) touched: f64,
+    pub(super) reading: bool,
     /// What each reference stands for; `None`: it is gone.
     refs: HashMap<(String, i64), Option<String>>,
     mentioned_by: Vec<Row>,
@@ -189,7 +190,7 @@ enum Next {
 }
 
 /// "Add to note…"
-struct AddForm {
+pub(super) struct AddForm {
     about: Vec<Ref>,
     /// The part of the message that was selected, as a code block.
     quote: Option<String>,
@@ -198,7 +199,7 @@ struct AddForm {
     to: Option<i64>,
     title: String,
     folder: String,
-    text: String,
+    pub(super) text: String,
     find: String,
     focus: bool,
     error: Option<String>,
@@ -267,7 +268,15 @@ pub(super) struct NotesUi {
     asked: bool,
     list_rx: Option<Answer<Value>>,
     list_error: Option<String>,
-    open: Option<Open>,
+    pub(super) open: Option<Open>,
+    pub(super) pictures: Pictures,
+    /// The text fields a paste goes to, once they were drawn.
+    pub(super) body_field: Option<egui::Id>,
+    pub(super) form_field: Option<egui::Id>,
+    /// Bring the end of the note into view: something was added there.
+    pub(super) to_end: bool,
+    /// Why the last picture pasted was not kept.
+    pub(super) paste_error: Option<String>,
     next: Option<Next>,
     focus: bool,
     get_rx: Option<(i64, Answer<Value>)>,
@@ -276,7 +285,7 @@ pub(super) struct NotesUi {
     delete_rx: Option<(i64, Answer<Value>)>,
     export: Option<ExportForm>,
     export_rx: Option<(PathBuf, Answer<Value>)>,
-    add: Option<AddForm>,
+    pub(super) add: Option<AddForm>,
     /// Where the last addition went, offered first.
     last: Option<i64>,
     about: HashMap<Ref, About>,
@@ -298,6 +307,13 @@ fn take<T>(rx: &mut Option<Answer<T>>) -> Option<Result<T, String>> {
             *rx = None;
             Some(Err("the call was dropped".into()))
         }
+    }
+}
+
+impl NotesUi {
+    /// Whether a dialog of the Notes view is open.
+    pub(super) fn has_dialog(&self) -> bool {
+        self.delete.is_some() || self.export.is_some() || self.collect.is_some()
     }
 }
 
@@ -411,6 +427,8 @@ impl App {
         if !self.backend.is_connected() {
             return;
         }
+        self.notes_paste(ctx);
+        self.notes_pictures_tick(ctx);
         let now = ctx.input(|i| i.time);
         if let Some(r) = take(&mut self.notes.list_rx) {
             match r {
@@ -487,13 +505,18 @@ impl App {
             }
         }
         if let Some((path, r)) = take_for(&mut self.notes.export_rx) {
-            let r = r.and_then(|v| {
-                std::fs::write(&path, text(&v, "content"))
-                    .map(|()| v["notes"].as_u64().unwrap_or_default())
-                    .map_err(|e| e.to_string())
-            });
             self.log.info(match r {
-                Ok(n) => format!("{n} notes written to {}", path.display()),
+                Ok(v) => {
+                    let pictures = match v["directory"].as_str() {
+                        Some(d) => format!(", {} pictures to {d}", v["pictures"]),
+                        None => String::new(),
+                    };
+                    format!(
+                        "{} notes written to {}{pictures}",
+                        v["notes"],
+                        path.display()
+                    )
+                }
                 Err(e) => format!("no notes written to {}: {e}", path.display()),
             });
         }
@@ -558,7 +581,8 @@ impl App {
     fn notes_next(&mut self, now: f64) {
         let n = &mut self.notes;
         let Some(next) = n.next else { return };
-        if n.save_rx.is_some() {
+        // A pasted picture first gets its place in this note.
+        if n.save_rx.is_some() || n.pictures.is_adding(Into::Note) {
             return;
         }
         if n.open.as_ref().is_some_and(Open::is_modified) {
@@ -571,6 +595,9 @@ impl App {
         n.next = None;
         n.open = None;
         n.get_rx = None;
+        n.body_field = None;
+        n.paste_error = None;
+        n.pictures.forget();
         match next {
             Next::Note(id) => self.notes_get(id),
             Next::New => {
@@ -733,6 +760,7 @@ impl App {
         let before = o.mine.clone();
         let mut save = false;
         let mut discard = false;
+        let mut paste = None;
         ui.horizontal(|ui| {
             let title = ui.add(
                 egui::TextEdit::singleline(&mut o.mine.title)
@@ -778,6 +806,30 @@ impl App {
             })
             .response
             .on_hover_text("Add a reference to what is selected, at the end of the text");
+            ui.menu_button("Paste ▾", |ui| {
+                for (code, label, hint) in [
+                    (
+                        None,
+                        "Picture or text",
+                        "A screenshot, or text: requests, JSON and HTML become code blocks. \
+                         The same as Ctrl+V.",
+                    ),
+                    (Some(true), "As a code block", "Keeps every line as it is"),
+                    (Some(false), "As plain text", "Never as a code block"),
+                ] {
+                    let hint = match code {
+                        Some(true) => self.keymap.tip(hint, "notes.paste-code"),
+                        _ => hint.to_string(),
+                    };
+                    if ui.button(label).on_hover_text(hint).clicked() {
+                        paste = Some(code);
+                        ui.close();
+                    }
+                }
+            });
+            if self.notes.pictures.is_adding(Into::Note) {
+                ui.label(RichText::new("adding the picture…").weak());
+            }
             if ui
                 .add_enabled(o.is_modified(), egui::Button::new("Save"))
                 .on_hover_text(
@@ -824,6 +876,9 @@ impl App {
                 discard = ui.button("Discard my changes").clicked();
             });
         }
+        if let Some(e) = &self.notes.paste_error {
+            ui.colored_label(RED, format!("The picture is not added: {e}"));
+        }
         if !o.mentioned_by.is_empty() {
             let mut to = None;
             ui.horizontal_wrapped(|ui| {
@@ -840,27 +895,36 @@ impl App {
         }
         ui.separator();
         let mut go = None;
+        let (pictures, backend) = (&mut self.notes.pictures, &self.backend);
         egui::ScrollArea::vertical()
             .id_salt(("note-text", o.id))
             .auto_shrink(false)
             .show(ui, |ui| {
                 if o.reading {
-                    go = read(ui, &o.mine.body, &o.refs);
+                    go = read(ui, &o.mine.body, &o.refs, pictures, backend);
+                    if self.notes.to_end {
+                        ui.scroll_to_cursor(Some(egui::Align::BOTTOM));
+                        self.notes.to_end = pictures.is_loading();
+                    }
                 } else {
-                    let rows = (ui.available_height()
+                    // Room for the pictures below the text.
+                    let strip = if o.mine.body.contains("[[picture:") {
+                        z(150.0)
+                    } else {
+                        0.0
+                    };
+                    let rows = ((ui.available_height() - strip)
                         / ui.text_style_height(&egui::TextStyle::Body))
                     .floor()
                     .max(4.0) as usize;
-                    ui.add(
-                        egui::TextEdit::multiline(&mut o.mine.body)
-                            .id_salt("note-body")
-                            .desired_width(f32::INFINITY)
-                            .desired_rows(rows)
-                            .hint_text(
-                                "What you found, what is left to try. [[flow:12]], [[replay:3]], \
-                                 [[finding:7]] and [[note:4]] become links.",
-                            ),
-                    );
+                    let id = egui::Id::unique(("note-body", o.id));
+                    self.notes.body_field = Some(id);
+                    ui.add(field(&mut o.mine.body, id).desired_rows(rows).hint_text(
+                        "What you found, what is left to try. [[flow:12]], [[replay:3]], \
+                                 [[finding:7]] and [[note:4]] become links. Paste screenshots \
+                                 and pieces of a request with Ctrl+V.",
+                    ));
+                    pictures.strip(ui, backend, &o.mine.body);
                 }
             });
         if o.mine != before {
@@ -877,6 +941,14 @@ impl App {
         self.notes.open = open;
         if save {
             self.save_note();
+        }
+        match paste {
+            // What is pasted arrives as if Ctrl+V was pressed.
+            Some(None) => ui
+                .ctx()
+                .send_viewport_cmd(egui::ViewportCommand::RequestPaste),
+            Some(Some(code)) => self.note_paste_text(ui.ctx(), code),
+            None => {}
         }
         if let Some(r) = go {
             self.open_ref(r);
@@ -1012,12 +1084,17 @@ impl App {
                 [one] => format!("Add {} to a note", one.label()),
                 many => format!("Add {} flows to a note", many.len()),
             });
+            let id = egui::Id::unique("note-add-text");
+            self.notes.form_field = Some(id);
             let edit = ui.add(
-                egui::TextEdit::multiline(&mut f.text)
+                field(&mut f.text, id)
                     .desired_rows(4)
-                    .desired_width(f32::INFINITY)
-                    .hint_text("What about it? (may stay empty)"),
+                    .hint_text("What about it? (may stay empty) Screenshots can be pasted here."),
             );
+            self.notes.pictures.strip(ui, &self.backend, &f.text);
+            if let Some(e) = &self.notes.paste_error {
+                ui.colored_label(RED, format!("The picture is not added: {e}"));
+            }
             if std::mem::take(&mut f.focus) {
                 edit.request_focus();
             }
@@ -1069,10 +1146,11 @@ impl App {
             ui.add_space(z(6.0));
             ui.horizontal(|ui| {
                 let key = ui.input(|i| i.modifiers.command && i.key_pressed(Key::Enter));
+                let ready = f.rx.is_none() && !self.notes.pictures.is_adding(Into::Form);
                 let b = ui
-                    .add_enabled(f.rx.is_none(), egui::Button::new("Add"))
+                    .add_enabled(ready, egui::Button::new("Add"))
                     .on_hover_text("Ctrl+Enter");
-                if b.clicked() || (key && f.rx.is_none()) {
+                if b.clicked() || (key && ready) {
                     done = Some(true);
                 }
                 if ui.button("Cancel").clicked() {
@@ -1090,6 +1168,7 @@ impl App {
             }
             Some(false) => {
                 self.notes.add = None;
+                self.notes.paste_error = None;
                 self.notes.stale = true;
             }
             None => {}
@@ -1098,6 +1177,7 @@ impl App {
 
     pub(super) fn notes_dialogs(&mut self, ctx: &egui::Context) {
         self.add_dialog(ctx);
+        self.notes.pictures.large_dialog(ctx);
         if let Some((id, title)) = self.notes.delete.clone() {
             let mut yes = None;
             let r = egui::Modal::new(egui::Id::unique("note-delete")).show(ctx, |ui| {
@@ -1146,7 +1226,13 @@ impl App {
                     ui.add(egui::TextEdit::singleline(&mut f.path).desired_width(z(360.0)));
                     ui.end_row();
                 });
-                ui.label(RichText::new("On this machine; an existing file is replaced.").weak());
+                ui.label(
+                    RichText::new(
+                        "On this machine; an existing file is replaced. Pictures go in a \
+                         directory beside it.",
+                    )
+                    .weak(),
+                );
                 ui.horizontal(|ui| {
                     let ok = !f.path.trim().is_empty();
                     if ui.add_enabled(ok, egui::Button::new("Export")).clicked() {
@@ -1162,10 +1248,10 @@ impl App {
             }
             if go == Some(true) {
                 let folder = Some(f.folder.trim()).filter(|f| !f.is_empty());
+                let path = PathBuf::from(f.path.trim());
                 self.notes.export_rx = Some((
-                    PathBuf::from(f.path.trim()),
-                    self.backend
-                        .notes_json(NotesCall::Export, json!({ "folder": folder })),
+                    path.clone(),
+                    self.backend.export_notes(json!({ "folder": folder }), path),
                 ));
             }
             if go.is_some() {
@@ -1347,6 +1433,8 @@ fn read(
     ui: &mut egui::Ui,
     body: &str,
     refs: &HashMap<(String, i64), Option<String>>,
+    pictures: &mut Pictures,
+    backend: &Backend,
 ) -> Option<Ref> {
     let mut go = None;
     let line = |ui: &mut egui::Ui, parts: &[Inline], style: &dyn Fn(RichText) -> RichText| {
@@ -1443,16 +1531,16 @@ fn read(
                     if done == Some(true) { r.weak() } else { r }
                 },
             ),
-            Block::Code(t) => {
-                egui::Frame::group(ui.style()).show(ui, |ui| {
-                    ui.set_width(ui.available_width());
-                    ui.push_id(("code", i), |ui| {
-                        ui.add(
-                            egui::Label::new(RichText::new(t).font(crate::fonts::code(12.5)))
-                                .wrap(),
-                        );
-                    });
+            Block::Code { lang, text } => {
+                ui.push_id(("code", i), |ui| code_block(ui, &lang, &text));
+            }
+            Block::Picture(id, caption) => {
+                let max = egui::Vec2::new(ui.available_width(), f32::INFINITY);
+                ui.add_space(z(4.0));
+                ui.push_id(("picture", i), |ui| {
+                    pictures.show(ui, backend, id, caption.as_deref(), max);
                 });
+                ui.add_space(z(4.0));
             }
         }
     }

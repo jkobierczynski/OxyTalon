@@ -8,7 +8,8 @@ use std::sync::Arc;
 
 use oxytalon_core::agent::{Action, Performed};
 use oxytalon_core::notes::{
-    MoveReplaySessions, NoteEdit, NoteFilter, NoteRef, NoteWrite, RefKind, SaveNote,
+    AddNotePicture, ExportNotes, MoveReplaySessions, NoteEdit, NoteFilter, NoteRef, NoteWrite,
+    NotesExport, RefKind, SaveNote,
 };
 use oxytalon_core::replay::{ReplayEdit, ReplaySource};
 use oxytalon_core::search::GlobalSearchReq;
@@ -134,7 +135,11 @@ async fn notes_refer_to_what_the_project_holds() {
     );
 
     // The export reads without the project.
-    let (md, n) = e.export_notes(&NoteFilter::default()).unwrap();
+    let NotesExport {
+        content: md,
+        notes: n,
+        ..
+    } = e.export_notes(&ExportNotes::default()).unwrap();
     assert_eq!(n, 2);
     assert!(
         md.contains(&format!(
@@ -223,6 +228,69 @@ async fn an_agent_adds_to_notes_but_changes_none_without_a_person() {
         assert!(audit.iter().any(|a| a.action == action), "{action}");
     }
     assert!(!format!("{audit:?}").contains("s3cret"), "{audit:?}");
+}
+
+/// A 1 × 1 PNG image.
+const DOT: &str = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==";
+
+#[tokio::test]
+async fn notes_show_pictures_and_take_them_along_in_an_export() {
+    let dir = tempfile::tempdir().unwrap();
+    let e = engine(dir.path());
+    let png = |data: &str| AddNotePicture { data: data.into() };
+    let p = e.add_note_picture(&bot(), &png(DOT)).unwrap();
+    assert_eq!((p.width, p.height), (1, 1));
+    assert_eq!(e.note_picture(p.id).unwrap().data, DOT);
+    for bad in ["", "not base64!", "R0lGODlhAQABAAAAACw="] {
+        assert!(e.add_note_picture(&me(), &png(bad)).is_err(), "{bad}");
+    }
+
+    let n = add(
+        &e,
+        &me(),
+        json!({"title": "Login", "body": format!("before [[picture:{}|a [x] of] it]] after [[picture:99]]", p.id)}),
+    );
+    // `[` cannot be in a label, so the first is text; this one shows it.
+    let n = add(
+        &e,
+        &me(),
+        json!({"id": n.summary.id, "append": format!("[[picture:{0}|the form]] [[picture:{0}]]", p.id)}),
+    );
+    let refs = e.note(n.summary.id).unwrap().refs;
+    assert_eq!(refs.len(), 2, "{refs:?}");
+    assert_eq!(refs[0].title, None);
+    assert_eq!(refs[1].title.as_deref(), Some("1 × 1, 1 KiB"));
+
+    let export = |pictures: Option<&str>| {
+        e.export_notes(&ExportNotes {
+            pictures: pictures.map(Into::into),
+            ..Default::default()
+        })
+    };
+    let x = export(Some("my notes")).unwrap();
+    let file = format!("picture-{}.png", p.id);
+    assert!(
+        x.content.contains(&format!(
+            "![the form](<my notes/{file}>) ![picture](<my notes/{file}>)"
+        )),
+        "{}",
+        x.content
+    );
+    assert!(
+        x.content
+            .contains("(picture #99: not in the project any more)")
+    );
+    assert_eq!(x.pictures.len(), 1);
+    assert_eq!(x.pictures[0].file, file);
+    let x = export(None).unwrap();
+    assert!(x.content.contains("the form (picture #") && x.pictures.is_empty());
+    for bad in ["", "a/b", "..\\x", "a>b"] {
+        assert!(export(Some(bad)).is_err(), "{bad}");
+    }
+
+    let audit = format!("{:?}", e.audit(10).unwrap());
+    assert!(audit.contains("note.picture.add"), "{audit}");
+    assert!(!audit.contains(&DOT[..20]), "{audit}");
 }
 
 #[tokio::test]

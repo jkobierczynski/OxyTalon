@@ -1322,6 +1322,7 @@ impl ByteEditor {
                 } else {
                     egui::TextEdit::multiline(&mut edit_text)
                 };
+                let commands = ui.ctx().output(|o| o.commands.len());
                 let out = widget
                     .id(id)
                     .code_editor()
@@ -1334,6 +1335,15 @@ impl ByteEditor {
                     .min_size(ui.available_size())
                     .layouter(&mut layouter)
                     .show(ui);
+                // It copies what it draws; what others get is the text.
+                ui.ctx().output_mut(|o| {
+                    for c in &mut o.commands[commands..] {
+                        use egui::OutputCommand::{CopyText, TextSelectionSettled};
+                        if let CopyText(t) | TextSelectionSettled(t) = c {
+                            *t = bytes::copied(&bytes::decode(t));
+                        }
+                    }
+                });
                 let painter = ui.painter();
                 // TextEdit draws its selection only while focused: paint the
                 // shared selection ourselves otherwise (from the hex pane).
@@ -1880,6 +1890,46 @@ mod tests {
         );
         // A tiny editor does not panic.
         assert!(split_width(50.0, 30.0, Some(0.5)) >= 0.0);
+    }
+
+    #[test]
+    fn copying_gives_the_text_and_not_the_marks_it_is_drawn_with() {
+        let ctx = egui::Context::default();
+        let mut e = ByteEditor::new("m", false);
+        e.set("A: \u{e9}\r\nB: 2\r\n".as_bytes().to_vec());
+        let mut copied = Vec::new();
+        for events in [
+            vec![],
+            vec![egui::Event::Key {
+                key: egui::Key::A,
+                physical_key: None,
+                pressed: true,
+                repeat: false,
+                modifiers: egui::Modifiers::COMMAND,
+            }],
+            vec![egui::Event::Copy],
+        ] {
+            let input = egui::RawInput {
+                events,
+                ..Default::default()
+            };
+            let mut out = ctx.run_ui(input, |ui| {
+                let id = ui.make_persistent_id(("raw-text", e.salt));
+                ui.memory_mut(|m| m.request_focus(id));
+                e.text_pane(ui);
+            });
+            out.textures_delta.clear();
+            copied.extend(out.platform_output.commands);
+        }
+        // The second is for a paste with the middle button.
+        let text = "A: \u{e9}\r\nB: 2\r\n".to_string();
+        let copy = egui::OutputCommand::CopyText(text.clone());
+        let settled = egui::OutputCommand::TextSelectionSettled(text);
+        assert!(copied.contains(&copy), "{copied:?}");
+        assert!(
+            copied.iter().all(|c| *c == copy || *c == settled),
+            "{copied:?}"
+        );
     }
 
     #[test]

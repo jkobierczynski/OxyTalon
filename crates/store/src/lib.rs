@@ -29,6 +29,7 @@ pub mod leads;
 mod logger;
 mod marks;
 pub mod miner;
+pub mod note_pictures;
 pub mod notes;
 mod oast;
 mod organizer;
@@ -217,6 +218,7 @@ BEGIN SELECT RAISE(ABORT, 'the audit log is append-only'); END;
     jsminer::CHUNKS_MIGRATION,
     sources::MIGRATION,
     leads::MIGRATION,
+    note_pictures::MIGRATION,
 ];
 
 const GENESIS: &str = "0000000000000000000000000000000000000000000000000000000000000000";

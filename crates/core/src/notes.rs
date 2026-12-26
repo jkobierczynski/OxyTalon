@@ -1,6 +1,7 @@
 //! The notebook: the project's own notes, as Markdown text in folders, with
 //! references to what the project holds (`[[flow:12]]`; see
-//! [`oxytalon_store::notes`]). From a flow, a Replay session or a finding
+//! [`oxytalon_store::notes`]) and pictures (`[[picture:4]]`; see
+//! [`oxytalon_store::note_pictures`]). From a flow, a Replay session or a finding
 //! one gets the notes that mention it.
 //!
 //! Writing a new note and adding to one are free for everybody, like
@@ -9,12 +10,14 @@
 //! see [`crate::Action::NoteEdit`]. Nothing here is sent anywhere.
 
 use oxytalon_model::{Error, Origin};
+pub use oxytalon_store::note_pictures::{NOTE_PICTURE_MAX, NotePicture};
 pub use oxytalon_store::notes::{
     NOTE_BODY_MAX, NOTE_FOLDER_MAX, NOTE_TITLE_MAX, Note, NoteEdit, NoteFilter, NoteRef, NoteSpan,
     NoteSummary, RefKind, note_refs, note_spans,
 };
 use serde::{Deserialize, Serialize};
 
+use crate::panes::{b64, b64_encode};
 use crate::{Engine, EventKind};
 
 /// Largest export (the API's messages stop at 64 MiB).
@@ -50,6 +53,47 @@ pub struct NoteDetail {
 #[serde(deny_unknown_fields)]
 pub struct NoteId {
     pub id: i64,
+}
+
+/// A picture for the notes: a PNG image as base64.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AddNotePicture {
+    pub data: String,
+}
+
+/// A picture with its PNG image as base64.
+#[derive(Debug, Clone, Serialize)]
+pub struct NotePictureData {
+    pub picture: NotePicture,
+    pub data: String,
+}
+
+/// Which notes to export: the fields of a [`NoteFilter`].
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct ExportNotes {
+    pub folder: Option<String>,
+    pub text: String,
+    pub mentions: Option<NoteRef>,
+    /// The directory beside the exported file that the client writes the
+    /// pictures into: they become images of the Markdown text. Without one
+    /// they are written out in words, as every other reference.
+    pub pictures: Option<String>,
+}
+
+/// A file the client writes into the pictures' directory.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct ExportedPicture {
+    pub id: i64,
+    pub file: String,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct NotesExport {
+    pub content: String,
+    pub notes: usize,
+    pub pictures: Vec<ExportedPicture>,
 }
 
 /// Write a note: a new one without `id`, else a change to that one.
@@ -200,11 +244,51 @@ impl Engine {
         self.publish(actor, EventKind::NotesChanged { id });
     }
 
+    /// Keep a picture for a note to show. Free for everybody, like adding
+    /// to a note: nothing that was there is lost.
+    pub fn add_note_picture(
+        &self,
+        actor: &Origin,
+        p: &AddNotePicture,
+    ) -> Result<NotePicture, Error> {
+        // Base64 is 4 characters for 3 bytes; line breaks are allowed.
+        if p.data.len() > NOTE_PICTURE_MAX * 3 / 2 {
+            return Err(Error::invalid(format!(
+                "a picture is at most {} MiB",
+                NOTE_PICTURE_MAX >> 20
+            )));
+        }
+        let png = b64(&p.data, "the picture")?;
+        self.store().add_note_picture(actor, &png)
+    }
+
+    pub fn note_picture(&self, id: i64) -> Result<NotePictureData, Error> {
+        let (picture, png) = self.store().note_picture(id)?;
+        Ok(NotePictureData {
+            picture,
+            data: b64_encode(&png),
+        })
+    }
+
     /// The notes a filter selects as one Markdown text, each reference
     /// written out, so that it reads without the project.
-    pub fn export_notes(&self, f: &NoteFilter) -> Result<(String, usize), Error> {
+    pub fn export_notes(&self, x: &ExportNotes) -> Result<NotesExport, Error> {
+        if let Some(d) = &x.pictures
+            && (d.is_empty()
+                || d.contains(['/', '\\', '<', '>'])
+                || d.chars().any(char::is_control))
+        {
+            return Err(Error::invalid(
+                "the pictures' directory is one name, without / \\ < or >",
+            ));
+        }
         let store = self.store();
-        let list = store.notes(f)?;
+        let list = store.notes(&NoteFilter {
+            folder: x.folder.clone(),
+            text: x.text.clone(),
+            mentions: x.mentions,
+        })?;
+        let mut pictures: Vec<ExportedPicture> = Vec::new();
         let mut out = String::from("# Notes\n");
         for s in &list {
             let n = store.note(s.id)?;
@@ -216,13 +300,23 @@ impl Engine {
                 match span {
                     NoteSpan::Text(t) => out.push_str(t),
                     NoteSpan::Ref(r, label) => {
+                        let title = store.note_ref_title(r)?;
+                        if let (RefKind::Picture, Some(dir), Some(_)) =
+                            (r.kind, &x.pictures, &title)
+                        {
+                            let file = format!("picture-{}.png", r.id);
+                            let caption = label.unwrap_or("picture").replace(']', "\\]");
+                            out.push_str(&format!("![{caption}](<{dir}/{file}>)"));
+                            if !pictures.iter().any(|p| p.id == r.id) {
+                                pictures.push(ExportedPicture { id: r.id, file });
+                            }
+                            continue;
+                        }
                         if let Some(l) = label {
                             out.push_str(l);
                             out.push(' ');
                         }
-                        let what = store
-                            .note_ref_title(r)?
-                            .unwrap_or_else(|| "not in the project any more".into());
+                        let what = title.unwrap_or_else(|| "not in the project any more".into());
                         out.push_str(&format!("({} #{}: {what})", r.kind.as_str(), r.id));
                     }
                 }
@@ -236,7 +330,11 @@ impl Engine {
                 ));
             }
         }
-        Ok((out, list.len()))
+        Ok(NotesExport {
+            content: out,
+            notes: list.len(),
+            pictures,
+        })
     }
 
     /// Move Replay sessions into a collection, out of one, or rename one.

@@ -84,7 +84,7 @@ mcp_servers:
 <p>The server speaks MCP 2026-07-28 (stateless) and the earlier revisions back to 2024-11-05 (the <code>initialize</code> handshake), as newline-delimited JSON-RPC 2.0. Requests run concurrently and <code>notifications/cancelled</code> stops one. Logs go to stderr. It works the same with a remote daemon: <code>oxytalon --remote ssh://… mcp</code>.</p>
 
 <h3 id="tools">37.2 Tool reference</h3>
-<p>208 tools, plus one per command of each loaded extension. <strong>read</strong> tools never need approval. <strong>change</strong> tools alter project state and <strong>send</strong> tools put traffic on the wire; both pass the agent policy (§37.3), except <code>replay_create</code>, <code>replay_edit</code>, <code>replay_settings</code>, <code>api_import</code>, <code>oast_new_payload</code> and the Organizer's saves and annotations and <code>flows_mark</code> (they send nothing to a target) and <code>job_cancel</code> (stopping your own job never waits). Start with <code>status</code>: it tells the agent the engagement, the scope layers, the proxy, its own policy, budget and pending approvals.</p>
+<p>209 tools, plus one per command of each loaded extension. <strong>read</strong> tools never need approval. <strong>change</strong> tools alter project state and <strong>send</strong> tools put traffic on the wire; both pass the agent policy (§37.3), except <code>replay_create</code>, <code>replay_edit</code>, <code>replay_settings</code>, <code>api_import</code>, <code>oast_new_payload</code> and the Organizer's saves and annotations and <code>flows_mark</code> (they send nothing to a target) and <code>job_cancel</code> (stopping your own job never waits). Start with <code>status</code>: it tells the agent the engagement, the scope layers, the proxy, its own policy, budget and pending approvals.</p>
 <table>
 <tr><th>Tool</th><th>Kind</th><th>What it does</th></tr>
 <tr><th colspan="3">Project &amp; scope</th></tr>
@@ -274,6 +274,7 @@ mcp_servers:
 <tr><th colspan="3">Notes</th></tr>
 <tr><td><code>notes_list</code></td><td>read</td><td>Notes, last changed first, by folder, text or what they mention (<code>flow:12</code>)</td></tr>
 <tr><td><code>note_get</code></td><td>read</td><td>One note with its revision, what it refers to and which notes refer to it</td></tr>
+<tr><td><code>note_picture_get</code></td><td>read</td><td>A picture that a note shows, as an image</td></tr>
 <tr><td><code>note_add</code></td><td>change</td><td>Write a new note, or add text to one. Not held</td></tr>
 <tr><td><code>note_edit</code></td><td>change</td><td>Change a note's title or folder, or replace its text (needs the revision read). Held under <code>ask</code></td></tr>
 <tr><td><code>note_delete</code></td><td>change</td><td>Delete a note (what it refers to stays). Held under <code>ask</code></td></tr>

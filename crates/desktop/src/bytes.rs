@@ -53,6 +53,26 @@ pub fn decode(text: &str) -> Vec<u8> {
     out
 }
 
+/// What copying `bytes` out of the editor puts on the clipboard: the text
+/// itself, with only what other programs could not take still spelled as the
+/// editor shows it. [`decode`] gives the same bytes back.
+pub fn copied(bytes: &[u8]) -> String {
+    let mut out = String::with_capacity(bytes.len());
+    for chunk in bytes.utf8_chunks() {
+        for c in chunk.valid().chars() {
+            match c {
+                '\r' | '\t' => out.push(c),
+                c if c.is_ascii() => out.push(byte_to_char(c as u8)),
+                // The markers' own characters would be read back as bytes.
+                c if is_marker(c) => out.push_str(&encode(c.encode_utf8(&mut [0; 4]).as_bytes())),
+                c => out.push(c),
+            }
+        }
+        out.push_str(&encode(chunk.invalid()));
+    }
+    out
+}
+
 /// Characters drawn as markers rather than as text (highlighted in the UI).
 pub fn is_marker(c: char) -> bool {
     matches!(c as u32, 0x2400..=0x241f | 0x2421 | 0x2880..=0x28ff)
@@ -198,6 +218,20 @@ pub fn lossy(bytes: &[u8]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn copied_text_is_plain_and_reads_back_as_the_same_bytes() {
+        assert_eq!(copied(b"A: 1\r\n\tx"), "A: 1\r\n\tx");
+        assert_eq!(
+            copied("caf\u{e9} \u{20ac}".as_bytes()),
+            "caf\u{e9} \u{20ac}"
+        );
+        assert_eq!(copied(b"\0\xff"), "\u{2400}\u{28ff}");
+        let odd = "a\0\u{2400}\u{28ff}\u{e9}\r\n\u{7f}".as_bytes();
+        for bytes in [odd, b"\xc3\x28\xff\r", b""] {
+            assert_eq!(decode(&copied(bytes)), bytes);
+        }
+    }
 
     #[test]
     fn every_byte_round_trips_one_char_each() {

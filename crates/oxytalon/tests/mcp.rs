@@ -4081,6 +4081,14 @@ async fn an_agent_keeps_notes_and_changes_them_only_with_approval() {
         .record_flow(captured("/orders", "alice", "{}"))
         .unwrap()
         .0;
+    const DOT: &str = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==";
+    let picture = engine
+        .add_note_picture(
+            &Origin::User("ana".into()),
+            &oxytalon_core::notes::AddNotePicture { data: DOT.into() },
+        )
+        .unwrap()
+        .id;
     serve(engine.clone(), &p).await;
     let d = dir.path().to_path_buf();
 
@@ -4091,6 +4099,15 @@ async fn an_agent_keeps_notes_and_changes_them_only_with_approval() {
             json!({ "protocolVersion": "2025-11-25", "capabilities": {}, "clientInfo": { "name": "t", "version": "1" } }),
         );
         m.send(&json!({ "jsonrpc": "2.0", "method": "notifications/initialized" }));
+        let r = m.call(
+            "tools/call",
+            json!({ "name": "note_picture_get", "arguments": { "id": picture } }),
+        );
+        let content = &r["result"]["content"];
+        assert_eq!(content[1], json!({ "type": "image", "data": DOT, "mimeType": "image/png" }), "{r}");
+        assert!(!content[0]["text"].as_str().unwrap().contains(DOT), "{r}");
+        m.err("note_picture_get", json!({ "id": 99 }));
+
         let r = m.ok("replay_create", json!({ "from_flow": flow, "name": "orders", "collection": "IDOR" }));
         assert_eq!(r["session"]["collection"], "IDOR", "{r}");
         let r = m.ok("replay_edit", json!({ "session": "orders", "note": "swap the id" }));

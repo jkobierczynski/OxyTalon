@@ -333,16 +333,19 @@ impl Server {
                     out,
                     max_wait: self.opts.approval_wait,
                 };
-                let (value, is_error) = match tools::call(&ctx, name, args).await {
+                let (mut value, is_error) = match tools::call(&ctx, name, args).await {
                     Ok(v) => (v, false),
                     Err(e) => (e.to_json(), true),
                 };
+                let picture = tools::take_picture(name, &mut value);
                 let value = render::cap(value, render::MAX_RESULT_BYTES);
                 let text = serde_json::to_string(&value).unwrap_or_default();
+                let mut content = vec![json!({ "type": "text", "text": text })];
+                content.extend(picture);
                 jsonrpc::result(
                     id,
                     complete(json!({
-                        "content": [{ "type": "text", "text": text }],
+                        "content": content,
                         "isError": is_error,
                     })),
                 )
