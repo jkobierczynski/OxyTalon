@@ -452,7 +452,7 @@ async fn watch(
             if out.json {
                 println!("{i}");
             } else {
-                println!("{}", item(i));
+                println!("{}", oxytalon_model::text::for_terminal(&item(i)));
             }
         }
         if r.get("since").is_none() && !out.json {

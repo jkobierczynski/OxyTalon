@@ -371,20 +371,35 @@ impl OxyTalon for Service {
         &self,
         req: Request<pb::CheckScopeRequest>,
     ) -> Result<Response<pb::CheckScopeReply>, Status> {
+        let actor = self.actor(&req);
         let r = req.into_inner();
         let port = u16::try_from(r.port)
             .ok()
             .filter(|p| *p != 0)
             .ok_or_else(|| to_status(Error::invalid("port must be 1-65535")))?;
-        let res = self
-            .engine
-            .check(&r.host, port, r.path.as_deref())
-            .await
-            .map_err(to_status)?;
+        let path = r.path.as_deref();
+        let res = if matches!(actor, Origin::Agent(_)) {
+            match self
+                .engine
+                .check_as_agent(&actor, &r.host, port, path)
+                .await
+                .map_err(to_status)?
+            {
+                Performed::Done(Outcome::ScopeChecked(res)) => *res,
+                Performed::Done(o) => return Err(unexpected(o)),
+                Performed::Pending(a) => return Err(pending_status(&a)),
+            }
+        } else {
+            self.engine
+                .check(&r.host, port, path)
+                .await
+                .map_err(to_status)?
+        };
         Ok(Response::new(pb::CheckScopeReply {
             allowed: res.any_allowed(),
             addresses: res.addresses.iter().map(convert::address_to_pb).collect(),
             overridden: res.overridden,
+            not_looked_up: res.not_looked_up.unwrap_or_default(),
             upstream: self
                 .engine
                 .connector()
@@ -1539,6 +1554,12 @@ impl OxyTalon for Service {
             .transpose()
             .map_err(to_status)?;
         let v = blocking(&self.engine, move |e| {
+            if let Some(d) = &r.import_dir {
+                e.set_agent_import_dir(&actor, Some(d))?;
+            }
+            if r.import_dir.is_some() && mode.is_none() && r.max_requests_per_hour.is_none() {
+                return Ok(e.agent_policy());
+            }
             e.set_agent_policy(&actor, mode, r.max_requests_per_hour)
         })
         .await?;
@@ -2658,12 +2679,18 @@ impl OxyTalon for Service {
             dry_run: r.dry_run,
             env: r.env,
         };
-        let report = self
+        match self
             .engine
-            .import_api(&actor, spec)
+            .import_api_from(&actor, spec, r.files)
             .await
-            .map_err(to_status)?;
-        Ok(Response::new(convert::import_report_to_pb(report)))
+            .map_err(to_status)?
+        {
+            Performed::Done(Outcome::Imported(report)) => {
+                Ok(Response::new(convert::import_report_to_pb(*report)))
+            }
+            Performed::Done(o) => Err(unexpected(o)),
+            Performed::Pending(a) => Err(pending_status(&a)),
+        }
     }
 
     async fn list_imports(
@@ -4873,6 +4900,7 @@ impl OxyTalon for Service {
                 command: r.command,
                 params: r.params,
                 resolved: None,
+                tokens_approved: false,
             }));
         match self.perform(&actor, action).await? {
             Outcome::ExtensionCommand(x) => Ok(Response::new(convert::command_run_to_pb(*x))),

@@ -160,6 +160,7 @@ async fn race_h1(
                 let names: Vec<&str> = host.iter().map(String::as_str).collect();
                 let mut io = connect(
                     &connector,
+                    &opts.origin,
                     &target,
                     &path,
                     &names,
@@ -475,6 +476,7 @@ async fn race_h2(
         opts.timeout,
         connect(
             connector,
+            &opts.origin,
             target,
             &first.path(),
             &names,

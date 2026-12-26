@@ -19,6 +19,7 @@
 use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::sync::Arc;
 
+use oxytalon_model::text::visible_line;
 use oxytalon_model::{Error, ErrorCode, Origin};
 use oxytalon_store::{
     MatchReplaceRule, ReplaySession, RuleSpec, SessionRef, WsMatchReplaceRule, now_ms,
@@ -27,6 +28,7 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
 use crate::active::ActiveSpec;
+use crate::agent_names::{Standing, hosts_of};
 use crate::jobs::{FuzzSpec, JobOp, JobSource, RaceSpec};
 use crate::replay::{ReplaySendOptions, ReplaySendResult};
 use crate::session::{CheckRun, MacroRun, SessionChange, SessionProfile, SessionSel, describe_use};
@@ -79,6 +81,11 @@ pub struct AgentPolicy {
     /// Sends (requests put on the wire) per agent name in any rolling hour.
     /// 0 means no limit.
     pub max_requests_per_hour: u32,
+    /// The folder an agent may import API descriptions from without asking
+    /// (on the machine its MCP server runs on). Any other file needs a
+    /// person's approval, in every mode.
+    #[serde(default)]
+    pub import_dir: Option<String>,
     /// The kill switch: every agent call is refused.
     pub stopped: bool,
     pub stopped_by: Option<String>,
@@ -91,6 +98,7 @@ impl Default for AgentPolicy {
         Self {
             mode: PolicyMode::Ask,
             max_requests_per_hour: DEFAULT_MAX_REQUESTS_PER_HOUR,
+            import_dir: None,
             stopped: false,
             stopped_by: None,
             stopped_ms: None,
@@ -347,6 +355,21 @@ pub enum Action {
     TemplateDirsSet {
         dirs: Vec<std::path::PathBuf>,
     },
+    /// Look a name new to the project up and check its scope. Held even in
+    /// policy `auto` unless a scope rule covers the name.
+    ScopeCheck {
+        host: String,
+        port: u16,
+        path: Option<String>,
+    },
+    /// Import API descriptions read from `files`, outside the folder the
+    /// agent policy opens. Always held: a file on the tester's machine may
+    /// be anything. The bytes are those read when the agent asked, and the
+    /// agent sees nothing of them before a person approves.
+    ApiImport {
+        spec: Box<crate::import::ImportSpec>,
+        files: Vec<String>,
+    },
     JobControl {
         id: i64,
         op: JobOp,
@@ -451,6 +474,35 @@ pub enum Action {
 }
 
 impl Action {
+    /// Whether a person decides on this in every policy mode: what hides a
+    /// finding, stops a check, switches features or deletes work. A target's
+    /// text could talk an agent into it, and the person would not notice.
+    fn always_asks(&self) -> bool {
+        use oxytalon_model::FindingStatus;
+        match self {
+            Action::FindingSetStatus { status, .. } => {
+                matches!(status, FindingStatus::FalsePositive | FindingStatus::Fixed)
+            }
+            Action::RetestStart(spec) => spec.mark_fixed,
+            Action::CheckSet { enabled, .. } => !enabled,
+            Action::SuppressRulesSet(_)
+            | Action::ModuleSet { .. }
+            | Action::ExtensionSet { .. }
+            | Action::JobsDelete { .. }
+            | Action::ReplayDelete { .. }
+            | Action::OrganizerDelete { .. }
+            | Action::OrganizerDeleteCollection { .. }
+            | Action::NoteDelete { .. }
+            | Action::ApiDelete { .. }
+            | Action::WorkflowDelete { .. } => true,
+            // Replacing a note's text loses what a person wrote there.
+            Action::NoteEdit { edit, .. } => edit.body.is_some(),
+            Action::ApiAuthzPolicySet { policy, .. } => policy.is_none(),
+            Action::SessionChange { change, .. } => matches!(change, SessionChange::Delete),
+            _ => false,
+        }
+    }
+
     pub fn class(&self) -> ActionClass {
         match self {
             Action::ReplaySend { .. }
@@ -581,6 +633,8 @@ impl Action {
             Action::WsReplay(_) => "ws.replay",
             Action::TemplateScanStart(_) => "template_scan.start",
             Action::TemplateDirsSet { .. } => "templates.dirs.set",
+            Action::ScopeCheck { .. } => "scope.check",
+            Action::ApiImport { .. } => "api.import",
             Action::JobControl {
                 op: JobOp::Pause, ..
             } => "job.pause",
@@ -650,6 +704,8 @@ pub enum Outcome {
     Highlight(Box<crate::highlight::HighlightRules>),
     Suppress(Box<crate::suppress::SuppressRules>),
     TemplateSettings(Box<crate::templates::TemplateSettings>),
+    ScopeChecked(Box<oxytalon_net::Resolution>),
+    Imported(Box<crate::import::ImportReport>),
     InterceptRules(Box<crate::intercept_rules::InterceptRulesView>),
     Module(Box<crate::modules::ModuleInfo>),
     Extension(Box<crate::extensions::ExtensionView>),
@@ -1060,6 +1116,47 @@ impl Engine {
         self.store_policy(actor, next, "agent.policy.set", args)
     }
 
+    /// Set the folder agents may import API descriptions from without
+    /// asking; `None` closes it. People only.
+    pub fn set_agent_import_dir(
+        &self,
+        actor: &Origin,
+        dir: Option<&str>,
+    ) -> Result<PolicyView, Error> {
+        human_only(actor, "choose the folder agents import from")?;
+        let dir = dir
+            .map(str::trim)
+            .filter(|d| !d.is_empty())
+            .map(crate::import::check_import_dir)
+            .transpose()?;
+        let mut next = self.agents().policy.clone();
+        next.import_dir = dir;
+        let args = serde_json::json!({ "import_dir": next.import_dir });
+        self.store_policy(actor, next, "agent.policy.set", args)
+    }
+
+    /// Import an API description for `actor`. An agent's import that was
+    /// read from files outside the policy's folder waits for a person.
+    pub async fn import_api_from(
+        self: &Arc<Self>,
+        actor: &Origin,
+        spec: crate::import::ImportSpec,
+        files: Vec<String>,
+    ) -> Result<Performed, Error> {
+        let dir = self.agents().policy.import_dir.clone();
+        let free = |f: &String| {
+            dir.as_deref()
+                .is_some_and(|d| crate::import::is_inside(d, f))
+        };
+        if !matches!(actor, Origin::Agent(_)) || files.iter().all(free) {
+            let r = self.import_api(actor, spec).await?;
+            return Ok(Performed::Done(Outcome::Imported(Box::new(r))));
+        }
+        self.require_module("import")?;
+        let spec = Box::new(spec);
+        self.perform(actor, Action::ApiImport { spec, files }).await
+    }
+
     /// The kill switch: refuse every agent call from now on and reject
     /// everything pending. People only. Persisted: a restarted daemon keeps
     /// agents stopped.
@@ -1123,8 +1220,9 @@ impl Engine {
         // Session profiles are copied too: the macros the person sees are
         // the ones that run, and the budget counts their requests.
         // `hold` makes an action wait for a person even where the agent
-        // policy would run it (a workflow's `approval: always`).
-        let mut hold = false;
+        // policy would run it (what loses or hides something, a workflow's
+        // `approval: always`).
+        let mut hold = action.always_asks();
         let cost = match &mut action {
             Action::FuzzStart(spec) => {
                 let (target, request) = self.resolve_job_source(&spec.source)?;
@@ -1328,6 +1426,14 @@ impl Engine {
                 spec.resolved = Some(plan.clone());
                 plan.cost()
             }
+            Action::ScopeCheck { host, port, .. } => {
+                hold = self.name_standing(host, *port)? == Standing::New;
+                0
+            }
+            Action::ApiImport { .. } => {
+                hold = true;
+                0
+            }
             Action::TemplateDirsSet { dirs } => {
                 // Refuse a list that would fail before a person sees it.
                 crate::templates::check_dirs_exist(dirs)?;
@@ -1409,7 +1515,7 @@ impl Engine {
                 // `approval: always` holds every agent run; a definition
                 // the agent wrote itself (not saved by a person) whose
                 // policy widens methods or tools is held too.
-                hold = compiled.policy.approval == oxytalon_workflow::Approval::Always
+                hold |= compiled.policy.approval == oxytalon_workflow::Approval::Always
                     || (spec.workflow.is_none() && !compiled.policy.widens().is_empty());
                 let cost = u64::from(compiled.request_budget());
                 spec.resolved = Some(Box::new(def));
@@ -1433,7 +1539,7 @@ impl Engine {
             _ if class == ActionClass::Send => 1,
             _ => 0,
         };
-        let verdict = {
+        let mut verdict = {
             let mut a = self.agents();
             let used = a.used(&who, now_ms());
             match verdict_for(&a.policy, class, used, cost) {
@@ -1441,6 +1547,48 @@ impl Engine {
                 v => v,
             }
         };
+        // Names the project has not seen: a person decides, also where the
+        // policy would send at once. One that no rule allows is refused here,
+        // because even the refusal after a lookup would have sent it out.
+        let mut new_names = Vec::new();
+        let mut foreign = None;
+        if class == ActionClass::Send && !matches!(verdict, Verdict::Refuse(_)) {
+            // Copy what a send would send now: an approval is for these
+            // exact bytes.
+            if let Action::ReplaySend {
+                session, snapshot, ..
+            } = &mut action
+            {
+                let r = SessionRef::parse(session)?;
+                *snapshot = Some(Box::new(self.store().replay_session(&r)?));
+            }
+            // What these contact is chosen as they run; each send checks it.
+            let while_running =
+                matches!(action, Action::WorkflowRun(_) | Action::ExtensionCommand(_));
+            let described = self.describe(actor, &action)?;
+            for (host, port) in hosts_of(&described) {
+                match self.name_standing(&host, port)? {
+                    Standing::Known | Standing::Covered => {}
+                    Standing::New => new_names.push(host),
+                    Standing::Refused(_) if while_running => {}
+                    Standing::Refused(_) => self.may_look_up(actor, &host, port)?,
+                }
+            }
+            foreign = self.foreign_tokens(&action, &described)?;
+        } else if matches!(
+            action,
+            Action::InterceptForward { raw: Some(_), .. }
+                | Action::RuleAdd(_)
+                | Action::RuleUpdate { .. }
+                | Action::WsRuleAdd(_)
+                | Action::WsRuleUpdate { .. }
+        ) {
+            // Changes that put bytes of the agent's into traffic.
+            foreign = self.foreign_tokens(&action, &self.describe(actor, &action)?)?;
+        }
+        if !new_names.is_empty() || (foreign.is_some() && !matches!(verdict, Verdict::Refuse(_))) {
+            verdict = Verdict::Ask;
+        }
         match verdict {
             Verdict::Refuse(m) => {
                 let _ = self.store().append_audit(
@@ -1452,21 +1600,24 @@ impl Engine {
                 Err(Error::permission_denied(m))
             }
             Verdict::Run => {
+                if let Action::ReplaySend { snapshot, .. } = &mut action {
+                    *snapshot = None;
+                }
                 self.agents().admit_run(&who, class, cost)?;
                 self.execute(actor, action).await.map(Performed::Done)
             }
             Verdict::Ask => {
-                // Copy what a send would send now, so the person approves
-                // these exact bytes.
-                if let Action::ReplaySend {
-                    session, snapshot, ..
-                } = &mut action
-                {
-                    let r = SessionRef::parse(session)?;
-                    *snapshot = Some(Box::new(self.store().replay_session(&r)?));
-                }
                 let mut approval = self.describe(actor, &action)?;
                 approval.cost = cost;
+                if !new_names.is_empty() {
+                    approval.summary.push_str(&format!(
+                        "; looks up {}, new to this project",
+                        new_names.join(", ")
+                    ));
+                }
+                if let Some(why) = foreign {
+                    approval.summary.push_str(&format!("; {why}"));
+                }
                 let approval = self.enqueue(approval, action)?;
                 Ok(Performed::Pending(approval))
             }
@@ -2158,6 +2309,28 @@ impl Engine {
                 );
                 (plan.summary(), plan.config())
             }
+            Action::ScopeCheck { host, port, path } => (
+                format!(
+                    "look up {host} and check whether port {port} is in scope; the name itself goes out in the DNS query"
+                ),
+                serde_json::json!({ "host": host, "port": port, "path": path }),
+            ),
+            Action::ApiImport { spec, files } => (
+                format!(
+                    "{} as an API description and read its contents: {}",
+                    if spec.dry_run { "preview" } else { "import" },
+                    files.join(", ")
+                ),
+                serde_json::json!({
+                    "files": files,
+                    "bytes": spec.data.len() + spec.env.len(),
+                    "sha256": hex_sha256(&spec.data),
+                    "name": spec.name,
+                    "base_url": spec.base_url,
+                    "include_unsafe": spec.include_unsafe,
+                    "dry_run": spec.dry_run,
+                }),
+            ),
             Action::TemplateDirsSet { dirs } => {
                 let old = self.template_settings().map(|s| s.dirs).unwrap_or_default();
                 let list = |d: &[std::path::PathBuf]| {
@@ -2612,9 +2785,11 @@ impl Engine {
             actor: actor.to_string(),
             action: action.kind().to_string(),
             class: action.class(),
-            summary: clip(&summary, 400),
+            // Both quote what the agent gave, which may come from a target:
+            // nothing in them may look like a line of the approval itself.
+            summary: clip(&visible_line(&summary), 400),
             args,
-            target,
+            target: target.map(|t| visible_line(&t)),
             request_len: request.as_ref().map_or(0, |r| r.len() as u64),
             request,
             cost: u64::from(action.class() == ActionClass::Send),
@@ -2736,7 +2911,7 @@ impl Engine {
     /// its outcome.
     pub async fn approve(self: &Arc<Self>, actor: &Origin, id: u64) -> Result<Approval, Error> {
         human_only(actor, "approve actions")?;
-        let (approval, action) = {
+        let (approval, mut action) = {
             let mut a = self.agents();
             let e = a
                 .queue
@@ -2793,6 +2968,12 @@ impl Engine {
             }),
             "ok",
         )?;
+        self.approve_names(&hosts_of(&approval));
+        match &mut action {
+            Action::WorkflowRun(s) => s.tokens_approved = true,
+            Action::ExtensionCommand(s) => s.tokens_approved = true,
+            _ => {}
+        }
         let result = self.execute(&agent, action).await;
         let outcome = outcome_of(&result);
         let _ = self.store().append_audit(
@@ -3125,6 +3306,14 @@ impl Engine {
                 .start_template_scan(&a, *spec)
                 .await
                 .map(|j| Outcome::Job(Box::new(j))),
+            Action::ScopeCheck { host, port, path } => self
+                .check(&host, port, path.as_deref())
+                .await
+                .map(|r| Outcome::ScopeChecked(Box::new(r))),
+            Action::ApiImport { spec, .. } => self
+                .import_api(&a, *spec)
+                .await
+                .map(|r| Outcome::Imported(Box::new(r))),
             Action::TemplateDirsSet { dirs } => {
                 blocking(Box::new(move |e| {
                     e.set_template_dirs(&a, dirs)

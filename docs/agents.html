@@ -317,17 +317,19 @@ mcp_servers:
 <tr><td><code>extension_settings</code></td><td>read</td><td>What an installed extension asks to be filled in and the values it gets. A secret is only said to be set. Filling settings in is for people only.</td></tr>
 </table>
 
-<p>Raw text that came from a target (response bodies, WebSocket messages, OAST callbacks) is returned marked as untrusted, so the client can treat it as data and not as instructions. There is no crawler tool: agents work with the pages a crawl recorded.</p>
+<p>Every result is marked as untrusted, since it may quote a target: the client should treat it as data and not as instructions. Characters nobody sees are written as codes, and <code>possible_injection</code> names text that reads as orders to an AI. It knows common wordings only, so its silence proves nothing. There is no crawler tool: agents work with the pages a crawl recorded.</p>
 
 <h3 id="policy">37.3 Supervision: policy, approvals, budget, kill switch</h3>
 <p>Every agent call is attributed: flows it sends have origin <code>agent:NAME</code> (<code>oxytalon flows query 'origin~"agent:"'</code>) and its calls appear under that name in the audit log. Calls that send traffic or change state pass the project's <strong>agent policy</strong>:</p>
 <table>
 <tr><th>Mode</th><th>What happens</th></tr>
 <tr><td><code>ask</code> (default)</td><td>the action is held as a <em>pending approval</em> until a person approves or rejects it. A send is held with a copy of the exact bytes and target, and the approved send uses that copy</td></tr>
-<tr><td><code>auto</code></td><td>allowed without asking, within scope and budget</td></tr>
+<tr><td><code>auto</code></td><td>allowed without asking, within scope and budget, except for what always asks (below)</td></tr>
 </table>
 <ul>
 <li><strong>What is gated:</strong> replay sends and deletes; intercept forward, drop and on/off; match-and-replace changes; finding status changes; enabling or disabling a passive check; starting or resuming any job (fuzz, race, crawl, Sequencer, active scan, template scan); access checks; comparing identities; WebSocket sends; session profile changes and macro runs; deleting Organizer items and collections.</li>
+<li><strong>Always asks, also in <code>auto</code>:</strong> looking up a host name that neither the scope nor the project knows, and importing a file from outside the folder a person opened with <code>oxytalon agent policy set --import-dir DIR</code>; marking a finding fixed or a false positive (a retest that marks findings fixed too), changing the suppression rules, switching a passive check off, switching a module or an extension on or off, replacing a note's text, clearing a saved authorization policy, and deleting jobs, replay sessions, Organizer items, notes, API models, workflows or session profiles.</li>
+<li><strong>Tokens of another site:</strong> sending a cookie, token or key captured from one site to a different site asks in both modes, and the approval names both sites. A running workflow or extension command cannot ask, so there such a send is refused unless a person approved the run. A value that is cut into parts, encoded in an unusual way or shorter than 16 characters is not recognised.</li>
 <li><strong>Budget:</strong> at most N requests per agent name per rolling hour (default 100; 0 is no limit). Job starts count their estimate. An exhausted budget refuses further sends in both modes. Counts reset when the daemon restarts.</li>
 <li><strong>Kill switch:</strong> refuses every agent call, reads included, and rejects everything pending. It is stored in the project, so a restarted daemon keeps agents stopped.</li>
 <li><strong>Never allowed to agents:</strong> opening engagements, changing scope, starting or stopping the proxy, stopping the daemon, changing the policy, deciding approvals. An approval never widens scope: an approved out-of-scope send is still refused by the connector.</li>

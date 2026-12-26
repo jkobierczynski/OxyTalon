@@ -439,6 +439,14 @@ pub(crate) struct SessionUse {
     compiled: Compiled,
 }
 
+/// What a profile can put into requests (see [`Engine::profile_values`]).
+pub(crate) struct ProfileValues {
+    /// Its definition, credential and variables.
+    pub(crate) values: Vec<String>,
+    /// Its cookies: domain and value.
+    pub(crate) cookies: Vec<(String, String)>,
+}
+
 impl SessionUse {
     /// The profile's definition, compiled.
     pub(crate) fn compiled(&self) -> &Compiled {
@@ -1128,6 +1136,27 @@ impl Engine {
             Credential::Oauth2(_) => ACCESS_TOKEN_KEY,
         };
         self.store().profile_secret(u.live.id, key).ok().flatten()
+    }
+
+    /// The values a profile can put into a request, for the check on tokens
+    /// an agent sends (`agent_tokens`).
+    pub(crate) fn profile_values(&self, name: &str) -> Result<ProfileValues, Error> {
+        let u = self.session_use(&SessionSel::named(name))?;
+        // Macro steps go to their own targets, not to the send's.
+        let mut config = u.compiled.config.clone();
+        config.macros.clear();
+        let mut values = vec![serde_json::to_string(&config).unwrap_or_default()];
+        values.extend(self.current_auth(&u));
+        let state = u.live.lock();
+        values.extend(state.vars.values().map(|v| v.value.clone()));
+        let cookies = state
+            .jar
+            .cookies
+            .iter()
+            .filter(|_| config.use_jar)
+            .map(|c| (c.domain.clone(), c.value.clone()))
+            .collect();
+        Ok(ProfileValues { values, cookies })
     }
 
     /// The credential's value for a send (`None`: the profile has none).

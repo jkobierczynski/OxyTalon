@@ -263,6 +263,7 @@ async fn schema(cmd: SchemaCmd, c: &mut Client, out: &Output) -> Result<(), Erro
                     include_unsafe: false,
                     dry_run,
                     env: Vec::new(),
+                    files: Vec::new(),
                 })
                 .await
                 .map_err(st)?

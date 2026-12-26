@@ -483,13 +483,16 @@ fn check_request(
 /// complete TLS when the target needs it.
 async fn connect(
     connector: &Connector,
+    origin: &Origin,
     target: &Target,
     path: &str,
     names: &[&str],
     alpn: &[&[u8]],
     p: &mut Progress,
 ) -> Result<Box<dyn Io>, Error> {
-    let (tcp, addr) = connector.connect(&target.host, target.port).await?;
+    let (tcp, addr) = connector
+        .connect_as(origin, &target.host, target.port)
+        .await?;
     p.ip = Some(addr.ip());
     check_request(connector, target, addr.ip(), path, names)?;
     let _ = tcp.set_nodelay(true);
@@ -541,7 +544,16 @@ async fn exchange(
                     Err(e) => return Err(e),
                 }
             }
-            let mut io = connect(connector, target, &path, &names, &[tls::ALPN_HTTP11], p).await?;
+            let mut io = connect(
+                connector,
+                &opts.origin,
+                target,
+                &path,
+                &names,
+                &[tls::ALPN_HTTP11],
+                p,
+            )
+            .await?;
             let reuse = exchange_h1(&mut io, r, opts, p, t0).await?;
             keep_h1(pool, key, io, reuse, p);
             Ok(())
@@ -569,7 +581,16 @@ async fn exchange(
                     return result;
                 }
             }
-            let io = connect(connector, target, &r.path(), &names, &[tls::ALPN_H2], p).await?;
+            let io = connect(
+                connector,
+                &opts.origin,
+                target,
+                &r.path(),
+                &names,
+                &[tls::ALPN_H2],
+                p,
+            )
+            .await?;
             if target.scheme == Scheme::Https && !opts.http2_alpn_override {
                 let alpn = p.tls.as_ref().and_then(|t| t.alpn.as_deref());
                 if alpn != Some("h2") {

@@ -18,6 +18,7 @@ use oxytalon_store::NewImport;
 pub use oxytalon_store::{ImportDetail, ImportSkipped, ImportSummary};
 use serde::Serialize;
 
+use crate::agent_names::Standing;
 use crate::{Engine, EventKind, cut};
 
 /// An import to run.
@@ -76,6 +77,64 @@ pub struct ImportReport {
     pub api_note: Option<String>,
     /// Parts of the description the model leaves out.
     pub api_skipped: Vec<ImportSkipped>,
+}
+
+/// Check a folder agents may import from: absolute, without `..`, and not a
+/// whole disk. It is not looked up, because the agent's MCP server may run on
+/// another machine than the daemon.
+pub(crate) fn check_import_dir(dir: &str) -> Result<String, Error> {
+    let parts = segments(dir);
+    if !is_absolute(dir) || parts.contains(&"..") {
+        return Err(Error::invalid(format!(
+            "import folder {dir} must be an absolute path without .."
+        )));
+    }
+    let depth = parts.len() - usize::from(parts.first().is_some_and(|p| p.ends_with(':')));
+    if depth == 0 {
+        return Err(Error::invalid(
+            "choose a folder for imports, not a whole disk",
+        ));
+    }
+    Ok(dir.to_string())
+}
+
+/// Whether `file` lies in `dir`, both paths of the same machine. MCP servers
+/// send the real path of a file, links followed, so a link in the folder
+/// cannot stand for a file elsewhere.
+pub(crate) fn is_inside(dir: &str, file: &str) -> bool {
+    let (dir_parts, file_parts) = (segments(dir), segments(file));
+    let windows = is_windows(file);
+    is_absolute(file)
+        && !file_parts.contains(&"..")
+        && is_windows(dir) == windows
+        && file_parts.len() > dir_parts.len()
+        && dir_parts.iter().zip(&file_parts).all(|(a, b)| {
+            if windows {
+                a.eq_ignore_ascii_case(b)
+            } else {
+                a == b
+            }
+        })
+}
+
+/// A path that starts with a drive (`C:\`, also as `\\?\C:\`) or a share.
+fn is_windows(p: &str) -> bool {
+    let p = p.strip_prefix(r"\\?\").unwrap_or(p);
+    p.starts_with(r"\\") || matches!(p.as_bytes(), [d, b':', ..] if d.is_ascii_alphabetic())
+}
+
+fn is_absolute(p: &str) -> bool {
+    p.starts_with('/') || is_windows(p)
+}
+
+/// The names in a path, by the rules of the system it is from.
+fn segments(p: &str) -> Vec<&str> {
+    let windows = is_windows(p);
+    p.strip_prefix(r"\\?\")
+        .unwrap_or(p)
+        .split(|c| c == '/' || (windows && c == '\\'))
+        .filter(|s| !s.is_empty() && *s != ".")
+        .collect()
 }
 
 impl Engine {
@@ -169,6 +228,21 @@ impl Engine {
         }
         let mut out_of_scope = Vec::new();
         for ((host, port), requests) in hosts {
+            // An agent's file must not make the daemon look up new names.
+            if matches!(actor, Origin::Agent(_))
+                && self.name_standing(&host, port)? != Standing::Known
+            {
+                let reason = match self.name_standing(&host, port)? {
+                    Standing::Refused(why) => why,
+                    _ => "not looked up: this name is new to the project; check its scope to find out (a person may have to approve)".into(),
+                };
+                out_of_scope.push(ImportHost {
+                    host: authority(&host, port),
+                    requests,
+                    reason,
+                });
+                continue;
+            }
             let reason = match self.check(&host, port, None).await {
                 Ok(r) if r.any_allowed() => continue,
                 Ok(r) => r.refusal().message,
@@ -346,5 +420,37 @@ fn authority(host: &str, port: u16) -> String {
         format!("[{host}]:{port}")
     } else {
         format!("{host}:{port}")
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_files_inside_the_folder_are_free() {
+        for (dir, file) in [
+            ("/home/me/apis", "/home/me/apis/shop.yaml"),
+            ("/home/me/apis/", "/home/me/apis/v2/shop.yaml"),
+            (r"C:\Users\Me\apis", r"\\?\c:\users\me\apis\shop.yaml"),
+        ] {
+            assert!(is_inside(dir, file), "{file} in {dir}");
+        }
+        for (dir, file) in [
+            ("/home/me/apis", "/home/me/apis-old/shop.yaml"),
+            ("/home/me/apis", "/home/me/apis"),
+            ("/home/me/apis", "/home/me/apis/../.ssh/config"),
+            ("/home/me/apis", "/home/me/.env"),
+            ("/home/me/apis", "home/me/apis/shop.yaml"),
+            ("/home/me/apis", "/home/me/APIS/shop.yaml"),
+            (r"C:\apis", r"D:\apis\shop.yaml"),
+            (r"C:\apis", r"C:\apis\..\secrets.json"),
+            ("/C:/apis", r"C:\apis\shop.yaml"),
+        ] {
+            assert!(!is_inside(dir, file), "{file} not in {dir}");
+        }
+        for bad in ["apis", "/", "/home/me/..", r"C:\", "."] {
+            assert!(check_import_dir(bad).is_err(), "{bad}");
+        }
     }
 }

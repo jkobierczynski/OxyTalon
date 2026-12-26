@@ -4227,6 +4227,7 @@ dependencies = [
  "oxytalon-core",
  "oxytalon-highlight",
  "oxytalon-model",
+ "regex",
  "serde_json",
  "tempfile",
  "tokio",

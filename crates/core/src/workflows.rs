@@ -167,6 +167,10 @@ pub struct WorkflowRunSpec {
     /// flow, so resolving again (cost then execute) is a no-op.
     #[serde(skip)]
     pub resolved_target: bool,
+    /// A person decided on this run, so what it sends an agent is not held
+    /// back for carrying another site's token (`agent_tokens`).
+    #[serde(skip)]
+    pub tokens_approved: bool,
 }
 
 /// A job result named as a workflow target.
@@ -598,6 +602,7 @@ impl Engine {
             workflow: def.name.clone(),
             input_target,
             guard: crate::workflow_policy::Guard::new(&def.name, policy),
+            tokens_approved: spec.tokens_approved,
         };
         Ok((input, host))
     }
@@ -803,6 +808,10 @@ pub(crate) fn origin_url(scheme: &str, host: &str, port: u16) -> String {
     }
 }
 
+/// How a refused run gets a person's decision.
+pub(crate) const ASK_A_PERSON: &str =
+    "with `approval: always` in the workflow's policy a person decides on each run";
+
 /// The engine as a workflow's way out.
 pub(crate) struct EngineHost {
     pub(crate) engine: Arc<Engine>,
@@ -813,6 +822,8 @@ pub(crate) struct EngineHost {
     input_target: Option<(String, SessionTarget)>,
     /// The workflow's execution policy, enforced on every send.
     pub(crate) guard: crate::workflow_policy::Guard,
+    /// See [`WorkflowRunSpec::tokens_approved`].
+    pub(crate) tokens_approved: bool,
 }
 
 impl Host for EngineHost {
@@ -843,6 +854,11 @@ impl Host for EngineHost {
         self.guard
             .admit(&self.engine, &req.raw, &target.host)
             .await?;
+        if !self.tokens_approved {
+            self.engine
+                .may_carry(&self.actor, &target.host, &req.raw)
+                .map_err(|why| HostError::Refused(format!("{why} ({ASK_A_PERSON})")))?;
+        }
         let mut opts = SendOptions::new(self.actor.clone());
         opts.update_content_length = req.update_content_length;
         let sent = oxytalon_replay::send(
@@ -889,6 +905,7 @@ impl Host for EngineHost {
             command: req.command.clone(),
             params: req.params,
             resolved: None,
+            tokens_approved: self.tokens_approved,
         };
         self.engine
             .resolve_ext_command(&mut spec)
@@ -922,7 +939,15 @@ impl Host for EngineHost {
     async fn job(&mut self, req: JobRequest) -> Result<JobDone, HostError> {
         let engine = self.engine.clone();
         let actor = self.actor.clone();
-        crate::workflow_tools::run_job_step(&engine, &actor, &mut self.guard, req, &|| false).await
+        crate::workflow_tools::run_job_step(
+            &engine,
+            &actor,
+            &mut self.guard,
+            self.tokens_approved,
+            req,
+            &|| false,
+        )
+        .await
     }
 
     async fn read(&mut self, req: ReadRequest) -> Result<String, HostError> {
