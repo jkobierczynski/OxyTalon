@@ -16,6 +16,9 @@ concurrency:
 
 env:
   CARGO_TERM_COLOR: always
+  # Every test binary links the whole engine: with our own crates' debug info
+  # they fill the Linux runner's disk. Panics still name their file and line.
+  CARGO_PROFILE_DEV_DEBUG: "0"
 
 jobs:
   check:
