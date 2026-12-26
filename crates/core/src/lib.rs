@@ -25,6 +25,7 @@ pub mod api_undocumented;
 pub mod apis;
 pub mod auth;
 pub mod browser_crawl;
+mod code_parts;
 pub mod collab_everywhere;
 pub mod collaborator;
 pub mod compare;

@@ -150,7 +150,7 @@ Each module links to its section in **[docs/FEATURES.md](docs/FEATURES.md)**, wh
 | [**Notes**](docs/FEATURES.md#notes) | A notebook in folders whose notes link to requests, Replay sessions and findings, and show beside them; Markdown export. |
 | [**Organizer**](docs/FEATURES.md#organizer-structured-investigation) | Collections, tags, notes and links for evidence; export to Markdown or JSON. |
 | [**Logger**](docs/FEATURES.md#logger-traffic-observability) | One timeline of everything the daemon did, with a trace from request to finding. |
-| [**Project search**](docs/FEATURES.md#project-search) | One search over traffic, findings, workflows, jobs and more, with saved searches and alerts. |
+| [**Project search**](docs/FEATURES.md#project-search) | One search over traffic, findings, workflows, jobs and more: lists of every comment, script, link or parameter, references to a URL, CSV export, saved searches and alerts. |
 
 ### 🤖 AI agents
 

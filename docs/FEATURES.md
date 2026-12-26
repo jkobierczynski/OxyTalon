@@ -403,13 +403,19 @@ Agents get the same through the read-only MCP tool `sitemap`. In the desktop app
 
 ### Project search
 
-`oxytalon search` and the desktop's **Search** view (Ctrl+Shift+F) look for one thing everywhere the project keeps anything: URLs, headers, parameters, cookies and tokens, request and response bodies (decoded), WebSocket messages, JavaScript assets and what JS Miner found in them, extracted secrets, components and their CVEs, findings with their evidence, comments, notes, workflow definitions, jobs and their results, Organizer items and their notes, and Replay sessions.
+`oxytalon search` and the desktop's **Search** view (Ctrl+Shift+F) look for one thing everywhere the project keeps anything: URLs, headers, parameters, cookies and tokens, request and response bodies (decoded), WebSocket messages, JavaScript assets and what JS Miner found in them, extracted secrets, components and their CVEs, findings with their evidence, comments, notes, workflow definitions, jobs and their results, Organizer items and their notes, and Replay sessions. Comments in code, scripts and links are read out of the captured HTML, JavaScript, CSS and XML when you name those kinds.
 
 ```
 oxytalon search find acme-staging                      # everywhere
 oxytalon search find -E 'sk_(live|test)_\w+' -k secret,js,response
 oxytalon search find -x 'de ad ?? ef'                  # bytes in hex, ?? is any byte
 oxytalon search find admin --host api. --filter 'status:200'
+oxytalon search find -k code_comment -g                # list every comment in code, without a text
+oxytalon search find -k parameter -g --in-scope        # every parameter, with the places it was seen in
+oxytalon search find -u app.example.com/admin          # what links to /admin and below
+oxytalon search find -v csrf_token -k response         # responses without the text
+oxytalon search find -w acme-staging                   # go on with what comes in, Ctrl-C stops
+oxytalon search export -k link -g --out links.csv      # a spreadsheet; --messages adds the messages
 oxytalon search history                                # past searches
 oxytalon search save "staging tenant" acme-staging --alert
 oxytalon search saved                                  # list; run ID, alert ID, rm ID
@@ -418,11 +424,18 @@ oxytalon search alerts --unseen                        # what came in since
 
 - **Exact.** Text (any case unless `-s`), a regular expression over bytes, or a hex pattern. Bodies are searched decoded, in full, without an index, so binary data and partial words are found too. Small tables answer first, then the traffic, newest first; results show while the search goes on, and it can be stopped.
 - **Grouped.** Results come by kind, 200 per kind (`-m`, at most 5000). The same thing seen again, such as a cookie in every request, is one result with a count.
+- **List all of a kind** by naming it and leaving the text out. This works for every kind but request bodies, response bodies and WebSocket messages.
+- **Comments, scripts and links** (`code_comment`, `script`, `link`) are searched only when named, because a word in a comment is already found in its response. Scripts are inline scripts and the files that `<script src>` loads; links are every address a response points to, resolved against its page.
+- **Links to** (`-u`): what points at a host, a folder or a page, given as the beginning of a URL. Without a scheme it matches http and https, and `*.example.com` stands for any subdomain.
+- **Without the text** (`-v`): the messages that do not have the text in the parts named (`url`, `header`, `request`, `response`), such as responses without a security header.
+- **Group** (`-g`): one result for each different value, with the number of places and hosts it was seen in and up to 100 of the places. **In scope** (`--in-scope`) leaves out what was captured from targets that are not in scope now.
+- **Watch** (`-w`): the search goes on after its end and adds what is stored later, for as long as it is open. A saved search with an alert does that in the background.
+- **Export** writes up to 50,000 results per kind as CSV on the client's machine, with `--messages` the whole request and response too, in Base64. A cell a spreadsheet would run as a formula is written as text.
 - **Saved searches** keep a search under a name. With `--alert` the daemon looks for new matches every few seconds and keeps them as alerts until you mark them seen or delete them. Alerts cover what is stored from then on, not later edits to things that were there already.
 - **What is not searched**: the credentials the project keeps for its own use (session profile secrets, proxy passwords, client keys) and settings. Tokens and secrets in captured traffic are shown in full.
 - **Agents** search with the read-only MCP tool `project_search` and read `saved_searches_list` and `search_alerts_list`. Saving, alerts and clearing are for a person and are audited; agents' searches stay out of your history.
 
-In the desktop view, pick a kind on the left, move with the arrow keys and press Enter or double-click: the result opens where it lives (History, Replay, WebSockets, Findings, JS Miner, Workflows, Notes, the Organizer...), with the same text in the message's Find bar and its first match selected. The tab shows how many alerts are new.
+In the desktop view, pick a kind on the left, move with the arrow keys and press Enter or double-click: the result opens where it lives (History, Replay, WebSockets, Findings, JS Miner, Workflows, Notes, the Organizer...), with the same text in the message's Find bar and its first match selected. A grouped result lists its places, and each opens. Every search has a tab of its own, so several stay open side by side; **Watch**, **Group** and **Export…** are beside the search field, and **Narrow** has the scope and the messages without the text. **Find references** in the Site map's menu, and **Find links to flow** in the Command Palette, open what links to a URL. The Search view's item in the menu shows how many alerts are new.
 
 ## Manual testing
 
@@ -1591,7 +1604,7 @@ Limits are enforced by the host: fuel per call, memory, output sizes. A faulting
 - **Layout**: request and response side by side, stacked or in tabs, with a split you drag (Replay has its own Rows/Columns switch); Normal, Compact or Dense rows in History and the Site map; the Intercept switch, Forward/Drop and Back/Forward at the top left, and the proxy button, Command Palette and Appearance at the foot of the sidebar, each group movable by its grip; resizable Decoder panes.
 - **Sidebar and top bar together**: every view in the sidebar and buttons for the ones you use most on the top bar. Right-click an item to show it on either bar, both or neither; **Customise menu…** sets the order, the size (70 to 200%) and icons or text for each bar, and can fill the top bar with the views you open most.
 - **Pane zoom**: Ctrl+wheel over a pane zooms only that pane (50% to 300%); Ctrl+middle-click resets it.
-- **Project search** (Ctrl+Shift+F): one search over traffic, scripts, secrets, findings, comments, notes, workflows, jobs, the Organizer and Replay, with history, saved searches and alerts ([Project search](#project-search)).
+- **Project search** (Ctrl+Shift+F): one search over traffic, scripts, secrets, findings, comments, notes, workflows, jobs, the Organizer and Replay, in tabs, with lists of every comment, script, link or parameter, references to a URL, a live watch, CSV export, history, saved searches and alerts ([Project search](#project-search)).
 - **Proxy button** (at the foot of the view menu): green with the port while the proxy runs; a click stops or starts it (the saved listeners that start with the project, else one on the default address), a right-click opens the proxy settings.
 - **Command Palette** (Ctrl+Shift+P, Cmd+Shift+P on macOS, or the dictionary button beside **Aa**): type to find and run a view, an action on the selected flow, a setting, a theme, a workflow on what is selected, a Replay session, a job or a recent project; a number opens that flow, and other text can be searched for in History or in the whole project.
 - **Your own keyboard shortcuts** (**⌨ Shortcuts** in the status bar, the Appearance window or the Command Palette): every action in one list, each with a key you can change, clear or reset. Click a key and press the new one; a key that something else uses is only taken over when you say so. Workflows and extension views can have a key too: a workflow's key runs it on the request, finding, endpoint or Intruder result selected in the view on screen, under the workflow's own policy. Menus, tooltips and the palette show the keys in use. The keys are kept with the desktop settings, for every project.

@@ -174,6 +174,86 @@ async fn search_cli_end_to_end() {
     assert_eq!(code, 0);
     let (_, v) = run(&["search", "saved"]).await;
     assert_eq!(v["saved"], serde_json::json!([]), "{v}");
+
+    // Without a text: everything of the kinds named; as a file; inverted.
+    let mut page = flow();
+    page.target = "/page?next=1".into();
+    let r = page.response.as_mut().unwrap();
+    r.head = b"HTTP/1.1 200 OK\r\nContent-Type: text/html\r\n\r\n".to_vec();
+    r.body = b"<!-- to do --><a href=\"https://api.acme.test/v1?a=1\">x</a>".to_vec();
+    engine.record_flow(page.clone()).unwrap();
+    page.target = "/other".into();
+    engine.record_flow(page).unwrap();
+    let (code, v) = run(&["search", "find", "-k", "code_comment,link", "-g"]).await;
+    assert_eq!(code, 0, "{v}");
+    assert_eq!(
+        v["counts"],
+        serde_json::json!({"code_comment": 1, "link": 1}),
+        "{v}"
+    );
+    assert_eq!(v["items"][0]["places"].as_array().unwrap().len(), 2, "{v}");
+    let (_, v) = run(&["search", "find", "-u", "api.acme.test/v1"]).await;
+    assert_eq!(v["counts"], serde_json::json!({"link": 2}), "{v}");
+    let (_, v) = run(&["search", "find", "-v", "-k", "response", "to do"]).await;
+    assert_eq!(v["counts"]["response"], 2, "{v}");
+    let (code, _) = run(&["search", "find"]).await;
+    assert_eq!(code, 2, "a kind is needed to list everything");
+    let file = dir.path().join("found.csv");
+    let (code, v) = run(&[
+        "search",
+        "export",
+        "-k",
+        "link",
+        "--messages",
+        "--out",
+        file.to_str().unwrap(),
+    ])
+    .await;
+    assert_eq!((code, &v["complete"]), (0, &serde_json::json!(true)), "{v}");
+    let csv = std::fs::read_to_string(&file).unwrap();
+    assert!(csv.starts_with("kind,value,"), "{csv}");
+    assert!(csv.contains("https://api.acme.test/v1?a=1"), "{csv}");
+
+    // Watching: what was there, then what comes in, one per line.
+    let mut child = Command::new(env!("CARGO_BIN_EXE_oxytalon"))
+        .arg("--project")
+        .arg(&p)
+        .args([
+            "--no-start",
+            "search",
+            "find",
+            "/watched",
+            "-k",
+            "url",
+            "-w",
+        ])
+        .stdout(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut lines = std::io::BufRead::lines(std::io::BufReader::new(child.stdout.take().unwrap()));
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        while let Some(Ok(l)) = lines.next() {
+            let _ = tx.send(l);
+        }
+    });
+    let mut found = Vec::new();
+    for n in 1..=2 {
+        let mut f = flow();
+        f.target = format!("/watched/{n}");
+        engine.record_flow(f).unwrap();
+        for _ in 0..100 {
+            found.extend(rx.try_iter());
+            if found.len() >= n {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(200)).await;
+        }
+    }
+    child.kill().unwrap();
+    child.wait().unwrap();
+    assert_eq!(found.len(), 2, "{found:?}");
+    assert!(found[1].contains("/watched/2"), "{found:?}");
     let (code, _) = run(&["search", "run", &saved]).await;
     assert_ne!(code, 0);
 }

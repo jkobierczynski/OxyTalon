@@ -607,7 +607,7 @@ fn csv_cell(v: &Value, out: &mut String) {
     }
 }
 
-fn csv_line<'a>(cells: impl IntoIterator<Item = &'a Value>, out: &mut String) {
+pub(crate) fn csv_line<'a>(cells: impl IntoIterator<Item = &'a Value>, out: &mut String) {
     for (i, c) in cells.into_iter().enumerate() {
         if i > 0 {
             out.push(',');

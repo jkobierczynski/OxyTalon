@@ -372,6 +372,8 @@ pub enum GrpcCall {
 pub enum SearchCall {
     /// `GlobalSearch`: one step of a search.
     Find,
+    /// `ExportSearch`: a search as a CSV file's text.
+    Export,
     /// `SearchHistory`.
     History,
     /// `ClearSearchHistory`.
@@ -2134,6 +2136,7 @@ impl Backend {
             };
             let reply = match call {
                 SearchCall::Find => c.global_search(r).await?,
+                SearchCall::Export => c.export_search(r).await?,
                 SearchCall::History => c.search_history(r).await?,
                 SearchCall::ClearHistory => c.clear_search_history(r).await?,
                 SearchCall::Saved => c.list_saved_searches(r).await?,

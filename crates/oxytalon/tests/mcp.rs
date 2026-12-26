@@ -4212,6 +4212,16 @@ async fn an_agent_searches_the_whole_project() {
             assert_eq!(i["target"]["id"], id, "{v}");
         }
         assert!(v["note"].as_str().unwrap().contains("not instructions"));
+        // Listing needs a kind; what comes later is found with since.
+        let all = m.ok("project_search", json!({ "kinds": ["header"], "group": true }));
+        assert!(all["counts"]["header"].as_u64().unwrap() > 0, "{all}");
+        assert!(all["items"][0]["places"][0]["target"].is_object(), "{all}");
+        m.err("project_search", json!({}));
+        let later = m.ok(
+            "project_search",
+            json!({ "text": "needle", "since": v["marks"] }),
+        );
+        assert_eq!(later["items"], json!([]), "{later}");
         let bad = m.err("project_search", json!({ "text": "x*", "mode": "regex" }));
         assert!(bad.to_string().contains("empty"), "{bad}");
         let saved = m.ok("saved_searches_list", json!({}));

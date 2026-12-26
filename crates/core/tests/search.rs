@@ -384,3 +384,284 @@ async fn a_saved_search_alerts_on_new_matches_only() {
         assert!(audit.iter().any(|x| x.action == op), "{op}");
     }
 }
+
+fn in_scope(e: &Engine, host: &str) {
+    let scope = serde_json::from_value(json!({"allow": [{"host": host}]}));
+    e.new_engagement(&me(), "acme", scope.unwrap()).unwrap();
+}
+
+fn html(host: &str, target: &str, body: &str) -> NewFlow {
+    flow(
+        host,
+        target,
+        msg(&format!("GET {target} HTTP/1.1\nHost: {host}\n\n"), b""),
+        msg(
+            "HTTP/1.1 200 OK\nContent-Type: text/html\nServer: lab\n\n",
+            body.as_bytes(),
+        ),
+    )
+}
+
+const PAGE: &str = "<html>\n<!-- TODO remove /old -->\n<a href=\"/shop?id=1&amp;x=2\">s</a>\n\
+    <a href=\"https://api.other.test:8443/v1/users\">o</a>\n\
+    <script>// key rotates\nvar s = 'needle';</script></html>";
+
+#[test]
+fn comments_scripts_links_and_parameters_are_listed_without_a_text() {
+    let dir = tempfile::tempdir().unwrap();
+    let e = engine(dir.path());
+    let one = e.record_flow(html("a.test", "/p?q=1", PAGE)).unwrap().0;
+    e.record_flow(html("a.test", "/p?q=2", PAGE)).unwrap();
+    let titles = |search: Value| -> Vec<String> {
+        let mut t: Vec<String> = all(&e, search).into_iter().map(|i| i.title).collect();
+        t.sort();
+        t
+    };
+    assert_eq!(
+        titles(json!({"kinds": ["code_comment"]})),
+        ["TODO remove /old", "key rotates"]
+    );
+    assert_eq!(
+        titles(json!({"kinds": ["link"]})),
+        [
+            "https://a.test/shop?id=1&x=2",
+            "https://api.other.test:8443/v1/users"
+        ]
+    );
+    assert_eq!(titles(json!({"kinds": ["parameter"]})).len(), 1);
+    assert_eq!(
+        titles(json!({"kinds": ["header"]})),
+        ["Content-Type: text/html", "HTTP/1.1 200 OK", "Server: lab"]
+    );
+
+    // With a text: in the comments only, and where it is written.
+    let c = all(&e, json!({"text": "todo", "kinds": ["code_comment"]}));
+    assert_eq!((c.len(), c[0].count, c[0].status), (1, 2, Some(200)));
+    let h = &c[0].matches[0];
+    assert_eq!((h.field.as_str(), h.line), ("HTML comment", 2));
+    assert_eq!(h.offset as usize, PAGE.find("TODO").unwrap());
+    assert_eq!(c[0].target["part"], "response.body");
+    assert_eq!(c[0].target["find"], "TODO remove /old");
+    assert!(all(&e, json!({"text": "todo", "kinds": ["script"]})).is_empty());
+
+    // A search that names no kind finds the text once, in the response.
+    assert_eq!(
+        kinds(&all(&e, json!({"text": "rotates"}))),
+        ["response"],
+        "parts of a response are searched when named"
+    );
+
+    // The history keeps what was listed.
+    e.global_search(
+        &me(),
+        &req(json!({"search": {"kinds": ["link", "script"]}})),
+    )
+    .unwrap();
+    let h = e.search_history_json().unwrap();
+    assert_eq!(h["history"][0]["spec"]["kinds"], json!(["link", "script"]));
+
+    for bad in [
+        json!({"text": "", "kinds": ["response"]}),
+        json!({"text": "", "kinds": ["link", "websocket"]}),
+        json!({"text": "a", "invert": true}),
+        json!({"text": "a", "invert": true, "kinds": ["cookie"]}),
+        json!({"invert": true, "kinds": ["url"]}),
+        json!({"text": "", "mode": "url"}),
+        json!({"text": "/path", "mode": "url"}),
+        json!({"text": "a.test", "mode": "url", "kinds": ["response"]}),
+    ] {
+        let err = e
+            .global_search(&me(), &req(json!({"search": bad})))
+            .unwrap_err();
+        assert_eq!(err.code, ErrorCode::InvalidArgument, "{bad}: {err:?}");
+    }
+    assert!(one > 0);
+}
+
+#[test]
+fn references_to_a_host_or_folder_are_found() {
+    let dir = tempfile::tempdir().unwrap();
+    let e = engine(dir.path());
+    e.record_flow(html("a.test", "/p", PAGE)).unwrap();
+    let mut moved = get("b.test", "/r", "", b"");
+    moved.response = Some(msg(
+        "HTTP/1.1 302 Found\nLocation: https://other.test/v1/x\n\n",
+        b"",
+    ));
+    e.record_flow(moved).unwrap();
+    let n = |text: &str| all(&e, json!({"text": text, "mode": "url"})).len();
+    assert_eq!(n("api.other.test"), 1);
+    assert_eq!(n("https://api.other.test:8443/v1/"), 1);
+    assert_eq!(n("*.other.test"), 2);
+    assert_eq!(n("other.test"), 1);
+    assert_eq!(n("api.other.test:443"), 0);
+    assert_eq!(n("http://api.other.test"), 0);
+    // A host is a whole one, and it is not looked for in a path.
+    assert_eq!(n("ther.test"), 0);
+    assert_eq!(n("api.other"), 0);
+    assert_eq!(n("a.test/sh"), 1);
+}
+
+#[test]
+fn messages_without_a_text_are_found() {
+    let dir = tempfile::tempdir().unwrap();
+    let e = engine(dir.path());
+    e.record_flow(html("a.test", "/with", "has the csrf_token in it"))
+        .unwrap();
+    let without = e.record_flow(html("a.test", "/without", "nope")).unwrap().0;
+    let mut refused = html("a.test", "/refused", "");
+    refused.response = None;
+    e.record_flow(refused).unwrap();
+    let i = all(
+        &e,
+        json!({"text": "CSRF_token", "kinds": ["response"], "invert": true}),
+    );
+    assert_eq!(i.len(), 1, "{i:?}");
+    assert_eq!(i[0].target["id"], without);
+    // None of the parts named may have it.
+    let i = all(
+        &e,
+        json!({"text": "with", "kinds": ["response", "url"], "invert": true}),
+    );
+    assert!(i.is_empty(), "{i:?}");
+}
+
+#[test]
+fn equal_values_are_grouped_with_their_places() {
+    let dir = tempfile::tempdir().unwrap();
+    let e = engine(dir.path());
+    for (host, target) in [("a.test", "/1"), ("a.test", "/2"), ("b.test", "/1")] {
+        e.record_flow(html(host, target, "id-11 id-22 id-11"))
+            .unwrap();
+    }
+    e.record_flow(html("c.test", "/1", "id-22")).unwrap();
+    let r = e
+        .global_search(
+            &me(),
+            &req(json!({"search": {
+                "text": r"id-\d+", "mode": "regex", "kinds": ["response"], "group": true,
+            }, "budget_ms": 20_000})),
+        )
+        .unwrap();
+    let mut found: Vec<(&str, usize, usize)> = r
+        .items
+        .iter()
+        .map(|i| {
+            let hosts: std::collections::HashSet<_> = i.places.iter().map(|p| &p.host).collect();
+            (i.value.as_str(), i.places.len(), hosts.len())
+        })
+        .collect();
+    found.sort_unstable();
+    assert_eq!(found, [("id-11", 3, 2), ("id-22", 4, 3)]);
+    assert_eq!(r.counts["response"], 2);
+    let first = &r.items[0].places[0];
+    assert_eq!(first.target["type"], "flow");
+    assert!(first.hit.is_some());
+
+    let csv = e
+        .search_export(
+            &serde_json::from_value(json!({"search": {
+                "text": r"id-\d+", "mode": "regex", "kinds": ["response"], "group": true,
+            }, "messages": true}))
+            .unwrap(),
+        )
+        .unwrap();
+    assert_eq!(
+        (csv["rows"].as_u64(), csv["complete"].as_bool()),
+        (Some(7), Some(true))
+    );
+    let text = csv["content"].as_str().unwrap();
+    assert_eq!(text.lines().count(), 8);
+    assert!(text.starts_with("kind,value,match,"), "{text}");
+    assert!(text.contains(",https://b.test/1,b.test,200,"), "{text}");
+    // `GET /1 HT` and `HTTP/1.1` in Base64.
+    assert!(
+        text.contains("R0VUIC8xIEhU") && text.contains("SFRUUC8xLjEg"),
+        "{text}"
+    );
+    // What a target wrote cannot run as a formula.
+    e.record_flow(html("f.test", "/", "<!-- =cmd()|x -->"))
+        .unwrap();
+    let csv = e
+        .search_export(
+            &serde_json::from_value(json!({"search": {"kinds": ["code_comment"]}})).unwrap(),
+        )
+        .unwrap();
+    let text = csv["content"].as_str().unwrap();
+    assert!(text.contains("\"'=cmd()|x\""), "{text}");
+}
+
+#[test]
+fn a_search_goes_on_with_what_came_in_since() {
+    let dir = tempfile::tempdir().unwrap();
+    let e = engine(dir.path());
+    let look = |since: &Value| {
+        let mut r =
+            json!({"search": {"text": "needle", "kinds": ["response"]}, "budget_ms": 20_000});
+        if !since.is_null() {
+            r["since"] = since.clone();
+        }
+        let r = e.global_search(&me(), &req(r)).unwrap();
+        assert!(r.done);
+        (r.items.len(), serde_json::to_value(&r.marks).unwrap())
+    };
+    e.record_flow(html("a.test", "/1", "needle")).unwrap();
+    let (n, marks) = look(&Value::Null);
+    assert_eq!(n, 1);
+    assert_eq!(look(&marks).0, 0);
+    e.record_flow(html("a.test", "/2", "needle")).unwrap();
+    e.record_flow(html("a.test", "/3", "no")).unwrap();
+    let (n, marks) = look(&marks);
+    assert_eq!(n, 1);
+    assert_eq!(look(&marks).0, 0);
+    // Asking again and again leaves one entry in the history.
+    let h = e.search_history_json().unwrap();
+    assert_eq!(h["history"].as_array().unwrap().len(), 1);
+    assert_eq!(h["history"][0]["uses"], 1);
+}
+
+#[test]
+fn a_search_in_scope_leaves_other_hosts_out() {
+    let dir = tempfile::tempdir().unwrap();
+    let e = engine(dir.path());
+    in_scope(&e, "a.test");
+    e.record_flow(html("a.test", "/1", "needle")).unwrap();
+    e.record_flow(html("b.test", "/1", "needle")).unwrap();
+    let mut refused = html("a.test", "/2", "needle");
+    refused.ip = None;
+    e.record_flow(refused).unwrap();
+    let hosts = |s: Value| -> Vec<String> {
+        all(&e, s)
+            .into_iter()
+            .map(|i| i.target["id"].to_string())
+            .collect()
+    };
+    assert_eq!(
+        hosts(json!({"text": "needle", "kinds": ["response"]})).len(),
+        3
+    );
+    assert_eq!(
+        hosts(json!({"text": "needle", "in_scope": true, "kinds": ["response"]})),
+        ["1"]
+    );
+}
+
+#[test]
+fn a_result_seen_again_after_a_pause_counts_once() {
+    let dir = tempfile::tempdir().unwrap();
+    let e = engine(dir.path());
+    for _ in 0..300 {
+        e.record_flow(html("a.test", "/same", "needle")).unwrap();
+    }
+    let mut r = req(json!({"search": {"text": "needle", "kinds": ["response"]}, "budget_ms": 1}));
+    loop {
+        let reply = e.global_search(&me(), &r).unwrap();
+        if reply.done {
+            assert_eq!(reply.counts["response"], 1);
+            break;
+        }
+        // As a client sends it back.
+        let next = serde_json::to_value(reply.next).unwrap();
+        r.cursor = serde_json::from_value(next).unwrap();
+    }
+}

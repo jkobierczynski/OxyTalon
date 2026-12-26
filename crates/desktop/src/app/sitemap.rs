@@ -947,6 +947,14 @@ impl App {
                 self.open_js_node(&n.host, &n.path);
                 ui.close();
             }
+            if ui
+                .button("Find references")
+                .on_hover_text("Search the captured responses for links to this node and below")
+                .clicked()
+            {
+                self.search_references(&node_url(n));
+                ui.close();
+            }
             if ui.button("Crawl from here…").clicked() {
                 self.crawl_from(node_url(n));
                 ui.close();

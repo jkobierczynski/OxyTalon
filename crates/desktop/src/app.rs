@@ -5303,7 +5303,7 @@ impl eframe::App for App {
         self.logger_tick(&ctx);
         self.organizer_tick(&ctx);
         self.workflows_tick();
-        self.search_tick();
+        self.search_tick(&ctx);
         self.notes_tick(&ctx);
         self.market_news();
         self.menus(ui);

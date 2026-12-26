@@ -4150,6 +4150,24 @@ fn project_search_through_the_client_layer() {
 
     let past = answer(h.backend.search_json(SearchCall::History, json!({})));
     assert_eq!(past["history"].as_array().unwrap().len(), 1, "{past}");
+    // Listed without a text, looked at again from its marks, exported.
+    let all = json!({"kinds": ["workflow"], "group": true});
+    let listed = answer(
+        h.backend
+            .search_json(SearchCall::Find, json!({"search": all, "no_history": true})),
+    );
+    assert_eq!(listed["counts"]["workflow"], 1, "{listed}");
+    let later = answer(h.backend.search_json(
+        SearchCall::Find,
+        json!({"search": all, "since": listed["marks"]}),
+    ));
+    assert_eq!(later["items"], json!([]), "{later}");
+    let csv = answer(
+        h.backend
+            .search_json(SearchCall::Export, json!({"search": all})),
+    );
+    assert_eq!((&csv["rows"], &csv["complete"]), (&json!(1), &json!(true)));
+    assert!(csv["content"].as_str().unwrap().contains("w1"), "{csv}");
     let saved = answer(h.backend.search_json(
         SearchCall::Save,
         json!({"name": "n", "search": {"text": "needle"}, "alert": true}),
