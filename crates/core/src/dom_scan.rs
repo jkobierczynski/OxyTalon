@@ -51,8 +51,8 @@ use std::time::{Duration, Instant};
 
 use oxytalon_cdp::{Event, Events, Headless, HeadlessOptions, Network, Page};
 use oxytalon_dom::{
-    BINDING, Class, DomFinding, DomScan, INSTRUMENT_JS, Marker, Options, Phase, Plant, Probe,
-    SeedSource, Signal, Source, Step,
+    BINDING, Class, DomFinding, DomScan, INSTRUMENT_JS, Marker, Navigation, Options, Phase, Plant,
+    Probe, REDIRECT_HOST, SeedSource, Signal, Source, Step, redirects,
 };
 use oxytalon_model::{
     Confidence, Dedup, Error, ErrorCode, Evidence, Issue, Location, NewFlow, Origin, Severity,
@@ -105,11 +105,12 @@ fn markers() -> Vec<Marker> {
             // An off-origin URL to steer a navigation sink to. Its host is
             // unregistrable (`.invalid`) and out of scope, so the proxy refuses
             // it: nothing is ever contacted. The instrumentation recognises the
-            // host and reports before the real navigation would run. A reached
+            // host and reports before the real navigation would run; a page
+            // that sends itself there is told by the browser. A reached
             // navigation sink steered to this host is a client-side open
             // redirect.
             class: Class::OpenRedirect,
-            value: "https://oxy-redirect.invalid/".into(),
+            value: format!("https://{REDIRECT_HOST}/"),
         },
     ]
 }
@@ -645,7 +646,15 @@ struct Net {
     inflight: HashMap<String, bool>,
     last: Option<Instant>,
     signals: Vec<Signal>,
+    /// The page shown: its frame and its address.
+    frame: String,
+    page: String,
+    /// Where the page's own code sent it since the last drain.
+    left: Vec<Navigation>,
 }
+
+/// Navigations kept per load: a page can send itself round and round.
+const MAX_LEFT: usize = 50;
 
 impl Net {
     fn busy(&self) -> usize {
@@ -659,6 +668,63 @@ impl Net {
         self.inflight.clear();
         self.last = Some(now);
     }
+
+    /// A frame shows another document.
+    fn shows(&mut self, frame: &Value) {
+        if frame["parentId"].is_null() {
+            self.frame = frame["id"].as_str().unwrap_or("").to_string();
+            self.page = address(&frame["url"], &frame["urlFragment"]);
+        }
+    }
+
+    /// A request was made: when it is the page's own code sending the whole
+    /// page elsewhere, note where. A redirect that a server answers with is
+    /// not the page's doing.
+    fn asked(&mut self, p: &Value) {
+        if p["type"] == "Document"
+            && p["initiator"]["type"] == "script"
+            && p["redirectResponse"].is_null()
+            && p["frameId"] == self.frame.as_str()
+            && self.left.len() < MAX_LEFT
+        {
+            self.left.push(Navigation {
+                page: self.page.clone(),
+                url: address(&p["request"]["url"], &p["request"]["urlFragment"]),
+                stack: calls(&p["initiator"]["stack"]),
+            });
+        }
+    }
+}
+
+/// An address with the fragment DevTools gives apart.
+fn address(url: &Value, fragment: &Value) -> String {
+    format!(
+        "{}{}",
+        url.as_str().unwrap_or(""),
+        fragment.as_str().unwrap_or("")
+    )
+}
+
+/// A DevTools call stack, as the instrumentation writes one.
+fn calls(stack: &Value) -> Vec<String> {
+    let frames = stack["callFrames"].as_array();
+    frames
+        .into_iter()
+        .flatten()
+        .take(10)
+        .map(|f| {
+            let place = format!(
+                "{}:{}:{}",
+                f["url"].as_str().unwrap_or(""),
+                f["lineNumber"].as_u64().unwrap_or(0) + 1,
+                f["columnNumber"].as_u64().unwrap_or(0) + 1,
+            );
+            match f["functionName"].as_str().filter(|n| !n.is_empty()) {
+                Some(name) => format!("at {name} ({place})"),
+                None => format!("at {place}"),
+            }
+        })
+        .collect()
 }
 
 fn pump(page: Page, mut events: Events, net: Arc<Mutex<Net>>) {
@@ -672,6 +738,11 @@ fn pump(page: Page, mut events: Events, net: Arc<Mutex<Net>>) {
                     let mut n = net.lock().unwrap_or_else(|p| p.into_inner());
                     n.last = Some(Instant::now());
                     n.inflight.insert(id, counts);
+                    n.asked(&params);
+                }
+                "Page.frameNavigated" => {
+                    let mut n = net.lock().unwrap_or_else(|p| p.into_inner());
+                    n.shows(&params["frame"]);
                 }
                 "Network.loadingFinished" | "Network.loadingFailed" => {
                     let id = params["requestId"].as_str().unwrap_or("");
@@ -1093,10 +1164,11 @@ async fn drive(
                     Step::Done => break,
                 };
                 *shared.current.lock().unwrap_or_else(|p| p.into_inner()) = probe_label(&probe);
-                net.lock()
-                    .unwrap_or_else(|p| p.into_inner())
-                    .signals
-                    .clear();
+                {
+                    let mut n = net.lock().unwrap_or_else(|p| p.into_inner());
+                    n.signals.clear();
+                    n.left.clear();
+                }
                 let ran = tokio::select! {
                     r = run_probe(&page, &net, &base, &probe, quiet, timeout) => r,
                     _ = cancelled(ctl.clone()) => { cancelled_now = true; break 'pages; }
@@ -1106,8 +1178,11 @@ async fn drive(
                 {
                     return Err(format!("the browser went away: {e}"));
                 }
-                let signals =
-                    std::mem::take(&mut net.lock().unwrap_or_else(|p| p.into_inner()).signals);
+                let (mut signals, left) = {
+                    let mut n = net.lock().unwrap_or_else(|p| p.into_inner());
+                    (std::mem::take(&mut n.signals), std::mem::take(&mut n.left))
+                };
+                signals.extend(left.iter().flat_map(|nav| redirects(&probe.plants, nav)));
                 dom.record(probe.id, &signals);
                 // Capture the page's DOM once, after the first (reach) load.
                 if !snapped && ran.is_ok() && matches!(probe.phase, Phase::Reach) {
@@ -1377,8 +1452,7 @@ fn grade(f: &DomFinding, src: &str) -> Grade {
                      redirection). OxyTalon loaded the page in a headless browser, watched the \
                      tracer flow from the source to the sink, and confirmed it by steering the \
                      navigation to a benign off-origin marker host. Nothing was sent to that \
-                     host: it is out of scope and the scan's proxy refuses it, and the report \
-                     fires before the navigation would run."
+                     host: it is out of scope and the scan's proxy refuses it."
                 ),
                 remediation: redirect_remediation(),
                 cwe: 601,

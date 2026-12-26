@@ -187,16 +187,9 @@
   wrapSetter(HTMLAnchorElement.prototype, 'href', 'a.href', 'navigation');
   wrapSetter(HTMLScriptElement.prototype, 'src', 'script.src', 'navigation');
   wrapSetter(HTMLIFrameElement.prototype, 'src', 'iframe.src', 'navigation');
-  ['assign', 'replace'].forEach(function (name) {
-    try {
-      var orig = location[name];
-      if (typeof orig !== 'function') return;
-      location[name] = function (u) {
-        try { check('location.' + name, 'navigation', u); } catch (e) {}
-        return orig.apply(this, arguments);
-      };
-    } catch (e) {}
-  });
+  // A page's own navigation (location.assign, location.replace, location = ...)
+  // is not wrapped here: browsers let nobody replace what is on location. The
+  // driver hears of it from the browser instead (redirect.rs).
 
   // --- postMessage (web message) listeners ---
   //

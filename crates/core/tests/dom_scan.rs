@@ -150,6 +150,27 @@ const EXACT: &str = r##"<!doctype html><html><head><title>Search</title></head><
   document.getElementById('view').innerHTML = '<h2>Results for ' + q + '</h2>';
 </script></body></html>"##;
 
+// Pages that send themselves elsewhere, each in one of the ways `location`
+// has. The first three let the address say where; `/leave-local` puts it in the
+// query of a page of its own, and `/leave-fixed` ignores it.
+const LEAVE_ASSIGN: &str = r##"<!doctype html><html><body>leaving<script>
+  location.assign(new URLSearchParams(location.search).get('next'));
+</script></body></html>"##;
+const LEAVE_REPLACE: &str = r##"<!doctype html><html><body>leaving<script>
+  var to = decodeURIComponent(location.hash.slice(1));
+  if (to) setTimeout(function () { location.replace(to); }, 20);
+</script></body></html>"##;
+const LEAVE_HREF: &str = r##"<!doctype html><html><body>leaving<script>
+  location.href = new URLSearchParams(location.search).get('next');
+</script></body></html>"##;
+const LEAVE_LOCAL: &str = r##"<!doctype html><html><body>leaving<script>
+  var next = new URLSearchParams(location.search).get('next');
+  location.replace('/home?from=' + encodeURIComponent(next));
+</script></body></html>"##;
+const LEAVE_FIXED: &str = r##"<!doctype html><html><body>leaving<script>
+  location.assign('/home');
+</script></body></html>"##;
+
 /// A lab serving the vulnerable `/vuln` page and the safe `/safe` twin, plus the
 /// open-redirect pair `/openredir` and `/safe-redir`.
 async fn origin() -> u16 {
@@ -186,6 +207,16 @@ async fn origin() -> u16 {
                     };
                     let body = if path == "/exact" {
                         EXACT
+                    } else if path.starts_with("/leave-assign") {
+                        LEAVE_ASSIGN
+                    } else if path.starts_with("/leave-replace") {
+                        LEAVE_REPLACE
+                    } else if path.starts_with("/leave-href") {
+                        LEAVE_HREF
+                    } else if path.starts_with("/leave-local") {
+                        LEAVE_LOCAL
+                    } else if path.starts_with("/leave-fixed") {
+                        LEAVE_FIXED
                     } else if path.starts_with("/vuln-proto") {
                         VULN_PROTO
                     } else if path.starts_with("/safe-proto") {
@@ -392,6 +423,47 @@ async fn the_fixed_destination_twin_raises_no_open_redirect() {
     assert!(
         !f.iter().any(|f| f.path == "/safe-redir"),
         "the fixed-destination twin raised a finding: {f:?}"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_page_that_sends_itself_where_its_address_says_is_an_open_redirect() {
+    if !browser_or_skip() {
+        return;
+    }
+    let port = origin().await;
+    let dir = tempfile::tempdir().unwrap();
+    let e = engine(dir.path(), port);
+    let mut s = spec(port, "/leave-assign?next=/home");
+    for path in [
+        "/leave-replace",
+        "/leave-href?next=/home",
+        "/leave-local?next=/home",
+        "/leave-fixed?next=/home",
+    ] {
+        s.urls.push(format!("http://127.0.0.1:{port}{path}"));
+    }
+    let job = e.start_dom_scan(&me(), s).unwrap();
+    let j = wait_done(&e, job.id).await;
+    assert_eq!(j.state, "done", "{j:?}");
+
+    let f = dom_findings(&e);
+    let mut found: Vec<(&str, &str, Tier)> = f
+        .iter()
+        .filter(|f| f.check_id == "dom/open-redirect")
+        .map(|f| (f.path.as_str(), f.param.as_deref().unwrap_or(""), f.tier))
+        .collect();
+    found.sort();
+    assert_eq!(
+        found,
+        [
+            ("/leave-assign", "Query:next:location", Tier::Confirmed),
+            ("/leave-href", "Query:next:location", Tier::Confirmed),
+            // The address decides a part of where it goes, never the site.
+            ("/leave-local", "Query:next:location", Tier::Tentative),
+            ("/leave-replace", "Fragment:location", Tier::Confirmed),
+        ],
+        "{f:?}"
     );
 }
 
