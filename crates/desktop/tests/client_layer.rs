@@ -2505,6 +2505,23 @@ fn js_miner_through_the_client_layer() {
     let got = rx.recv_timeout(Duration::from_secs(20)).unwrap();
     assert!(got.is_err());
 
+    // Nor is there a page to pause.
+    let got = h.backend.page_pauses();
+    let got = got.recv_timeout(Duration::from_secs(20)).unwrap().unwrap();
+    assert!(
+        got["stops"] == serde_json::json!([]) && got["points"] == serde_json::json!([]),
+        "{got}"
+    );
+    let at = serde_json::json!({ "on": "request", "contains": "/api" });
+    for rx in [
+        h.backend
+            .set_page_pause(serde_json::json!({ "do": "pause", "at": at })),
+        h.backend.paused_values(serde_json::json!({})),
+    ] {
+        let got = rx.recv_timeout(Duration::from_secs(20)).unwrap();
+        assert!(got.unwrap_err().contains("no "));
+    }
+
     // An unknown kind is refused by name.
     h.backend
         .js_json(JsKind::Items, serde_json::json!({ "kind": "nope" }));

@@ -7,6 +7,7 @@
 
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, mpsc};
 use std::time::{Duration, Instant};
 
@@ -1173,6 +1174,176 @@ async fn a_linked_browser_shows_what_an_open_page_holds() {
         assert!(Instant::now() < deadline, "still linked: {v}");
         tokio::time::sleep(Duration::from_millis(200)).await;
     }
+}
+
+/// A real page stops where it was told to: before a request leaves, at a call
+/// a recorded request names, and before the request is signed. What it holds
+/// there can be read, and it goes on as if nothing happened. The page's own
+/// `debugger` lines stop nothing.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_linked_browser_pauses_before_a_request_is_signed() {
+    if browser().is_none() {
+        return;
+    }
+    let dir = tempdir();
+    let (p, _engine) = serve_project(dir.path()).await;
+    let ca = dir.path().join("other-ca");
+    let sent = Arc::new(Mutex::new(Vec::<String>::new()));
+    let seen = sent.clone();
+    // The answer to one order has the page load again: only when told to, as
+    // a page that leaves takes a frame that stands still with it.
+    let again = Arc::new(AtomicBool::new(false));
+    let load_again = again.clone();
+    let origin = https_site(untrusted_leaf(&ca), move |target| {
+        Some(match target.split('?').next().unwrap_or_default() {
+            "/start" => (
+                "text/html",
+                "<!doctype html><title>Orders</title><script src=/app.js></script>\n\
+                 <script>document.write('<iframe src=\"https://localhost:' + location.port + '/frame\"></iframe>')\
+                 </script>"
+                    .into(),
+            ),
+            "/app.js" => (
+                "text/javascript",
+                "const SIGNING_KEY = 'key-of-the-shop';\n\
+                 function sign(body) { return btoa(SIGNING_KEY + body).slice(0, 8); }\n\
+                 async function order(n) {\n\
+                 debugger;\n\
+                 const body = JSON.stringify({ item: n });\n\
+                 const nonce = new Uint8Array([1, 2, 255]);\n\
+                 const signature = sign(body);\n\
+                 return fetch('/api/orders?n=' + n + '&s=' + signature + '&b=' + nonce.length);\n\
+                 }\n\
+                 let n = 0;\n\
+                 setInterval(() => order(++n).then((r) => r.json()).then((said) => {\n\
+                 if (said.again) location.href = '/start?again';\n\
+                 }), 300);\n"
+                    .into(),
+            ),
+            "/frame" => (
+                "text/html",
+                "<script>setInterval(() => fetch('/api/frame'), 300)</script>".into(),
+            ),
+            "/api/orders" | "/api/frame" => {
+                seen.lock().unwrap().push(target.to_string());
+                let again = target.contains("/orders") && load_again.swap(false, Ordering::SeqCst);
+                ("application/json", format!("{{\"again\":{again}}}"))
+            }
+            _ => return None,
+        })
+    })
+    .await;
+    let base = format!("https://127.0.0.1:{}", origin.port);
+    let q = async |args: &[&str]| {
+        let (p, args) = (p.clone(), args.iter().map(|a| a.to_string()));
+        let args: Vec<String> = args.collect();
+        let (code, v) = blocking(move || {
+            let args: Vec<&str> = args.iter().map(String::as_str).collect();
+            oxy(&p, &args, Duration::from_secs(90))
+        })
+        .await;
+        assert_eq!(code, 0, "{v}");
+        v["data"].clone()
+    };
+    let url = format!("{base}/start");
+    let v = q(&["browser", "--url", &url, "--browser-arg=--headless=new"]).await;
+    let pid = v["launched"]["pid"].as_u64().unwrap() as u32;
+    let orders = || {
+        let sent = sent.lock().unwrap();
+        sent.iter().filter(|t| t.contains("/orders")).count()
+    };
+    let until = async |what: &str, done: &dyn Fn(&serde_json::Value) -> bool, args: &[&str]| {
+        let deadline = Instant::now() + Duration::from_secs(60);
+        loop {
+            let v = q(args).await;
+            if done(&v) {
+                return v;
+            }
+            assert!(Instant::now() < deadline, "never {what}: {v}");
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+    };
+    let stops = |v: &serde_json::Value| v["stops"].as_array().map_or(0, Vec::len);
+    let one_stop = |v: &serde_json::Value| stops(v) == 1;
+    let value = |v: &serde_json::Value, name: &str| {
+        let all = v["variables"].as_array().unwrap();
+        let found = all.iter().find(|x| x["name"] == name);
+        found.map(|x| x["value"].as_str().unwrap().to_string())
+    };
+
+    // Its `debugger` line did not stop it. Now a request does, once.
+    let known = |v: &serde_json::Value| {
+        v["flows"].as_array().is_some_and(|f| {
+            f.iter()
+                .any(|f| f["sent_by"].as_str().is_some_and(|s| s.contains("app.js")))
+        })
+    };
+    let query = ["flows", "query", "path:/api/orders* AND sent_by~app.js"];
+    let flows = until("an order with its code", &known, &query).await;
+    let v = q(&["dom", "pause", "--request", "/api/orders"]).await;
+    assert_eq!(v["added"], 1, "{v}");
+    let v = until("stopped", &one_stop, &["dom", "pauses"]).await;
+    let (stop_1, before) = (&v["stops"][0], orders());
+    let asked = stop_1["request"].as_str().unwrap();
+    assert!(asked.contains("/api/orders?n="), "{v}");
+    assert_eq!(stop_1["calls"][0]["function"], "order", "{v}");
+    assert_eq!(v["points"], serde_json::json!([]), "only once: {v}");
+    let held = q(&["dom", "paused-values"]).await;
+    assert!(value(&held, "body").unwrap().contains("item"), "{held}");
+    assert_eq!(value(&held, "SIGNING_KEY").unwrap(), "key-of-the-shop");
+    assert!(value(&held, "nonce").unwrap().contains("0102ff"), "{held}");
+    // It stands still, and still answers.
+    let state = q(&["dom", "page-state"]).await;
+    assert_eq!(state["tabs"][0]["title"], "Orders", "{state}");
+    tokio::time::sleep(Duration::from_millis(900)).await;
+    assert_eq!(orders(), before, "the page went on");
+    let v = q(&["dom", "continue"]).await;
+    assert_eq!(stops(&v), 0, "{v}");
+    let sends = |_: &serde_json::Value| orders() > before + 1;
+    until("sent again", &sends, &["dom", "pauses"]).await;
+
+    // Before it is signed, each time, also after the page was loaded again.
+    let line = format!("{base}/app.js:7");
+    q(&["dom", "pause", "--at", &line, "--keep"]).await;
+    again.store(true, Ordering::SeqCst);
+    let deadline = Instant::now() + Duration::from_secs(60);
+    loop {
+        let v = until("stopped at the line", &one_stop, &["dom", "pauses"]).await;
+        let calls = v["stops"][0]["calls"].as_array().unwrap();
+        assert!(
+            calls[0]["url"].as_str().unwrap().ends_with("/app.js"),
+            "{v}"
+        );
+        let held = q(&["dom", "paused-values"]).await;
+        assert!(value(&held, "body").is_some(), "{held}");
+        let signed = value(&held, "signature");
+        assert!(signed.is_none_or(|s| s == "undefined"), "{held}");
+        let state = q(&["dom", "page-state"]).await;
+        q(&["dom", "continue", &v["stops"][0]["stop"].to_string()]).await;
+        if state["shown"]["url"].as_str().unwrap().ends_with("?again") {
+            break;
+        }
+        assert!(Instant::now() < deadline, "never loaded again: {state}");
+    }
+    q(&["dom", "unpause", "--all"]).await;
+    q(&["dom", "continue"]).await;
+
+    // At a call a recorded request names, and in a frame of another site.
+    let id = flows["flows"][0]["id"].to_string();
+    q(&["dom", "pause", "--flow", &id, "--frame", "0"]).await;
+    let v = until("stopped at the call", &one_stop, &["dom", "pauses"]).await;
+    assert_eq!(v["stops"][0]["calls"][0]["line"], 8, "{v}");
+    q(&["dom", "continue"]).await;
+    q(&["dom", "pause", "--request", "/api/frame"]).await;
+    let v = until("stopped in the frame", &one_stop, &["dom", "pauses"]).await;
+    let asked = v["stops"][0]["request"].as_str().unwrap();
+    assert!(asked.starts_with("https://localhost:"), "{v}");
+    q(&["dom", "continue"]).await;
+
+    let audit = q(&["audit"]).await.to_string();
+    assert!(audit.contains("browser.pause"), "{audit}");
+    assert!(!audit.contains("key-of-the-shop"), "{audit}");
+    stop(pid);
 }
 
 /// Why a browser cannot be opened comes from the background process in its

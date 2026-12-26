@@ -9,7 +9,8 @@ use std::sync::mpsc::{Receiver, TryRecvError};
 use egui::text::LayoutJob;
 use egui::{Rect, RichText, TextFormat};
 use oxytalon_api::pb;
-use serde_json::Value;
+use oxytalon_model::pause::PauseOn;
+use serde_json::{Value, json};
 
 use super::AMBER;
 use super::App;
@@ -18,11 +19,29 @@ use super::render_view::RenderEnv;
 use crate::client::{Backend, CodeOf};
 use crate::syntax::{self, Tok};
 
-/// Where to show the script: its flow in History, or JS Miner.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// Where to show the script: its flow in History, or JS Miner. Or where to
+/// stop the page next time (a `SetPagePause` request).
+#[derive(Debug, Clone, PartialEq)]
 pub(super) enum OpenCode {
     Flow(i64),
     JsMiner(i64),
+    Pause(Value),
+}
+
+/// What the modules that are on allow here.
+#[derive(Debug, Clone, Copy)]
+pub(super) struct Offers {
+    pub js_miner: bool,
+    pub pause: bool,
+}
+
+impl Offers {
+    pub fn of(modules: &crate::modules::Modules) -> Offers {
+        Offers {
+            js_miner: modules.has_action("jsminer.analyze_flow"),
+            pause: modules.has_action("browser.open"),
+        }
+    }
 }
 
 /// The code the daemon answered with.
@@ -100,14 +119,8 @@ impl SentBy {
                 ui.label(RichText::new(format!("page {}", s.page)).weak());
             }
         });
-        self.calls(
-            ui,
-            CodeOf::Flow(flow),
-            &s.stack,
-            env.backend,
-            env.js_miner,
-            open,
-        );
+        let of = CodeOf::Flow(flow);
+        self.calls(ui, of, &s.stack, env.backend, env.offers, open);
     }
 
     /// The calls to choose from, and the code of the chosen one.
@@ -117,11 +130,16 @@ impl SentBy {
         of: CodeOf,
         stack: &[oxytalon_model::SourceFrame],
         backend: &Backend,
-        js_miner: bool,
+        offers: Offers,
         open: &mut Option<OpenCode>,
     ) {
         if self.key.is_none_or(|(k, _, _)| k != of) {
             self.frame = 0;
+        }
+        if offers.pause
+            && let Some(call) = stack.get(self.frame)
+        {
+            pause_buttons(ui, of, call, open);
         }
         // One call has nothing to choose from.
         if stack.len() > 1 {
@@ -136,10 +154,10 @@ impl SentBy {
                     self.stack(ui, stack);
                 });
             crate::panes::rest(ui, "sent-by-stack", true, |ui| {
-                self.code(ui, of, backend, js_miner, open);
+                self.code(ui, of, backend, offers, open);
             });
         } else {
-            self.code(ui, of, backend, js_miner, open);
+            self.code(ui, of, backend, offers, open);
         }
     }
 
@@ -173,7 +191,7 @@ impl SentBy {
         ui: &mut egui::Ui,
         of: CodeOf,
         backend: &Backend,
-        js_miner: bool,
+        offers: Offers,
         open: &mut Option<OpenCode>,
     ) {
         let key = (of, self.frame, self.as_served);
@@ -224,7 +242,7 @@ impl SentBy {
                 {
                     *open = Some(OpenCode::Flow(id));
                 }
-                if js_miner && ui.button("Show in JS Miner").clicked() {
+                if offers.js_miner && ui.button("Show in JS Miner").clicked() {
                     *open = Some(OpenCode::JsMiner(id));
                 }
             }
@@ -237,6 +255,41 @@ impl SentBy {
         }
         self.as_served = as_served;
     }
+}
+
+/// Stop the page next time at this call, or before this request.
+fn pause_buttons(
+    ui: &mut egui::Ui,
+    of: CodeOf,
+    call: &oxytalon_model::SourceFrame,
+    open: &mut Option<OpenCode>,
+) {
+    ui.horizontal_wrapped(|ui| {
+        let at = PauseOn::Code {
+            url: call.url.clone(),
+            line: call.line,
+            column: call.column,
+        };
+        if at.check().is_ok()
+            && ui
+                .button("Pause here next time")
+                .on_hover_text(
+                    "The page in the managed browser stands still just before this call, and you can read \
+                     the values its code holds there. Choose an older call to see them before they are signed",
+                )
+                .clicked()
+        {
+            *open = Some(OpenCode::Pause(json!({ "do": "pause", "at": at })));
+        }
+        if let CodeOf::Flow(id) = of
+            && ui
+                .button("Pause before this request")
+                .on_hover_text("The next time a page is about to send a request to this address")
+                .clicked()
+        {
+            *open = Some(OpenCode::Pause(json!({ "do": "pause", "flow": id })));
+        }
+    });
 }
 
 /// The lines with their numbers, the call's line shaded and the call marked.
@@ -322,6 +375,7 @@ impl App {
         match open {
             Some(OpenCode::Flow(id)) => self.open_in_history(id),
             Some(OpenCode::JsMiner(id)) => self.open_js_flow(id),
+            Some(OpenCode::Pause(req)) => self.pause_at(req),
             None => {}
         }
     }

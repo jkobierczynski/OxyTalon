@@ -131,6 +131,57 @@ pub(crate) enum DomCmd {
     /// Print the value of one storage entry or cookie of such a page. It may
     /// be a login.
     PageValue(PageValueArgs),
+    /// Stop pages of the linked managed browser before a chosen request
+    /// leaves, or at a place in their code, to read what they hold there
+    /// (`paused-values`). Once, unless `--keep`.
+    Pause(PauseArgs),
+    /// Where pages stop, and which stand still now.
+    Pauses,
+    /// Print what the code of a stopped page holds: arguments, variables,
+    /// `this`. They may be keys and logins.
+    PausedValues {
+        /// The stop's number; not needed when one page stands still.
+        stop: Option<u32>,
+        #[arg(long)]
+        browser: Option<u32>,
+        /// Which call of the stack, 0 the newest.
+        #[arg(long, default_value_t = 0)]
+        frame: u32,
+    },
+    /// Let a stopped page go on; without a number, every one.
+    Continue {
+        stop: Option<u32>,
+        #[arg(long, requires = "stop")]
+        browser: Option<u32>,
+    },
+    /// Take a place to stop away.
+    Unpause {
+        #[arg(required_unless_present = "all")]
+        point: Option<u32>,
+        #[arg(long, conflicts_with = "point")]
+        all: bool,
+    },
+}
+
+#[derive(clap::Args)]
+#[command(group(clap::ArgGroup::new("where").required(true)))]
+pub(crate) struct PauseArgs {
+    /// Before a fetch or XHR with this text in its address ("" is any).
+    #[arg(long, group = "where")]
+    request: Option<String>,
+    /// At a place in a script or page: URL:LINE or URL:LINE:COLUMN.
+    #[arg(long, group = "where")]
+    at: Option<String>,
+    /// Before a request to the same address as this flow's.
+    #[arg(long, group = "where")]
+    flow: Option<i64>,
+    /// With --flow: at this call of its stack, 0 the newest. A call further
+    /// down stops before the request is put together.
+    #[arg(long, requires = "flow")]
+    frame: Option<usize>,
+    /// Each time, not only once.
+    #[arg(long)]
+    keep: bool,
 }
 
 #[derive(clap::Args)]
@@ -356,6 +407,40 @@ pub(crate) async fn dom(cmd: DomCmd, c: &mut Client, out: &Output) -> Result<(),
                 t
             });
         }
+        DomCmd::Pause(a) => {
+            let at = match (&a.request, &a.at) {
+                (Some(contains), _) => json!({ "on": "request", "contains": contains }),
+                (_, Some(at)) => place(at)?,
+                _ => Value::Null,
+            };
+            let req = json!({
+                "do": "pause", "at": at, "flow": a.flow, "frame": a.frame, "keep": a.keep,
+            });
+            let v = call(c, Op::SetPause, req).await?;
+            out.ok(&v, || pauses_text(&v));
+        }
+        DomCmd::Pauses => {
+            let v = call(c, Op::Pauses, json!({})).await?;
+            out.ok(&v, || pauses_text(&v));
+        }
+        DomCmd::PausedValues {
+            stop,
+            browser,
+            frame,
+        } => {
+            let req = json!({ "browser": browser, "stop": stop, "frame": frame });
+            let v = call(c, Op::PausedValues, req).await?;
+            out.ok(&v, || variables_text(&v));
+        }
+        DomCmd::Continue { stop, browser } => {
+            let req = json!({ "do": "continue", "browser": browser, "stop": stop });
+            let v = call(c, Op::SetPause, req).await?;
+            out.ok(&v, || pauses_text(&v));
+        }
+        DomCmd::Unpause { point, all: _ } => {
+            let v = call(c, Op::SetPause, json!({ "do": "unpause", "point": point })).await?;
+            out.ok(&v, || pauses_text(&v));
+        }
         DomCmd::Snapshot { id, dom } => {
             let v = call(c, Op::Snapshot, json!({ "id": id, "dom": dom })).await?;
             out.ok(&v, || snapshot_text(&v));
@@ -372,6 +457,9 @@ enum Op {
     ClearLeads,
     PageState,
     PageValue,
+    Pauses,
+    SetPause,
+    PausedValues,
 }
 
 async fn call(c: &mut Client, op: Op, req: Value) -> Result<Value, Error> {
@@ -386,6 +474,9 @@ async fn call(c: &mut Client, op: Op, req: Value) -> Result<Value, Error> {
         Op::ClearLeads => c.clear_dom_leads(r).await,
         Op::PageState => c.get_page_state(r).await,
         Op::PageValue => c.get_page_value(r).await,
+        Op::Pauses => c.list_page_pauses(r).await,
+        Op::SetPause => c.set_page_pause(r).await,
+        Op::PausedValues => c.get_paused_values(r).await,
     };
     serde_json::from_str(&reply.map_err(st)?.into_inner().json)
         .map_err(|e| Error::internal(format!("bad reply: {e}")))
@@ -537,6 +628,101 @@ fn page_state_text(v: &Value) -> String {
     t
 }
 
+/// `URL:LINE` or `URL:LINE:COLUMN`.
+fn place(at: &str) -> Result<Value, Error> {
+    let number = |s: &str| s.parse::<u32>().ok().filter(|n| *n > 0);
+    let split = |s: &str| {
+        let (rest, n) = s.rsplit_once(':')?;
+        Some((rest.to_string(), number(n)?))
+    };
+    let (url, line, column) = match split(at) {
+        Some((rest, last)) => match split(&rest) {
+            // `http://host:8080:12` has a port there, not a line.
+            Some((url, line)) if url.matches('/').count() > 2 => (url, line, last),
+            _ => (rest, last, 0),
+        },
+        None => {
+            return Err(Error::invalid(
+                "write the place as URL:LINE or URL:LINE:COLUMN, counted from 1",
+            ));
+        }
+    };
+    Ok(json!({ "on": "code", "url": url, "line": line, "column": column }))
+}
+
+fn pauses_text(v: &Value) -> String {
+    let s = |v: &Value, k: &str| super::source::harmless(v[k].as_str().unwrap_or_default());
+    let list = |v: &Value, k: &str| v[k].as_array().cloned().unwrap_or_default();
+    let mut t: Vec<String> = Vec::new();
+    for n in list(v, "notes") {
+        let n = n.as_str().unwrap_or_default();
+        t.push(format!("note: {}", super::source::harmless(n)));
+    }
+    let browsers = list(v, "browsers");
+    if browsers.is_empty() {
+        t.push("no linked browser is open (`oxytalon browser` opens one)".into());
+        return t.join("\n");
+    }
+    for p in list(v, "points") {
+        let often = if p["keep"] == true {
+            "each time"
+        } else {
+            "once"
+        };
+        t.push(format!("pause {}  {}  {often}", p["point"], s(&p, "text")));
+    }
+    for p in list(v, "stops") {
+        let mut line = format!("stop {}", p["stop"]);
+        if browsers.len() > 1 {
+            line += &format!(" (browser {})", p["browser"]);
+        }
+        line += &format!(
+            "  tab {} stands still at pause {}",
+            p["tab"], p["at"]["point"]
+        );
+        if !s(&p, "request").is_empty() {
+            line += &format!(", before {}", s(&p, "request"));
+        }
+        t.push(line);
+        for (i, c) in list(&p, "calls").iter().enumerate() {
+            let name = match s(c, "function") {
+                f if f.is_empty() => "(anonymous)".into(),
+                f => f,
+            };
+            let gone = if c["readable"] == true {
+                ""
+            } else {
+                "  (its values are gone)"
+            };
+            let at = format!("{}:{}:{}", s(c, "url"), c["line"], c["column"]);
+            t.push(format!("  {i:>2}  {name}  {at}{gone}"));
+        }
+    }
+    if t.is_empty() {
+        t.push("pages stop nowhere".into());
+    }
+    t.join("\n")
+}
+
+fn variables_text(v: &Value) -> String {
+    let s = |v: &Value, k: &str| super::source::harmless(v[k].as_str().unwrap_or_default());
+    let mut t: Vec<String> = Vec::new();
+    for x in v["variables"].as_array().into_iter().flatten() {
+        let cut = if x["cut"] == true { " (cut)" } else { "" };
+        t.push(format!(
+            "{:<8} {} ({}) = {}{cut}",
+            s(x, "scope"),
+            s(x, "name"),
+            s(x, "kind"),
+            s(x, "value"),
+        ));
+    }
+    if t.is_empty() {
+        t.push("this call holds nothing of its own".into());
+    }
+    t.join("\n")
+}
+
 fn leads_text(v: &Value) -> String {
     let leads = v["leads"].as_array().map(Vec::as_slice).unwrap_or(&[]);
     if leads.is_empty() {
@@ -674,6 +860,30 @@ fn tree_text(node: &Value, depth: usize, lines: &mut Vec<String>) {
     if let Some(children) = node["children"].as_array() {
         for ch in children {
             tree_text(ch, depth + 1, lines);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_place_is_an_address_and_a_line() {
+        let at =
+            |s: &str| place(s).map(|v| (v["url"].clone(), v["line"].clone(), v["column"].clone()));
+        let is = |u: &str, l: u32, c: u32| (json!(u), json!(l), json!(c));
+        assert_eq!(
+            at("http://h:80/a.js:3:7").unwrap(),
+            is("http://h:80/a.js", 3, 7)
+        );
+        assert_eq!(
+            at("http://h:80/a.js:3").unwrap(),
+            is("http://h:80/a.js", 3, 0)
+        );
+        assert_eq!(at("http://h/:3").unwrap(), is("http://h/", 3, 0));
+        for bad in ["http://h/a.js", "http://h/a.js:0", ""] {
+            assert!(at(bad).is_err(), "{bad}");
         }
     }
 }

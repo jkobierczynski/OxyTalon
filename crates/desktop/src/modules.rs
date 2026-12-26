@@ -174,7 +174,7 @@ pub const KNOWN_VIEWS: &[(&str, &str, &str)] = &[
     (
         "browser",
         "Browser",
-        "What pages did with outside text while you browsed in the managed browser: leads for a DOM scan",
+        "What pages did with outside text while you browsed in the managed browser, what an open page holds, and pauses before a request",
     ),
     (
         "upload",

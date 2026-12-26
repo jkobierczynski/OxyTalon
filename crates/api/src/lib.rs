@@ -3784,6 +3784,34 @@ impl OxyTalon for Service {
         Ok(json_reply(&v.map_err(to_status)?))
     }
 
+    async fn list_page_pauses(
+        &self,
+        _req: Request<pb::DomJsonRequest>,
+    ) -> Result<Response<pb::OrganizerJsonReply>, Status> {
+        let v = self.engine.page_pauses_json().await.map_err(to_status)?;
+        Ok(json_reply(&v))
+    }
+
+    async fn set_page_pause(
+        &self,
+        req: Request<pb::DomJsonRequest>,
+    ) -> Result<Response<pb::OrganizerJsonReply>, Status> {
+        let actor = self.actor(&req);
+        let r = from_json(&req.into_inner().json, "page pause request")?;
+        let v = self.engine.set_page_pause_json(&actor, r).await;
+        Ok(json_reply(&v.map_err(to_status)?))
+    }
+
+    async fn get_paused_values(
+        &self,
+        req: Request<pb::DomJsonRequest>,
+    ) -> Result<Response<pb::OrganizerJsonReply>, Status> {
+        let actor = self.actor(&req);
+        let r = from_json(&req.into_inner().json, "paused values request")?;
+        let v = self.engine.paused_values_json(&actor, r).await;
+        Ok(json_reply(&v.map_err(to_status)?))
+    }
+
     async fn get_message_panes(
         &self,
         _req: Request<pb::PanesJsonRequest>,

@@ -5,6 +5,7 @@ pub mod finding;
 pub mod flow;
 pub mod lead;
 pub mod page_state;
+pub mod pause;
 pub mod replay;
 pub mod scope;
 pub mod source;

@@ -4688,6 +4688,48 @@ impl Backend {
         })
     }
 
+    /// Where pages of the linked browsers stop, and which stand still now
+    /// (`ListPagePauses`). Polled by the Browser view.
+    pub fn page_pauses(&self) -> Receiver<Result<serde_json::Value, String>> {
+        self.polled(move |mut c| async move {
+            let reply = c.list_page_pauses(pb::DomJsonRequest::default()).await?;
+            serde_json::from_str(&reply.into_inner().json)
+                .map_err(|e| Status::internal(format!("pauses reply: {e}")))
+        })
+    }
+
+    /// Stop pages somewhere, no longer, or let one go on (`SetPagePause`);
+    /// answers like [`Self::page_pauses`].
+    pub fn set_page_pause(
+        &self,
+        req: serde_json::Value,
+    ) -> Receiver<Result<serde_json::Value, String>> {
+        self.polled(move |mut c| async move {
+            let r = pb::DomJsonRequest {
+                json: req.to_string(),
+            };
+            let reply = c.set_page_pause(r).await?.into_inner();
+            serde_json::from_str(&reply.json)
+                .map_err(|e| Status::internal(format!("pauses reply: {e}")))
+        })
+    }
+
+    /// What one call of a stopped page holds (`GetPausedValues`).
+    pub fn paused_values(
+        &self,
+        req: serde_json::Value,
+    ) -> Receiver<Result<serde_json::Value, String>> {
+        self.polled(move |mut c| async move {
+            let r = pb::DomJsonRequest {
+                json: req.to_string(),
+            };
+            let reply = c.get_paused_values(r).await?.into_inner();
+            // The reply is not named in an error: it holds the values.
+            serde_json::from_str(&reply.json)
+                .map_err(|_| Status::internal("the values could not be read"))
+        })
+    }
+
     /// One value of it, which somebody clicked to see (`GetPageValue`).
     pub fn page_value(
         &self,

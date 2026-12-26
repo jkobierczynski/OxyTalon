@@ -797,7 +797,7 @@ const BUILTINS: &[Builtin] = &[
             "browser",
             "Browser",
             213,
-            "What pages did with outside text while you browsed in the managed browser: leads for a DOM scan",
+            "What pages did with outside text while you browsed in the managed browser, what an open page holds, and pauses before a request",
         )],
         actions: &[("browser.open", "Open browser", Project, None)],
     },
