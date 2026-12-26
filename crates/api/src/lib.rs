@@ -3668,6 +3668,16 @@ impl OxyTalon for Service {
         ))
     }
 
+    async fn unpack_js(
+        &self,
+        req: Request<pb::JsJsonRequest>,
+    ) -> Result<Response<pb::OrganizerJsonReply>, Status> {
+        let r = from_json(&req.into_inner().json, "JS unpack request")?;
+        Ok(json_reply(
+            &blocking(&self.engine, move |e| e.js_unpack_json(r)).await?,
+        ))
+    }
+
     async fn get_request_code(
         &self,
         req: Request<pb::JsJsonRequest>,

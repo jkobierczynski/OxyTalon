@@ -2464,6 +2464,17 @@ fn js_miner_through_the_client_layer() {
     let got = rx.recv_timeout(Duration::from_secs(20)).unwrap();
     assert!(got.unwrap_err().contains('7'));
 
+    // A script taken apart: the view's own answer, and a flow that is not
+    // there.
+    let script = "(self.webpackChunka=self.webpackChunka||[]).push([[1],\
+                  {7:(e,t,n)=>{t.go=()=>fetch('/api/x')}}]);";
+    let rx = h.backend.unpack_js(serde_json::json!({ "script": script }));
+    let got = rx.recv_timeout(Duration::from_secs(20)).unwrap().unwrap();
+    assert_eq!(got["modules"][0]["id"], "7", "{got}");
+    let rx = h.backend.unpack_js(serde_json::json!({ "flow": 7 }));
+    let got = rx.recv_timeout(Duration::from_secs(20)).unwrap();
+    assert!(got.unwrap_err().contains('7'));
+
     // Nor the code that sent it.
     let rx = h.backend.request_code(CodeOf::Flow(7), 0, false);
     let got = rx.recv_timeout(Duration::from_secs(20)).unwrap();

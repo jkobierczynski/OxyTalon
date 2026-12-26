@@ -187,6 +187,14 @@ var m = "react-dom.production.min.js";
 }
 
 #[test]
+fn module_names_of_a_bundle_are_not_endpoints() {
+    let r = run(r##"
+var m = {"./src/api/client.js": (e, t, n) => { n("./src/ui/toast.ts"); fetch("./data/items.json"); }};
+"##);
+    assert_eq!(r.values(ItemKind::Endpoint), ["./data/items.json"]);
+}
+
+#[test]
 fn urls_in_comments_are_found_and_marked() {
     let r = run("// TODO move to http://dev.internal.corp:8080/api/debug\nvar a = 1;");
     let e = item(

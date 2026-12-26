@@ -1059,7 +1059,7 @@ service OxyTalon {
   // captured JavaScript stored, and an on-demand analysis. Nothing is sent,
   // stored or audited. The request is a JSON string shaped for each op (see
   // crates/core/src/jsminer.rs: JsAssetsReq, JsAssetReq, JsItemsReq,
-  // JsAnalyzeReq, JsBeautifyReq); the reply is JSON. Item values are whole (secrets
+  // JsAnalyzeReq, JsBeautifyReq; jsunpack.rs: JsUnpackReq); the reply is JSON. Item values are whole (secrets
   // included); findings redact them.
   //
   // The analysed assets (scripts, inline scripts, maps, map sources).
@@ -1074,6 +1074,11 @@ service OxyTalon {
   // white space changes, and the stored bytes stay as they are. Works with
   // the module off too.
   rpc BeautifyJs(JsJsonRequest) returns (OrganizerJsonReply);
+  // A stored flow's response or a given script taken apart for reading: its
+  // obfuscated strings decoded, code kept in strings written out and a
+  // bundle split into its modules. Lists the modules, or gives the code of
+  // one. Nothing runs. Works with the module off too.
+  rpc UnpackJs(JsJsonRequest) returns (OrganizerJsonReply);
   // The code of one call in the stack that sent a flow (Flow.source) or that
   // led to a live DOM lead, from
   // the script or page as it was recorded; minified script is laid out.

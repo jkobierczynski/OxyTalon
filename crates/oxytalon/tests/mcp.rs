@@ -3078,6 +3078,27 @@ async fn an_agent_reads_what_js_miner_found() {
         assert!(pages > 10, "{pages}");
         all.retain(|c| !c.is_whitespace());
         assert_eq!(all, script.replace(' ', ""));
+        // A bundle: its modules a page at a time, and the code of one.
+        let modules: String = (0..90)
+            .map(|i| format!("{i}:(e,t,n)=>{{t.go=()=>fetch(\"/api/{i}/x\")}},"))
+            .collect();
+        let bundle = format!("(self.webpackChunka=self.webpackChunka||[]).push([[1],{{{modules}}}]);");
+        let (mut skip, mut seen, mut total) = (json!(0), 0, json!(null));
+        while !skip.is_null() {
+            let u = m.ok("js_unpack", json!({ "script": bundle, "skip": skip }));
+            assert_eq!(u["format"], "webpack", "{u}");
+            seen += u["modules"].as_array().unwrap().len();
+            skip = u["next_skip"].clone();
+            total = u["total_modules"].clone();
+        }
+        assert!(seen >= 90);
+        assert_eq!(json!(seen), total);
+        let u = m.ok("js_unpack", json!({ "script": bundle, "contains": "/api/57/" }));
+        assert_eq!(u["modules"][0]["id"], "57", "{u}");
+        let u = m.ok("js_unpack", json!({ "script": bundle, "module": "57" }));
+        assert!(u["text"].as_str().unwrap().contains("/api/57/x"), "{u}");
+        let u = m.ok("js_unpack", json!({ "flow": flow }));
+        assert_eq!(u["url"], "https://shop.test/static/app.js", "{u}");
         let err = m.err("js_map_fetch_start", json!({ "dry_run": true }));
         assert!(err.to_string().contains("source map"), "{err}");
         let err = m.err("js_chunk_fetch_start", json!({ "dry_run": true }));

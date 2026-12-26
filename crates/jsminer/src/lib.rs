@@ -28,6 +28,7 @@ pub mod html;
 pub mod lex;
 mod secrets;
 pub mod sourcemap;
+pub mod unpack;
 mod weakness;
 
 #[cfg(test)]

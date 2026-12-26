@@ -1,10 +1,10 @@
 //! `oxytalon js`: what JS Miner found in the JavaScript the browser loaded
 //! (assets, items), an on-demand analysis of a flow or a script file, a
-//! beautifier, and the two commands that send (jobs, scope-checked,
+//! beautifier, an unpacker, and the two commands that send (jobs, scope-checked,
 //! audited): `fetch-maps` fetches the source maps scripts reference,
 //! `fetch-chunks` the script files a site loads only later.
 
-use std::path::PathBuf;
+use std::path::{Component, Path, PathBuf};
 
 use clap::Subcommand;
 use oxytalon_api::{Client, pb};
@@ -104,6 +104,34 @@ pub(crate) enum JsCmd {
         #[arg(long, default_value_t = 0)]
         lines: usize,
         /// Write the script to this file (`-` for stdout) and nothing else.
+        #[arg(long)]
+        out: Option<PathBuf>,
+    },
+    /// Take a script apart for reading: decode the strings of obfuscated
+    /// code, write out code kept in strings, and split a bundle (webpack,
+    /// Browserify, Parcel, esbuild and others) into its modules. Lists the
+    /// modules; --module prints one, --out writes them all. Nothing runs.
+    Unpack {
+        /// A flow id: its response, decoded.
+        #[arg(long, conflicts_with = "file", required_unless_present = "file")]
+        flow: Option<i64>,
+        /// A script file (`-` for stdin).
+        #[arg(long)]
+        file: Option<PathBuf>,
+        /// The flow's response as received, before a hook changed it.
+        #[arg(long, requires = "flow")]
+        original: bool,
+        /// Print the code of this module (its id or name).
+        #[arg(long, conflicts_with_all = ["contains", "out", "strings"])]
+        module: Option<String>,
+        /// Only modules with this text in their id, name or code.
+        #[arg(long)]
+        contains: Option<String>,
+        /// Print only the decoded strings, one per line.
+        #[arg(long, conflicts_with_all = ["out", "contains"])]
+        strings: bool,
+        /// Write each module to a file in this directory, which must be new
+        /// or empty.
         #[arg(long)]
         out: Option<PathBuf>,
     },
@@ -295,6 +323,57 @@ pub(crate) async fn js(cmd: JsCmd, c: &mut Client, out: &Output) -> Result<(), E
                 None => out.ok(&v, || text.to_string()),
             }
         }
+        JsCmd::Unpack {
+            flow,
+            file,
+            original,
+            module,
+            contains,
+            strings,
+            out: to,
+        } => {
+            let mut req = Map::new();
+            if let Some(f) = flow {
+                req.insert("flow".into(), json!(f));
+            }
+            if let Some(p) = file {
+                let bytes = read_input(&p)?;
+                let text = String::from_utf8(bytes)
+                    .map_err(|_| Error::invalid(format!("{} is not UTF-8 text", p.display())))?;
+                req.insert("script".into(), json!(text));
+            }
+            req.insert("original".into(), json!(original));
+            let one = module.is_some();
+            put(&mut req, "module", module);
+            put(&mut req, "contains", contains);
+            if let Some(dir) = to {
+                let v = write_modules(c, req, &dir).await?;
+                out.ok(&v, || {
+                    format!("{} module(s) written to {}", v["files"], dir.display())
+                });
+                return Ok(());
+            }
+            if strings {
+                req.insert("strings".into(), json!(usize::MAX));
+                req.insert("limit".into(), json!(1));
+            }
+            let v = call(c, Op::Unpack, req).await?;
+            if strings {
+                let list = &v["strings"];
+                out.ok(list, || {
+                    let all = list.as_array().into_iter().flatten();
+                    let all: Vec<&str> = all.filter_map(Value::as_str).collect();
+                    all.join("\n")
+                });
+            } else if one {
+                for n in v["notes"].as_array().into_iter().flatten() {
+                    eprintln!("note: {}", n.as_str().unwrap_or(""));
+                }
+                out.ok(&v, || v["text"].as_str().unwrap_or("").to_string());
+            } else {
+                out.ok(&v, || unpack_text(&v));
+            }
+        }
         JsCmd::FetchMaps {
             assets,
             host,
@@ -372,6 +451,57 @@ pub(crate) async fn js(cmd: JsCmd, c: &mut Client, out: &Output) -> Result<(), E
         }
     }
     Ok(())
+}
+
+/// Write the modules a request lists to files in `dir`.
+async fn write_modules(
+    c: &mut Client,
+    mut req: Map<String, Value>,
+    dir: &Path,
+) -> Result<Value, Error> {
+    let fail =
+        |p: &Path, e: std::io::Error| Error::invalid(format!("cannot write {}: {e}", p.display()));
+    req.insert("code".into(), json!(true));
+    let mut v = call(c, Op::Unpack, req.clone()).await?;
+    std::fs::create_dir_all(dir).map_err(|e| fail(dir, e))?;
+    // Nothing of the person's is overwritten, and no link leads elsewhere.
+    if std::fs::read_dir(dir)
+        .map_err(|e| fail(dir, e))?
+        .next()
+        .is_some()
+    {
+        return Err(Error::invalid(format!("{} is not empty", dir.display())));
+    }
+    let mut files = 0;
+    loop {
+        for m in v["modules"].as_array().into_iter().flatten() {
+            let name = m["file"].as_str().unwrap_or("");
+            let to = inside(dir, name)
+                .ok_or_else(|| Error::internal(format!("bad file name {name:?}")))?;
+            if let Some(above) = to.parent() {
+                std::fs::create_dir_all(above).map_err(|e| fail(above, e))?;
+            }
+            write_script(&to, m["code"].as_str().unwrap_or(""))?;
+            files += 1;
+        }
+        let Some(next) = v["next_skip"].as_u64() else {
+            break;
+        };
+        req.insert("skip".into(), json!(next));
+        v = call(c, Op::Unpack, req.clone()).await?;
+    }
+    Ok(json!({
+        "url": v["url"], "format": v["format"], "files": files,
+        "dir": dir.display().to_string(), "notes": v["notes"],
+    }))
+}
+
+/// `name` below `dir`. The daemon makes these names safe; one that would
+/// lead out of the directory is refused here all the same.
+fn inside(dir: &Path, name: &str) -> Option<PathBuf> {
+    let plain = |c: Component<'_>| matches!(c, Component::Normal(_));
+    let name = Path::new(name);
+    (name.components().next().is_some() && name.components().all(plain)).then(|| dir.join(name))
 }
 
 /// Write a script to a file or, for `-`, to stdout, ending with a newline.
@@ -459,6 +589,7 @@ enum Op {
     Items,
     Analyze,
     Beautify,
+    Unpack,
 }
 
 async fn call(c: &mut Client, op: Op, req: Map<String, Value>) -> Result<Value, Error> {
@@ -471,6 +602,7 @@ async fn call(c: &mut Client, op: Op, req: Map<String, Value>) -> Result<Value, 
         Op::Items => c.list_js_items(r).await,
         Op::Analyze => c.analyze_js(r).await,
         Op::Beautify => c.beautify_js(r).await,
+        Op::Unpack => c.unpack_js(r).await,
     };
     serde_json::from_str(&reply.map_err(st)?.into_inner().json)
         .map_err(|e| Error::internal(format!("bad reply: {e}")))
@@ -587,6 +719,53 @@ fn items_text(v: &Value) -> String {
     t.join("\n")
 }
 
+fn unpack_text(v: &Value) -> String {
+    let n = |k: &str| v[k].as_u64().unwrap_or(0);
+    let mut head = match v["format"].as_str() {
+        Some(f) => format!("{f} bundle, {} part(s)", n("total_modules")),
+        None => "no bundle".to_string(),
+    };
+    if n("decoded") > 0 {
+        head += &format!(", {} obfuscated string(s) decoded", n("decoded"));
+    }
+    if n("layers") > 0 {
+        head += &format!(", {} piece(s) of code kept in strings", n("layers"));
+    }
+    let mut t = vec![head];
+    for n in v["notes"].as_array().into_iter().flatten() {
+        t.push(format!("note: {}", n.as_str().unwrap_or("")));
+    }
+    let names = |v: &Value| {
+        let all = v.as_array().into_iter().flatten();
+        let all: Vec<&str> = all.filter_map(Value::as_str).collect();
+        match all.len() {
+            0..=6 => all.join(" "),
+            n => format!("{} and {} more", all[..6].join(" "), n - 6),
+        }
+    };
+    for m in v["modules"].as_array().into_iter().flatten() {
+        let id = m["id"].as_str().unwrap_or("");
+        let mut l = format!(
+            "{:>9}  {:<8} {id}",
+            m["size"].as_u64().unwrap_or(0),
+            m["kind"].as_str().unwrap_or("")
+        );
+        if let Some(name) = m["name"].as_str().filter(|n| *n != id) {
+            l += &format!("  {name}");
+        }
+        for key in ["requires", "exports"] {
+            if m[key].is_array() {
+                l += &format!("  {key}: {}", names(&m[key]));
+            }
+        }
+        if let Some(h) = m["hint"].as_str() {
+            l += &format!("  ({h})");
+        }
+        t.push(l);
+    }
+    t.join("\n")
+}
+
 fn analyze_text(v: &Value) -> String {
     let r = &v["report"];
     let mut t = vec![format!(
@@ -632,4 +811,24 @@ fn analyze_text(v: &Value) -> String {
         t.push(format!("source file: {}", s.as_str().unwrap_or("")));
     }
     t.join("\n")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn module_files_stay_in_their_directory() {
+        let dir = Path::new("out");
+        assert_eq!(
+            inside(dir, "src/app.js"),
+            Some(dir.join("src").join("app.js"))
+        );
+        for bad in ["", "..", "../x.js", "src/../../x.js", "/etc/x.js", "./x.js"] {
+            assert_eq!(inside(dir, bad), None, "{bad}");
+        }
+        if cfg!(windows) {
+            assert_eq!(inside(dir, "C:\\x.js"), None);
+        }
+    }
 }

@@ -49,6 +49,7 @@ mod highlighter;
 mod history;
 mod history_filter;
 mod imports;
+mod js_unpack;
 mod jsminer;
 mod log_table;
 mod logger;
@@ -605,6 +606,8 @@ pub struct App {
     network: network::NetworkUi,
     auth: auth::AuthUi,
     js: jsminer::JsUi,
+    /// The script taken apart in the JS Miner view.
+    unpack: Option<js_unpack::Unpack>,
     /// The Components (vuln) view's state.
     vuln: vuln::VulnUi,
     /// The payload library for the "Insert payload" menu (built-in groups
@@ -795,6 +798,7 @@ impl App {
             proxy_settings: proxy_settings::ProxySettingsUi::default(),
             auth: auth::AuthUi::default(),
             js: jsminer::JsUi::default(),
+            unpack: None,
             vuln: vuln::VulnUi::default(),
             payload_library: std::rc::Rc::new(crate::editor::PayloadLibrary::default()),
             payload_library_asked: false,
@@ -2982,6 +2986,17 @@ impl App {
                 {
                     self.open_js_flow(id);
                 }
+                if self.modules.has_action("jsminer.analyze_flow")
+                    && ui
+                        .button("Unpack JavaScript")
+                        .on_hover_text(
+                            "Split a bundle into its modules and decode the strings of \
+                             obfuscated code",
+                        )
+                        .clicked()
+                {
+                    self.unpack_flow(id);
+                }
                 if ui
                     .button("Access check…")
                     .on_hover_text(
@@ -3446,6 +3461,14 @@ impl App {
                         && ui.button(format!("Show #{id} in JS Miner")).clicked()
                     {
                         self.open_js_flow(id);
+                        ui.close();
+                    }
+                    if self.modules.has_action("jsminer.analyze_flow")
+                        && ui
+                            .button(format!("Unpack the JavaScript of #{id}"))
+                            .clicked()
+                    {
+                        self.unpack_flow(id);
                         ui.close();
                     }
                     if ui
