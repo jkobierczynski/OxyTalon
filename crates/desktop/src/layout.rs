@@ -134,6 +134,7 @@ pub fn icon(view_id: &str) -> &'static str {
         "access" => "🔒",
         "smuggler" => "🚢",
         "dom" => "🌐",
+        "browser" => "👁",
         "upload" => "📤",
         "logger" => "📋",
         "marketplace" => "📦",

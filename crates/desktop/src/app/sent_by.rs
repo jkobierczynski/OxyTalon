@@ -1,5 +1,6 @@
 //! What sent a request, beside it in the flow detail: the call stack a
-//! linked browser reported and the code around the chosen call. The daemon
+//! linked browser reported and the code around the chosen call. The Browser
+//! view shows the calls of a live DOM lead the same way. The daemon
 //! finds and lays out the script (`GetRequestCode`); nothing is fetched.
 
 use std::ops::Range;
@@ -14,6 +15,7 @@ use super::AMBER;
 use super::App;
 use super::history::short_code;
 use super::render_view::RenderEnv;
+use crate::client::{Backend, CodeOf};
 use crate::syntax::{self, Tok};
 
 /// Where to show the script: its flow in History, or JS Miner.
@@ -63,8 +65,8 @@ fn code_of(v: &Value) -> Code {
 /// The panel's state: the call chosen, and its code.
 #[derive(Default)]
 pub(super) struct SentBy {
-    /// The flow and call `code` is for, and whether as served.
-    key: Option<(i64, usize, bool)>,
+    /// What and which call `code` is for, and whether as served.
+    key: Option<(CodeOf, usize, bool)>,
     frame: usize,
     as_served: bool,
     asked: Option<Receiver<Result<Value, String>>>,
@@ -84,9 +86,6 @@ impl SentBy {
         env: &RenderEnv<'_>,
         open: &mut Option<OpenCode>,
     ) {
-        if self.key.is_none_or(|(f, _, _)| f != flow) {
-            self.frame = 0;
-        }
         let s = oxytalon_api::convert::request_source_from_pb(source.clone());
         ui.horizontal_wrapped(|ui| {
             ui.label(RichText::new(short_code(&s.sent_by())).strong())
@@ -101,23 +100,46 @@ impl SentBy {
                 ui.label(RichText::new(format!("page {}", s.page)).weak());
             }
         });
+        self.calls(
+            ui,
+            CodeOf::Flow(flow),
+            &s.stack,
+            env.backend,
+            env.js_miner,
+            open,
+        );
+    }
+
+    /// The calls to choose from, and the code of the chosen one.
+    pub fn calls(
+        &mut self,
+        ui: &mut egui::Ui,
+        of: CodeOf,
+        stack: &[oxytalon_model::SourceFrame],
+        backend: &Backend,
+        js_miner: bool,
+        open: &mut Option<OpenCode>,
+    ) {
+        if self.key.is_none_or(|(k, _, _)| k != of) {
+            self.frame = 0;
+        }
         // One call has nothing to choose from.
-        if s.stack.len() > 1 {
+        if stack.len() > 1 {
             let row = ui.text_style_height(&egui::TextStyle::Body) + ui.spacing().item_spacing.y;
-            let fits = row * (s.stack.len() as f32 + 1.0);
+            let fits = row * (stack.len() as f32 + 1.0);
             crate::panes::Pane::top("sent-by-stack")
                 .resizable(true)
                 .default_size(fits.min(ui.available_height() * 0.35))
                 .min_size(crate::panes::z(40.0))
                 .show(ui, |ui| {
                     ui.set_min_size(ui.available_size());
-                    self.stack(ui, &s.stack);
+                    self.stack(ui, stack);
                 });
             crate::panes::rest(ui, "sent-by-stack", true, |ui| {
-                self.code(ui, flow, env, open);
+                self.code(ui, of, backend, js_miner, open);
             });
         } else {
-            self.code(ui, flow, env, open);
+            self.code(ui, of, backend, js_miner, open);
         }
     }
 
@@ -149,15 +171,16 @@ impl SentBy {
     fn code(
         &mut self,
         ui: &mut egui::Ui,
-        flow: i64,
-        env: &RenderEnv<'_>,
+        of: CodeOf,
+        backend: &Backend,
+        js_miner: bool,
         open: &mut Option<OpenCode>,
     ) {
-        let key = (flow, self.frame, self.as_served);
+        let key = (of, self.frame, self.as_served);
         if self.key != Some(key) {
             self.key = Some(key);
             self.code = None;
-            self.asked = Some(env.backend.request_code(flow, self.frame, self.as_served));
+            self.asked = Some(backend.request_code(of, self.frame, self.as_served));
         }
         if let Some(rx) = &self.asked {
             let answer = match rx.try_recv() {
@@ -201,7 +224,7 @@ impl SentBy {
                 {
                     *open = Some(OpenCode::Flow(id));
                 }
-                if env.js_miner && ui.button("Show in JS Miner").clicked() {
+                if js_miner && ui.button("Show in JS Miner").clicked() {
                     *open = Some(OpenCode::JsMiner(id));
                 }
             }

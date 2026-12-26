@@ -226,6 +226,9 @@ service OxyTalon {
   // the flow that carried the label, before or after it was recorded; a
   // flow's source is never replaced. People only; nothing is sent.
   rpc ReportRequestSources(ReportRequestSourcesRequest) returns (ReportRequestSourcesReply);
+  // What pages of a linked managed browser did with text from outside them
+  // (the live DOM). People only.
+  rpc ReportDomLeads(ReportDomLeadsRequest) returns (ReportDomLeadsReply);
 
   // Live events from the daemon's event bus.
   rpc Subscribe(SubscribeRequest) returns (stream Event);
@@ -437,6 +440,11 @@ service OxyTalon {
   // One page snapshot by id, with its tag-structure tree and, when asked,
   // the serialized DOM as text (a read). JSON {"id", "dom"?, "max_dom"?}.
   rpc DomSnapshot(DomJsonRequest) returns (OrganizerJsonReply);
+  // The live DOM's leads, the one seen last first (crates/core/src/dom_leads.rs).
+  // Leads, not findings: a DOM scan of the page confirms one.
+  rpc ListDomLeads(DomJsonRequest) returns (OrganizerJsonReply);
+  // Forget them all. People only.
+  rpc ClearDomLeads(DomJsonRequest) returns (OrganizerJsonReply);
   // Message panes (Caido's Panes): view tabs of the project's own on
   // messages. The panes in effect, the defaults and whether any are saved
   // (a read). JSON {}.
@@ -1026,7 +1034,8 @@ service OxyTalon {
   // white space changes, and the stored bytes stay as they are. Works with
   // the module off too.
   rpc BeautifyJs(JsJsonRequest) returns (OrganizerJsonReply);
-  // The code of one call in the stack that sent a flow (Flow.source), from
+  // The code of one call in the stack that sent a flow (Flow.source) or that
+  // led to a live DOM lead, from
   // the script or page as it was recorded; minified script is laid out.
   // Nothing is fetched (crates/core/src/source_code.rs).
   rpc GetRequestCode(JsJsonRequest) returns (OrganizerJsonReply);
@@ -3153,6 +3162,7 @@ message Event {
     SearchAlert search_alert = 68;
     NotesChanged notes_changed = 69;
     FlowSourcesKnown flow_sources_known = 70;
+    DomLeadsChanged dom_leads_changed = 71;
   }
 }
 // The findings' suppression rules changed and were applied to the stored
@@ -3174,6 +3184,9 @@ message SearchAlert {
 }
 // A note was written, changed or deleted: call ListNotes again.
 message NotesChanged { int64 id = 1; }
+// A linked browser saw pages use text from outside them, or the leads were
+// cleared: call ListDomLeads again. `new` were not known before.
+message DomLeadsChanged { uint64 new = 1; }
 // A linked browser said what sent these flows: their sent_by, page and tab,
 // as FlowSummary has them. May come before or after their FlowRecorded.
 message FlowSourcesKnown { repeated FlowSourceKnown flows = 1; }
@@ -3578,6 +3591,31 @@ message SourceReport {
     string websocket_key = 2;
   }
   RequestSource source = 3;
+}
+// Text from outside a page that the page made markup, code or an address
+// of. All of it is the page's own: untrusted text.
+message DomLead {
+  string page = 1;
+  // The browser tab, counted from 1 in each launch.
+  uint32 tab = 2;
+  // query, fragment, window_name, referrer, message or storage.
+  string source = 3;
+  // The parameter, message field or storage key.
+  string name = 4;
+  // innerHTML, eval, location, a.href, ...
+  string sink = 5;
+  // The part of the text around the value; empty for storage.
+  string value = 6;
+  // Newest call first, at most 50.
+  repeated SourceFrame stack = 7;
+}
+message ReportDomLeadsRequest {
+  // At most 1000.
+  repeated DomLead leads = 1;
+}
+message ReportDomLeadsReply {
+  // Leads that were not known before.
+  uint32 new = 1;
 }
 message ReportRequestSourcesRequest {
   // At most 1000.

@@ -13,7 +13,10 @@
 //! sink. The break-out strings that actually test execution — the confirmation
 //! markers — are **not** here: the driver plants those from the operator's
 //! table in a later step, so this crate carries no weaponised strings.
+//!
+//! [`live`] is for pages a person browses: it plants nothing and only watches.
 
+pub mod live;
 mod record;
 pub mod scan;
 mod snapshot;

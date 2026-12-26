@@ -3683,6 +3683,16 @@ async fn an_agent_reads_which_code_sent_a_request() {
     engine
         .report_request_sources(&me, vec![SourceReport { key, source }])
         .unwrap();
+    let lead = oxytalon_model::DomLead {
+        page: "http://a.test/cart?note=hi".into(),
+        tab: 2,
+        source: "query".into(),
+        name: "note".into(),
+        sink: "innerHTML".into(),
+        value: "<p>hi there</p>".into(),
+        stack: vec![frame("showNote", None)],
+    };
+    engine.report_dom_leads(&me, vec![lead]).unwrap();
     let port = origin(Default::default()).await;
     let proxy = engine
         .start_proxy(&me, "127.0.0.1:0".parse().unwrap(), false)
@@ -3736,6 +3746,14 @@ async fn an_agent_reads_which_code_sent_a_request() {
         let code = m.ok("flow_source_code", json!({ "flow": row["id"] }));
         assert_eq!((&code["found"], &code["line"]), (&json!(false), &json!(12)));
         assert!(code["notes"][0].as_str().unwrap().contains("recorded"), "{code}");
+
+        // What a page did with outside text, and the code that did it.
+        let list = m.ok("dom_leads_list", json!({ "source": "query", "text": "note" }));
+        let row = &list["leads"][0];
+        assert_eq!((&row["sink"], &row["value"]), (&json!("innerHTML"), &json!("<p>hi there</p>")), "{list}");
+        assert_eq!(m.ok("dom_leads_list", json!({ "sink": "eval" }))["total"], 0);
+        let code = m.ok("flow_source_code", json!({ "lead": row["id"] }));
+        assert_eq!(code["function"], "showNote", "{code}");
         assert_eq!(m.ok("flows_query", json!({ "query": "" }))["flows"].as_array().unwrap().len(), 1);
     })
     .await;

@@ -10,6 +10,7 @@ publish.workspace = true
 [dependencies]
 oxytalon-api.workspace = true
 oxytalon-cdp.workspace = true
+oxytalon-dom.workspace = true
 oxytalon-model.workspace = true
 oxytalon-net.workspace = true
 serde.workspace = true

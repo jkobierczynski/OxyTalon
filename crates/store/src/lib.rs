@@ -25,6 +25,7 @@ pub mod highlight;
 mod imports;
 pub mod jobs;
 pub mod jsminer;
+pub mod leads;
 mod logger;
 mod marks;
 pub mod miner;
@@ -215,6 +216,7 @@ BEGIN SELECT RAISE(ABORT, 'the audit log is append-only'); END;
     notes::MIGRATION,
     jsminer::CHUNKS_MIGRATION,
     sources::MIGRATION,
+    leads::MIGRATION,
 ];
 
 const GENESIS: &str = "0000000000000000000000000000000000000000000000000000000000000000";

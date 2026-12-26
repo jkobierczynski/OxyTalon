@@ -11,7 +11,7 @@ use oxytalon_core::request_source::{MAX_REPORTS, SourceKey, SourceReport};
 use oxytalon_core::source_code::RequestCodeReq;
 use oxytalon_core::{Engine, EventKind, FlowDetail, PAGE_LABEL, SystemScopeSource};
 use oxytalon_model::scope::SystemScope;
-use oxytalon_model::{ErrorCode, Origin, RequestSource, Scope, SourceFrame, SourceKind};
+use oxytalon_model::{DomLead, ErrorCode, Origin, RequestSource, Scope, SourceFrame, SourceKind};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
 
@@ -315,6 +315,7 @@ async fn the_code_of_a_call_is_read_from_the_recorded_traffic() {
             frame,
             as_served,
             lines: 9,
+            ..Default::default()
         })
     };
     let at = |v: &serde_json::Value| {
@@ -387,5 +388,120 @@ async fn the_code_of_a_call_is_read_from_the_recorded_traffic() {
             .flows
             .len(),
         before + 1
+    );
+}
+
+fn lead(source: &str, name: &str, frame: SourceFrame) -> DomLead {
+    DomLead {
+        page: "http://a.test/hello?name=x".into(),
+        tab: 1,
+        source: source.into(),
+        name: name.into(),
+        sink: "innerHTML".into(),
+        value: "Hello x-text".into(),
+        stack: vec![frame],
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn leads_are_kept_shown_found_and_cleared() {
+    let lab = Lab::new().await;
+    let e = &lab.engine;
+    lab.send("/min.js?v=1", "").await;
+    lab.flow("/min.js", |_| true).await;
+    let at_fetch = SourceFrame {
+        function: "placeOrder".into(),
+        url: format!("http://{}/min.js?v=1", lab.origin),
+        line: 1,
+        column: MIN_JS.find("fetch(").unwrap() as u32 + 1,
+        after: None,
+    };
+    let query = lead("query", "name", at_fetch.clone());
+    let mut events = e.subscribe();
+    let told = vec![query.clone(), lead("storage", "token", at_fetch)];
+    assert_eq!(e.report_dom_leads(&me(), told).unwrap(), 2);
+    // Seen again: counted, not new.
+    assert_eq!(e.report_dom_leads(&me(), vec![query]).unwrap(), 0);
+    let mut news = Vec::new();
+    while let Ok(ev) = events.try_recv() {
+        if let EventKind::DomLeadsChanged { new } = ev.kind {
+            news.push(new);
+        }
+    }
+    assert_eq!(news, [2, 0]);
+
+    let list = |r: serde_json::Value| {
+        e.dom_leads_json(serde_json::from_value(r).unwrap())
+            .unwrap()
+    };
+    let all = list(serde_json::json!({}));
+    assert_eq!(all["total"], 2, "{all}");
+    let v = list(serde_json::json!({"source": "query"}));
+    assert_eq!(
+        (&v["total"], &v["leads"][0]["count"]),
+        (&1.into(), &2.into())
+    );
+    let id = v["leads"][0]["id"].as_i64().unwrap();
+    assert_eq!(list(serde_json::json!({"id": id}))["leads"], v["leads"]);
+    // Storage holds sessions: its text is not kept.
+    let v = list(serde_json::json!({"source": "storage"}));
+    assert_eq!(v["leads"][0]["value"], "", "{v}");
+
+    let code = |lead| {
+        e.request_code_json(RequestCodeReq {
+            lead,
+            ..Default::default()
+        })
+    };
+    let v = code(id).unwrap();
+    let text = v["text"].as_str().unwrap();
+    let at = v["mark"]["at"].as_u64().unwrap() as usize;
+    assert!(text[at..].starts_with("fetch("), "{v}");
+    assert_eq!(code(999).unwrap_err().code, ErrorCode::NotFound);
+
+    let search = serde_json::json!({"search": {"text": "x-text", "kinds": ["lead"]}});
+    let found = e
+        .global_search(&me(), &serde_json::from_value(search).unwrap())
+        .unwrap();
+    assert_eq!(found.items.len(), 1);
+    let target = serde_json::to_value(&found.items[0].target).unwrap();
+    assert_eq!(target, serde_json::json!({"type": "lead", "id": id}));
+
+    assert_eq!(e.clear_dom_leads(&me()).unwrap()["cleared"], 2);
+    assert_eq!(list(serde_json::json!({}))["total"], 0);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn only_a_persons_browser_reports_and_clears_leads() {
+    let lab = Lab::new().await;
+    let e = &lab.engine;
+    let one = || lead("query", "name", SourceFrame::default());
+    let agent = Origin::Agent("helper".into());
+    let code = |r: Result<usize, oxytalon_model::Error>| r.unwrap_err().code;
+    assert_eq!(
+        code(e.report_dom_leads(&agent, vec![one()])),
+        ErrorCode::PermissionDenied
+    );
+    let many = vec![one(); oxytalon_core::dom_leads::MAX_LEADS + 1];
+    assert_eq!(
+        code(e.report_dom_leads(&me(), many)),
+        ErrorCode::InvalidArgument
+    );
+    assert_eq!(e.dom_leads_json(Default::default()).unwrap()["total"], 0);
+
+    e.report_dom_leads(&me(), vec![one()]).unwrap();
+    assert_eq!(
+        e.clear_dom_leads(&agent).unwrap_err().code,
+        ErrorCode::PermissionDenied
+    );
+    assert_eq!(e.dom_leads_json(Default::default()).unwrap()["total"], 1);
+    e.set_module_enabled(&me(), "browser", false).unwrap();
+    assert_eq!(
+        code(e.report_dom_leads(&me(), vec![one()])),
+        ErrorCode::PermissionDenied
+    );
+    assert_eq!(
+        e.dom_leads_json(Default::default()).unwrap_err().code,
+        ErrorCode::PermissionDenied
     );
 }

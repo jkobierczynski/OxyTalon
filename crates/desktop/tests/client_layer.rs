@@ -2394,7 +2394,7 @@ fn extensions_through_the_client_layer() {
 
 #[test]
 fn js_miner_through_the_client_layer() {
-    use oxytalon_desktop::client::JsKind;
+    use oxytalon_desktop::client::{CodeOf, JsKind};
 
     let dir = tempfile::tempdir().unwrap();
     let project = oxytalon_core::create_project(&dir.path().join("p")).unwrap();
@@ -2465,9 +2465,20 @@ fn js_miner_through_the_client_layer() {
     assert!(got.unwrap_err().contains('7'));
 
     // Nor the code that sent it.
-    let rx = h.backend.request_code(7, 0, false);
+    let rx = h.backend.request_code(CodeOf::Flow(7), 0, false);
     let got = rx.recv_timeout(Duration::from_secs(20)).unwrap();
     assert!(got.unwrap_err().contains('7'));
+    let rx = h.backend.request_code(CodeOf::Lead(8), 0, false);
+    let got = rx.recv_timeout(Duration::from_secs(20)).unwrap();
+    assert!(got.unwrap_err().contains('8'));
+
+    // What pages did with outside text: none yet, and none to clear.
+    let rx = h.backend.dom_leads(false, serde_json::json!({"text": "x"}));
+    let got = rx.recv_timeout(Duration::from_secs(20)).unwrap().unwrap();
+    assert_eq!(got["total"], 0, "{got}");
+    let rx = h.backend.dom_leads(true, serde_json::json!({}));
+    let got = rx.recv_timeout(Duration::from_secs(20)).unwrap().unwrap();
+    assert_eq!(got["cleared"], 0, "{got}");
 
     // An unknown kind is refused by name.
     h.backend

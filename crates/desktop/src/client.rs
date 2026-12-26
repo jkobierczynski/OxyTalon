@@ -390,6 +390,14 @@ pub enum SearchCall {
     ResolveAlerts,
 }
 
+/// Whose call stack [`Backend::request_code`] shows the code of.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CodeOf {
+    Flow(i64),
+    /// A lead of the live DOM.
+    Lead(i64),
+}
+
 /// A marketplace call (polled by the caller). Only `AddRegistry`,
 /// `Refresh`, `Review` and `Install` make the daemon contact a registry, and
 /// `CheckDaily` lets it do so once a day.
@@ -4588,17 +4596,41 @@ impl Backend {
         })
     }
 
-    /// The code of call `frame` in the stack that sent a flow
-    /// (`GetRequestCode`). Polled by the flow detail.
+    /// The live DOM's leads (`ListDomLeads`), or forget them all
+    /// (`ClearDomLeads`). Polled by the Browser view.
+    pub fn dom_leads(
+        &self,
+        clear: bool,
+        req: serde_json::Value,
+    ) -> Receiver<Result<serde_json::Value, String>> {
+        self.polled(move |mut c| async move {
+            let r = pb::DomJsonRequest {
+                json: req.to_string(),
+            };
+            let reply = match clear {
+                true => c.clear_dom_leads(r).await?,
+                false => c.list_dom_leads(r).await?,
+            };
+            serde_json::from_str(&reply.into_inner().json)
+                .map_err(|e| Status::internal(format!("live DOM reply: {e}")))
+        })
+    }
+
+    /// The code of call `frame` in the stack that sent a flow or made a
+    /// lead (`GetRequestCode`). Polled by the view that shows it.
     pub fn request_code(
         &self,
-        flow: i64,
+        of: CodeOf,
         frame: usize,
         as_served: bool,
     ) -> Receiver<Result<serde_json::Value, String>> {
         self.polled(move |mut c| async move {
+            let (what, id) = match of {
+                CodeOf::Flow(id) => ("flow", id),
+                CodeOf::Lead(id) => ("lead", id),
+            };
             let req = serde_json::json!({
-                "flow": flow, "frame": frame, "lines": 200, "as_served": as_served,
+                what: id, "frame": frame, "lines": 200, "as_served": as_served,
             });
             let r = c
                 .get_request_code(pb::JsJsonRequest {

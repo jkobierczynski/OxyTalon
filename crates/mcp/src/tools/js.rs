@@ -95,15 +95,16 @@ pub(super) fn tools() -> Vec<Tool> {
         ro(
             "flow_source_code",
             "Read the code that sent a request",
-            "For a flow whose source flow_get shows (requests of a linked managed browser): the script around one call of its stack, found in the recorded traffic, with the call's line in mark. Minified script is laid out; line numbers are then those of the laid-out text. Nothing is fetched: a script that was not recorded gives found = false and why in notes.",
+            "For a flow whose source flow_get shows (requests of a linked managed browser), or a live DOM lead of dom_leads_list: the script around one call of its stack, found in the recorded traffic, with the call's line in mark. Minified script is laid out; line numbers are then those of the laid-out text. Nothing is fetched: a script that was not recorded gives found = false and why in notes.",
             obj(
                 json!({
-                    "flow": { "type": "integer" },
-                    "frame": { "type": "integer", "description": "Which call in source.stack, 0 the newest (default)." },
+                    "flow": { "type": "integer", "description": "The flow, or give lead." },
+                    "lead": { "type": "integer", "description": "A lead of dom_leads_list, instead of a flow." },
+                    "frame": { "type": "integer", "description": "Which call in the stack, 0 the newest (default)." },
                     "lines": { "type": "integer", "description": "Lines around the call (default 40, at most 100)." },
                     "as_served": { "type": "boolean", "description": "Leave minified script as it was served." }
                 }),
-                &["flow"],
+                &[],
             ),
         ),
     ]
@@ -124,7 +125,7 @@ pub(super) async fn call(ctx: &Ctx, name: &str, a: &Args<'_>) -> Option<R> {
         ),
         "js_analyze" => (Op::Analyze, &["script", "url", "kind"], &["flow"]),
         "js_beautify" => (Op::Beautify, &["script"], &["flow", "from_line", "lines"]),
-        "flow_source_code" => (Op::RequestCode, &[], &["flow", "frame", "lines"]),
+        "flow_source_code" => (Op::RequestCode, &[], &["flow", "lead", "frame", "lines"]),
         _ => return None,
     };
     let mut req = Map::new();
@@ -160,7 +161,9 @@ pub(super) async fn call(ctx: &Ctx, name: &str, a: &Args<'_>) -> Option<R> {
         req.insert("max_bytes".into(), json!(BEAUTIFY_BYTES));
     }
     if matches!(op, Op::RequestCode) {
-        if let Err(e) = a.req_int("flow") {
+        if !req.contains_key("lead")
+            && let Err(e) = a.req_int("flow")
+        {
             return Some(Err(e));
         }
         match a.bool("as_served") {

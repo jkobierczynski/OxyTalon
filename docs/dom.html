@@ -113,7 +113,16 @@ oxytalon dom snapshot 40 --dom         <span class="c"># the tag tree, and the s
 <h2 id="dom-desktop">29.5 Desktop and agents</h2>
 <p><strong>DOM scan…</strong> on History flows and Site map nodes opens a dialog with the URLs (one per line) and the limits, with Preview and Start; the <strong>DOM</strong> view takes a URL too and browses a scan's captured structures: pick a structure, then a page, and its tag tree opens as collapsible nodes (<strong>Show DOM</strong> for the markup). The job shows on the Dashboard, findings in Findings. Agents use <code>dom_scan_start</code> (one approval; the cost is <code>max_requests</code>) and the read-only <code>dom_shapes_list</code>, <code>dom_snapshots_list</code> and <code>dom_snapshot_get</code>.</p>
 
-<h2 id="dom-lab">29.6 Lab walkthrough</h2>
+<h2 id="dom-live">29.6 Live leads while you browse</h2>
+<p>A scan loads the pages you name. The managed browser also tells what the pages do that you visit yourself, behind a login or deep in a flow: text from the address, <code>window.name</code>, the referrer, a web message or storage that ended up in a call such as <code>innerHTML</code>, <code>eval</code>, a link or <code>location</code>. The desktop's <strong>Browser</strong> view lists them as they happen, with the calls behind each and the script around them.</p>
+<img src="screenshots/desktop/browser-leads.png" alt="The Browser view with leads from the pages visited" style="max-width:100%;border:1px solid #2a3550;border-radius:8px">
+<p>A lead is not a finding: nothing was planted or tried, and the page may clean the text elsewhere. <strong>DOM scan this page…</strong> opens the scan with the page filled in, and the scan confirms it or not. What came from storage is listed by its key only, because storage holds sessions and tokens. This works without the <code>dom</code> module; only the scan needs it.</p>
+<pre>oxytalon dom leads --sink innerHTML    <span class="c"># the one seen last first; --source, --text, --tab</span>
+oxytalon dom lead-code 7               <span class="c"># the script around the call, from recorded traffic</span>
+oxytalon dom clear-leads               <span class="c"># forget them all</span></pre>
+<p>Agents read them with <code>dom_leads_list</code>.</p>
+
+<h2 id="dom-lab">29.7 Lab walkthrough</h2>
 <ol>
 <li>Enable the module and make sure a Chromium-family browser is on the daemon's machine (a <code>--dry-run</code> names the browser it found).</li>
 <li>Scan a handful of Mutillidae and DVWA pages that build content in JavaScript, at <code>--rate 5</code>. Metasploitable's apps are mostly server-rendered, so expect few or no DOM findings; the captured structures still show how many distinct page templates each app has.</li>

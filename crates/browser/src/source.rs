@@ -10,8 +10,9 @@
 use std::collections::{HashMap, VecDeque};
 use std::time::Duration;
 
-use oxytalon_api::{Client, convert, pb};
+use oxytalon_api::{convert, pb};
 use oxytalon_cdp::Event;
+use oxytalon_dom::live::LIVE_NAME;
 use oxytalon_model::source::SOURCE_FRAMES_MAX;
 use oxytalon_model::{RequestSource, SourceFrame, SourceKind};
 use serde_json::Value;
@@ -181,7 +182,7 @@ impl Requests {
         told
     }
 
-    fn tab(&self, session: Option<&str>) -> u32 {
+    pub(crate) fn tab(&self, session: Option<&str>) -> u32 {
         session
             .and_then(|s| self.tabs.get(s))
             .copied()
@@ -216,7 +217,7 @@ fn preflight(of: RequestSource) -> RequestSource {
     }
 }
 
-fn text(v: &Value) -> String {
+pub(crate) fn text(v: &Value) -> String {
     v.as_str().unwrap_or("").to_string()
 }
 
@@ -229,13 +230,15 @@ fn place(v: &Value) -> u32 {
 
 /// The calls of a stack trace, newest first, through the earlier tasks that
 /// led to it (`await`, timers, promises).
-fn frames(stack: &Value) -> Vec<SourceFrame> {
+pub(crate) fn frames(stack: &Value) -> Vec<SourceFrame> {
     let mut out: Vec<SourceFrame> = Vec::new();
     let mut part = stack;
     // Tasks without calls of their own make no frame, so they are counted.
     for task in 0..SOURCE_FRAMES_MAX {
         let calls = part["callFrames"].as_array().map_or(&[][..], Vec::as_slice);
-        for (i, c) in calls.iter().enumerate() {
+        // The watching script's own calls are not the page's.
+        let calls = calls.iter().filter(|c| c["url"] != LIVE_NAME);
+        for (i, c) in calls.enumerate() {
             if out.len() == SOURCE_FRAMES_MAX {
                 return out;
             }
@@ -258,24 +261,24 @@ fn frames(stack: &Value) -> Vec<SourceFrame> {
     out
 }
 
-/// Send reports to the daemon as they come, until the link ends. One that
-/// cannot be delivered is dropped: the traffic is recorded without it.
-pub(crate) async fn report(mut client: Client, mut reports: mpsc::Receiver<pb::SourceReport>) {
+/// Send what the browser tells to the daemon as it comes, until the link
+/// ends. What cannot be delivered is dropped: the traffic is recorded without
+/// it.
+pub(crate) async fn report<T, R>(
+    mut told: mpsc::Receiver<T>,
+    mut send: impl AsyncFnMut(Vec<T>) -> Result<R, tonic::Status>,
+) {
     let mut batch = Vec::new();
-    while reports.recv_many(&mut batch, BATCH).await > 0 {
+    while told.recv_many(&mut batch, BATCH).await > 0 {
         if batch.len() < BATCH {
             tokio::time::sleep(COLLECT).await;
             while batch.len() < BATCH
-                && let Ok(r) = reports.try_recv()
+                && let Ok(r) = told.try_recv()
             {
                 batch.push(r);
             }
         }
-        let sent = client
-            .report_request_sources(pb::ReportRequestSourcesRequest {
-                reports: std::mem::take(&mut batch),
-            })
-            .await;
+        let sent = send(std::mem::take(&mut batch)).await;
         // An older daemon does not know the call.
         if matches!(sent, Err(e) if e.code() == tonic::Code::Unimplemented) {
             return;

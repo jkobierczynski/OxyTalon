@@ -905,6 +905,127 @@ async fn a_linked_browser_says_which_code_sent_each_request() {
     stop(pid);
 }
 
+/// What the pages of a linked browser do with text from outside them is kept
+/// as leads: markup, code made from text (with what the text was cut into),
+/// an address, a frame's message and storage. Pages that use the same text
+/// safely give none, and the pages cannot see that they are watched.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_linked_browser_tells_what_pages_do_with_outside_text() {
+    if browser().is_none() {
+        return;
+    }
+    let dir = tempdir();
+    let (p, _engine) = serve_project(dir.path()).await;
+    let ca = dir.path().join("other-ca");
+    let origin = https_site(untrusted_leaf(&ca), |target| {
+        let path = target.split('?').next().unwrap_or(target);
+        match path {
+            "/start" => Some((
+                "text/html",
+                "<!doctype html>\n<div id=a></div><script src=/app.js></script>\n\
+                 <iframe src=/safe?said=friendly></iframe>"
+                    .into(),
+            )),
+            "/app.js" => Some((
+                "text/javascript",
+                "const q = new URLSearchParams(location.search);\n\
+                 function greet() { document.getElementById('a').innerHTML = '<b>' + q.get('name') + '</b>' }\n\
+                 function calc() { eval('var sum = \"' + q.get('sum') + '\"') }\n\
+                 onmessage = function hear(e) { document.getElementById('a').innerHTML = e.data.say };\n\
+                 localStorage.setItem('shown', 'remembered text');\n\
+                 function recall() { document.getElementById('a').innerHTML = localStorage.getItem('shown') }\n\
+                 greet(); calc(); recall();\n\
+                 fetch('/seen?' + ['__oxlive', 'oxytalon'].filter(n => n in window).length);\n\
+                 addEventListener('load', () => { postMessage({ say: 'a message text' }, '*');\n\
+                 setTimeout(function leave() { location.assign(q.get('next')) }, 700) });\n"
+                    .into(),
+            )),
+            "/safe" => Some((
+                "text/html",
+                "<p id=a></p><script>document.getElementById('a').textContent = \
+                 new URLSearchParams(location.search).get('said')</script>"
+                    .into(),
+            )),
+            "/landed" => Some(("text/html", "<p>here</p>".into())),
+            _ => None,
+        }
+    })
+    .await;
+    let base = format!("https://127.0.0.1:{}", origin.port);
+    let url = format!("{base}/start?name=grace-hopper&sum=forty-two&next=/landed");
+    let pp = p.clone();
+    let (code, v) = blocking(move || {
+        let args = ["browser", "--url", &url, "--browser-arg=--headless=new"];
+        oxy(&pp, &args, Duration::from_secs(90))
+    })
+    .await;
+    assert_eq!(code, 0, "{v}");
+    let pid = v["data"]["launched"]["pid"].as_u64().unwrap() as u32;
+    let q = async |args: &[&str]| {
+        let (pp, args) = (p.clone(), args.iter().map(|a| a.to_string()));
+        let args: Vec<String> = args.collect();
+        blocking(move || {
+            let args: Vec<&str> = args.iter().map(String::as_str).collect();
+            let (code, v) = oxy(&pp, &args, Duration::from_secs(30));
+            assert_eq!(code, 0, "{v}");
+            v["data"].clone()
+        })
+        .await
+    };
+
+    let wanted = [
+        ("query", "name", "innerHTML", "grace-hopper", "greet"),
+        ("query", "sum", "eval", "forty-two", "calc"),
+        ("query", "next", "location", "/landed", "leave"),
+        ("message", "say", "innerHTML", "a message text", "hear"),
+        ("storage", "shown", "innerHTML", "", "recall"),
+    ];
+    let deadline = Instant::now() + Duration::from_secs(60);
+    let leads = loop {
+        let v = q(&["dom", "leads"]).await;
+        let leads = v["leads"].as_array().unwrap().clone();
+        if leads.len() >= wanted.len() {
+            break leads;
+        }
+        assert!(Instant::now() < deadline, "too few: {v}");
+        tokio::time::sleep(Duration::from_millis(200)).await;
+    };
+    // Late ones would show by now: the page after it has loaded.
+    origin.wait_for("/landed").await;
+    for (source, name, sink, value, by) in wanted {
+        let l = leads
+            .iter()
+            .find(|l| l["source"] == source && l["sink"] == sink && l["name"] == name)
+            .unwrap_or_else(|| panic!("no {source} {name} -> {sink}: {leads:?}"));
+        assert!(l["value"].as_str().unwrap().contains(value), "{l}");
+        assert_eq!(l["stack"][0]["function"], by, "{l}");
+        assert_eq!(l["tab"], 1, "{l}");
+        assert!(
+            l["page"]
+                .as_str()
+                .unwrap()
+                .starts_with(&format!("{base}/start")),
+            "{l}"
+        );
+        // What storage holds may be a login: its text is not kept.
+        assert!(!l.to_string().contains("remembered"), "{l}");
+        // The code itself, from the traffic recorded.
+        let code = q(&["dom", "lead-code", &l["id"].to_string()]).await;
+        assert_eq!(code["function"], by, "{code}");
+        assert!(code["text"].as_str().unwrap().contains(by), "{code}");
+    }
+    assert_eq!(leads.len(), wanted.len(), "{leads:?}");
+    // The page finds nothing of the watching in its window.
+    let seen = origin.wait_for("/seen").await;
+    assert!(seen.starts_with("GET /seen?0 "), "{seen}");
+
+    let v = q(&["dom", "leads", "--sink", "eval"]).await;
+    assert_eq!(v["total"], 1, "{v}");
+    assert_eq!(q(&["dom", "clear-leads"]).await["cleared"], wanted.len());
+    assert_eq!(q(&["dom", "leads"]).await["total"], 0);
+    stop(pid);
+}
+
 /// Why a browser cannot be opened comes from the background process in its
 /// own words, and nothing is left running.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

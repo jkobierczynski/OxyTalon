@@ -766,6 +766,17 @@ impl OxyTalon for Service {
         }))
     }
 
+    async fn report_dom_leads(
+        &self,
+        req: Request<pb::ReportDomLeadsRequest>,
+    ) -> Result<Response<pb::ReportDomLeadsReply>, Status> {
+        let actor = self.actor(&req);
+        let leads = req.into_inner().leads;
+        let leads = leads.into_iter().map(convert::dom_lead_from_pb).collect();
+        let new = blocking(&self.engine, move |e| e.report_dom_leads(&actor, leads)).await?;
+        Ok(Response::new(pb::ReportDomLeadsReply { new: new as u32 }))
+    }
+
     type SubscribeStream = EventStream;
 
     async fn subscribe(
@@ -3616,6 +3627,26 @@ impl OxyTalon for Service {
         let r = from_json(&req.into_inner().json, "DOM snapshot request")?;
         Ok(json_reply(
             &blocking(&self.engine, move |e| e.dom_snapshot_json(r)).await?,
+        ))
+    }
+
+    async fn list_dom_leads(
+        &self,
+        req: Request<pb::DomJsonRequest>,
+    ) -> Result<Response<pb::OrganizerJsonReply>, Status> {
+        let r = from_json(&req.into_inner().json, "DOM leads request")?;
+        Ok(json_reply(
+            &blocking(&self.engine, move |e| e.dom_leads_json(r)).await?,
+        ))
+    }
+
+    async fn clear_dom_leads(
+        &self,
+        req: Request<pb::DomJsonRequest>,
+    ) -> Result<Response<pb::OrganizerJsonReply>, Status> {
+        let actor = self.actor(&req);
+        Ok(json_reply(
+            &blocking(&self.engine, move |e| e.clear_dom_leads(&actor)).await?,
         ))
     }
 
