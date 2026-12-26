@@ -1016,7 +1016,7 @@ oxytalon active scan --from-flow 41 --from-flow 42
 ![Imports tab: the Swagger Petstore imported against a local lab, each request with its flow id and operation](screenshots/desktop/imports.png)
 
 - **Desktop.** The **Imports** tab does the same. Type the file's path or drop the file on the window, optionally set a base URL, then press **Preview** or **Import**. The file is read on your machine, so this works with a remote daemon too. Each import lists its requests: click one to open it in History. **Show in History** filters History to the import's requests, and **Active scan…** plans a scan over all of them. You review the plan before anything is sent.
-- **Agents.** Agents use the MCP tool `api_import`, giving the file as `path` or `content`, plus `imports_list` and `import_get`. All five formats work there too.
+- **Agents.** Agents use the MCP tool `api_import`, giving the file as `path` or `content`, plus `imports_list` and `import_get`. All five formats work there too. An agent's import waits for approval, except of files inside the folder a person opened for agents (`oxytalon agent policy set --import-dir DIR`) or of text it gives as `content`.
 
 - **Postman collections (v2.x).** Each request in the collection, folders included, becomes a stored request. `{{variables}}` are filled from the collection's `variable` entries, and `--env FILE` (a Postman environment export) overrides them with its enabled values. Auth settings and bodies (raw, URL-encoded, form-data) are kept.
 - **GraphQL introspection.** Save the JSON an introspection query returns (`data.__schema` or a bare `__schema`) and import it with `--base-url` set to the endpoint (`/graphql` when the URL has no path). Each query root field becomes a `POST` with a generated document that selects scalar and enum fields a few levels deep, with example arguments built from the schema. Mutations are left out unless `--include-unsafe`; subscriptions are not imported.
@@ -1387,14 +1387,17 @@ Each tool carries `readOnlyHint`, `destructiveHint`, `idempotentHint` and `openW
 
 Every API call can name its caller an agent (`x-oxytalon-actor: agent:NAME`; the MCP server always does, with `--agent-name` or the MCP client's own name). The daemon records that actor: flows the agent sends have origin `agent:NAME` (`oxytalon flows query 'origin~"agent:"'`), and its calls appear under that actor in the audit log.
 
-Calls by an agent that send traffic or change state pass the project's agent policy: replay sends and deletes; intercept forward, drop and on/off; every match-and-replace change; finding status changes; enabling or disabling a passive check; starting any job (fuzz, race, crawl, content discovery, Sequencer capture, active scan, template scan) and resuming one; access checks (run, horizontal, vertical); comparing identities; WebSocket sends; session profile changes and macro runs. Importing an API and minting an OAST payload send nothing to a target and are not held.
+Calls by an agent that send traffic or change state pass the project's agent policy: replay sends and deletes; intercept forward, drop and on/off; every match-and-replace change; finding status changes; enabling or disabling a passive check; starting any job (fuzz, race, crawl, content discovery, Sequencer capture, active scan, template scan) and resuming one; access checks (run, horizontal, vertical); comparing identities; WebSocket sends; session profile changes and macro runs. Minting an OAST payload sends nothing to a target and is not held.
 
 - **ask** (the default): the action is held as a *pending approval* until a person approves or rejects it. Sends are held with a copy of the exact bytes and target; the approved send uses that copy, whatever happened to the session since.
 - **auto**: allowed without asking, within scope and budget.
+- **Always held, in both modes**: looking up a host name that neither the scope nor the project knows (a DNS query can carry data out to whoever runs the name's server; an approved name stays known until the daemon stops), and importing a file from outside the folder opened with `--import-dir`. With a scope of addresses only, a redirect to a new name is refused for an agent until the name's scope check is approved.
 - **Budget**: at most N requests (sends) per agent name per rolling hour (default 100; 0 is no limit). An exhausted budget refuses further sends with `permission_denied` in both modes. Counts are kept in memory and reset when the daemon restarts.
 - **Kill switch**: refuses every agent call, reads included, and rejects everything pending. It is stored in the project, so a restarted daemon keeps agents stopped.
 
 Reads never need approval. Creating and editing replay sessions do not either: they send nothing, and the send that follows shows the bytes for approval. Agents can never open engagements, change scope, start or stop the proxy, stop the daemon, change the policy or decide approvals. An approval never widens scope: an approved out-of-scope send is still refused by the connector, recorded as a flow and audited.
+
+**Text from targets.** A page can hold text written to mislead the AI that reads it. Every MCP result says so in `untrusted`; characters nobody sees (terminal codes, zero-width letters, text direction marks) are written as codes such as `\u{200b}`, in message bytes as `\xNN` with `encoding: "escaped"`; and `possible_injection` names places that read as orders to an AI. That search knows common wordings only, and does not decode Base64 or the like, so its silence proves nothing. The CLI shows the same characters as codes in what it prints for people, and approvals show message bytes behind a `|`, so that nothing in them can pass for a line of the approval; `--raw` and JSON output stay exact.
 
 While an action waits, the MCP tool call blocks (with progress notifications when the client sent a `progressToken`) for up to `--approval-wait` seconds (default 60; a call's `wait_s` can shorten it), then returns `{"status":"pending","approval_id":7,...}`; the agent polls with `approval_status`. When approved, the call returns the action's result (for a send, the response); when rejected, an error with code `rejected` and the person's reason.
 
@@ -1406,6 +1409,7 @@ oxytalon approvals approve 7                        # runs it now, as the agent;
 oxytalon approvals reject 7 --reason "too noisy, use HEAD"
 oxytalon agent policy show
 oxytalon agent policy set --mode auto --max-requests-per-hour 30
+oxytalon agent policy set --import-dir ~/work/api-docs   # agents import from here without asking
 oxytalon agent stop --reason "client asked to pause"   # kill switch
 oxytalon agent resume
 ```

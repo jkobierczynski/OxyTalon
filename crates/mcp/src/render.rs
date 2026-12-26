@@ -7,6 +7,7 @@
 //! byte range shown, and a hint naming the call that reads on.
 
 use oxytalon_api::pb;
+use oxytalon_model::text::{has_hidden, replace_hidden};
 use serde_json::{Value, json};
 
 /// Hard cap on the JSON text of one tool result.
@@ -30,17 +31,30 @@ pub const MAX_FIELD: usize = 512;
 
 /// Printable text for some bytes, how it is encoded, and how many of the
 /// bytes it covers. UTF-8 is returned as is (a character cut at the end is
-/// left for the next slice); anything else is escaped (`\r`, `\n`, `\t`,
-/// `\\`, `\xNN`).
+/// left for the next slice), unless it holds characters nobody sees; those
+/// and anything that is not text are escaped (`\r`, `\n`, `\t`, `\\`,
+/// `\xNN`), so that sending the text back gives the same bytes.
 pub fn bytes_text(b: &[u8]) -> (String, &'static str, usize) {
     match std::str::from_utf8(b) {
-        Ok(s) => (s.to_string(), "utf8", b.len()),
+        Ok(s) => text(s),
         Err(e) if e.error_len().is_none() && e.valid_up_to() + 4 > b.len() => {
-            let n = e.valid_up_to();
-            (String::from_utf8_lossy(&b[..n]).into_owned(), "utf8", n)
+            text(std::str::from_utf8(&b[..e.valid_up_to()]).unwrap_or_default())
         }
         Err(_) => (escape(b), "escaped", b.len()),
     }
+}
+
+fn text(s: &str) -> (String, &'static str, usize) {
+    if !has_hidden(s) {
+        return (s.to_string(), "utf8", s.len());
+    }
+    let doubled = s.replace('\\', "\\\\");
+    let shown = replace_hidden(&doubled, |c, out| {
+        for b in c.encode_utf8(&mut [0; 4]).bytes() {
+            out.push_str(&format!("\\x{b:02x}"));
+        }
+    });
+    (shown.into_owned(), "escaped", s.len())
 }
 
 /// Escape bytes as printable ASCII (reversed by [`unescape`]).
@@ -275,6 +289,18 @@ mod tests {
         // A character cut at the end of a slice is left for the next one.
         let s = "aé".as_bytes();
         assert_eq!(bytes_text(&s[..2]), ("a".into(), "utf8", 1));
+    }
+
+    #[test]
+    fn hidden_characters_show_and_round_trip() {
+        let raw = "GET /\\a HTTP/1.1\r\nX: ig\u{200b}nóre\u{1b}[2J\r\n\r\n".as_bytes();
+        let (t, enc, n) = bytes_text(raw);
+        assert_eq!((enc, n), ("escaped", raw.len()));
+        assert_eq!(
+            t,
+            "GET /\\\\a HTTP/1.1\r\nX: ig\\xe2\\x80\\x8bnóre\\x1b[2J\r\n\r\n"
+        );
+        assert_eq!(unescape(&t).unwrap(), raw);
     }
 
     #[test]
