@@ -836,6 +836,20 @@ impl FlowReader {
             .map_err(db_err)
     }
 
+    /// Whether captured traffic names `host`: a flow that has an address, so
+    /// the name was looked up already, or one that no agent recorded. An
+    /// agent's import alone does not make a name known.
+    pub fn knows_host(&self, host: &str) -> Result<bool, Error> {
+        self.conn
+            .query_row(
+                "SELECT EXISTS (SELECT 1 FROM flows WHERE lower(host) = lower(?1) \
+                 AND (ip IS NOT NULL OR origin NOT LIKE 'agent:%'))",
+                [host],
+                |r| r.get(0),
+            )
+            .map_err(db_err)
+    }
+
     /// The component that sent a flow (`crawler`, `active`, ...), if tagged.
     pub fn flow_component(&self, id: i64) -> Result<Option<String>, Error> {
         self.conn

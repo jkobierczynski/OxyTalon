@@ -27,6 +27,7 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
 use crate::active::ActiveSpec;
+use crate::agent_names::{Standing, hosts_of};
 use crate::jobs::{FuzzSpec, JobOp, JobSource, RaceSpec};
 use crate::replay::{ReplaySendOptions, ReplaySendResult};
 use crate::session::{CheckRun, MacroRun, SessionChange, SessionProfile, SessionSel, describe_use};
@@ -347,6 +348,13 @@ pub enum Action {
     TemplateDirsSet {
         dirs: Vec<std::path::PathBuf>,
     },
+    /// Look a name new to the project up and check its scope. Held even in
+    /// policy `auto` unless a scope rule covers the name.
+    ScopeCheck {
+        host: String,
+        port: u16,
+        path: Option<String>,
+    },
     JobControl {
         id: i64,
         op: JobOp,
@@ -581,6 +589,7 @@ impl Action {
             Action::WsReplay(_) => "ws.replay",
             Action::TemplateScanStart(_) => "template_scan.start",
             Action::TemplateDirsSet { .. } => "templates.dirs.set",
+            Action::ScopeCheck { .. } => "scope.check",
             Action::JobControl {
                 op: JobOp::Pause, ..
             } => "job.pause",
@@ -650,6 +659,7 @@ pub enum Outcome {
     Highlight(Box<crate::highlight::HighlightRules>),
     Suppress(Box<crate::suppress::SuppressRules>),
     TemplateSettings(Box<crate::templates::TemplateSettings>),
+    ScopeChecked(Box<oxytalon_net::Resolution>),
     InterceptRules(Box<crate::intercept_rules::InterceptRulesView>),
     Module(Box<crate::modules::ModuleInfo>),
     Extension(Box<crate::extensions::ExtensionView>),
@@ -1328,6 +1338,10 @@ impl Engine {
                 spec.resolved = Some(plan.clone());
                 plan.cost()
             }
+            Action::ScopeCheck { host, port, .. } => {
+                hold = self.name_standing(host, *port)? == Standing::New;
+                0
+            }
             Action::TemplateDirsSet { dirs } => {
                 // Refuse a list that would fail before a person sees it.
                 crate::templates::check_dirs_exist(dirs)?;
@@ -1433,7 +1447,7 @@ impl Engine {
             _ if class == ActionClass::Send => 1,
             _ => 0,
         };
-        let verdict = {
+        let mut verdict = {
             let mut a = self.agents();
             let used = a.used(&who, now_ms());
             match verdict_for(&a.policy, class, used, cost) {
@@ -1441,6 +1455,35 @@ impl Engine {
                 v => v,
             }
         };
+        // Names the project has not seen: a person decides, also where the
+        // policy would send at once. One that no rule allows is refused here,
+        // because even the refusal after a lookup would have sent it out.
+        let mut new_names = Vec::new();
+        if class == ActionClass::Send && !matches!(verdict, Verdict::Refuse(_)) {
+            // Copy what a send would send now: an approval is for these
+            // exact bytes.
+            if let Action::ReplaySend {
+                session, snapshot, ..
+            } = &mut action
+            {
+                let r = SessionRef::parse(session)?;
+                *snapshot = Some(Box::new(self.store().replay_session(&r)?));
+            }
+            // What these contact is chosen as they run; each send checks it.
+            let while_running =
+                matches!(action, Action::WorkflowRun(_) | Action::ExtensionCommand(_));
+            for (host, port) in hosts_of(&self.describe(actor, &action)?) {
+                match self.name_standing(&host, port)? {
+                    Standing::Known | Standing::Covered => {}
+                    Standing::New => new_names.push(host),
+                    Standing::Refused(_) if while_running => {}
+                    Standing::Refused(_) => self.may_look_up(actor, &host, port)?,
+                }
+            }
+            if !new_names.is_empty() {
+                verdict = Verdict::Ask;
+            }
+        }
         match verdict {
             Verdict::Refuse(m) => {
                 let _ = self.store().append_audit(
@@ -1452,21 +1495,21 @@ impl Engine {
                 Err(Error::permission_denied(m))
             }
             Verdict::Run => {
+                if let Action::ReplaySend { snapshot, .. } = &mut action {
+                    *snapshot = None;
+                }
                 self.agents().admit_run(&who, class, cost)?;
                 self.execute(actor, action).await.map(Performed::Done)
             }
             Verdict::Ask => {
-                // Copy what a send would send now, so the person approves
-                // these exact bytes.
-                if let Action::ReplaySend {
-                    session, snapshot, ..
-                } = &mut action
-                {
-                    let r = SessionRef::parse(session)?;
-                    *snapshot = Some(Box::new(self.store().replay_session(&r)?));
-                }
                 let mut approval = self.describe(actor, &action)?;
                 approval.cost = cost;
+                if !new_names.is_empty() {
+                    approval.summary.push_str(&format!(
+                        "; looks up {}, new to this project",
+                        new_names.join(", ")
+                    ));
+                }
                 let approval = self.enqueue(approval, action)?;
                 Ok(Performed::Pending(approval))
             }
@@ -2158,6 +2201,22 @@ impl Engine {
                 );
                 (plan.summary(), plan.config())
             }
+            Action::ScopeCheck { host, port, path } => (
+                format!(
+                    "look up {host} and check whether port {port} is in scope; the name itself goes out in the DNS query"
+                ),
+                serde_json::json!({ "host": host, "port": port, "path": path }),
+            ),
+                serde_json::json!({
+                    "files": files,
+                    "bytes": spec.data.len() + spec.env.len(),
+                    "sha256": hex_sha256(&spec.data),
+                    "name": spec.name,
+                    "base_url": spec.base_url,
+                    "include_unsafe": spec.include_unsafe,
+                    "dry_run": spec.dry_run,
+                }),
+            ),
             Action::TemplateDirsSet { dirs } => {
                 let old = self.template_settings().map(|s| s.dirs).unwrap_or_default();
                 let list = |d: &[std::path::PathBuf]| {
@@ -2793,6 +2852,7 @@ impl Engine {
             }),
             "ok",
         )?;
+        self.approve_names(&hosts_of(&approval));
         let result = self.execute(&agent, action).await;
         let outcome = outcome_of(&result);
         let _ = self.store().append_audit(
@@ -3125,6 +3185,10 @@ impl Engine {
                 .start_template_scan(&a, *spec)
                 .await
                 .map(|j| Outcome::Job(Box::new(j))),
+            Action::ScopeCheck { host, port, path } => self
+                .check(&host, port, path.as_deref())
+                .await
+                .map(|r| Outcome::ScopeChecked(Box::new(r))),
             Action::TemplateDirsSet { dirs } => {
                 blocking(Box::new(move |e| {
                     e.set_template_dirs(&a, dirs)

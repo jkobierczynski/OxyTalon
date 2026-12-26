@@ -18,6 +18,7 @@ use oxytalon_store::NewImport;
 pub use oxytalon_store::{ImportDetail, ImportSkipped, ImportSummary};
 use serde::Serialize;
 
+use crate::agent_names::Standing;
 use crate::{Engine, EventKind, cut};
 
 /// An import to run.
@@ -227,6 +228,21 @@ impl Engine {
                     tls: None,
                     error: None,
                     original_request: None,
+            // An agent's file must not make the daemon look up new names.
+            if matches!(actor, Origin::Agent(_))
+                && self.name_standing(&host, port)? != Standing::Known
+            {
+                let reason = match self.name_standing(&host, port)? {
+                    Standing::Refused(why) => why,
+                    _ => "not looked up: this name is new to the project; check its scope to find out (a person may have to approve)".into(),
+                };
+                out_of_scope.push(ImportHost {
+                    host: authority(&host, port),
+                    requests,
+                    reason,
+                });
+                continue;
+            }
                     original_response: None,
                     hooks: vec![HookEvent {
                         stage: "import".into(),

@@ -579,6 +579,9 @@ async fn start(
         for u in urls {
             let parsed = Url::parse(u)
                 .ok_or_else(|| Error::invalid(format!("{u:?} is not an http(s) URL")))?;
+            if let Err(e) = engine.may_look_up(actor, &parsed.host, parsed.port) {
+                return Ok(Some(e.message));
+            }
             if !guard.policy.allows_host(&parsed.host) {
                 return Ok(Some(format!(
                     "{tool} would start at {}, which the policy's hosts do not allow",

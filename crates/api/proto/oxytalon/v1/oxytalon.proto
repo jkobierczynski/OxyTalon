@@ -3118,6 +3118,9 @@ message AddressDecision {
   string ip = 1;
   bool allowed = 2;
   // "system", "engagement" or "working" when refused.
+  // Set when an agent asked about a name the scope rules refuse whatever its
+  // address: why. No DNS query was made, so there are no addresses.
+  string not_looked_up = 5;
   string layer = 3;
   string reason = 4;
 }

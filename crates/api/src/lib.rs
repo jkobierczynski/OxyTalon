@@ -371,20 +371,35 @@ impl OxyTalon for Service {
         &self,
         req: Request<pb::CheckScopeRequest>,
     ) -> Result<Response<pb::CheckScopeReply>, Status> {
+        let actor = self.actor(&req);
         let r = req.into_inner();
         let port = u16::try_from(r.port)
             .ok()
             .filter(|p| *p != 0)
             .ok_or_else(|| to_status(Error::invalid("port must be 1-65535")))?;
-        let res = self
-            .engine
-            .check(&r.host, port, r.path.as_deref())
-            .await
-            .map_err(to_status)?;
+        let path = r.path.as_deref();
+        let res = if matches!(actor, Origin::Agent(_)) {
+            match self
+                .engine
+                .check_as_agent(&actor, &r.host, port, path)
+                .await
+                .map_err(to_status)?
+            {
+                Performed::Done(Outcome::ScopeChecked(res)) => *res,
+                Performed::Done(o) => return Err(unexpected(o)),
+                Performed::Pending(a) => return Err(pending_status(&a)),
+            }
+        } else {
+            self.engine
+                .check(&r.host, port, path)
+                .await
+                .map_err(to_status)?
+        };
         Ok(Response::new(pb::CheckScopeReply {
             allowed: res.any_allowed(),
             addresses: res.addresses.iter().map(convert::address_to_pb).collect(),
             overridden: res.overridden,
+            not_looked_up: res.not_looked_up.unwrap_or_default(),
             upstream: self
                 .engine
                 .connector()

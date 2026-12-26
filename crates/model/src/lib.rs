@@ -21,7 +21,8 @@ pub use flow::{CapturedMessage, FlowId, HookEvent, HttpVersion, NewFlow, Scheme,
 pub use lead::DomLead;
 pub use replay::{FollowRedirects, MAX_REDIRECTS, ReplaySettings};
 pub use scope::{
-    Decision, HostPattern, Layer, PortRange, Rule, Scope, ScopeLayers, SystemScope, Target,
+    Decision, HostPattern, Layer, NameScope, PortRange, Rule, Scope, ScopeLayers, SystemScope,
+    Target,
 };
 pub use source::{RequestSource, SourceFrame, SourceKind};
 pub use ws::{NewWsMessage, WsDirection, WsOpcode};

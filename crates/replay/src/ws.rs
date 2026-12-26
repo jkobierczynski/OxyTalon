@@ -176,6 +176,7 @@ async fn run(
     let names: Vec<&str> = r.host_header.as_deref().into_iter().collect();
     let mut io = connect(
         connector,
+        &opts.origin,
         target,
         &scope_path(&r.target),
         &names,
