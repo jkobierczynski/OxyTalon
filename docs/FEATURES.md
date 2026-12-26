@@ -1371,6 +1371,8 @@ restrict,from="127.0.0.1,::1",command="/usr/local/bin/oxytalon --project /home/m
 
 The steps for Linux, macOS and Windows, and what this does not stop, are in [the documentation](https://jkobierczynski.github.io/OxyTalon/agents.html#agent-account).
 
+**A passphrase for what you do yourself** (`oxytalon lock set|status|change|remove|dismiss`, off by default). With it, every call that does not give it counts as an agent: a program on your account can read, and send or change under the agent policy, but not approve, change the scope or the policy, or stop the daemon (error `locked`). Commands ask in the terminal; scripts give it on standard input with `--passphrase-stdin`. Rejecting an approval and stopping all agents never ask. It holds for all projects of your account on that computer; the file keeps only a salted hash (PBKDF2-SHA-256, 600,000 rounds). The desktop app cannot ask for it yet, so it counts as an agent while the lock is on. It is no boundary against a program that edits the project's files or replaces `oxytalon` itself: that needs an account of its own. [More](https://jkobierczynski.github.io/OxyTalon/agents.html#agent-lock).
+
 The server speaks MCP 2026-07-28 (stateless: each request names its protocol version in `_meta`; `server/discover`) and the earlier revisions back to 2024-11-05 (the `initialize` handshake), newline-delimited JSON-RPC 2.0. Requests run concurrently and `notifications/cancelled` stops one. Logs go to stderr.
 
 **Tools.** 212 built in (plus one per command of each loaded extension), grouped by what they work on (all reads unless marked; *send* = puts traffic on the wire and passes the agent policy; *change* = changes project state and passes the policy):

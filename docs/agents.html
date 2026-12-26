@@ -353,7 +353,7 @@ oxytalon agent resume</pre>
 <img src="screenshots/agent-stopped.png" alt="Agents stopped by the kill switch" style="max-width:100%;border:1px solid #2a3550;border-radius:8px">
 <figcaption>The kill switch on: every agent call is refused until you resume.</figcaption>
 </figure>
-<div class="note"><strong>Attribution is for the record, not a security boundary.</strong> On the local socket the caller declares itself. Anything that can open the socket already has the owner's rights. The policy, approvals and kill switch keep an honest agent, and any instructions injected into it through target content, under supervision. They do not contain a hostile local process. An AI that can also run commands belongs in an account of its own: <a href="#agent-account">§37.4</a>.</div>
+<div class="note"><strong>Attribution is for the record, not a security boundary.</strong> On the local socket the caller declares itself. Anything that can open the socket already has the owner's rights. The policy, approvals and kill switch keep an honest agent, and any instructions injected into it through target content, under supervision. They do not contain a hostile local process. An AI that can also run commands belongs in an account of its own: <a href="#agent-account">§37.4</a>. A passphrase raises the bar where that is not possible: <a href="#agent-lock">§37.5</a>.</div>
 
 <h3 id="agent-account">37.4 An agent that has a shell</h3>
 <p>An AI that can run commands on your own account can do what you can: run <code>oxytalon approvals approve</code>, change the scope, or edit the project's files. A target can try to talk it into that. The way to rule it out is to run the AI under <strong>an account of its own</strong>, and to let that account reach OxyTalon through one SSH key that can start <code>oxytalon mcp</code> and nothing else. The project, the approvals and the policy stay yours.</p>
@@ -427,7 +427,25 @@ icacls $keys /inheritance:r /grant "*S-1-5-32-544:F" /grant "*S-1-5-18:F"</pre>
 <p><strong>In a container</strong> it works the same: put the private key in the container, connect to the host's address instead of <code>localhost</code>, and put the container's address in <code>from=</code>. Do not mount your home folder, the project or the Docker socket into it.</p>
 <div class="note"><strong>What this does not stop.</strong> The AI's account still has its own network: it can send requests with <code>curl</code>, outside OxyTalon, its scope and its records. If the proxy runs, that account can also send through it, within the scope and recorded, but as proxy traffic rather than under the agent's name. Use a firewall rule for that account, or a container without a network of its own, if that matters.</div>
 
-<h3 id="agent-lab">37.5 Lab walkthrough</h3>
+<h3 id="agent-lock">37.5 A passphrase for what you do yourself</h3>
+<p>If the AI has to run on your own account, set a passphrase. From then on every call without it counts as an agent, whoever makes it: a script, an extension in your editor, or an AI that runs <code>oxytalon approvals approve</code>. Without a passphrase nothing changes. It holds for every project of your account on that computer. An account of its own (§37.4) is the stronger answer, and the two work together.</p>
+<pre>oxytalon lock set        <span class="c"># at least 12 characters, typed twice</span>
+oxytalon lock status
+oxytalon lock change
+oxytalon lock remove</pre>
+<table>
+<tr><th>With the lock on</th><th></th></tr>
+<tr><td>Reading</td><td>Never asks.</td></tr>
+<tr><td>Sending and changing</td><td>In a terminal the command asks for the passphrase, each time. A program with no terminal is handled as the agent <code>no-passphrase</code>: under <code>ask</code> what it wants waits for approval, under <code>auto</code> it stays within the scope and the budget.</td></tr>
+<tr><td>What only you may do (approve, scope, engagement, policy, credentials, shell commands, stopping the daemon)</td><td>Needs the passphrase. Without it: error <code>locked</code>.</td></tr>
+<tr><td>Rejecting an approval, stopping all agents</td><td>Never asks.</td></tr>
+</table>
+<p>A script gives the passphrase on its standard input, as the first line: <code>pass show oxytalon | oxytalon --passphrase-stdin approvals approve 3</code>. There is no environment variable and no option for the passphrase itself, because other programs of your account can read both. <strong>The desktop app cannot ask for it yet</strong>, so with the lock on what you do there counts as an agent's.</p>
+<p>Wrong guesses make the next try wait, up to 30 seconds, and are in the audit log (<code>lock.unlock</code>). A program that keeps guessing can therefore make you wait too: end that program.</p>
+<p><strong>Forgotten?</strong> It cannot be recovered. End the daemon by its process id (<code>oxytalon status</code> shows it), delete the file that <code>oxytalon lock status</code> names, and start again. The lock is then off, and OxyTalon says so in each project until you run <code>oxytalon lock dismiss</code> there. If you see that notice and did not delete the file, something else did.</p>
+<div class="note"><strong>What this does not stop.</strong> The passphrase guards the way in through OxyTalon, not your account. A program on your account can still edit the project's files, delete the lock (which OxyTalon then tells you), put another program in the place of <code>oxytalon</code> or record what you type, and send requests with <code>curl</code>. For an AI that a target may turn against you, use an account of its own.</div>
+
+<h3 id="agent-lab">37.6 Lab walkthrough</h3>
 <ol>
 <li>Connect Claude Code (or any client) to the lab project as above, with the policy left at <code>ask</code>.</li>
 <li>Ask it to look at what you captured and find injectable parameters in DVWA. It reads with <code>flows_query</code>, <code>sitemap</code> and <code>flow_get</code>; none of that needs approval.</li>
