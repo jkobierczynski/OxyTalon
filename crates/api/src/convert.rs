@@ -255,6 +255,17 @@ pub fn event_to_pb(e: Event) -> pb::Event {
             new,
         }),
         EventKind::NotesChanged { id } => Kind::NotesChanged(pb::NotesChanged { id }),
+        EventKind::FlowSourcesKnown { flows } => Kind::FlowSourcesKnown(pb::FlowSourcesKnown {
+            flows: flows
+                .into_iter()
+                .map(|f| pb::FlowSourceKnown {
+                    id: f.id,
+                    sent_by: f.sent_by,
+                    page: f.page,
+                    tab: f.tab,
+                })
+                .collect(),
+        }),
         EventKind::ResourcePoolsChanged => Kind::ResourcePoolsChanged(pb::ResourcePoolsChanged {}),
         EventKind::ProxyConnectionChanged => {
             Kind::ProxyConnectionChanged(pb::ProxyConnectionChanged {})

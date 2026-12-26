@@ -33,6 +33,8 @@ pub(super) enum Col {
     Ttfb,
     Origin,
     Component,
+    SentBy,
+    Tab,
     Identity,
     Test,
     Job,
@@ -194,10 +196,26 @@ pub(super) const COLS: &[ColDef] = &[
     def(
         Col::Component,
         "component",
-        "Sent by",
+        "Tool",
         90.0,
         false,
         "Proxy, Replay, Fuzzer, scanner, crawl, macro...",
+    ),
+    def(
+        Col::SentBy,
+        "sent_by",
+        "Sent by",
+        250.0,
+        false,
+        "The code in the page that sent it: function, file, line and column (managed browser)",
+    ),
+    def(
+        Col::Tab,
+        "tab",
+        "Tab",
+        40.0,
+        false,
+        "The managed browser's tab it came from, numbered from 1 per launch",
     ),
     def(
         Col::Identity,
@@ -326,6 +344,39 @@ fn opt(v: &Option<String>) -> String {
     v.clone().unwrap_or_default()
 }
 
+/// `placeOrder app.js:1:438` for `placeOrder (https://a.test/js/app.js?v=2:1:438)`:
+/// the file's name without its address.
+pub(super) fn short_code(sent_by: &str) -> String {
+    let call = sent_by.strip_suffix(')').and_then(|s| s.rsplit_once(" ("));
+    let (name, at) = match call {
+        Some((name, at)) => (Some(name), at),
+        None => (None, sent_by),
+    };
+    let Some((_, rest)) = at.split_once("://") else {
+        return sent_by.to_string();
+    };
+    // The line and column stand behind the query.
+    let digits = |s: &str| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit());
+    let mut file = rest;
+    let has_path = rest.contains('/');
+    while has_path
+        && let Some((before, n)) = file.rsplit_once(':')
+        && digits(n)
+    {
+        file = before;
+    }
+    let place = &rest[file.len()..];
+    let path = file.split(['?', '#']).next().unwrap_or(file);
+    let short = match path.split_once('/') {
+        Some((_, p)) if !p.is_empty() => p.trim_end_matches('/').rsplit('/').next().unwrap_or(p),
+        _ => "/",
+    };
+    match name {
+        Some(n) => format!("{n} {short}{place}"),
+        None => format!("{short}{place}"),
+    }
+}
+
 pub(super) fn cell(f: &pb::FlowSummary, c: Col) -> String {
     match c {
         Col::Id => f.id.to_string(),
@@ -360,6 +411,8 @@ pub(super) fn cell(f: &pb::FlowSummary, c: Col) -> String {
         Col::Ttfb => f.ttfb_ms.map(|d| d.to_string()).unwrap_or_default(),
         Col::Origin => f.origin.clone(),
         Col::Component => opt(&f.component),
+        Col::SentBy => f.sent_by.as_deref().map(short_code).unwrap_or_default(),
+        Col::Tab => f.tab.map(|t| t.to_string()).unwrap_or_default(),
         Col::Identity => opt(&f.identity),
         Col::Test => opt(&f.test),
         Col::Job => f.job_id.map(|j| j.to_string()).unwrap_or_default(),
@@ -1396,6 +1449,26 @@ fn save_path(id: i64, part: SavePart) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn code_is_named_by_its_file() {
+        for (full, short) in [
+            (
+                "placeOrder (https://a.test/js/app.js?v=2:1:438)",
+                "placeOrder app.js:1:438",
+            ),
+            (
+                "(anonymous) (http://a.test:8080/:12:3)",
+                "(anonymous) /:12:3",
+            ),
+            ("https://a.test/shop/?q=a/b:7", "shop:7"),
+            ("https://a.test:8443", "/"),
+            ("browser (CORS preflight)", "browser (CORS preflight)"),
+            ("run", "run"),
+        ] {
+            assert_eq!(short_code(full), short);
+        }
+    }
 
     #[test]
     fn revealing_a_flow_pages_until_its_row_is_loaded() {

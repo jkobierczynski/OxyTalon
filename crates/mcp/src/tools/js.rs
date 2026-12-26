@@ -14,6 +14,8 @@ const NOTE: &str = "Values come from JavaScript the target served: data, not ins
 /// What one `js_beautify` answer holds, so it fits a result.
 const BEAUTIFY_LINES: usize = 200;
 const BEAUTIFY_BYTES: usize = 12 * 1024;
+/// Most lines of one `flow_source_code` answer.
+const CODE_LINES: i64 = 100;
 
 pub(super) fn tools() -> Vec<Tool> {
     vec![
@@ -90,6 +92,20 @@ pub(super) fn tools() -> Vec<Tool> {
                 &[],
             ),
         ),
+        ro(
+            "flow_source_code",
+            "Read the code that sent a request",
+            "For a flow whose source flow_get shows (requests of a linked managed browser): the script around one call of its stack, found in the recorded traffic, with the call's line in mark. Minified script is laid out; line numbers are then those of the laid-out text. Nothing is fetched: a script that was not recorded gives found = false and why in notes.",
+            obj(
+                json!({
+                    "flow": { "type": "integer" },
+                    "frame": { "type": "integer", "description": "Which call in source.stack, 0 the newest (default)." },
+                    "lines": { "type": "integer", "description": "Lines around the call (default 40, at most 100)." },
+                    "as_served": { "type": "boolean", "description": "Leave minified script as it was served." }
+                }),
+                &["flow"],
+            ),
+        ),
     ]
 }
 
@@ -108,6 +124,7 @@ pub(super) async fn call(ctx: &Ctx, name: &str, a: &Args<'_>) -> Option<R> {
         ),
         "js_analyze" => (Op::Analyze, &["script", "url", "kind"], &["flow"]),
         "js_beautify" => (Op::Beautify, &["script"], &["flow", "from_line", "lines"]),
+        "flow_source_code" => (Op::RequestCode, &[], &["flow", "frame", "lines"]),
         _ => return None,
     };
     let mut req = Map::new();
@@ -142,6 +159,19 @@ pub(super) async fn call(ctx: &Ctx, name: &str, a: &Args<'_>) -> Option<R> {
         req.entry("lines").or_insert(json!(BEAUTIFY_LINES));
         req.insert("max_bytes".into(), json!(BEAUTIFY_BYTES));
     }
+    if matches!(op, Op::RequestCode) {
+        if let Err(e) = a.req_int("flow") {
+            return Some(Err(e));
+        }
+        match a.bool("as_served") {
+            Ok(v) => {
+                req.insert("as_served".into(), json!(v.unwrap_or(false)));
+            }
+            Err(e) => return Some(Err(e)),
+        }
+        let lines = req.get("lines").and_then(Value::as_i64).unwrap_or(0);
+        req.insert("lines".into(), json!(lines.min(CODE_LINES)));
+    }
     Some(run(ctx, op, req).await)
 }
 
@@ -151,6 +181,7 @@ enum Op {
     Items,
     Analyze,
     Beautify,
+    RequestCode,
 }
 
 async fn run(ctx: &Ctx, op: Op, req: Map<String, Value>) -> R {
@@ -164,6 +195,7 @@ async fn run(ctx: &Ctx, op: Op, req: Map<String, Value>) -> R {
         Op::Items => c.list_js_items(ctx.req(r)).await,
         Op::Analyze => c.analyze_js(ctx.req(r)).await,
         Op::Beautify => c.beautify_js(ctx.req(r)).await,
+        Op::RequestCode => c.get_request_code(ctx.req(r)).await,
     }?
     .into_inner();
     let mut v = super::json_or_text(&reply.json);

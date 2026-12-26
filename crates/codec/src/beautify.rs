@@ -87,6 +87,33 @@ pub fn beautify_range(src: &[u8], range: Range<usize>) -> Option<Beautified> {
     })
 }
 
+/// A beautified script and where byte `offset` of `src` ended up in it, so a
+/// position a browser gives can be shown in the laid-out text. An offset
+/// between two tokens is where the one before it ends.
+pub fn beautify_at(src: &[u8], offset: usize) -> (Beautified, usize) {
+    if src.len() > u32::MAX as usize / 2 {
+        return (beautify(src), offset.min(src.len()));
+    }
+    let tokens = scan(src);
+    let after = tokens.partition_point(|t| t.start as usize <= offset);
+    let Some(i) = after.checked_sub(1) else {
+        return (print(src, &tokens, MAX_OUTPUT, &mut Marks::default()), 0);
+    };
+    let mut marks = Marks {
+        first: i,
+        last: i + 1,
+        ..Default::default()
+    };
+    let whole = print(src, &tokens, MAX_OUTPUT, &mut marks);
+    let t = &tokens[i];
+    let at = match marks.from {
+        Some(from) => from + offset.min(t.end as usize) - t.start as usize,
+        // Past where the output was cut: the rest is as it was.
+        None => whole.bytes.len() - (src.len() - offset.min(src.len())),
+    };
+    (whole, at)
+}
+
 fn beautify_within(src: &[u8], max_output: usize) -> Beautified {
     // Offsets are kept in 32 bits.
     if src.len() > u32::MAX as usize / 2 {

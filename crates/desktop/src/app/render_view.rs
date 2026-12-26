@@ -49,6 +49,8 @@ pub(super) struct RenderEnv<'a> {
     pub location: &'static str,
     /// Changes when the message panes are saved: run them again.
     pub panes_gen: u64,
+    /// Offer to show a script in JS Miner.
+    pub js_miner: bool,
 }
 
 impl RenderEnv<'_> {
@@ -63,6 +65,7 @@ impl RenderEnv<'_> {
             grpc: self.grpc,
             location: self.location,
             panes_gen: self.panes_gen,
+            js_miner: self.js_miner,
         }
     }
 }

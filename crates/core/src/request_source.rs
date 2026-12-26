@@ -16,7 +16,7 @@ use std::sync::Mutex;
 
 use oxytalon_model::{Error, FlowId, NewFlow, Origin, RequestSource};
 
-use crate::Engine;
+use crate::{Engine, EventKind, FlowSource};
 
 /// Most reports in one call.
 pub const MAX_REPORTS: usize = 1000;
@@ -172,15 +172,21 @@ impl Engine {
                 None => Err(Error::invalid("not a page label or WebSocket key")),
             })
             .collect::<Result<_, _>>()?;
-        let mut stored = 0;
+        let mut known = Vec::new();
         for (key, source) in reports {
             let told = self.request_sources.lock().tell(key, source);
             let Some((source, flows)) = told else {
                 continue;
             };
             for id in flows {
-                stored += usize::from(self.store().set_flow_source(id, &source)?);
+                if self.store().set_flow_source(id, &source)? {
+                    known.push(known_source(id, &source));
+                }
             }
+        }
+        let stored = known.len();
+        if stored > 0 {
+            self.publish(actor, EventKind::FlowSourcesKnown { flows: known });
         }
         Ok(stored)
     }
@@ -191,11 +197,32 @@ impl Engine {
             return;
         };
         let source = self.request_sources.lock().arrived(key, id.0);
-        if let Some(source) = source
-            && let Err(e) = self.store().set_flow_source(id.0, &source)
-        {
-            tracing::warn!(flow = id.0, error = %e.message, "source of a flow not stored");
+        let Some(source) = source else {
+            return;
+        };
+        // The lock must be gone before anybody is told.
+        let stored = self.store().set_flow_source(id.0, &source);
+        match stored {
+            Ok(true) => self.publish(
+                &Origin::Proxy,
+                EventKind::FlowSourcesKnown {
+                    flows: vec![known_source(id.0, &source)],
+                },
+            ),
+            Ok(false) => {}
+            Err(e) => {
+                tracing::warn!(flow = id.0, error = %e.message, "source of a flow not stored");
+            }
         }
+    }
+}
+
+fn known_source(id: i64, s: &RequestSource) -> FlowSource {
+    FlowSource {
+        id,
+        sent_by: s.sent_by(),
+        page: s.page.clone(),
+        tab: s.tab,
     }
 }
 

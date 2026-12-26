@@ -78,11 +78,17 @@ oxytalon browser --no-link                                  <span class="c"># wi
 <li><strong>Quiet.</strong> Sync, sign-in, Safe Browsing, update checks, metrics, translate and similar background traffic are switched off, so History stays about the target. A few start-up requests (Google account and component checks) still reach the proxy and are refused by scope.</li>
 <li><strong>Link.</strong> OxyTalon keeps a private DevTools connection to the browser (a pipe, never a network port) and labels each request, so that it can tell which of the browser's requests a flow is. The proxy takes the label out; no target sees it. F12 works as usual. Labelled requests carry their headers in another order than Chrome's own, which a site that fingerprints browsers can notice; <code>--no-link</code> starts the browser without the link. A small background process holds the link and ends with the browser.</li>
 <li><strong>Which code sent it.</strong> Each flow of a linked browser says what in the page made the request: the function, its file and line and the calls that led to it, or the line of HTML, with the page's address and the tab's number. <code>oxytalon flows show ID</code> prints it; <code>sent_by~sign</code>, <code>page:https://shop.example.test/*</code> and <code>tab=2</code> search it. The names come from the page, so the target chooses them.</li>
+<li><strong>The code itself.</strong> History has the columns <strong>Sent by</strong> and <strong>Tab</strong> (right-click the header), and <strong>Sent by</strong> beside a flow's response shows the calls that led to the request and the script around each, laid out when it is minified, with the call marked. <code>oxytalon flows source ID</code> prints the same. It is read from the recorded traffic; nothing is fetched for it.</li>
 <li><strong>Audit.</strong> Each launch is recorded as <code>browser.launch</code>.</li>
 </ul>
 <figure>
 <img src="screenshots/managed-browser-page.png" alt="A page served over HTTPS through the proxy in the managed browser" style="max-width:100%;border:1px solid #2a3550;border-radius:8px">
 <figcaption>The managed browser on an HTTPS lab origin: no certificate warning, only Chromium's bar naming the pinned key.</figcaption>
+</figure>
+
+<figure>
+<img src="screenshots/desktop/history-sent-by.png" alt="History with the code that sent a request" style="max-width:100%;border:1px solid #2a3550;border-radius:8px">
+<figcaption>Who sent this order: the call stack and the minified script behind it, laid out, with the call marked.</figcaption>
 </figure>
 
 <h3>5.2 Using your own client</h3>

@@ -70,6 +70,7 @@ mod replay_sends;
 mod rule_dialog;
 mod scope;
 mod search;
+mod sent_by;
 mod sequencer;
 mod session_auth;
 mod session_check;
@@ -987,6 +988,16 @@ impl App {
             K::CaChanged(_) => self.ca_changed(),
             K::SessionChanged(_) | K::OrganizerChanged(_) => {}
             K::NotesChanged(_) => self.notes_changed(),
+            K::FlowSourcesKnown(k) => {
+                self.history.on_sources(&k.flows);
+                if let Some(id) = self.selected_flow
+                    && k.flows.iter().any(|f| f.id == id)
+                {
+                    let offset = self.flow_view.offset;
+                    self.backend
+                        .get_flow(id, offset, VIEW_BYTES, FlowPurpose::Detail);
+                }
+            }
             K::ModulesChanged(_) => {
                 self.backend.get_modules();
                 self.backend.get_module_loadable();
@@ -3650,6 +3661,7 @@ impl App {
                     "history"
                 },
                 panes_gen: self.panes_gen,
+                js_miner: self.modules.has_action("jsminer.analyze_flow"),
             },
         );
         if shown.settings_changed {
@@ -3658,6 +3670,7 @@ impl App {
         if let Some(a) = shown.action {
             self.flow_message_action(&f, a);
         }
+        self.open_code(shown.code);
         if let Some(off) = shown.nav {
             self.flow_view.offset = off;
             self.backend

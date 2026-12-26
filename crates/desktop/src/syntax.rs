@@ -365,6 +365,19 @@ pub fn spans(text: &str) -> Vec<(Range<usize>, Tok)> {
     out.0
 }
 
+/// The coloured spans of some lines of code, which need not start where the
+/// file does: `page` for HTML, else JavaScript. As [`spans`].
+pub fn code_spans(text: &str, page: bool) -> Vec<(Range<usize>, Tok)> {
+    let mut out = Out(Vec::new());
+    let b = text.as_bytes();
+    if page {
+        markup(b, 0..b.len(), &mut out);
+    } else {
+        script(b, 0..b.len(), false, &mut out);
+    }
+    out.0
+}
+
 /// The line starting at `start`, without its line feed and a trailing `␍`,
 /// and where the next line starts.
 fn line_at(b: &[u8], start: usize) -> (Range<usize>, usize) {
@@ -877,6 +890,18 @@ mod tests {
         assert!(has(html, "margin", Tok::Property));
         // Text between tags is never coloured.
         assert!(!toks(html).iter().any(|(s, _)| s.contains("A ")));
+    }
+
+    #[test]
+    fn code_alone_is_script_or_a_page() {
+        let kinds = |text: &str, page| -> Vec<Tok> {
+            code_spans(text, page).into_iter().map(|(_, t)| t).collect()
+        };
+        // Script that starts like JSON or markup is still script.
+        assert!(kinds("{ return 1; }", false).contains(&Tok::Keyword));
+        let page = "<b>x</b>\n<script>return 1;</script>";
+        assert!(kinds(page, true).contains(&Tok::Tag));
+        assert!(kinds(page, true).contains(&Tok::Keyword));
     }
 
     #[test]

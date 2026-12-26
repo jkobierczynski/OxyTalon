@@ -1026,6 +1026,10 @@ service OxyTalon {
   // white space changes, and the stored bytes stay as they are. Works with
   // the module off too.
   rpc BeautifyJs(JsJsonRequest) returns (OrganizerJsonReply);
+  // The code of one call in the stack that sent a flow (Flow.source), from
+  // the script or page as it was recorded; minified script is laid out.
+  // Nothing is fetched (crates/core/src/source_code.rs).
+  rpc GetRequestCode(JsJsonRequest) returns (OrganizerJsonReply);
   // Fetch the source maps scripts reference but nobody's browser loaded
   // (JS Miner): one GET per map URL through the
   // scope-checked connector; a map that comes back is analysed like a
@@ -3148,6 +3152,7 @@ message Event {
     SavedSearchesChanged saved_searches_changed = 67;
     SearchAlert search_alert = 68;
     NotesChanged notes_changed = 69;
+    FlowSourcesKnown flow_sources_known = 70;
   }
 }
 // The findings' suppression rules changed and were applied to the stored
@@ -3169,6 +3174,16 @@ message SearchAlert {
 }
 // A note was written, changed or deleted: call ListNotes again.
 message NotesChanged { int64 id = 1; }
+// A linked browser said what sent these flows: their sent_by, page and tab,
+// as FlowSummary has them. May come before or after their FlowRecorded.
+message FlowSourcesKnown { repeated FlowSourceKnown flows = 1; }
+message FlowSourceKnown {
+  int64 id = 1;
+  string sent_by = 2;
+  string page = 3;
+  // 0: no tab.
+  uint32 tab = 4;
+}
 // The resource pool table changed: call GetResourcePools again.
 message ResourcePoolsChanged {}
 // The proxy listener table changed: call GetProxyListeners again.
