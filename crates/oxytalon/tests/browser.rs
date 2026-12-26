@@ -614,6 +614,7 @@ fn what_holds(profile: &Path) -> String {
     out
 }
 
+#[cfg(unix)]
 async fn wait_until(what: &str, limit: Duration, done: impl Fn() -> bool) {
     let deadline = Instant::now() + limit;
     while !done() {
