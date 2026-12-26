@@ -159,7 +159,7 @@ impl Engine {
     }
 
     /// The linked browsers: number and name.
-    fn linked_browsers(&self) -> Vec<(u32, String)> {
+    pub(crate) fn linked_browsers(&self) -> Vec<(u32, String)> {
         let mut b = self.browsers();
         b.linked.retain(|l| !l.asks.is_closed());
         b.linked
@@ -168,7 +168,7 @@ impl Engine {
             .collect()
     }
 
-    async fn ask_browser(&self, number: u32, ask: PageAsk) -> Result<PageAnswer, Error> {
+    pub(crate) async fn ask_browser(&self, number: u32, ask: PageAsk) -> Result<PageAnswer, Error> {
         let gone = || Error::new(ErrorCode::NotFound, format!("browser {number} is closed"));
         let (tx, rx) = oneshot::channel();
         let (asks, id) = {

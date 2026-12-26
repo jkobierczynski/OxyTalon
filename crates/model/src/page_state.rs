@@ -10,6 +10,7 @@ use std::fmt;
 
 use serde::{Deserialize, Serialize};
 
+use crate::pause::{PausePoint, Pauses, VARIABLES_MAX, Variable};
 use crate::source::{SOURCE_NAME_MAX, SourceFrame, bounded_stack, clean, clean_url};
 
 /// Most tabs listed.
@@ -32,8 +33,32 @@ pub const STATE_VALUE_MAX: usize = 256 * 1024;
 #[serde(tag = "ask", rename_all = "snake_case")]
 pub enum PageAsk {
     Tabs,
-    State { tab: u32 },
-    Value { tab: u32, entry: StateKey },
+    State {
+        tab: u32,
+    },
+    Value {
+        tab: u32,
+        entry: StateKey,
+    },
+    /// Where pages stop, and which stand still.
+    Pauses,
+    /// Stop at one more place.
+    Pause {
+        at: PausePoint,
+    },
+    /// Stop there no more; `None`: nowhere.
+    Unpause {
+        point: Option<u32>,
+    },
+    /// Let a stopped page go on; `None`: every one.
+    Continue {
+        stop: Option<u32>,
+    },
+    /// What a call of a stopped page holds; 0 is the newest call.
+    Variables {
+        stop: u32,
+        frame: u32,
+    },
 }
 
 /// Its answer.
@@ -43,6 +68,9 @@ pub enum PageAnswer {
     Tabs(Vec<BrowserTab>),
     State(PageState),
     Value(StateValue),
+    /// Also the answer to a change of them.
+    Pauses(Pauses),
+    Variables(Vec<Variable>),
     /// Why there is none.
     Failed(String),
 }
@@ -252,6 +280,13 @@ impl PageAnswer {
                     value: cut.value,
                 })
             }
+            PageAnswer::Pauses(p) => PageAnswer::Pauses(p.bounded()),
+            PageAnswer::Variables(v) => PageAnswer::Variables(
+                v.into_iter()
+                    .take(VARIABLES_MAX)
+                    .map(Variable::bounded)
+                    .collect(),
+            ),
             PageAnswer::Failed(why) => PageAnswer::Failed(line(&why)),
         }
     }

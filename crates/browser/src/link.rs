@@ -34,6 +34,7 @@ use serde_json::{Value, json};
 use tokio::sync::{Mutex, mpsc, oneshot};
 
 use crate::live::{self, Heard, Made, Pages};
+use crate::pause::{Do, Pauser};
 use crate::source::{self, Requests};
 use crate::state::{self, HasTabs, Tabs};
 
@@ -151,11 +152,16 @@ struct Labels {
     pages: std::sync::Mutex<Pages>,
     leads: mpsc::Sender<pb::DomLead>,
     tabs: std::sync::Mutex<Tabs>,
+    pauses: Pauser,
 }
 
 impl HasTabs for Labels {
     fn with<T>(&self, f: impl FnOnce(&Tabs) -> T) -> T {
         f(&self.tabs.lock().unwrap_or_else(|p| p.into_inner()))
+    }
+
+    fn pauses(&self) -> &Pauser {
+        &self.pauses
     }
 }
 
@@ -177,6 +183,7 @@ impl Labels {
             client,
             pages: Default::default(),
             tabs: Default::default(),
+            pauses: Default::default(),
             leads,
             requests: Default::default(),
             reports,
@@ -243,6 +250,12 @@ impl Labels {
         let tab = self.requests().tab(session);
         let mut tabs = self.tabs.lock().unwrap_or_else(|p| p.into_inner());
         tabs.event(ev, tab);
+    }
+
+    /// Whether a page stopped, and what to do about it.
+    fn pause_event(&self, ev: &Event) -> Option<Do> {
+        let tab = self.requests().tab(ev.session_id.as_deref());
+        self.pauses.held().event(ev, tab, state::now_ms())
     }
 
     /// Read the code a page made and see what outside text is in it.
@@ -314,7 +327,7 @@ fn auto_attach() -> Value {
 /// Set up a page, frame or worker the browser just opened, then let it run.
 /// The commands are sent in this order without waiting in between: some are
 /// answered only once the target runs.
-async fn attach(conn: &Connection, session: &str, watch: bool, document: bool) {
+async fn attach(conn: &Connection, pauses: &Pauser, session: &str, watch: bool, document: bool) {
     let run = conn.call_in(
         Some(session),
         "Runtime.runIfWaitingForDebugger",
@@ -347,7 +360,8 @@ async fn attach(conn: &Connection, session: &str, watch: bool, document: bool) {
         // What the browser itself writes to the console.
         set("Log.enable", json!({})),
         // Call stacks through `await` and timers need the debugger. It never
-        // stops the page: a `debugger` line in it is passed over.
+        // stops the page (a `debugger` line in it is passed over) unless a
+        // person asked for a pause.
         set("Debugger.enable", json!({ "maxScriptsCacheSize": 0 })),
         set("Debugger.setSkipAllPauses", json!({ "skip": true })),
         set("Debugger.setAsyncCallStackDepth", json!({ "maxDepth": ASYNC_DEPTH })),
@@ -359,8 +373,10 @@ async fn attach(conn: &Connection, session: &str, watch: bool, document: bool) {
         ),
         conn.call_in(Some(session), "Target.setAutoAttach", auto_attach(), COMMAND),
         script,
+        pauses.prepare(conn, session),
         run,
     );
+    pauses.ready(conn, session).await;
 }
 
 /// Link to a browser that was started on an empty page: attach to it, keep
@@ -384,6 +400,10 @@ pub(crate) async fn start(
             let told = labels.requests().event(&ev);
             labels.report(told);
             labels.tab_event(&ev);
+            if let Some(what) = labels.pause_event(&ev) {
+                let (c, labels) = (c.clone(), labels.clone());
+                tokio::spawn(async move { labels.pauses.act(&c, what).await });
+            }
             let heard = labels.pages().event(&ev);
             match heard {
                 Some(Heard::Lead(session, l)) => labels.lead(&session, l),
@@ -420,9 +440,9 @@ pub(crate) async fn start(
                         .then(|| first.take())
                         .flatten();
                     let document = live::has_document(info["type"].as_str().unwrap_or(""));
-                    let c = c.clone();
+                    let (c, labels) = (c.clone(), labels.clone());
                     tokio::spawn(async move {
-                        attach(&c, &session, watch, document).await;
+                        attach(&c, &labels.pauses, &session, watch, document).await;
                         if let Some(tx) = page {
                             let _ = tx.send(session);
                         }

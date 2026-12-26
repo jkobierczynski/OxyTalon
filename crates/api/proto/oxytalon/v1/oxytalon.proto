@@ -461,6 +461,19 @@ service OxyTalon {
   // The value of one entry of it. People only. JSON {"browser"?, "tab",
   // "entry": {"area", "of", "path"?, "name"}}.
   rpc GetPageValue(DomJsonRequest) returns (OrganizerJsonReply);
+  // Where pages of the linked browsers stop (before a request leaves, or at a
+  // place in the code) and which stand still now, with their calls; never
+  // values. Kept by the browser (crates/core/src/page_pause.rs). JSON {}.
+  rpc ListPagePauses(DomJsonRequest) returns (OrganizerJsonReply);
+  // Stop at one more place, take one away, or let a page go on. People only,
+  // audited. JSON {"do": "pause", "at": {"on": "request", "contains"} |
+  // {"on": "code", "url", "line", "column"} or "flow" [, "frame"], "keep"?},
+  // {"do": "unpause", "point"?} or {"do": "continue", "browser"?, "stop"?}.
+  // The reply is what ListPagePauses gives, with the point "added".
+  rpc SetPagePause(DomJsonRequest) returns (OrganizerJsonReply);
+  // What one call of a stopped page holds. People only; stored nowhere.
+  // JSON {"browser"?, "stop"?, "frame"?}, frame 0 the newest call.
+  rpc GetPausedValues(DomJsonRequest) returns (OrganizerJsonReply);
   // Message panes (Caido's Panes): view tabs of the project's own on
   // messages. The panes in effect, the defaults and whether any are saved
   // (a read). JSON {}.

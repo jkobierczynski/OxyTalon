@@ -16,6 +16,7 @@ use oxytalon_model::page_state::{
 use serde_json::{Value, json};
 
 use crate::live::has_document;
+use crate::pause::Pauser;
 use crate::source::{frames, place, text};
 
 /// How long the browser may take over one answer. Less than the daemon
@@ -42,7 +43,7 @@ struct Tab {
     dropped: u64,
 }
 
-fn now_ms() -> i64 {
+pub(crate) fn now_ms() -> i64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map_or(0, |d| d.as_millis() as i64)
@@ -412,6 +413,7 @@ async fn kept(
 /// Who holds the tabs: the link's own state, behind its lock.
 pub(crate) trait HasTabs: Send + Sync + 'static {
     fn with<T>(&self, f: impl FnOnce(&Tabs) -> T) -> T;
+    fn pauses(&self) -> &Pauser;
 }
 
 async fn answer(
@@ -425,6 +427,11 @@ async fn answer(
         s => Ok(s),
     };
     Ok(match ask {
+        PageAsk::Pauses
+        | PageAsk::Pause { .. }
+        | PageAsk::Unpause { .. }
+        | PageAsk::Continue { .. }
+        | PageAsk::Variables { .. } => tabs.pauses().answer(conn, ask).await?,
         PageAsk::Tabs => {
             let targets = conn
                 .call("Target.getTargets", json!({}))
