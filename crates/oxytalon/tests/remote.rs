@@ -836,7 +836,7 @@ fn a_key_limited_to_mcp_opens_nothing_else() {
 
     // The line the guide gives, word for word but for the paths.
     let line = format!(
-        "restrict,command=\"{BIN} --project {p} mcp --agent-name sandbox\" {}\n",
+        "restrict,from=\"127.0.0.1,::1\",command=\"{BIN} --project {p} mcp --agent-name sandbox\" {}\n",
         public_key(&d.join("other_key"))
     );
     std::fs::OpenOptions::new()

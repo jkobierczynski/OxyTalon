@@ -1359,6 +1359,14 @@ Any other MCP client (Claude Desktop, Cursor, Codex, ...), in the usual `mcpServ
 { "mcpServers": { "oxytalon": { "command": "oxytalon", "args": ["--project", "/home/me/engagements/acme", "mcp"] } } }
 ```
 
+**An AI that can also run commands** on your own account can do what you can, approving its own actions included. Run it under an account of its own that reaches OxyTalon only through an SSH key limited to the MCP server:
+
+```
+restrict,from="127.0.0.1,::1",command="/usr/local/bin/oxytalon --project /home/me/acme mcp --agent-name sandbox" ssh-ed25519 AAAA... ai
+```
+
+The steps for Linux, macOS and Windows, and what this does not stop, are in [the documentation](https://jkobierczynski.github.io/OxyTalon/agents.html#agent-account).
+
 The server speaks MCP 2026-07-28 (stateless: each request names its protocol version in `_meta`; `server/discover`) and the earlier revisions back to 2024-11-05 (the `initialize` handshake), newline-delimited JSON-RPC 2.0. Requests run concurrently and `notifications/cancelled` stops one. Logs go to stderr.
 
 **Tools.** 209 built in (plus one per command of each loaded extension), grouped by what they work on (all reads unless marked; *send* = puts traffic on the wire and passes the agent policy; *change* = changes project state and passes the policy):
