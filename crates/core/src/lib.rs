@@ -62,6 +62,7 @@ pub mod jsmap_fetch;
 pub mod jsminer;
 pub mod jsunpack;
 pub mod listeners;
+pub mod lock;
 mod lockwatch;
 pub mod log_table;
 pub mod logger;
@@ -615,6 +616,8 @@ pub struct Engine {
     vuln_feed: vuln_feed::State,
     /// Running shell consoles (see [`console`]).
     consoles: Mutex<console::Consoles>,
+    /// The passphrase lock (see [`lock`]).
+    keeper: lock::Keeper,
     /// Who holds `store` and `reader` now (see [`lockwatch`]).
     store_held: lockwatch::Holder,
     reader_held: lockwatch::Holder,
@@ -807,6 +810,7 @@ impl Engine {
             ext_updates: ext_updates::State::default(),
             vuln_feed: vuln_feed::State::default(),
             consoles: Mutex::new(console::Consoles::default()),
+            keeper: lock::Keeper::new(lock::default_file()),
             store_held: lockwatch::Holder::default(),
             reader_held: lockwatch::Holder::default(),
         });
@@ -831,6 +835,7 @@ impl Engine {
         engine.sync_extensions();
         scan::start(&engine)?;
         engine.load_miner_auto()?;
+        engine.watch_lock_file()?;
         mine_auto::start(&engine);
         workflow_triggers::start(&engine);
         ext_updates::start(&engine);

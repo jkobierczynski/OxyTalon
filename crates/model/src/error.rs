@@ -12,13 +12,20 @@ pub enum ErrorCode {
     /// An agent's action waits in the approval queue; it runs when a person
     /// approves it. Not a failure: the reply names the approval.
     PendingApproval,
+    /// The call needs the owner's passphrase (`oxytalon lock`), which the
+    /// caller did not give. A client at a terminal asks for it and sends the
+    /// call again.
+    Locked,
 }
 
 impl ErrorCode {
     /// CLI exit code. 2 is left to clap for usage errors.
     pub fn exit_code(self) -> i32 {
         match self {
-            ErrorCode::Internal | ErrorCode::Conflict | ErrorCode::PermissionDenied => 1,
+            ErrorCode::Internal
+            | ErrorCode::Conflict
+            | ErrorCode::PermissionDenied
+            | ErrorCode::Locked => 1,
             ErrorCode::InvalidArgument => 2,
             ErrorCode::NotFound => 3,
             ErrorCode::OutOfScope => 4,
@@ -35,6 +42,7 @@ impl ErrorCode {
             ErrorCode::PermissionDenied => "permission_denied",
             ErrorCode::Conflict => "conflict",
             ErrorCode::PendingApproval => "pending_approval",
+            ErrorCode::Locked => "locked",
         }
     }
 }

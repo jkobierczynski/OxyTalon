@@ -689,6 +689,9 @@ impl Engine {
         what: &str,
     ) -> Result<(), Error> {
         let pipes = def.pipes();
+        if !pipes.is_empty() || def.shells() {
+            crate::lock::writer(actor)?;
+        }
         if !pipes.is_empty() {
             if matches!(actor, Origin::Agent(_)) {
                 return Err(Error::permission_denied(format!(

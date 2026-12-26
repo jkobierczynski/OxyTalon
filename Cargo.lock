@@ -3873,6 +3873,8 @@ dependencies = [
 name = "oxytalon-api"
 version = "0.8.0"
 dependencies = [
+ "http",
+ "http-body-util",
  "hyper-util",
  "oxytalon-active",
  "oxytalon-codec",
@@ -4034,6 +4036,7 @@ dependencies = [
  "rand",
  "rcgen",
  "regex",
+ "ring",
  "rusqlite",
  "rustls",
  "serde",

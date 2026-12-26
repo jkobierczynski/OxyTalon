@@ -6,11 +6,11 @@
 use std::future::Future;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::mpsc::{Receiver, Sender, channel};
+use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use oxytalon_api::{Client, pb};
+use oxytalon_api::{Client, Keys, pb};
 use tonic::Status;
 
 use crate::state::PageRequest;
@@ -212,10 +212,12 @@ impl Endpoint {
         Ok(Endpoint::Remote(r))
     }
 
-    pub async fn connect(&self) -> Result<Client, ApiError> {
+    pub async fn connect(&self, keys: Keys) -> Result<Client, ApiError> {
         match self {
-            Endpoint::Local(p) => oxytalon_api::connect(p).await.map_err(ApiError::from),
-            Endpoint::Remote(r) => oxytalon_api::connect_remote(r)
+            Endpoint::Local(p) => oxytalon_api::connect_with(p, keys)
+                .await
+                .map_err(ApiError::from),
+            Endpoint::Remote(r) => oxytalon_api::connect_remote(r, keys)
                 .await
                 .map_err(ApiError::from),
         }
@@ -836,7 +838,8 @@ pub struct ExtCellKey {
 /// A reply from the daemon.
 #[derive(Debug, Clone)]
 pub enum Reply {
-    Status(pb::StatusReply),
+    Status(Box<pb::StatusReply>),
+    Lock(pb::LockState),
     Proxy(pb::ProxyStatusReply),
     Page(PageRequest, pb::QueryFlowsReply),
     /// A `QueryFlows` error, with the request (a filter syntax error
@@ -1222,10 +1225,21 @@ fn json_list(v: serde_json::Value) -> Vec<serde_json::Value> {
 }
 
 pub enum Msg {
+    /// A call needs the owner's passphrase; the client layer waits for the
+    /// answer (`None`: no).
+    Passphrase {
+        wrong: bool,
+        answer: Sender<Option<String>>,
+    },
+    /// No more is asked; with why the daemon takes no passphrase now.
+    PassphraseDone(Option<String>),
     Conn(ConnState),
     Event(pb::Event),
     Reply(Reply),
-    Error { op: &'static str, err: ApiError },
+    Error {
+        op: &'static str,
+        err: ApiError,
+    },
 }
 
 type Wake = Arc<dyn Fn() + Send + Sync>;
@@ -1238,11 +1252,62 @@ pub struct Backend {
     wake: Wake,
     /// Bumped when the project changes; old connection loops stop.
     conn_gen: Arc<AtomicU64>,
+    /// The owner's passphrase lock, for the project open now.
+    keys: Mutex<Keys>,
+    /// Bumped when those keys are replaced; an open question then ends.
+    keys_gen: Arc<AtomicU64>,
+}
+
+/// Asks through the UI.
+struct AskUi {
+    tx: Sender<Msg>,
+    wake: Wake,
+    gens: Arc<AtomicU64>,
+    generation: u64,
+}
+
+impl AskUi {
+    fn live(&self) -> bool {
+        self.gens.load(Ordering::SeqCst) == self.generation
+    }
+
+    fn send(&self, m: Msg) {
+        let _ = self.tx.send(m);
+        (self.wake)();
+    }
+}
+
+impl oxytalon_api::Asker for AskUi {
+    fn ask(&self, wrong: bool) -> Option<String> {
+        if !self.live() {
+            return None;
+        }
+        let (answer, rx) = channel();
+        self.send(Msg::Passphrase { wrong, answer });
+        loop {
+            match rx.recv_timeout(Duration::from_millis(200)) {
+                Ok(a) => return a,
+                // Closing the app or opening another project must not wait
+                // for an answer.
+                Err(RecvTimeoutError::Timeout) if self.live() => {}
+                Err(_) => return None,
+            }
+        }
+    }
+
+    fn done(&self, error: Option<&oxytalon_model::Error>) {
+        if self.live() {
+            // A last wrong answer is not news.
+            let e = error.filter(|e| e.code != oxytalon_model::ErrorCode::PermissionDenied);
+            self.send(Msg::PassphraseDone(e.map(|e| e.message.clone())));
+        }
+    }
 }
 
 impl Drop for Backend {
     fn drop(&mut self) {
         self.conn_gen.fetch_add(1, Ordering::SeqCst);
+        self.keys_gen.fetch_add(1, Ordering::SeqCst);
     }
 }
 
@@ -1265,7 +1330,28 @@ impl Backend {
             client: Arc::new(Mutex::new(None)),
             wake: Arc::new(wake),
             conn_gen: Arc::new(AtomicU64::new(0)),
+            keys: Mutex::default(),
+            keys_gen: Arc::default(),
         })
+    }
+
+    /// Forget the passphrase's token and ask anew when a call needs it. The
+    /// keys are for the connection made next.
+    pub fn new_keys(&self) -> Keys {
+        let (tx, wake) = self.sender();
+        let generation = self.keys_gen.fetch_add(1, Ordering::SeqCst) + 1;
+        let keys = Keys::asking(Box::new(AskUi {
+            tx,
+            wake,
+            gens: self.keys_gen.clone(),
+            generation,
+        }));
+        *self.keys.lock().unwrap_or_else(|p| p.into_inner()) = keys.clone();
+        keys
+    }
+
+    fn keys(&self) -> Keys {
+        self.keys.lock().unwrap_or_else(|p| p.into_inner()).clone()
     }
 
     /// Run a future to completion on the backend's runtime (tests, setup).
@@ -1293,6 +1379,7 @@ impl Backend {
         let (tx, wake) = self.sender();
         let slot = self.client.clone();
         let gens = self.conn_gen.clone();
+        let keys = self.new_keys();
         self.rt.spawn(async move {
             let send = |m: Msg| {
                 let _ = tx.send(m);
@@ -1303,12 +1390,12 @@ impl Backend {
             let remote = endpoint.remote_project().is_some();
             while live() {
                 send(Msg::Conn(ConnState::Connecting));
-                let client = match endpoint.connect().await {
+                let client = match endpoint.connect(keys.clone()).await {
                     Ok(c) => Ok(c),
                     Err(_) if start => {
                         start = false;
                         send(Msg::Conn(ConnState::Starting));
-                        match start_daemon(&endpoint).await {
+                        match start_daemon(&endpoint, &keys).await {
                             Ok(c) => Ok(c),
                             Err(e) => {
                                 if live() {
@@ -1372,6 +1459,7 @@ impl Backend {
 
     /// Stop the connection loop and forget the client.
     pub fn close(&self) {
+        self.new_keys();
         self.conn_gen.fetch_add(1, Ordering::SeqCst);
         if let Ok(mut c) = self.client.lock() {
             *c = None;
@@ -1409,9 +1497,8 @@ impl Backend {
 
     pub fn status(&self) {
         self.call("Status", |mut c| async move {
-            Ok(Reply::Status(
-                c.status(pb::StatusRequest {}).await?.into_inner(),
-            ))
+            let status = c.status(pb::StatusRequest {}).await?.into_inner();
+            Ok(Reply::Status(Box::new(status)))
         });
     }
 
@@ -1798,6 +1885,7 @@ impl Backend {
         let project = endpoint
             .and_then(|e| e.local_project())
             .map(Path::to_path_buf);
+        let keys = self.keys();
         self.call("OpenBrowser", move |mut c| async move {
             use oxytalon_browser::holder::{HoldError, Holder};
             type Wait =
@@ -1809,9 +1897,13 @@ impl Backend {
             let mut opts = opts;
             let mut held = None;
             if let Some(project) = project {
-                let o = opts.clone();
+                // The process that holds the browser cannot ask.
+                c.lock_status(pb::LockStatusRequest { require: true })
+                    .await?;
+                let (o, token) = (opts.clone(), keys.token());
                 let r = tokio::task::spawn_blocking(move || {
-                    Holder::open(&crate::daemon::cli_binary(), &project, &o)
+                    let cli = crate::daemon::cli_binary();
+                    Holder::open(&cli, &project, &o, token.as_deref())
                 })
                 .await
                 .map_err(|e| ApiError::local(e.to_string()))?;
@@ -5049,6 +5141,71 @@ impl Backend {
         });
     }
 
+    /// The passphrase lock as it is now.
+    pub fn lock_status(&self) {
+        self.call("LockStatus", |mut c| async move {
+            let r = c.lock_status(pb::LockStatusRequest { require: false });
+            Ok(Reply::Lock(r.await?.into_inner()))
+        });
+    }
+
+    /// Ask for the passphrase now, when it is needed at all.
+    pub fn unlock(&self) {
+        self.call("Unlock", |mut c| async move {
+            let r = c.lock_status(pb::LockStatusRequest { require: true });
+            Ok(Reply::Lock(r.await?.into_inner()))
+        });
+    }
+
+    /// Forget the token, here and in the daemon.
+    pub fn lock_now(&self) {
+        let keys = self.keys();
+        self.call("LockAgain", move |mut c| async move {
+            let r = c.lock_again(pb::LockAgainRequest {}).await;
+            // Also when the daemon did not answer.
+            keys.set_token(None);
+            r?;
+            let r = c.lock_status(pb::LockStatusRequest { require: false });
+            Ok(Reply::Lock(r.await?.into_inner()))
+        });
+    }
+
+    /// Set a passphrase, or another one than `current`. The caller polls.
+    pub fn set_lock(
+        &self,
+        current: Option<String>,
+        passphrase: String,
+    ) -> Receiver<Result<(), String>> {
+        let keys = self.keys();
+        self.polled(move |mut c| async move {
+            let r = c.set_lock(pb::SetLockRequest {
+                current,
+                passphrase,
+            });
+            keys.set_token(Some(&r.await?.into_inner().token));
+            Ok(())
+        })
+    }
+
+    pub fn remove_lock(&self, current: String) -> Receiver<Result<(), String>> {
+        let keys = self.keys();
+        self.polled(move |mut c| async move {
+            c.remove_lock(pb::RemoveLockRequest { current }).await?;
+            keys.set_token(None);
+            Ok(())
+        })
+    }
+
+    /// Stop showing that the lock went missing.
+    pub fn dismiss_lock(&self) {
+        self.call("DismissLockNotice", |mut c| async move {
+            c.dismiss_lock_notice(pb::DismissLockNoticeRequest {})
+                .await?;
+            let r = c.lock_status(pb::LockStatusRequest { require: false });
+            Ok(Reply::Lock(r.await?.into_inner()))
+        });
+    }
+
     /// The kill switch.
     pub fn stop_agents(&self, reason: String) {
         self.call("StopAgents", move |mut c| async move {
@@ -5498,14 +5655,14 @@ async fn update_request(
 /// Run `oxytalon status` (which starts the daemon), then connect, retrying
 /// while the daemon opens its socket. For a remote endpoint `status` runs on
 /// the remote host over ssh; the app never runs an engine itself.
-async fn start_daemon(endpoint: &Endpoint) -> Result<Client, ApiError> {
+async fn start_daemon(endpoint: &Endpoint, keys: &Keys) -> Result<Client, ApiError> {
     let project = match endpoint {
         Endpoint::Local(p) => p,
         Endpoint::Remote(r) => {
             r.start_daemon().await?;
             let mut last = ApiError::local("no connection");
             for _ in 0..5 {
-                match endpoint.connect().await {
+                match endpoint.connect(keys.clone()).await {
                     Ok(c) => return Ok(c),
                     Err(e) => last = e,
                 }
@@ -5520,7 +5677,7 @@ async fn start_daemon(endpoint: &Endpoint) -> Result<Client, ApiError> {
         .map_err(|e| ApiError::local(e.to_string()))??;
     let mut last = String::new();
     for _ in 0..50 {
-        match endpoint.connect().await {
+        match endpoint.connect(keys.clone()).await {
             Ok(c) => return Ok(c),
             Err(e) => last = e.message,
         }
@@ -5837,7 +5994,7 @@ mod tests {
         assert!(e.local_project().unwrap().is_absolute());
         let b = Backend::new(|| {}).unwrap();
         // No daemon: an error with a code, not a panic.
-        let err = b.block_on(e.connect()).unwrap_err();
+        let err = b.block_on(e.connect(Keys::default())).unwrap_err();
         assert_eq!(err.code, "not_found");
     }
 
@@ -5889,7 +6046,9 @@ mod tests {
             }
         }
         let me = include_str!("client.rs");
-        let calls = me.matches(concat!("oxytalon_api::", "connect(")).count();
+        let calls = me
+            .matches(concat!("oxytalon_api::", "connect_with("))
+            .count();
         assert_eq!(calls, 1, "only Endpoint::connect may call connect");
     }
 

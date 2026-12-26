@@ -7,7 +7,7 @@
 //! prints a second line with how the browser ended once it has.
 
 use std::ffi::OsString;
-use std::io::{BufRead, BufReader, Read};
+use std::io::{BufRead, BufReader, Read, Write};
 use std::path::Path;
 
 use oxytalon_model::{Error, ErrorCode};
@@ -49,24 +49,45 @@ pub struct Holder {
 impl Holder {
     /// Have the `oxytalon` binary `program` open and hold a linked browser
     /// for the local project `project`, whose daemon runs. Blocking, until
-    /// the browser is linked.
-    pub fn open(program: &Path, project: &Path, opts: &Options) -> Result<Holder, HoldError> {
-        Holder::start(program, &command_line(project, opts))
+    /// the browser is linked. `unlock` is the caller's token when the
+    /// project has a passphrase; it goes over a pipe, never on the command
+    /// line.
+    pub fn open(
+        program: &Path,
+        project: &Path,
+        opts: &Options,
+        unlock: Option<&str>,
+    ) -> Result<Holder, HoldError> {
+        let mut args = command_line(project, opts);
+        if unlock.is_some() {
+            args.push("--unlock-stdin".into());
+        }
+        Holder::start(program, &args, unlock)
     }
 
-    /// Run `program args` detached and read what it launched.
-    fn start(program: &Path, args: &[OsString]) -> Result<Holder, HoldError> {
+    /// Run `program args` detached, with the line `input` on its standard input, and
+    /// read what it launched.
+    fn start(program: &Path, args: &[OsString], input: Option<&str>) -> Result<Holder, HoldError> {
         let none = |e: std::io::Error| {
             HoldError::NoHolder(format!("cannot run {}: {e}", program.display()))
         };
         let (read, write) = std::io::pipe().map_err(none)?;
+        let input = match input {
+            None => None,
+            Some(text) => {
+                let (given, mut give) = std::io::pipe().map_err(none)?;
+                // A token fits in any pipe's buffer.
+                writeln!(give, "{text}").map_err(none)?;
+                Some(given)
+            }
+        };
         #[cfg(unix)]
         let mut child = {
             use std::os::unix::process::CommandExt;
             use std::process::{Command, Stdio};
             Command::new(program)
                 .args(args)
-                .stdin(Stdio::null())
+                .stdin(input.map_or_else(Stdio::null, Stdio::from))
                 .stdout(write)
                 .stderr(Stdio::null())
                 // Its own process group: Ctrl-C in this terminal does not
@@ -81,11 +102,15 @@ impl Holder {
             use std::fs::File;
             let null = File::open("NUL").map_err(none)?;
             let write = File::from(std::os::windows::io::OwnedHandle::from(write));
+            let input = match input {
+                Some(p) => File::from(std::os::windows::io::OwnedHandle::from(p)),
+                None => File::open("NUL").map_err(none)?,
+            };
             let args: Vec<&std::ffi::OsStr> = args.iter().map(OsString::as_os_str).collect();
             oxytalon_winsec::spawn_detached(
                 program,
                 &args,
-                &null,
+                &input,
                 &write,
                 &null,
                 DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP,
@@ -238,7 +263,8 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn a_program_that_is_no_holder_is_told_apart() {
-        let sh = |script: &str| Holder::start(Path::new("/bin/sh"), &["-c".into(), script.into()]);
+        let sh =
+            |script: &str| Holder::start(Path::new("/bin/sh"), &["-c".into(), script.into()], None);
         for script in [
             "exit 2",
             "echo hello; sleep 60",
@@ -252,7 +278,7 @@ mod tests {
             assert!(started.elapsed().as_secs() < 30, "{script}");
         }
         assert!(matches!(
-            Holder::start(Path::new("/no/such/oxytalon"), &[]),
+            Holder::start(Path::new("/no/such/oxytalon"), &[], None),
             Err(HoldError::NoHolder(_))
         ));
         let refused = r#"echo '{"ok":false,"error":{"code":"conflict","message":"no"}}'"#;

@@ -27,7 +27,8 @@ fn open(dir: &tempfile::TempDir) -> Arc<Engine> {
     Engine::open(&p, scope, Default::default(), "test").unwrap()
 }
 
-/// A browser that keeps the places and stands still at each at once.
+/// A browser that stands still at each place at once. As a real one, it drops a
+/// place that is for once when it does; here only one with `at-once` in it.
 fn browser(engine: &Arc<Engine>) -> tokio::task::JoinHandle<()> {
     let mut asks = engine.attach_browser(&me(), "Chrome/1").unwrap();
     let engine = engine.clone();
@@ -40,7 +41,9 @@ fn browser(engine: &Arc<Engine>) -> tokio::task::JoinHandle<()> {
                     PageAsk::Pause { at } => {
                         let number = p.stops.len() as u32 + 1;
                         p.stops.push(stop(number, at));
-                        p.points.push(at.clone());
+                        if !format!("{:?}", at.on).contains("at-once") {
+                            p.points.push(at.clone());
+                        }
                     }
                     PageAsk::Unpause { point } => {
                         p.points.retain(|q| point.is_some_and(|n| n != q.point))
@@ -95,6 +98,19 @@ fn values(browser: Option<u32>, stop: Option<u32>, frame: u32) -> PausedValuesRe
         browser,
         stop,
         frame,
+    }
+}
+
+#[tokio::test]
+async fn a_place_that_stops_a_page_at_once_still_has_its_number() {
+    let dir = tempfile::tempdir().unwrap();
+    let engine = open(&dir);
+    let _browser = browser(&engine);
+    let pause = json!({ "do": "pause", "at": { "on": "request", "contains": "/at-once" } });
+    for number in 1..=2 {
+        let v = set(&engine, pause.clone()).await.unwrap();
+        assert_eq!(v["points"], json!([]), "{v}");
+        assert_eq!(v["added"], number, "{v}");
     }
 }
 

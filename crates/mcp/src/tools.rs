@@ -1813,6 +1813,7 @@ async fn status(ctx: &Ctx) -> R {
         "engagement": s.engagement,
         "scope": s.scope,
         "proxy": s.proxy_listen,
+        "passphrase_lock": s.lock.as_ref().is_some_and(|l| l.on),
         "agent": {
             "you": ctx.actor(),
             "mode": p.mode,

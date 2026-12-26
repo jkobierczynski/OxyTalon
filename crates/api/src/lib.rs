@@ -11,6 +11,7 @@ use std::time::Duration;
 
 use oxytalon_core::agent::{Action, Outcome, Performed, PolicyMode};
 use oxytalon_core::ext_trust::InstallOptions;
+use oxytalon_core::lock;
 use oxytalon_core::notes;
 use oxytalon_core::replay::{DiffSide, ReplayEdit, ReplaySendOptions, ReplaySource};
 use oxytalon_core::session::SessionChange;
@@ -21,11 +22,13 @@ use tokio_stream::Stream;
 use tonic::{Request, Response, Status};
 
 pub mod convert;
+mod keys;
 pub mod notebook;
 pub mod remote;
 mod signal;
 mod transport;
 
+pub use keys::{Asker, Keyed, Keys};
 pub use transport::{pipe_name, socket_path};
 
 #[allow(clippy::all)]
@@ -43,6 +46,16 @@ pub const ERROR_CODE_KEY: &str = "x-oxytalon-code";
 /// grants the owner's rights, so this is attribution for the record, not a
 /// security boundary (tokens with roles arrive in phase 6).
 pub const ACTOR_KEY: &str = "x-oxytalon-actor";
+
+/// Request metadata key with the token that [`Unlock`] gave for the owner's
+/// passphrase (see [`oxytalon_core::lock`]).
+///
+/// [`Unlock`]: pb::oxy_talon_client::OxyTalonClient::unlock
+pub const UNLOCK_KEY: &str = "x-oxytalon-unlock";
+
+/// Request metadata key of a client that can ask for the passphrase: a call
+/// that needs it is then refused as `locked` instead of held for approval.
+pub const ASK_KEY: &str = "x-oxytalon-ask";
 
 /// Reply metadata key with the approval id of a `pending_approval` error.
 pub const APPROVAL_KEY: &str = "x-oxytalon-approval";
@@ -77,6 +90,11 @@ pub fn declared_actor(md: &tonic::metadata::MetadataMap) -> Result<Option<Origin
         ))
     })?;
     validate_agent_name(name)?;
+    if name.eq_ignore_ascii_case(lock::NAME) {
+        return Err(Error::invalid(format!(
+            "the agent name {name} is taken: it stands for calls without the owner's passphrase"
+        )));
+    }
     Ok(Some(Origin::Agent(name.to_string())))
 }
 
@@ -178,7 +196,7 @@ pub fn to_status(e: Error) -> Status {
         ErrorCode::InvalidArgument => tonic::Code::InvalidArgument,
         ErrorCode::NotFound => tonic::Code::NotFound,
         ErrorCode::OutOfScope => tonic::Code::FailedPrecondition,
-        ErrorCode::PermissionDenied => tonic::Code::PermissionDenied,
+        ErrorCode::PermissionDenied | ErrorCode::Locked => tonic::Code::PermissionDenied,
         ErrorCode::Conflict => tonic::Code::AlreadyExists,
         ErrorCode::PendingApproval => tonic::Code::Aborted,
     };
@@ -230,6 +248,32 @@ impl Service {
         if let Ok(Some(Origin::Agent(name))) = declared_actor(req.metadata()) {
             return Origin::Agent(format!("{name}{suffix}"));
         }
+        let md = req.metadata();
+        if !self.engine.lock_lets_in(unlock_token(md)) {
+            return lock::caller(md.contains_key(ASK_KEY), suffix);
+        }
+        self.owner(req)
+    }
+
+    /// The caller of a call that changes something agents may change too.
+    /// Without the passphrase, a client that can ask for it is told to.
+    fn writer<T>(&self, req: &Request<T>) -> Result<Origin, Status> {
+        let actor = self.actor(req);
+        lock::writer(&actor).map_err(to_status)?;
+        Ok(actor)
+    }
+
+    /// Who is calling, for the calls that give the passphrase themselves: a
+    /// declared agent, else the user, whether or not the lock is on.
+    fn owner<T>(&self, req: &Request<T>) -> Origin {
+        let suffix = if is_remote(req.metadata()) {
+            "@remote"
+        } else {
+            ""
+        };
+        if let Ok(Some(Origin::Agent(name))) = declared_actor(req.metadata()) {
+            return Origin::Agent(format!("{name}{suffix}"));
+        }
         let user = std::env::var("USER")
             .or_else(|_| std::env::var("USERNAME"))
             .unwrap_or_else(|_| "local".into());
@@ -238,6 +282,19 @@ impl Service {
 }
 
 impl Service {
+    fn lock_state<T>(&self, req: &Request<T>) -> Result<pb::LockState, Status> {
+        let unlocked = !matches!(self.actor(req), Origin::Agent(_));
+        let v = self.engine.lock_view().map_err(to_status)?;
+        Ok(pb::LockState {
+            on: v.on,
+            unlocked,
+            file: v.file.unwrap_or_default(),
+            problem: v.problem.unwrap_or_default(),
+            notice_ms: v.notice.as_ref().map_or(0, |n| n.ms),
+            notice: v.notice.map(|n| n.what).unwrap_or_default(),
+        })
+    }
+
     /// A session profile change, through the agent policy.
     async fn session_change(
         &self,
@@ -266,6 +323,10 @@ impl Service {
             Performed::Pending(a) => Err(pending_status(&a)),
         }
     }
+}
+
+fn unlock_token(md: &tonic::metadata::MetadataMap) -> Option<&str> {
+    md.get(UNLOCK_KEY)?.to_str().ok()
 }
 
 /// Whether the request came from a remote client (over ssh).
@@ -307,9 +368,10 @@ async fn blocking<T: Send + 'static>(
 impl OxyTalon for Service {
     async fn status(
         &self,
-        _req: Request<pb::StatusRequest>,
+        req: Request<pb::StatusRequest>,
     ) -> Result<Response<pb::StatusReply>, Status> {
         let s = self.engine.status().map_err(to_status)?;
+        let lock = self.lock_state(&req)?;
         Ok(Response::new(pb::StatusReply {
             version: s.version.into(),
             project: s.project.display().to_string(),
@@ -318,7 +380,79 @@ impl OxyTalon for Service {
             scope: Some(convert::scopes_to_pb(&s.scope)),
             engagement: s.engagement.as_ref().map(convert::engagement_to_pb),
             proxy_listen: s.proxy_listen,
+            lock: Some(lock),
         }))
+    }
+
+    async fn lock_status(
+        &self,
+        req: Request<pb::LockStatusRequest>,
+    ) -> Result<Response<pb::LockState>, Status> {
+        let state = self.lock_state(&req)?;
+        if req.get_ref().require && state.on && !state.unlocked {
+            return Err(to_status(lock::needed("do this")));
+        }
+        Ok(Response::new(state))
+    }
+
+    async fn unlock(
+        &self,
+        req: Request<pb::UnlockRequest>,
+    ) -> Result<Response<pb::UnlockReply>, Status> {
+        let owner = self.owner(&req);
+        let r = req.into_inner();
+        let token = self
+            .engine
+            .unlock(&owner, r.passphrase)
+            .await
+            .map_err(to_status)?;
+        Ok(Response::new(pb::UnlockReply { token }))
+    }
+
+    async fn set_lock(
+        &self,
+        req: Request<pb::SetLockRequest>,
+    ) -> Result<Response<pb::UnlockReply>, Status> {
+        let owner = self.owner(&req);
+        let r = req.into_inner();
+        let token = self
+            .engine
+            .set_lock(&owner, r.current, r.passphrase)
+            .await
+            .map_err(to_status)?;
+        Ok(Response::new(pb::UnlockReply { token }))
+    }
+
+    async fn remove_lock(
+        &self,
+        req: Request<pb::RemoveLockRequest>,
+    ) -> Result<Response<pb::RemoveLockReply>, Status> {
+        let owner = self.owner(&req);
+        let r = req.into_inner();
+        self.engine
+            .remove_lock(&owner, r.current)
+            .await
+            .map_err(to_status)?;
+        Ok(Response::new(pb::RemoveLockReply {}))
+    }
+
+    async fn lock_again(
+        &self,
+        req: Request<pb::LockAgainRequest>,
+    ) -> Result<Response<pb::LockAgainReply>, Status> {
+        if let Some(t) = unlock_token(req.metadata()) {
+            self.engine.lock_again(t);
+        }
+        Ok(Response::new(pb::LockAgainReply {}))
+    }
+
+    async fn dismiss_lock_notice(
+        &self,
+        req: Request<pb::DismissLockNoticeRequest>,
+    ) -> Result<Response<pb::DismissLockNoticeReply>, Status> {
+        let actor = self.actor(&req);
+        self.engine.dismiss_lock_notice(&actor).map_err(to_status)?;
+        Ok(Response::new(pb::DismissLockNoticeReply {}))
     }
 
     async fn shutdown(
@@ -338,7 +472,7 @@ impl OxyTalon for Service {
         &self,
         req: Request<pb::NewEngagementRequest>,
     ) -> Result<Response<pb::NewEngagementReply>, Status> {
-        let actor = self.actor(&req);
+        let actor = self.writer(&req)?;
         let r = req.into_inner();
         let scope = convert::scope_from_pb(r.scope.unwrap_or_default()).map_err(to_status)?;
         let e = self
@@ -745,7 +879,7 @@ impl OxyTalon for Service {
         &self,
         req: Request<pb::RecordBrowserLaunchRequest>,
     ) -> Result<Response<pb::RecordBrowserLaunchReply>, Status> {
-        let actor = self.actor(&req);
+        let actor = self.writer(&req)?;
         let r = req.into_inner();
         let launch = oxytalon_core::BrowserLaunch {
             browser: r.browser,
@@ -1057,7 +1191,7 @@ impl OxyTalon for Service {
         &self,
         req: Request<pb::MarkFlowsRequest>,
     ) -> Result<Response<pb::MarkFlowsReply>, Status> {
-        let actor = self.actor(&req);
+        let actor = self.writer(&req)?;
         let r = req.into_inner();
         let mark = oxytalon_core::FlowMark {
             highlight: r.highlight,
@@ -1071,7 +1205,7 @@ impl OxyTalon for Service {
         &self,
         req: Request<pb::ReindexFlowsRequest>,
     ) -> Result<Response<pb::ReindexFlowsReply>, Status> {
-        let actor = self.actor(&req);
+        let actor = self.writer(&req)?;
         let max = req.into_inner().max_flows as usize;
         let p = blocking(&self.engine, move |e| e.reindex_flows(&actor, max)).await?;
         Ok(Response::new(pb::ReindexFlowsReply {
@@ -1347,7 +1481,7 @@ impl OxyTalon for Service {
         req: Request<pb::CreateReplaySessionRequest>,
     ) -> Result<Response<pb::ReplaySessionReply>, Status> {
         use pb::create_replay_session_request::Source;
-        let actor = self.actor(&req);
+        let actor = self.writer(&req)?;
         let r = req.into_inner();
         let source = match r.source {
             Some(Source::FlowId(id)) => ReplaySource::Flow(id),
@@ -1411,7 +1545,7 @@ impl OxyTalon for Service {
         &self,
         req: Request<pb::UpdateReplaySessionRequest>,
     ) -> Result<Response<pb::ReplaySessionReply>, Status> {
-        let actor = self.actor(&req);
+        let actor = self.writer(&req)?;
         let r = req.into_inner();
         let edit = ReplayEdit {
             name: r.name,
@@ -1503,7 +1637,7 @@ impl OxyTalon for Service {
         &self,
         req: Request<pb::SetReplayDefaultsRequest>,
     ) -> Result<Response<pb::ReplayDefaultsReply>, Status> {
-        let actor = self.actor(&req);
+        let actor = self.writer(&req)?;
         let s = req
             .into_inner()
             .settings
@@ -1988,7 +2122,7 @@ impl OxyTalon for Service {
         &self,
         req: Request<pb::OastRegisterRequest>,
     ) -> Result<Response<pb::OastProbe>, Status> {
-        let actor = self.actor(&req);
+        let actor = self.writer(&req)?;
         let p = self.engine.oast_register(&actor).await.map_err(to_status)?;
         Ok(Response::new(convert::oast_probe_to_pb(p)))
     }
@@ -1997,7 +2131,7 @@ impl OxyTalon for Service {
         &self,
         req: Request<pb::OastNewPayloadRequest>,
     ) -> Result<Response<pb::OastPayloadReply>, Status> {
-        let actor = self.actor(&req);
+        let actor = self.writer(&req)?;
         let r = req.into_inner();
         let spec = oxytalon_core::collaborator::OastPayloadSpec {
             label: r.label,
@@ -2669,7 +2803,7 @@ impl OxyTalon for Service {
         &self,
         req: Request<pb::ImportApiRequest>,
     ) -> Result<Response<pb::ImportApiReply>, Status> {
-        let actor = self.actor(&req);
+        let actor = self.writer(&req)?;
         let r = req.into_inner();
         let spec = oxytalon_core::import::ImportSpec {
             data: r.data,
@@ -2935,7 +3069,7 @@ impl OxyTalon for Service {
         &self,
         req: Request<pb::OrganizerSaveRequest>,
     ) -> Result<Response<pb::OrganizerJsonReply>, Status> {
-        let actor = self.actor(&req);
+        let actor = self.writer(&req)?;
         let n: oxytalon_core::organizer::NewOrganizerItem =
             from_json(&req.into_inner().item_json, "item")?;
         let saved = blocking(&self.engine, move |e| e.organizer_save(&actor, &n)).await?;
@@ -2946,7 +3080,7 @@ impl OxyTalon for Service {
         &self,
         req: Request<pb::OrganizerUpdateRequest>,
     ) -> Result<Response<pb::OrganizerJsonReply>, Status> {
-        let actor = self.actor(&req);
+        let actor = self.writer(&req)?;
         let r = req.into_inner();
         let c: oxytalon_core::organizer::OrganizerChange = from_json(&r.change_json, "change")?;
         let item = blocking(&self.engine, move |e| e.organizer_update(&actor, r.id, &c)).await?;
@@ -3010,7 +3144,7 @@ impl OxyTalon for Service {
         &self,
         req: Request<pb::OrganizerCollectionRequest>,
     ) -> Result<Response<pb::OrganizerJsonReply>, Status> {
-        let actor = self.actor(&req);
+        let actor = self.writer(&req)?;
         let c: oxytalon_core::organizer::CollectionChange =
             from_json(&req.into_inner().change_json, "change")?;
         let col = blocking(&self.engine, move |e| {
@@ -3093,7 +3227,7 @@ impl OxyTalon for Service {
         &self,
         req: Request<pb::NotesJsonRequest>,
     ) -> Result<Response<pb::OrganizerJsonReply>, Status> {
-        let actor = self.actor(&req);
+        let actor = self.writer(&req)?;
         let s: notes::SaveNote = from_json(&req.into_inner().json, "note")?;
         match s.into_write().map_err(to_status)? {
             notes::NoteWrite::Add(s) => {
@@ -3137,7 +3271,7 @@ impl OxyTalon for Service {
         &self,
         req: Request<pb::NotesJsonRequest>,
     ) -> Result<Response<pb::OrganizerJsonReply>, Status> {
-        let actor = self.actor(&req);
+        let actor = self.writer(&req)?;
         let p: notes::AddNotePicture = from_json(&req.into_inner().json, "picture")?;
         let p = blocking(&self.engine, move |e| e.add_note_picture(&actor, &p)).await?;
         Ok(json_reply(&p))
@@ -3156,7 +3290,7 @@ impl OxyTalon for Service {
         &self,
         req: Request<pb::NotesJsonRequest>,
     ) -> Result<Response<pb::OrganizerJsonReply>, Status> {
-        let actor = self.actor(&req);
+        let actor = self.writer(&req)?;
         let m: notes::MoveReplaySessions = from_json(&req.into_inner().json, "move")?;
         let n = blocking(&self.engine, move |e| e.move_replay_sessions(&actor, &m)).await?;
         Ok(json_reply(&serde_json::json!({ "moved": n })))
@@ -3999,7 +4133,7 @@ impl OxyTalon for Service {
         &self,
         req: Request<pb::SearchJsonRequest>,
     ) -> Result<Response<pb::OrganizerJsonReply>, Status> {
-        let actor = self.actor(&req);
+        let actor = self.writer(&req)?;
         let r: SearchIdsReq = from_json(&req.into_inner().json, "search history request")?;
         Ok(json_reply(
             &blocking(&self.engine, move |e| {
@@ -4022,7 +4156,7 @@ impl OxyTalon for Service {
         &self,
         req: Request<pb::SearchJsonRequest>,
     ) -> Result<Response<pb::OrganizerJsonReply>, Status> {
-        let actor = self.actor(&req);
+        let actor = self.writer(&req)?;
         let r: oxytalon_core::search::SaveSearchReq =
             from_json(&req.into_inner().json, "saved search")?;
         Ok(json_reply(
@@ -4034,7 +4168,7 @@ impl OxyTalon for Service {
         &self,
         req: Request<pb::SearchJsonRequest>,
     ) -> Result<Response<pb::OrganizerJsonReply>, Status> {
-        let actor = self.actor(&req);
+        let actor = self.writer(&req)?;
         let r: SearchIdReq = from_json(&req.into_inner().json, "saved search id")?;
         blocking(&self.engine, move |e| e.delete_saved_search(&actor, r.id)).await?;
         Ok(json_reply(&serde_json::json!({ "deleted": r.id })))
@@ -4055,7 +4189,7 @@ impl OxyTalon for Service {
         &self,
         req: Request<pb::SearchJsonRequest>,
     ) -> Result<Response<pb::OrganizerJsonReply>, Status> {
-        let actor = self.actor(&req);
+        let actor = self.writer(&req)?;
         let r: ResolveAlertsReq = from_json(&req.into_inner().json, "search alerts change")?;
         let which = oxytalon_core::search::AlertSelection {
             ids: r.ids,
@@ -4252,7 +4386,7 @@ impl OxyTalon for Service {
             #[serde(default)]
             limit: u32,
         }
-        let actor = self.actor(&req);
+        let actor = self.writer(&req)?;
         let r: Req = from_json(&req.into_inner().json, "API rematch request")?;
         Ok(json_reply(
             &blocking(&self.engine, move |e| e.rematch_api(&actor, r.id, r.limit)).await?,
@@ -4416,7 +4550,7 @@ impl OxyTalon for Service {
         &self,
         req: Request<pb::WorkflowDebugRequest>,
     ) -> Result<Response<pb::OrganizerJsonReply>, Status> {
-        let actor = self.actor(&req);
+        let actor = self.writer(&req)?;
         let r: oxytalon_core::workflow_debug::DebugStartReq =
             from_json(&req.into_inner().json, "workflow debug start")?;
         let v = self
@@ -4431,7 +4565,7 @@ impl OxyTalon for Service {
         &self,
         req: Request<pb::WorkflowDebugRequest>,
     ) -> Result<Response<pb::OrganizerJsonReply>, Status> {
-        let actor = self.actor(&req);
+        let actor = self.writer(&req)?;
         let r: oxytalon_core::workflow_debug::DebugControlReq =
             from_json(&req.into_inner().json, "workflow debug control")?;
         let v = self
@@ -4460,7 +4594,7 @@ impl OxyTalon for Service {
         &self,
         req: Request<pb::WorkflowRunRequest>,
     ) -> Result<Response<pb::OrganizerJsonReply>, Status> {
-        let actor = self.actor(&req);
+        let actor = self.writer(&req)?;
         let spec: oxytalon_core::workflows::WorkflowRunSpec =
             from_json(&req.into_inner().spec_json, "workflow run")?;
         // A workflow that never sends only reads and raises findings: it
@@ -5041,7 +5175,7 @@ impl OxyTalon for Service {
         &self,
         req: Request<pb::RescanPassiveRequest>,
     ) -> Result<Response<pb::RescanPassiveReply>, Status> {
-        let actor = self.actor(&req);
+        let actor = self.writer(&req)?;
         let r = req.into_inner();
         let p = blocking(&self.engine, move |e| {
             e.rescan_passive(&actor, r.batch as usize, r.restart)
@@ -5054,7 +5188,7 @@ impl OxyTalon for Service {
         &self,
         req: Request<pb::GenerateReportRequest>,
     ) -> Result<Response<pb::GenerateReportReply>, Status> {
-        let actor = self.actor(&req);
+        let actor = lock::plain(&self.actor(&req));
         let r = req.into_inner();
         let format = oxytalon_core::ReportFormat::parse(&r.format).map_err(to_status)?;
         let filter = convert::finding_filter_from_pb(r.filter, 0, 0).map_err(to_status)?;
@@ -5132,7 +5266,7 @@ pub async fn serve_engine(engine: Arc<Engine>) -> Result<(), Error> {
         .map_err(|e| Error::internal(format!("server: {e}")))
 }
 
-pub type Client = pb::oxy_talon_client::OxyTalonClient<tonic::transport::Channel>;
+pub type Client = pb::oxy_talon_client::OxyTalonClient<Keyed>;
 
 /// Largest reply a client accepts (reports over thousands of findings
 /// exceed tonic's 4 MiB default).
@@ -5143,6 +5277,15 @@ pub const MAX_MESSAGE: usize = 64 << 20;
 /// in-memory stream, so one-shot commands behave exactly like daemon ones.
 /// The engine holds the project lock until the returned [`OneShot`] is dropped.
 pub async fn in_process(project: &Path, system: SystemScopeSource) -> Result<OneShot, Error> {
+    in_process_with(project, system, Keys::default()).await
+}
+
+/// [`in_process`] with what the client knows about the owner's passphrase.
+pub async fn in_process_with(
+    project: &Path,
+    system: SystemScopeSource,
+    keys: Keys,
+) -> Result<OneShot, Error> {
     let project = std::fs::canonicalize(project)
         .map_err(|e| Error::new(ErrorCode::NotFound, format!("{}: {e}", project.display())))?;
     let engine = Engine::open(&project, system, oxytalon_net::Resolver::System, "oneshot")?;
@@ -5173,8 +5316,7 @@ pub async fn in_process(project: &Path, system: SystemScopeSource) -> Result<One
         .await
         .map_err(|e| Error::internal(format!("in-process engine: {e}")))?;
     Ok(OneShot {
-        client: pb::oxy_talon_client::OxyTalonClient::new(channel)
-            .max_decoding_message_size(MAX_MESSAGE),
+        client: keys.client(channel),
         engine,
         server,
     })
@@ -5187,6 +5329,12 @@ pub struct OneShot {
 }
 
 impl OneShot {
+    /// For tests that must not touch the lock of whoever runs them.
+    #[doc(hidden)]
+    pub fn use_lock_file(&self, file: &std::path::Path, rounds: u32) -> Result<(), Error> {
+        self.engine.use_lock_file(file, rounds)
+    }
+
     /// Record the stop in the audit log and release the project lock.
     pub async fn finish(self) {
         self.engine.drain_intercept(&Origin::System).await;
@@ -5200,6 +5348,11 @@ impl OneShot {
 
 /// Connect to a project's daemon over its Unix socket (named pipe on Windows).
 pub async fn connect(project: &Path) -> Result<Client, Error> {
+    connect_with(project, Keys::default()).await
+}
+
+/// [`connect`] with what the client knows about the owner's passphrase.
+pub async fn connect_with(project: &Path, keys: Keys) -> Result<Client, Error> {
     let project = project.to_path_buf();
     // A refusal by the transport (on Windows: the pipe is not served by this
     // user) is reported as such, not as "no daemon": the caller must not
@@ -5230,7 +5383,7 @@ pub async fn connect(project: &Path) -> Result<Client, Error> {
                 format!("no daemon is running for this project ({e})"),
             )
         })?;
-    Ok(pb::oxy_talon_client::OxyTalonClient::new(channel).max_decoding_message_size(MAX_MESSAGE))
+    Ok(keys.client(channel))
 }
 
 /// Resolves on Ctrl-C or SIGTERM (Ctrl-C, Ctrl-Break or console close on
@@ -5244,7 +5397,7 @@ pub async fn stop_signal() {
 /// with [`remote::Remote::start_daemon`]); every other error names what
 /// failed (ssh missing, authentication, host key, ...). The connection is
 /// re-established, with a new ssh process, after it drops.
-pub async fn connect_remote(r: &remote::Remote) -> Result<Client, Error> {
+pub async fn connect_remote(r: &remote::Remote, keys: Keys) -> Result<Client, Error> {
     // Dial once here, so the caller gets ssh's own reason for a failure;
     // tonic's connector gets this stream and dials again on reconnects.
     let first = transport::ssh::dial(r).await?;
@@ -5269,7 +5422,7 @@ pub async fn connect_remote(r: &remote::Remote) -> Result<Client, Error> {
         }))
         .await
         .map_err(|e| Error::internal(format!("remote daemon: {e}")))?;
-    Ok(pb::oxy_talon_client::OxyTalonClient::new(channel).max_decoding_message_size(MAX_MESSAGE))
+    Ok(keys.client(channel))
 }
 
 /// Join this process's standard input and output to the project's daemon
@@ -5341,6 +5494,195 @@ mod tests {
             original_response: None,
             hooks: Vec::new(),
         }
+    }
+
+    /// A program that speaks the API itself, without the passphrase, tries
+    /// every other way to be the owner.
+    #[tokio::test]
+    async fn the_lock_holds_against_calls_made_by_hand() {
+        const PASS: &str = "correct horse battery";
+        const NEXT: &str = "another long passphrase";
+        fn call<T>(m: T, headers: &[(&'static str, &str)]) -> Request<T> {
+            let mut r = Request::new(m);
+            for (k, v) in headers {
+                r.metadata_mut().insert(*k, v.parse().unwrap());
+            }
+            r
+        }
+        fn code<T>(r: Result<Response<T>, Status>) -> Option<ErrorCode> {
+            r.err().map(|s| from_status(&s).code)
+        }
+        let policy = || pb::SetAgentPolicyRequest {
+            mode: Some("auto".into()),
+            ..Default::default()
+        };
+
+        let dir = tempfile::tempdir().unwrap();
+        let project = oxytalon_core::create_project(&dir.path().join("p")).unwrap();
+        let one = in_process(&project, SystemScopeSource::Fixed(SystemScope::Absent))
+            .await
+            .unwrap();
+        let file = dir.path().join("lock.json");
+        one.engine.use_lock_file(&file, 1000).unwrap();
+        let mut c = one.client.clone();
+        let set = |current: Option<&str>, new: &str| pb::SetLockRequest {
+            current: current.map(Into::into),
+            passphrase: new.into(),
+        };
+
+        // An agent cannot lock the owner out.
+        let r = c
+            .set_lock(call(set(None, PASS), &[(ACTOR_KEY, "agent:eve")]))
+            .await;
+        assert_eq!(code(r), Some(ErrorCode::PermissionDenied));
+        let token = c
+            .set_lock(set(None, PASS))
+            .await
+            .unwrap()
+            .into_inner()
+            .token;
+        let own: &[(&str, &str)] = &[(UNLOCK_KEY, &token)];
+        let r = c.set_agent_policy(call(policy(), own)).await;
+        assert_eq!(code(r), None);
+
+        // No token, one made up, and one that is nearly right.
+        let mut near = token.clone();
+        let last = if near.pop() == Some('0') { '1' } else { '0' };
+        near.push(last);
+        for t in [None, Some(""), Some("x"), Some(near.as_str())] {
+            let headers: Vec<_> = t.map(|t| (UNLOCK_KEY, t)).into_iter().collect();
+            let r = c.set_agent_policy(call(policy(), &headers)).await;
+            assert_eq!(code(r), Some(ErrorCode::Locked), "{t:?}");
+        }
+        // An agent stays one, also with the owner's token; the name that
+        // stands for a locked caller cannot be taken.
+        let r = c
+            .set_agent_policy(call(
+                policy(),
+                &[(UNLOCK_KEY, token.as_str()), (ACTOR_KEY, "agent:eve")],
+            ))
+            .await;
+        assert_eq!(code(r), Some(ErrorCode::PermissionDenied));
+        for name in ["agent:no-passphrase", "agent:No-Passphrase", "user:local"] {
+            let r = c
+                .set_agent_policy(call(policy(), &[(ACTOR_KEY, name)]))
+                .await;
+            assert_eq!(code(r), Some(ErrorCode::InvalidArgument), "{name}");
+        }
+        // A client that says it can ask is told to, and nothing is held.
+        let module = pb::SetModuleEnabledRequest {
+            id: "oast".into(),
+            enabled: true,
+        };
+        let r = c
+            .set_module_enabled(call(module.clone(), &[(ASK_KEY, "1")]))
+            .await;
+        assert_eq!(code(r), Some(ErrorCode::Locked));
+        let list = pb::ListApprovalsRequest::default();
+        let held = c.list_approvals(list).await.unwrap().into_inner();
+        assert!(held.approvals.is_empty(), "{held:?}");
+        // One that does not say so asks the owner through the queue.
+        let r = c.set_module_enabled(module).await;
+        assert_eq!(code(r), Some(ErrorCode::PendingApproval));
+
+        // A token ends with "lock now", and all of them with a new passphrase.
+        let unlock = |p: &str| pb::UnlockRequest {
+            passphrase: p.into(),
+        };
+        let other = c.unlock(unlock(PASS)).await.unwrap().into_inner().token;
+        let theirs: &[(&str, &str)] = &[(UNLOCK_KEY, &other)];
+        c.lock_again(call(pb::LockAgainRequest {}, theirs))
+            .await
+            .unwrap();
+        let r = c.set_agent_policy(call(policy(), theirs)).await;
+        assert_eq!(code(r), Some(ErrorCode::Locked));
+        let r = c.set_agent_policy(call(policy(), own)).await;
+        assert_eq!(code(r), None, "the other one goes on");
+        let new = c.set_lock(set(Some(PASS), NEXT)).await.unwrap();
+        let new = new.into_inner().token;
+        let r = c.set_agent_policy(call(policy(), own)).await;
+        assert_eq!(code(r), Some(ErrorCode::Locked));
+
+        // Someone else's lock file put in place of the owner's opens nothing.
+        let mine = std::fs::read(&file).unwrap();
+        std::fs::remove_file(&file).unwrap();
+        let evil = dir.path().join("evil");
+        std::fs::create_dir(&evil).unwrap();
+        let p2 = oxytalon_core::create_project(&evil.join("p")).unwrap();
+        let two = in_process(&p2, SystemScopeSource::Fixed(SystemScope::Absent))
+            .await
+            .unwrap();
+        two.engine.use_lock_file(&file, 1000).unwrap();
+        const EVIL: &str = "the attacker's own words";
+        let mut c2 = two.client.clone();
+        c2.set_lock(set(None, EVIL)).await.unwrap();
+        let r = c.unlock(unlock(EVIL)).await;
+        assert_eq!(code(r), Some(ErrorCode::PermissionDenied));
+        let r = c
+            .set_agent_policy(call(policy(), &[(UNLOCK_KEY, new.as_str())]))
+            .await;
+        assert_eq!(code(r), None, "the owner is still let in");
+        let s = c.lock_status(pb::LockStatusRequest { require: false });
+        let s = s.await.unwrap().into_inner();
+        assert!(s.on && !s.unlocked, "{s:?}");
+        assert!(s.problem.contains("replaced"), "{s:?}");
+        std::fs::write(&file, mine).unwrap();
+        two.finish().await;
+        one.finish().await;
+    }
+
+    /// A client with a way to ask asks once, tries again after a wrong
+    /// passphrase, and sends the refused call again.
+    #[tokio::test]
+    async fn a_client_asks_for_the_passphrase_when_a_call_needs_it() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        const PASS: &str = "correct horse battery";
+        let dir = tempfile::tempdir().unwrap();
+        let project = oxytalon_core::create_project(&dir.path().join("p")).unwrap();
+        let asked = Arc::new(AtomicUsize::new(0));
+        let n = asked.clone();
+        let keys = Keys::asking(Box::new(move |again: bool| {
+            let i = n.fetch_add(1, Ordering::SeqCst);
+            assert_eq!(again, i > 0);
+            Some(if i == 0 { "not this one at all" } else { PASS }.into())
+        }));
+        let system = SystemScopeSource::Fixed(SystemScope::Absent);
+        let one = in_process_with(&project, system, keys.clone())
+            .await
+            .unwrap();
+        let file = dir.path().join("lock.json");
+        one.engine.use_lock_file(&file, 1000).unwrap();
+        let mut c = one.client.clone();
+        c.set_lock(pb::SetLockRequest {
+            current: None,
+            passphrase: PASS.into(),
+        })
+        .await
+        .unwrap();
+
+        // Reading asks nothing.
+        c.status(pb::StatusRequest {}).await.unwrap();
+        assert_eq!(asked.load(Ordering::SeqCst), 0);
+        let module = |id: &str| pb::SetModuleEnabledRequest {
+            id: id.into(),
+            enabled: true,
+        };
+        // Two calls at once: one question (and one more after the wrong
+        // answer), and both go through.
+        let mut d = one.client.clone();
+        let (a, b) = tokio::join!(
+            c.set_module_enabled(module("oast")),
+            d.set_module_enabled(module("discover"))
+        );
+        a.unwrap();
+        b.unwrap();
+        assert_eq!(asked.load(Ordering::SeqCst), 2);
+        c.set_module_enabled(module("scanner.active"))
+            .await
+            .unwrap();
+        assert_eq!(asked.load(Ordering::SeqCst), 2);
+        assert!(!format!("{c:?}").contains(&keys.token().unwrap()));
+        one.finish().await;
     }
 
     #[tokio::test]

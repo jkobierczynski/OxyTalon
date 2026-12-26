@@ -327,6 +327,7 @@ impl Engine {
         let compiled = def.compile()?;
         self.workflow_shell_gate(actor, &def, "debug")?;
         if def.acts() && matches!(actor, Origin::Agent(_)) {
+            crate::lock::writer(actor)?;
             return Err(Error::permission_denied(
                 "an agent debugs only workflows that never send or run commands; run this one with workflow_run (trace: true shows every step)",
             ));

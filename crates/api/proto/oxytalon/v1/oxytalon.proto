@@ -7,6 +7,20 @@ package oxytalon.v1;
 service OxyTalon {
   // Daemon and project state.
   rpc Status(StatusRequest) returns (StatusReply);
+  // The passphrase lock. While it is on, a call whose metadata does not
+  // carry a token from Unlock (`x-oxytalon-unlock`) counts as an agent's:
+  // it reads, sends and changes follow the agent policy, and what only a
+  // person may do is refused with the error code `locked`.
+  rpc LockStatus(LockStatusRequest) returns (LockState);
+  rpc Unlock(UnlockRequest) returns (UnlockReply);
+  // Set the passphrase, or change it with the one it has now. Every token
+  // stops working.
+  rpc SetLock(SetLockRequest) returns (UnlockReply);
+  rpc RemoveLock(RemoveLockRequest) returns (RemoveLockReply);
+  // Stop the token this call carries from working.
+  rpc LockAgain(LockAgainRequest) returns (LockAgainReply);
+  // The owner has read that the lock went missing.
+  rpc DismissLockNotice(DismissLockNoticeRequest) returns (DismissLockNoticeReply);
   // The modules the daemon runs with: their views and context actions.
   // Clients build tabs and menus from this (ModulesChanged says when to
   // ask again) and ignore ids they do not know.
@@ -3072,7 +3086,48 @@ message StatusReply {
   optional Engagement engagement = 6;
   // Set when the proxy is running.
   optional string proxy_listen = 7;
+  LockState lock = 8;
 }
+
+message LockStatusRequest {
+  // Refuse the call as `locked` when it does not count as the owner's, so
+  // that a client can ask for the passphrase before it starts something.
+  bool require = 1;
+}
+message LockState {
+  bool on = 1;
+  // Whether this call counts as the owner's.
+  bool unlocked = 2;
+  // Where the lock is kept, on the daemon's host.
+  string file = 3;
+  // What is wrong with that file now; empty when nothing is.
+  string problem = 4;
+  // The lock this project last saw was missing at a start. Kept until the
+  // owner dismisses it.
+  string notice = 5;
+  int64 notice_ms = 6;
+}
+message UnlockRequest {
+  string passphrase = 1;
+}
+message UnlockReply {
+  // For the metadata key `x-oxytalon-unlock`. Works until 60 minutes after
+  // its last use.
+  string token = 1;
+}
+message SetLockRequest {
+  // Unset when no passphrase is set yet.
+  optional string current = 1;
+  string passphrase = 2;
+}
+message RemoveLockRequest {
+  string current = 1;
+}
+message RemoveLockReply {}
+message LockAgainRequest {}
+message LockAgainReply {}
+message DismissLockNoticeRequest {}
+message DismissLockNoticeReply {}
 
 message Scopes {
   // "absent", "present" or "unreadable".

@@ -30,6 +30,7 @@ use sha2::{Digest, Sha256};
 use crate::active::ActiveSpec;
 use crate::agent_names::{Standing, hosts_of};
 use crate::jobs::{FuzzSpec, JobOp, JobSource, RaceSpec};
+use crate::lock;
 use crate::replay::{ReplaySendOptions, ReplaySendResult};
 use crate::session::{CheckRun, MacroRun, SessionChange, SessionProfile, SessionSel, describe_use};
 use crate::{Engine, EventKind, HeldItem, InterceptSettings};
@@ -188,6 +189,7 @@ fn stopped_message(p: &AgentPolicy) -> String {
 /// proxy listener, the daemon, the agent policy, approval decisions).
 pub fn human_only(actor: &Origin, what: &str) -> Result<(), Error> {
     match actor {
+        a if lock::is_locked(a) => Err(lock::needed(what)),
         Origin::Agent(_) => Err(Error::permission_denied(format!(
             "agents cannot {what}; ask the tester"
         ))),
@@ -1158,10 +1160,13 @@ impl Engine {
     }
 
     /// The kill switch: refuse every agent call from now on and reject
-    /// everything pending. People only. Persisted: a restarted daemon keeps
-    /// agents stopped.
+    /// everything pending. People only, but never behind the passphrase: it
+    /// must work at once. Persisted: a restarted daemon keeps agents stopped.
     pub fn stop_agents(&self, actor: &Origin, reason: &str) -> Result<PolicyView, Error> {
-        human_only(actor, "use the kill switch")?;
+        let actor = &lock::plain(actor);
+        if !lock::is_locked(actor) {
+            human_only(actor, "use the kill switch")?;
+        }
         let mut next = self.agents().policy.clone();
         next.stopped = true;
         next.stopped_by = Some(actor.to_string());
@@ -1213,6 +1218,7 @@ impl Engine {
                 return self.execute(actor, action).await.map(Performed::Done);
             }
         }
+        lock::writer(actor)?;
         let who = actor.to_string();
         let class = action.class();
         // Resolve job sources now: the cost and the approval need them, and
@@ -3007,9 +3013,13 @@ impl Engine {
         Ok(done)
     }
 
-    /// Reject a pending action; `reason` is shown to the agent.
+    /// Reject a pending action; `reason` is shown to the agent. Like the kill
+    /// switch, this needs no passphrase.
     pub fn reject(&self, actor: &Origin, id: u64, reason: &str) -> Result<Approval, Error> {
-        human_only(actor, "reject actions")?;
+        let actor = &lock::plain(actor);
+        if !lock::is_locked(actor) {
+            human_only(actor, "reject actions")?;
+        }
         let done = {
             let mut a = self.agents();
             let e = a
@@ -3065,7 +3075,7 @@ impl Engine {
             .collect();
         for id in ids {
             // A person stopping agents, or the daemon itself.
-            let by = if matches!(actor, Origin::Agent(_)) {
+            let by = if matches!(actor, Origin::Agent(_)) && !lock::is_locked(actor) {
                 &Origin::System
             } else {
                 actor

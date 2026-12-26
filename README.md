@@ -236,7 +236,7 @@ Connect an AI agent (any MCP client works the same way):
 claude mcp add oxytalon -- oxytalon --project ~/engagements/acme mcp
 ```
 
-If the AI can also run commands, give it [an account of its own](https://jkobierczynski.github.io/OxyTalon/agents.html#agent-account), so that it cannot approve its own actions.
+If the AI can also run commands, give it [an account of its own](https://jkobierczynski.github.io/OxyTalon/agents.html#agent-account), so that it cannot approve its own actions. Where that is not possible, `oxytalon lock set` (or the desktop app's Agent view) puts [a passphrase](https://jkobierczynski.github.io/OxyTalon/agents.html#agent-lock) on what only you may do.
 
 More in [Getting started](docs/FEATURES.md#getting-started) and the [documentation site](https://jkobierczynski.github.io/OxyTalon/).
 

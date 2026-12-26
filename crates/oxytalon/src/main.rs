@@ -41,6 +41,7 @@ mod import;
 mod intercept_rules;
 mod js;
 mod listeners;
+mod lock;
 mod log_table;
 mod logger;
 mod logging;
@@ -135,6 +136,10 @@ struct Cli {
     /// Print the JSON envelope even on a terminal.
     #[arg(long, global = true)]
     json: bool,
+    /// Read the passphrase of `oxytalon lock` from the first line of
+    /// standard input instead of asking for it (for scripts).
+    #[arg(long, global = true)]
+    passphrase_stdin: bool,
     /// Do not start a daemon if none is running.
     #[arg(long, global = true)]
     no_start: bool,
@@ -159,6 +164,10 @@ enum Command {
     Status,
     /// Stop the project's daemon.
     Stop,
+    /// The passphrase lock: with it on, a call without your passphrase
+    /// counts as an agent's, also from a program of your own account.
+    #[command(subcommand)]
+    Lock(lock::LockCmd),
     /// Engagements: each one locks an outer scope that cannot be widened.
     #[command(subcommand)]
     Engagement(EngagementCmd),
@@ -231,6 +240,10 @@ enum Command {
         /// background.
         #[arg(long, hide = true, conflicts_with_all = ["wait", "no_link"])]
         hold: bool,
+        /// The first line of standard input is the unlock token of the
+        /// command that started this one.
+        #[arg(long, hide = true, requires = "hold")]
+        unlock_stdin: bool,
         /// Extra browser switch, after OxyTalon's (repeatable), for example
         /// `--browser-arg=--headless=new`. Switches for the profile, proxy or
         /// certificates are refused.
@@ -1491,14 +1504,23 @@ impl Output {
     }
 
     fn err(&self, e: &Error) {
+        let hint = format!(
+            "{}: run this in a terminal, or give it on standard input with --passphrase-stdin",
+            e.message
+        );
+        let message = match e.code {
+            ErrorCode::Locked => &hint,
+            _ => &e.message,
+        };
         if self.json {
-            let mut v = serde_json::json!({ "ok": false, "error": { "code": e.code, "message": e.message } });
+            let mut v =
+                serde_json::json!({ "ok": false, "error": { "code": e.code, "message": message } });
             if let Some(p) = &self.project {
                 v["project"] = p.as_str().into();
             }
             println!("{v}");
         } else {
-            eprintln!("error: {}", for_terminal(&e.message));
+            eprintln!("error: {}", for_terminal(message));
         }
     }
 }
@@ -1698,6 +1720,16 @@ fn cli_main() -> ExitCode {
         .with_writer(std::io::stderr)
         .with_ansi(std::io::stderr().is_terminal())
         .init();
+    let ready = match &cli.command {
+        Command::Browser {
+            unlock_stdin: true, ..
+        } => lock::init_with_token(),
+        c => lock::init(cli.passphrase_stdin, matches!(c, Command::Mcp { .. })),
+    };
+    if let Err(e) = ready {
+        out.err(&e);
+        return ExitCode::from(e.code.exit_code() as u8);
+    }
     let runtime = match tokio::runtime::Runtime::new() {
         Ok(r) => r,
         Err(e) => {
@@ -1803,7 +1835,7 @@ async fn run(cli: Cli, out: &Output) -> Result<ExitCode, Error> {
     if let Command::Sequencer(cmd) = &mut cli.command {
         sequencer::wait_in_oneshot(cmd);
     }
-    let oneshot = oxytalon_api::in_process(&cli.project, system_scope()).await?;
+    let oneshot = oxytalon_api::in_process_with(&cli.project, system_scope(), lock::keys()).await?;
     let result = dispatch(cli, out, Some(oneshot.client.clone())).await;
     oneshot.finish().await;
     result
@@ -1863,6 +1895,7 @@ async fn dispatch(cli: Cli, out: &Output, oneshot: Option<Client>) -> Result<Exi
         if let Some(want) = &expect {
             expect_engagement(&mut c, want, &label).await?;
         }
+        lock::keep_alive(&c);
         Ok::<_, Error>(c)
     };
     if let Some(r) = &remote {
@@ -1903,7 +1936,7 @@ async fn dispatch(cli: Cli, out: &Output, oneshot: Option<Client>) -> Result<Exi
                 return Ok(ExitCode::SUCCESS);
             }
             Command::Stop => {
-                match oxytalon_api::connect_remote(r).await {
+                match oxytalon_api::connect_remote(r, lock::keys()).await {
                     Ok(mut c) => {
                         c.shutdown(pb::ShutdownRequest {}).await.map_err(st)?;
                         out.ok(&serde_json::json!({ "stopped": true }), || {
@@ -1999,7 +2032,8 @@ async fn dispatch(cli: Cli, out: &Output, oneshot: Option<Client>) -> Result<Exi
                 .into_inner();
             out.ok(&s, || human_status(&s));
         }
-        Command::Stop => match oxytalon_api::connect(&project).await {
+        Command::Lock(cmd) => lock::lock(cmd, &mut client().await?, out).await?,
+        Command::Stop => match oxytalon_api::connect_with(&project, lock::keys()).await {
             Ok(mut c) => {
                 c.shutdown(pb::ShutdownRequest {}).await.map_err(st)?;
                 out.ok(&serde_json::json!({ "stopped": true }), || {
@@ -2137,6 +2171,7 @@ async fn dispatch(cli: Cli, out: &Output, oneshot: Option<Client>) -> Result<Exi
             wait,
             no_link,
             hold,
+            unlock_stdin: _,
             browser_args,
         } => {
             if hold && remote.is_some() {
@@ -2184,8 +2219,11 @@ pid      {}",
                 let exe = std::env::current_exe()
                     .map_err(|e| Error::internal(format!("cannot find this program: {e}")))?;
                 let project = std::path::absolute(&project).unwrap_or(project);
+                // Asked for here: the holder has no terminal.
+                lock::state(&mut c, true).await?;
+                let token = lock::keys().token();
                 let holder = tokio::task::spawn_blocking(move || {
-                    oxytalon_browser::holder::Holder::open(&exe, &project, &opts)
+                    oxytalon_browser::holder::Holder::open(&exe, &project, &opts, token.as_deref())
                 })
                 .await
                 .map_err(|e| Error::internal(e.to_string()))??;
@@ -4633,7 +4671,7 @@ async fn write_raw(c: &mut Client, id: i64, part: RawPart, decoded: bool) -> Res
 /// Connect to a remote project's daemon over ssh, starting one there (over
 /// ssh: `oxytalon --project P status`) if none answers.
 async fn remote_client(r: &oxytalon_api::remote::Remote, start: bool) -> Result<Client, Error> {
-    match oxytalon_api::connect_remote(r).await {
+    match oxytalon_api::connect_remote(r, lock::keys()).await {
         Ok(c) => return Ok(c),
         Err(e) if !start || e.code != ErrorCode::NotFound => return Err(e),
         Err(_) => {}
@@ -4642,7 +4680,7 @@ async fn remote_client(r: &oxytalon_api::remote::Remote, start: bool) -> Result<
     let mut last = None;
     // `status` returned once the daemon answered; connecting is immediate.
     for _ in 0..5 {
-        match oxytalon_api::connect_remote(r).await {
+        match oxytalon_api::connect_remote(r, lock::keys()).await {
             Ok(c) => return Ok(c),
             Err(e) => last = Some(e),
         }
@@ -4694,7 +4732,7 @@ fn engagement_is(e: &pb::Engagement, want: &str) -> bool {
 }
 
 async fn client(project: &Path, start: bool) -> Result<Client, Error> {
-    match oxytalon_api::connect(project).await {
+    match oxytalon_api::connect_with(project, lock::keys()).await {
         Ok(c) => return Ok(c),
         // Refused (Windows: the pipe belongs to another user): starting a
         // daemon would not help.
@@ -4714,8 +4752,16 @@ async fn client(project: &Path, start: bool) -> Result<Client, Error> {
     let mut last = None;
     for _ in 0..50 {
         tokio::time::sleep(Duration::from_millis(100)).await;
-        match oxytalon_api::connect(project).await {
-            Ok(c) => return Ok(c),
+        match oxytalon_api::connect_with(project, lock::keys()).await {
+            Ok(mut c) => {
+                // This start may be the one that found the lock gone.
+                if let Ok(s) = lock::state(&mut c, false).await {
+                    for w in lock::warnings(&s) {
+                        eprintln!("oxytalon: WARNING: {}", for_terminal(w));
+                    }
+                }
+                return Ok(c);
+            }
             Err(e) => last = Some(e),
         }
     }
@@ -4804,12 +4850,13 @@ fn human_status(s: &pb::StatusReply) -> String {
         None => "none (no traffic is allowed until one is opened)".into(),
     };
     format!(
-        "oxytalon {} daemon pid {}\nproject     {}\nengagement  {}\nproxy       {}\n{}",
+        "oxytalon {} daemon pid {}\nproject     {}\nengagement  {}\nproxy       {}\nlock        {}\n{}",
         s.version,
         s.pid,
         s.project,
         engagement,
         proxy,
+        lock::summary(&s.lock.clone().unwrap_or_default()),
         human_scopes(&s.scope.clone().unwrap_or_default())
     )
 }
