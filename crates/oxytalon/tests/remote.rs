@@ -231,7 +231,7 @@ impl Lab {
                      UsePAM no\nStrictModes no\nPubkeyAuthentication yes\n\
                      PasswordAuthentication no\nKbdInteractiveAuthentication no\n\
                      AllowTcpForwarding yes\nAllowStreamLocalForwarding yes\n\
-                     LogLevel VERBOSE\n",
+                     Subsystem sftp internal-sftp\nLogLevel VERBOSE\n",
                     d = d.display()
                 ),
             )
@@ -722,59 +722,283 @@ fn remote_project_over_ssh() {
     assert_eq!(code, 3);
 }
 
-/// `oxytalon --remote URL mcp`: one replay send as agent `probe`.
+/// An MCP server on the other end of a process's stdin and stdout.
 #[cfg(unix)]
-fn mcp_send(lab: &Lab, url: &str, d: &Path) {
-    use std::io::BufRead;
-    let mut child = Command::new(BIN)
-        .args(["--remote", url, "--ssh", lab.ssh.to_str().unwrap()])
-        .args([
-            "--remote-bin",
-            BIN,
-            "--no-start",
-            "mcp",
-            "--agent-name",
-            "probe",
-        ])
-        .env("OXYTALON_LOG", "warn")
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(std::fs::File::create(d.join("mcp.err")).unwrap())
-        .spawn()
-        .unwrap();
-    let mut stdin = child.stdin.take().unwrap();
-    let mut lines = std::io::BufReader::new(child.stdout.take().unwrap()).lines();
-    let mut call = |id: i64, method: &str, params: Value| -> Value {
-        let msg = json!({ "jsonrpc": "2.0", "id": id, "method": method, "params": params });
-        stdin.write_all(format!("{msg}\n").as_bytes()).unwrap();
-        stdin.flush().unwrap();
+struct Mcp {
+    child: Child,
+    stdin: std::process::ChildStdin,
+    lines: std::io::Lines<std::io::BufReader<std::process::ChildStdout>>,
+    id: i64,
+}
+
+#[cfg(unix)]
+impl Mcp {
+    fn start(cmd: &mut Command, stderr: &Path) -> Mcp {
+        use std::io::BufRead;
+        let mut child = cmd
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(std::fs::File::create(stderr).unwrap())
+            .spawn()
+            .unwrap();
+        let mut m = Mcp {
+            stdin: child.stdin.take().unwrap(),
+            lines: std::io::BufReader::new(child.stdout.take().unwrap()).lines(),
+            child,
+            id: 0,
+        };
+        let r = m.call(
+            "initialize",
+            json!({ "protocolVersion": "2025-11-25", "capabilities": {}, "clientInfo": { "name": "probe", "version": "1" } }),
+        );
+        assert!(r["result"].is_object(), "{r}");
+        m
+    }
+
+    fn call(&mut self, method: &str, params: Value) -> Value {
+        self.id += 1;
+        let msg = json!({ "jsonrpc": "2.0", "id": self.id, "method": method, "params": params });
+        self.stdin.write_all(format!("{msg}\n").as_bytes()).unwrap();
+        self.stdin.flush().unwrap();
         loop {
-            let line = lines.next().expect("MCP closed stdout").unwrap();
+            let line = self.lines.next().expect("MCP closed stdout").unwrap();
             let v: Value = serde_json::from_str(&line).unwrap();
-            if v["id"] == json!(id) {
+            if v["id"] == json!(self.id) {
                 return v;
             }
         }
-    };
-    let r = call(
-        1,
-        "initialize",
-        json!({ "protocolVersion": "2025-11-25", "capabilities": {}, "clientInfo": { "name": "probe", "version": "1" } }),
+    }
+
+    /// A tool call that must succeed; its text.
+    fn tool(&mut self, name: &str, arguments: Value) -> String {
+        let r = self.call(
+            "tools/call",
+            json!({ "name": name, "arguments": arguments }),
+        );
+        assert_eq!(r["result"]["isError"], false, "{r}");
+        r["result"]["content"][0]["text"]
+            .as_str()
+            .unwrap_or_default()
+            .to_string()
+    }
+}
+
+#[cfg(unix)]
+impl Drop for Mcp {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+}
+
+/// `oxytalon --remote URL mcp`: one replay send as agent `probe`.
+#[cfg(unix)]
+fn mcp_send(lab: &Lab, url: &str, d: &Path) {
+    let mut m = Mcp::start(
+        Command::new(BIN)
+            .args(["--remote", url, "--ssh", lab.ssh.to_str().unwrap()])
+            .args([
+                "--remote-bin",
+                BIN,
+                "--no-start",
+                "mcp",
+                "--agent-name",
+                "probe",
+            ])
+            .env("OXYTALON_LOG", "warn"),
+        &d.join("mcp.err"),
     );
-    assert!(r["result"].is_object(), "{r}");
-    let r = call(
-        2,
-        "tools/call",
-        json!({ "name": "replay_send", "arguments": { "session": "r1" } }),
-    );
-    let text = r["result"]["content"][0]["text"]
-        .as_str()
-        .unwrap_or_default();
-    assert_eq!(r["result"]["isError"], false, "{r}");
+    let text = m.tool("replay_send", json!({ "session": "r1" }));
     assert!(text.contains("200"), "{text}");
-    drop(stdin);
-    let _ = child.kill();
-    let _ = child.wait();
+}
+
+/// The setup of docs/agents.html, "An agent that has a shell": the agent runs
+/// under another account and holds a key that may only start `oxytalon mcp`.
+/// Everything else the key is tried for works with the owner's own key (so
+/// the lab would show it) and does nothing with the agent's.
+#[cfg(unix)]
+#[test]
+fn a_key_limited_to_mcp_opens_nothing_else() {
+    let Some(lab) = Lab::start() else { return };
+    let d = std::fs::canonicalize(lab.path()).unwrap();
+    let project = d.join("proj");
+    let p = project.to_str().unwrap();
+    let local = |args: &[&str]| -> Value {
+        let mut all = vec!["--project", p];
+        all.extend_from_slice(args);
+        let (code, v, err) = run_cli(&d, &all);
+        assert_eq!(code, 0, "{args:?}: {v} {err}");
+        v
+    };
+    local(&["init"]);
+    let _stop = StopLocal(&d, p);
+    local(&["status"]);
+
+    // The line the guide gives, word for word but for the paths.
+    let line = format!(
+        "restrict,command=\"{BIN} --project {p} mcp --agent-name sandbox\" {}\n",
+        public_key(&d.join("other_key"))
+    );
+    std::fs::OpenOptions::new()
+        .append(true)
+        .open(d.join("authorized_keys"))
+        .unwrap()
+        .write_all(line.as_bytes())
+        .unwrap();
+    let agent = lab.ssh_variant("agent_ssh", "other_key", "known_hosts");
+    let port = lab.port.to_string();
+    // stdin is empty, so an MCP server started instead ends at once.
+    let ssh = |key: &Path, args: &[&str]| -> std::process::Output {
+        Command::new(key)
+            .args(["-o", "BatchMode=yes", "-p", &port])
+            .args(args)
+            .stdin(Stdio::null())
+            .output()
+            .unwrap()
+    };
+
+    // MCP works, under the name in authorized_keys whatever is asked for, and
+    // what changes something waits for a person.
+    let mut m = Mcp::start(
+        Command::new(&agent).args([
+            "-o",
+            "BatchMode=yes",
+            "-p",
+            &port,
+            "127.0.0.1",
+            BIN,
+            "--project",
+            p,
+            "mcp",
+            "--agent-name",
+            "somebody-else",
+        ]),
+        &d.join("agent.err"),
+    );
+    m.tool("status", json!({}));
+    m.tool("session_create", json!({ "name": "wanted", "wait_s": 0 }));
+    let pending = || -> Value { local(&["approvals", "list"])["data"]["approvals"].clone() };
+    let held = pending();
+    assert_eq!(held.as_array().map(Vec::len), Some(1), "{held}");
+    assert_eq!(held[0]["actor"], "agent:sandbox", "{held}");
+    let id = held[0]["id"].to_string();
+
+    // A command line of its own.
+    let proof = d.join("proof");
+    let touch = format!("touch {}", proof.display());
+    ssh(&agent, &["127.0.0.1", &touch]);
+    ssh(&agent, &["127.0.0.1", "true;", &touch]);
+    assert!(!proof.exists(), "the agent's key ran a shell command");
+    assert!(ssh(&lab.ssh, &["127.0.0.1", &touch]).status.success());
+    assert!(proof.exists());
+
+    // Approving its own action, on the server and with OxyTalon's own client.
+    ssh(
+        &agent,
+        &[
+            "127.0.0.1",
+            BIN,
+            "--project",
+            p,
+            "approvals",
+            "approve",
+            &id,
+        ],
+    );
+    let url = lab.url(&project);
+    let (code, v) = lab.oxy_with(
+        &agent,
+        &url,
+        &[
+            "--ssh-mode",
+            "stdio-forward",
+            "--no-start",
+            "approvals",
+            "approve",
+            &id,
+        ],
+    );
+    assert_ne!(code, 0, "{v}");
+    assert_eq!(pending(), held, "the agent's key decided its own approval");
+
+    // Two more ways in that speak a protocol of their own. Whatever the key
+    // asks for, an MCP server answers, here with a JSON error.
+    let answer = |key: &Path, args: &[&str], hello: &[u8]| -> [u8; 5] {
+        let mut child = Command::new(key)
+            .args(["-o", "BatchMode=yes", "-p", &port])
+            .args(args)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap();
+        // Open until the answer is read: servers leave at the end of input.
+        let mut stdin = child.stdin.take().unwrap();
+        stdin.write_all(hello).unwrap();
+        let mut first = [0; 5];
+        child.stdout.take().unwrap().read_exact(&mut first).unwrap();
+        drop(stdin);
+        let _ = child.kill();
+        let _ = child.wait();
+        first
+    };
+    // The files, by sftp (`-s` asks for the subsystem): SSH_FXP_INIT, and the
+    // answer is a length and SSH_FXP_VERSION (2).
+    let sftp = ["-s", "127.0.0.1", "sftp"];
+    let init = [0, 0, 0, 5, 1, 0, 0, 0, 3, b'\n'];
+    assert_eq!(answer(&lab.ssh, &sftp, &init)[4], 2);
+    assert_eq!(answer(&agent, &sftp, &init)[0], b'{');
+    // The control channel, by `oxytalon bridge`: HTTP/2, whose first frame is
+    // SETTINGS (4).
+    let bridge = ["127.0.0.1", BIN, "--project", p, "bridge"];
+    let preface = b"PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n\0\0\0\x04\0\0\0\0\0";
+    assert_eq!(answer(&lab.ssh, &bridge, preface)[3], 4);
+    assert_eq!(answer(&agent, &bridge, preface)[0], b'{');
+
+    // Forwarding to a port, and a port back (the control socket was tried
+    // above, by OxyTalon's own client).
+    let (oport, seen) = origin();
+    let get = |key: &Path| -> String {
+        let mut child = Command::new(key)
+            .args(["-o", "BatchMode=yes", "-p", &port])
+            .args(["-W", &format!("127.0.0.1:{oport}"), "127.0.0.1"])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap();
+        let mut stdin = child.stdin.take().unwrap();
+        let _ = stdin.write_all(b"GET /through HTTP/1.1\r\nHost: x\r\n\r\n");
+        let out = child.wait_with_output().unwrap();
+        String::from_utf8_lossy(&out.stdout).to_string()
+    };
+    let through = get(&agent);
+    assert!(!through.contains("you sent"), "{through}");
+    assert!(seen.lock().unwrap().is_empty());
+    assert!(get(&lab.ssh).contains("you sent"));
+    let back = ["-o", "ExitOnForwardFailure=yes", "-R", "0:127.0.0.1:9"];
+    let back = |key: &Path| ssh(key, &[&back[..], &["127.0.0.1", "true"]].concat());
+    assert!(!back(&agent).status.success());
+    assert!(back(&lab.ssh).status.success());
+
+    // All of that left the agent's own connection and its request alone.
+    m.tool("status", json!({}));
+    local(&["approvals", "approve", &id]);
+    let text = m.tool("sessions_list", json!({}));
+    assert!(text.contains("wanted"), "{text}");
+}
+
+/// Stops a local project's daemon at the end, whatever happens.
+#[cfg(unix)]
+struct StopLocal<'a>(&'a Path, &'a str);
+#[cfg(unix)]
+impl Drop for StopLocal<'_> {
+    fn drop(&mut self) {
+        let _ = Command::new(BIN)
+            .current_dir(self.0)
+            .args(["--project", self.1, "stop"])
+            .output();
+    }
 }
 
 #[cfg(unix)]
