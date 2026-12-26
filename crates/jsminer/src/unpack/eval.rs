@@ -59,6 +59,9 @@ const BUILTINS: &[&str] = &[
     "decodeURI",
 ];
 
+/// What a decoder (its number) gave for an index and a key.
+type Decoded = HashMap<(usize, usize, String), Option<Rc<str>>>;
+
 /// What expressions are worked out against.
 pub(crate) struct Evaluator<'a, 'b> {
     pub cx: &'b Cx<'a>,
@@ -72,7 +75,7 @@ pub(crate) struct Evaluator<'a, 'b> {
     objects: HashMap<u32, HashMap<String, Range>>,
     frames: RefCell<Vec<HashMap<u32, Option<Value>>>>,
     constants: RefCell<HashMap<u32, Option<Value>>>,
-    decoded: RefCell<HashMap<(usize, usize, String), Option<Rc<str>>>>,
+    decoded: RefCell<Decoded>,
     steps: Cell<u32>,
     total: Cell<u64>,
     depth: Cell<u32>,

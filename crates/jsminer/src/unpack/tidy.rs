@@ -42,10 +42,10 @@ fn rewrite(
                 if let Some(end) = boolean(cx, i, edits) {
                     return end;
                 }
-            } else if cx.is(i, "[") {
-                if let Some(end) = member(cx, i, around, edits) {
-                    return end;
-                }
+            } else if cx.is(i, "[")
+                && let Some(end) = member(cx, i, around, edits)
+            {
+                return end;
             }
             if constants.is_some() && (cx.is(i, "(") || cx.is(i, "-")) {
                 return sum(cx, constants, i, edits).unwrap_or(i + 1);

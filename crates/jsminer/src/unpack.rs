@@ -10,6 +10,7 @@
 
 mod bundle;
 mod eval;
+mod files;
 mod layers;
 mod scope;
 mod strings;
@@ -22,6 +23,8 @@ mod tests;
 use std::collections::HashSet;
 
 use serde::Serialize;
+
+pub use files::file_names;
 
 use crate::{Cx, MAX_TOKENS, lex};
 
@@ -51,7 +54,7 @@ pub enum ModuleKind {
 /// One part of a script.
 #[derive(Debug, Clone, Serialize)]
 pub struct Module {
-    /// Its id in the bundle.
+    /// Its id in the bundle; a second part with the same id gets ` (2)`.
     pub id: String,
     /// The path of its source file, when the bundle has it.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -89,32 +92,34 @@ pub struct Unpacked {
     pub notes: Vec<String>,
 }
 
-/// Take a script apart.
-pub fn unpack(src: &str) -> Unpacked {
-    let mut out = Unpacked {
-        format: None,
-        modules: Vec::new(),
-        strings: Vec::new(),
-        decoded: 0,
-        evaluated: 0,
-        text: None,
-        notes: Vec::new(),
-    };
-    let mut text = src.to_string();
-    let mut complete = true;
-    for _ in 0..MAX_LAYERS {
-        if !decode(&mut text, &mut out) {
-            complete = false;
-            break;
-        }
-        match opened(&text) {
-            Some((next, count)) if next.len() <= MAX_TEXT => {
-                out.evaluated += count;
-                text = next;
-            }
-            _ => break,
+impl Unpacked {
+    fn new() -> Unpacked {
+        Unpacked {
+            format: None,
+            modules: Vec::new(),
+            strings: Vec::new(),
+            decoded: 0,
+            evaluated: 0,
+            text: None,
+            notes: Vec::new(),
         }
     }
+}
+
+/// The script with its strings decoded and its layers opened, when it had
+/// any: [`Unpacked::text`] without splitting anything.
+pub fn decoded(src: &str) -> Option<String> {
+    let mut text = src.to_string();
+    let mut out = Unpacked::new();
+    decode_all(&mut text, &mut out);
+    (out.decoded > 0 || out.evaluated > 0).then_some(text)
+}
+
+/// Take a script apart.
+pub fn unpack(src: &str) -> Unpacked {
+    let mut out = Unpacked::new();
+    let mut text = src.to_string();
+    let complete = decode_all(&mut text, &mut out);
     let lexed = lex::lex(&text, MAX_TOKENS);
     let cx = Cx::new(&lexed);
     if complete
@@ -141,6 +146,24 @@ pub fn unpack(src: &str) -> Unpacked {
         out.text = Some(text);
     }
     out
+}
+
+/// Decode strings and open layers, in turns. `false` when the script cannot
+/// be read.
+fn decode_all(text: &mut String, out: &mut Unpacked) -> bool {
+    for _ in 0..MAX_LAYERS {
+        if !decode(text, out) {
+            return false;
+        }
+        match opened(text) {
+            Some((next, count)) if next.len() <= MAX_TEXT => {
+                out.evaluated += count;
+                *text = next;
+            }
+            _ => break,
+        }
+    }
+    true
 }
 
 /// Write code out of the strings it is kept in.

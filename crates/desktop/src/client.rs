@@ -4612,6 +4612,20 @@ impl Backend {
         });
     }
 
+    /// A script taken apart (`UnpackJs`): its modules, or the code of one.
+    /// Polled by the JS Miner view.
+    pub fn unpack_js(&self, req: serde_json::Value) -> Receiver<Result<serde_json::Value, String>> {
+        self.polled(move |mut c| async move {
+            let r = c
+                .unpack_js(pb::JsJsonRequest {
+                    json: req.to_string(),
+                })
+                .await?
+                .into_inner();
+            Ok(serde_json::from_str(&r.json).unwrap_or_default())
+        })
+    }
+
     /// The part of a stored script that bytes `offset..offset + length` of a
     /// flow's response make, laid out as in the whole script (`BeautifyJs`).
     /// Polled by the flow detail.

@@ -71,7 +71,17 @@ pub(crate) fn split(cx: &Cx<'_>, scopes: &Scopes<'_>) -> (Option<&'static str>, 
     finder.find();
     finder.entry();
     finder.sections();
-    let Finder { raw, format, .. } = finder;
+    let Finder {
+        mut raw, format, ..
+    } = finder;
+    let mut taken: HashMap<String, usize> = HashMap::new();
+    for r in &mut raw {
+        let n = taken.entry(r.id.clone()).or_default();
+        *n += 1;
+        if *n > 1 {
+            r.id = format!("{} ({n})", r.id);
+        }
+    }
     if raw.is_empty() {
         return (None, Vec::new());
     }

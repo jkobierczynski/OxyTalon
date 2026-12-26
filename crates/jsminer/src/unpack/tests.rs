@@ -255,3 +255,59 @@ fn hostile_input_ends() {
         assert!(start.elapsed().as_secs() < 20, "{}", &src[..60]);
     }
 }
+
+#[test]
+fn a_script_can_be_decoded_without_being_split() {
+    let src = include_str!("samples/v4-b64.js");
+    assert_eq!(decoded(src), unpack(src).text);
+    assert_eq!(decoded("var a = 'plain'; fetch('/api')"), None);
+}
+
+#[test]
+fn parts_with_one_id_are_told_apart() {
+    let part = |id: &str| Module {
+        id: id.into(),
+        name: None,
+        kind: ModuleKind::Module,
+        requires: Vec::new(),
+        exports: Vec::new(),
+        hint: None,
+        code: String::new(),
+    };
+    // Names come from the target: none may point out of the directory, and
+    // no two may be one file, on Windows and macOS too.
+    let names = [
+        "./src/app.js",
+        "src/App.js",
+        "../../etc/passwd",
+        "/abs/x.ts",
+        "C:\\Windows\\win.ini",
+        "..",
+        "",
+        "a.js",
+        "a.js/b.js",
+        "con",
+        "LPT1.js",
+        "x.vue?type=script\0\n",
+        "384",
+    ];
+    let files = file_names(&names.map(part));
+    assert_eq!(
+        files,
+        [
+            "src/app.js",
+            "2_src/App.js",
+            "etc/passwd.js",
+            "abs/x.ts",
+            "C_/Windows/win.ini.js",
+            "module.js",
+            "2_module.js",
+            "a.js",
+            "2_a.js/b.js",
+            "_con.js",
+            "_LPT1.js",
+            "x.vue_type_script__.js",
+            "384.js",
+        ]
+    );
+}

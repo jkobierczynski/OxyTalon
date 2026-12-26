@@ -258,4 +258,55 @@ async fn js_miner_reads_from_the_cli() {
     assert_eq!(out["data"]["text"], "  a();\n", "{out}");
     assert_eq!(out["data"]["next_line"], 3, "{out}");
     assert_eq!(out["data"]["total_lines"], 5, "{out}");
+
+    // Taken apart: the modules of a bundle, one of them, all as files.
+    std::fs::write(
+        &file,
+        r#"(self.webpackChunkshop=self.webpackChunkshop||[]).push([[4],{"../../src/a.js":(e,t,n)=>{n.r(t);t.open=()=>fetch("/admin")},7:(e,t,n)=>{t.id=1}}]);"#,
+    )
+    .unwrap();
+    let (code, text, _) = run(v(&["js", "unpack", "--file", path])).await;
+    assert_eq!(code, 0, "{text}");
+    let out = json(&[], &text);
+    assert_eq!(out["data"]["format"], "webpack", "{out}");
+    let args = ["js", "unpack", "--file", path, "--contains", "/admin"];
+    let (_, text, _) = run(v(&args)).await;
+    let out = json(&[], &text);
+    assert_eq!(out["data"]["matched_modules"], 1, "{out}");
+    let name = out["data"]["modules"][0]["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let args = ["js", "unpack", "--file", path, "--module", &name];
+    let (code, text, _) = run(v(&args)).await;
+    assert_eq!(code, 0, "{text}");
+    let out = json(&[], &text);
+    assert!(out["data"]["text"].as_str().unwrap().contains("/admin"));
+    // The target names its modules: no file leaves the directory.
+    let to = dir.path().join("deep").join("modules");
+    let args = [
+        "js",
+        "unpack",
+        "--file",
+        path,
+        "--out",
+        to.to_str().unwrap(),
+    ];
+    let (code, text, _) = run(v(&args)).await;
+    assert_eq!(code, 0, "{text}");
+    let code_of = std::fs::read_to_string(to.join("src").join("a.js")).unwrap();
+    assert!(code_of.contains("fetch(\"/admin\")"), "{code_of}");
+    assert!(!dir.path().join("src").exists());
+    // Files that are there are not written over.
+    let (code, text, err) = run(v(&args)).await;
+    assert_ne!(code, 0);
+    let said = format!("{text} {err:?}");
+    assert!(said.contains("is not empty"), "{said}");
+    let obfuscated = include_str!("../../jsminer/src/unpack/samples/v4-b64.js");
+    std::fs::write(&file, obfuscated).unwrap();
+    let (code, text, _) = run(v(&["js", "unpack", "--file", path, "--strings"])).await;
+    assert_eq!(code, 0, "{text}");
+    let out = json(&[], &text);
+    let strings = out["data"].as_array().unwrap();
+    assert!(strings.contains(&"session_token".into()), "{out}");
 }

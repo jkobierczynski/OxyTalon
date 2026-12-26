@@ -516,3 +516,150 @@ async fn the_read_api_lists_shows_and_analyses() {
         oxytalon_model::ErrorCode::PermissionDenied
     );
 }
+
+/// A webpack bundle of two modules.
+const BUNDLE: &str = r#"(()=>{var e={384:(e,t,n)=>{n.d(t,{login:()=>r});const o=n(12);function r(e){a:for(;;){break a}return o.post("/login",{e:e})}},12(e,t){t.post=(e,t)=>fetch(e,t)}},t={};function n(r){var o=t[r];if(void 0!==o)return o.exports;var i=t[r]={exports:{}};return e[r](i,i.exports,n),i.exports}n.d=(e,t)=>{for(var r in t)n.o(t,r)&&Object.defineProperty(e,r,{get:t[r]})},n.o=(e,t)=>Object.prototype.hasOwnProperty.call(e,t);var r=n(384);r.login("me")})();"#;
+/// A script of an obfuscator: its strings are base64 in a shuffled array.
+const OBFUSCATED: &str = include_str!("../../jsminer/src/unpack/samples/v4-b64.js");
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_script_is_taken_apart_for_reading() {
+    use oxytalon_core::jsunpack::JsUnpackReq;
+    use oxytalon_model::ErrorCode;
+
+    let dir = tempfile::tempdir().unwrap();
+    let e = engine(dir.path());
+    let id = |f| e.record_flow(f).unwrap().0;
+    let js = id(flow("www.acme.test", "/static/app.js", JS, BUNDLE));
+    let map = id(flow(
+        "www.acme.test",
+        "/static/app.js.map",
+        "application/json",
+        MAP,
+    ));
+    let page = format!("<html><script>{BUNDLE}</script></html>");
+    let page = id(flow("www.acme.test", "/", "text/html", &page));
+    // It is a way to look at a message: it needs no module.
+    e.set_module_enabled(&me(), "jsminer", false).unwrap();
+    let ask = |r: JsUnpackReq| e.js_unpack_json(r).unwrap();
+    let of = |flow| JsUnpackReq {
+        flow: Some(flow),
+        ..Default::default()
+    };
+
+    let v = ask(of(js));
+    assert_eq!(v["url"], "https://www.acme.test/static/app.js");
+    assert_eq!(v["format"], "webpack");
+    assert_eq!((&v["total_modules"], &v["decoded"]), (&3.into(), &0.into()));
+    let m = &v["modules"][0];
+    assert_eq!((&m["id"], &m["requires"][0]), (&"384".into(), &"12".into()));
+    assert_eq!(m["exports"][0], "login");
+    assert!(m["code"].is_null() && m["file"].is_null(), "{m}");
+
+    // One at a time, with the code, as a client that saves them asks.
+    let (mut skip, mut files) = (0, Vec::new());
+    loop {
+        let v = ask(JsUnpackReq {
+            code: true,
+            limit: 1,
+            skip,
+            ..of(js)
+        });
+        assert_eq!(v["modules"].as_array().unwrap().len(), 1);
+        assert!(!v["modules"][0]["code"].as_str().unwrap().is_empty());
+        files.push(v["modules"][0]["file"].as_str().unwrap().to_string());
+        match v["next_skip"].as_u64() {
+            Some(n) => skip = n as usize,
+            None => break,
+        }
+    }
+    assert_eq!(files, ["384.js", "12.js", "runtime.js"]);
+
+    // Where a path is used, then that module's code, some lines of it.
+    let v = ask(JsUnpackReq {
+        contains: Some("/LOGIN".into()),
+        ..of(page)
+    });
+    assert_eq!(v["matched_modules"], 1, "{v}");
+    assert_eq!(v["modules"][0]["id"], "384");
+    assert!(v["notes"].to_string().contains("inline scripts"), "{v}");
+    let whole = ask(JsUnpackReq {
+        module: Some("384".into()),
+        ..of(js)
+    });
+    let text = whole["text"].as_str().unwrap();
+    assert!(text.contains("require(12)") && text.contains("\"/login\""));
+    assert!(whole["next_line"].is_null(), "{whole}");
+    let part = ask(JsUnpackReq {
+        module: Some("384".into()),
+        from_line: 2,
+        lines: 1,
+        ..of(js)
+    });
+    assert_eq!(
+        part["text"].as_str().unwrap().trim_end(),
+        text.lines().nth(1).unwrap()
+    );
+    assert_eq!(part["next_line"], 3);
+
+    // Obfuscated text given as it is.
+    let v = ask(JsUnpackReq {
+        script: Some(OBFUSCATED.into()),
+        ..Default::default()
+    });
+    assert!(v["format"].is_null() && v["url"].is_null());
+    assert!(v["decoded"].as_u64().unwrap() > 5);
+    let strings = v["strings"].to_string();
+    assert!(strings.contains("session_token"), "{strings}");
+
+    let code = |r: JsUnpackReq| e.js_unpack_json(r).unwrap_err().code;
+    assert_eq!(code(JsUnpackReq::default()), ErrorCode::InvalidArgument);
+    assert_eq!(code(of(map)), ErrorCode::InvalidArgument);
+    let both = JsUnpackReq {
+        script: Some("x".into()),
+        ..of(js)
+    };
+    assert_eq!(code(both), ErrorCode::InvalidArgument);
+    let none = JsUnpackReq {
+        module: Some("999".into()),
+        ..of(js)
+    };
+    assert_eq!(code(none), ErrorCode::NotFound);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn decoded_text_is_mined_as_an_asset_of_its_own() {
+    let dir = tempfile::tempdir().unwrap();
+    let e = engine(dir.path());
+    e.record_flow(flow("www.acme.test", "/o.js", JS, OBFUSCATED))
+        .unwrap();
+    e.record_flow(flow("www.acme.test", "/plain.js", JS, BUNDLE))
+        .unwrap();
+    assert!(e.passive_idle(Duration::from_secs(20)).await);
+
+    // The script as served has the endpoint in base64 only.
+    assert!(!OBFUSCATED.contains("internal-api"));
+    let all = assets(&e, "script");
+    let (made, served): (Vec<_>, Vec<_>) = all.iter().partition(|a| a.parent.is_some());
+    assert_eq!((made.len(), served.len()), (1, 2), "{all:?}");
+    assert_eq!(made[0].url, "https://www.acme.test/o.js#unpacked");
+    let from = served.iter().find(|a| a.url.ends_with("/o.js")).unwrap();
+    assert_eq!(made[0].parent.as_deref(), Some(from.hash.as_str()));
+    let found = values(&e, "endpoint");
+    assert!(
+        found
+            .iter()
+            .any(|v| v.contains("internal-api.example.test")),
+        "{found:?}"
+    );
+
+    // It was never served, so no map is guessed beside it.
+    let spec = oxytalon_core::jsmap_fetch::JsMapFetchSpec {
+        guess: true,
+        ..Default::default()
+    };
+    let plan = e.preview_js_map_fetch(&me(), &spec).unwrap();
+    let plan = format!("{plan:?}");
+    assert!(plan.contains("/o.js.map"), "{plan}");
+    assert!(!plan.contains("unpacked"), "{plan}");
+}

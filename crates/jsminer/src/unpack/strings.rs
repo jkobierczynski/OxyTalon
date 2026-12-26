@@ -390,7 +390,7 @@ fn rotations(e: &mut Evaluator<'_, '_>, machinery: &mut Vec<Range>) {
                 // `while (--n) list.push(list.shift())`, called with `++n`.
                 let more = (f.body.0..f.body.1).any(|t| cx.is(t, "++"));
                 let turns = if more { target } else { target - 1.0 };
-                (turns >= 0.0 && turns < 1e9).then(|| turns as usize % len)
+                (0.0..1e9).contains(&turns).then(|| turns as usize % len)
             }
         };
         e.tables[t].rotation = found.unwrap_or(0);
