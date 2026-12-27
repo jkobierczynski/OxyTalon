@@ -61,6 +61,7 @@ mod msg_panes;
 mod network;
 mod note_pictures;
 mod notes;
+mod open_in_browser;
 mod organizer;
 mod page_state;
 mod palette;
@@ -71,10 +72,13 @@ mod playbooks;
 mod pools;
 mod proxy_settings;
 mod quick;
+mod reflections;
 mod render_view;
+mod replay_closed;
 mod replay_options;
 mod replay_sends;
 mod rule_dialog;
+mod saved_filters;
 mod scope;
 mod search;
 mod sent_by;
@@ -440,6 +444,7 @@ pub struct App {
     focus_filter: bool,
     /// History's filter field, with the filters used before.
     filter_field: crate::filter_recent::FilterField,
+    saved_filters: saved_filters::SavedFilters,
     hist: history::HistoryUi,
     /// History's filter settings window, while open.
     filter_dialog: Option<history_filter::FilterDialog>,
@@ -516,6 +521,8 @@ pub struct App {
     replay_editor: ByteEditor,
     /// The past send looked at instead of the draft.
     replay_sends: replay_sends::Sends,
+    /// Deleted sessions that can be opened again, the last one first.
+    replay_closed: Vec<pb::ReplaySession>,
     /// The Inspector beside Replay's request and response.
     replay_inspector: flow_view::EditorInspector,
     /// Edit as JSON for a gRPC request, and the session it was opened on.
@@ -540,6 +547,8 @@ pub struct App {
     response_view: ByteEditor,
     response_title: String,
     response_shown: Option<i64>,
+    /// Where the request's values come back in it.
+    reflections: reflections::Shown,
     diff_a: String,
     diff_b: String,
     diff_request: bool,
@@ -622,6 +631,11 @@ pub struct App {
     payload_library_asked: bool,
 }
 
+/// Whether a held message is a request that gets a response.
+fn gets_response(it: &pb::InterceptedItem) -> bool {
+    it.direction == "request" && !it.websocket
+}
+
 impl App {
     pub fn new(ctx: &egui::Context, open: Option<Open>, view: View) -> std::io::Result<Self> {
         let wake_ctx = ctx.clone();
@@ -671,6 +685,7 @@ impl App {
             filter_input: String::new(),
             focus_filter: false,
             filter_field: Default::default(),
+            saved_filters: Default::default(),
             hist,
             filter_dialog: None,
             list_for_sitemap: false,
@@ -730,6 +745,7 @@ impl App {
                 .with_tags_button()
                 .with_method_change(),
             replay_sends: Default::default(),
+            replay_closed: Vec::new(),
             replay_inspector: Default::default(),
             replay_grpc: Default::default(),
             replay_grpc_for: None,
@@ -751,6 +767,7 @@ impl App {
                 .with_rules(),
             response_title: String::new(),
             response_shown: None,
+            reflections: Default::default(),
             diff_a: String::new(),
             diff_b: String::new(),
             diff_request: false,
@@ -1262,6 +1279,7 @@ impl App {
                 }
                 self.log.info(format!("saved replay session {}", s.name));
             }
+            Reply::ReplayClosed(list) => self.replay_closed = list,
             Reply::ReplayDeleted(id) => {
                 self.replay_marked.remove(&id);
                 if self.replay_selected == Some(id) {
@@ -1369,6 +1387,7 @@ impl App {
                 self.hist.copy = Some(text);
                 self.log.info(what);
             }
+            Reply::OpenInBrowser(v) => self.opened_in_browser(&v),
             Reply::BrowserOpened(l) => {
                 self.log.info(format!(
                     "opened {} (pid {}) with proxy {}{}{}; profile {}",
@@ -1718,7 +1737,19 @@ impl App {
         self.fuzz_bytes(label, base);
     }
 
+    /// Forward the held request on view, with its edits, and hold the
+    /// response to it too.
+    fn forward_and_hold_response(&mut self) {
+        if self.held_item.as_ref().is_some_and(gets_response) {
+            self.forward_selected_with(self.held_editor.is_modified(), true);
+        }
+    }
+
     fn forward_selected(&mut self, edited: bool) {
+        self.forward_selected_with(edited, false);
+    }
+
+    fn forward_selected_with(&mut self, edited: bool, hold_response: bool) {
         let Some(id) = self.held_selected else { return };
         let Some(it) = &self.held_item else { return };
         // A WebSocket payload is held decompressed, with no framing to fix.
@@ -1727,7 +1758,13 @@ impl App {
             false => (self.held_update_cl, self.held_decoded),
         };
         let raw = edited.then(|| self.held_editor.bytes().to_vec());
-        self.backend.forward(id, raw, update_cl, decoded);
+        self.backend.forward_with(pb::ForwardInterceptedRequest {
+            id,
+            raw,
+            update_content_length: update_cl,
+            decoded,
+            hold_response,
+        });
     }
 
     fn drop_selected(&mut self) {
@@ -1821,11 +1858,11 @@ impl App {
             ui.label(RichText::new(shown).monospace());
             ui.label(
                 RichText::new(if ids.len() == 1 {
-                    "The session, its saved request and its versions are deleted. \
-                     The flows it sent stay in History. This cannot be undone."
+                    "You can open it again from Closed, with its saved request and its sends; \
+                     request versions not saved are lost. The flows it sent stay in History."
                 } else {
-                    "The sessions, their saved requests and their versions are deleted. \
-                     The flows they sent stay in History. This cannot be undone."
+                    "You can open them again from Closed, with their saved requests and sends; \
+                     request versions not saved are lost. The flows they sent stay in History."
                 })
                 .weak(),
             );
@@ -2192,12 +2229,15 @@ impl App {
         }
     }
 
+    /// Whether held message `id` is the one in the Intercept editor.
+    fn held_loaded(&self, id: u64) -> bool {
+        self.held_selected == Some(id) && self.held_item.as_ref().is_some_and(|it| it.id == id)
+    }
+
     /// Forward held message `id`, with the edits made to it when it is the
     /// one in the Intercept editor.
     fn forward_held(&mut self, id: u64) {
-        let loaded =
-            self.held_selected == Some(id) && self.held_item.as_ref().is_some_and(|it| it.id == id);
-        if loaded {
+        if self.held_loaded(id) {
             self.forward_selected(self.held_editor.is_modified());
         } else {
             self.backend.forward(id, None, false, false);
@@ -2722,11 +2762,15 @@ impl App {
     /// Open the managed browser with the path and URL given in the Project
     /// view (empty: the browser found, and its start page).
     fn open_managed_browser(&self) {
-        let path = self.browser_input.trim();
         let url = self.browser_url_input.trim();
+        self.open_managed_browser_at((!url.is_empty()).then(|| url.to_string()));
+    }
+
+    fn open_managed_browser_at(&self, url: Option<String>) {
+        let path = self.browser_input.trim();
         self.backend.open_browser(
             (!path.is_empty()).then(|| PathBuf::from(path)),
-            (!url.is_empty()).then(|| url.to_string()),
+            url,
             self.project.as_ref(),
         );
     }
@@ -2845,6 +2889,10 @@ impl App {
                 self.focus_filter = false;
             }
             self.filter_button(ui, crate::history_filter::Target::History);
+            if let Some(f) = self.saved_filters_menu(ui) {
+                self.filter_input = f;
+                self.apply_typed_filter();
+            }
             match act {
                 Some(Act::Apply) => self.apply_typed_filter(),
                 Some(Act::Forget(f)) => {
@@ -3653,6 +3701,12 @@ impl App {
             MessageAction::CopyUrl,
             MessageAction::CopyCurl,
         ]);
+        if self.modules.has_action("browser.open") {
+            out.extend([
+                MessageAction::BrowserRequest,
+                MessageAction::BrowserResponse,
+            ]);
+        }
         out
     }
 
@@ -3668,6 +3722,9 @@ impl App {
             MessageAction::Note => {
                 let quote = self.flow_view.selected().map(<[u8]>::to_vec);
                 self.add_to_note(vec![Ref::flow(id)], quote.as_deref());
+            }
+            MessageAction::BrowserRequest | MessageAction::BrowserResponse => {
+                self.open_flow_message(id, a)
             }
             MessageAction::CopyUrl => {
                 if let Some(url) = auth::request_url(f) {
@@ -3999,7 +4056,8 @@ impl App {
             }
         });
         let mut toggled = false;
-        ui.horizontal(|ui| {
+        // Wrapped: the row is wider than a small window.
+        ui.horizontal_wrapped(|ui| {
             let ready = self.held_item.is_some();
             let modified = self.held_editor.is_modified();
             if ui
@@ -4024,6 +4082,18 @@ impl App {
                 .clicked()
             {
                 self.forward_selected(true);
+            }
+            if self.held_item.as_ref().is_some_and(gets_response)
+                && ui
+                    .button("Forward, hold response")
+                    .on_hover_text(self.keymap.tip(
+                        "Forward this request, with your edits if you made any, and hold the \
+                         response to it, whatever the filter and the rules say",
+                        "queue.forward-hold-response",
+                    ))
+                    .clicked()
+            {
+                self.forward_and_hold_response();
             }
             let websocket = self.held_item.as_ref().is_some_and(|i| i.websocket);
             if websocket {
@@ -4089,9 +4159,8 @@ impl App {
             if modified {
                 ui.label(RichText::new("edited: plain Forward discards the edits").color(AMBER));
             }
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                toggled = inspector_toggle(ui, &mut self.config.inspector_hidden);
-            });
+            ui.separator();
+            toggled = inspector_toggle(ui, &mut self.config.inspector_hidden);
         });
         if toggled {
             self.save_config();
@@ -4596,6 +4665,7 @@ impl App {
                     {
                         self.replay_ask_delete();
                     }
+                    self.replay_closed_menu(ui);
                 });
                 let (toggle, range) = ui.input(|i| (i.modifiers.command, i.modifiers.shift));
                 let sessions = std::mem::take(&mut self.sessions);
@@ -4775,6 +4845,7 @@ impl App {
             {
                 self.replay_to_intruder();
             }
+            self.replay_browser_menu(ui, s.id);
             if ui
                 .button("Delete session")
                 .on_hover_text("Delete this session (asks first; its sends stay in History)")
@@ -4949,6 +5020,7 @@ impl App {
                     self.replay_panes_update(ui.ctx());
                     pane_tab_row(ui, &mut self.replay_resp_tabs, &self.replay_panes, true);
                     if !self.replay_resp_tabs.show(ui, &self.replay_panes, true) {
+                        self.replay_reflections_ui(ui);
                         self.response_view.show(ui);
                     }
                 }

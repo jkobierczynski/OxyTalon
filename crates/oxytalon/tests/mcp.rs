@@ -556,6 +556,11 @@ async fn an_agent_works_under_supervision() {
         let g = m.ok("flows_grep", json!({ "filter": "resp.body~\"secret token\"", "pattern": "line (\\w+)", "regex": true, "group": 1 }));
         assert_eq!(g["total_hits"], 2, "{g}");
         assert_eq!(g["flows_searched"], 2, "{g}");
+        let r = m.ok("flow_reflections", json!({ "flow": 2 }));
+        assert_eq!(r["flow"], 2, "{r}");
+        assert!(r["reflections"].is_array(), "{r}");
+        let e = m.err("flow_reflections", json!({}));
+        assert_eq!(e["code"], "invalid_argument");
         let e = m.err("flows_grep", json!({ "pattern": "x" }));
         assert_eq!(e["code"], "invalid_argument");
         let d = m.ok("flow_diff", json!({ "a": 2, "b": 3 }));
@@ -726,6 +731,24 @@ async fn an_agent_works_under_supervision() {
         assert!(l["findings"].as_array().unwrap().is_empty(), "{l}");
         let (code, v) = oxy(&pp, &dd, &["findings", "suppress", "clear", "--yes"]);
         assert_eq!(code, 0, "{v}");
+
+        // --- A deleted Replay session: listed for an agent, opened again
+        // once a person agrees.
+        let (code, v) = oxy(&pp, &dd, &["replay", "rm", "pasted"]);
+        assert_eq!(code, 0, "{v}");
+        let l = m.ok("replay_list", json!({ "closed": true }));
+        assert_eq!(l["sessions"][0]["name"], "pasted", "{l}");
+        let held = m.ok("replay_reopen", json!({ "session": "pasted", "wait_s": 0 }));
+        assert_eq!(held["status"], "pending", "{held}");
+        assert_eq!(m.err("replay_get", json!({ "session": "pasted" }))["code"], "not_found");
+        let rid = held["approval_id"].as_u64().unwrap();
+        let (code, v) = oxy(&pp, &dd, &["approvals", "approve", &rid.to_string()]);
+        assert_eq!(code, 0, "{v}");
+        assert_eq!(m.ok("replay_get", json!({ "session": "pasted" }))["session"]["name"], "pasted");
+
+        // --- Where the values of a request come back in its response.
+        let r = m.ok("flow_reflections", json!({ "flow": 1 }));
+        assert!(r.is_object(), "{r}");
 
         // --- Retest: a dry run shows the plan; nothing named is refused.
         let r = m.ok("retest_start", json!({ "finding_ids": [fid], "dry_run": true }));

@@ -166,6 +166,13 @@ pub enum Outcome {
     Drop {
         reason: String,
     },
+    /// For requests: do not forward, answer the client with this HTTP/1.1
+    /// response (its body as it is, `Content-Length` set by the stage). Later
+    /// stages do not see the request, and no stage sees the response.
+    Respond {
+        head: Vec<u8>,
+        body: Vec<u8>,
+    },
 }
 
 /// An outcome and what to note on the flow about it.
@@ -206,6 +213,8 @@ pub(crate) enum Ran {
     Forward { changed: bool },
     /// A stage dropped it.
     Dropped(String),
+    /// A stage answered it itself: an HTTP/1.1 head and a body.
+    Respond { head: Vec<u8>, body: Vec<u8> },
 }
 
 impl Pipeline {
@@ -245,6 +254,12 @@ impl Pipeline {
                     Outcome::Hold(decision) => verdict = decision.await,
                     Outcome::Pass => break,
                     Outcome::Drop { reason } => return Ran::Dropped(reason),
+                    Outcome::Respond { head, body } if msg.direction == Direction::Request => {
+                        return Ran::Respond { head, body };
+                    }
+                    Outcome::Respond { .. } => {
+                        return Ran::Dropped(format!("{} answered a response", stage.name()));
+                    }
                     Outcome::Replace { head, body } => {
                         let old = std::mem::replace(&mut msg.head, head);
                         head_was.get_or_insert(old);

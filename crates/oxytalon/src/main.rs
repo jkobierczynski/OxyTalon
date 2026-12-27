@@ -58,6 +58,7 @@ mod playbook;
 mod pools;
 mod proof;
 mod pwnfox;
+mod reflections;
 mod response_mods;
 mod retest;
 mod search;
@@ -226,6 +227,27 @@ enum Command {
         /// Page to open (default: about:blank).
         #[arg(long)]
         url: Option<String>,
+        /// Open the request of this flow: the browser sends it as captured
+        /// (method, headers, body) in place of its own page load, and shows
+        /// the answer live. In a linked browser that is open, else a new one.
+        #[arg(long, value_name = "ID", conflicts_with_all = ["url", "hold"])]
+        flow: Option<i64>,
+        /// Open the saved request of this Replay session (name or id).
+        #[arg(long, value_name = "SESSION", conflicts_with_all = ["url", "hold", "flow"])]
+        replay: Option<String>,
+        /// Show the stored response instead of sending the request: the
+        /// target gets nothing for the page itself. With --replay, that of
+        /// the last send.
+        #[arg(long)]
+        response: bool,
+        /// Send the request with the browser's own cookies instead of those
+        /// it was captured with.
+        #[arg(long, conflicts_with = "response")]
+        browser_session: bool,
+        /// Print a link for a browser of your own that uses the proxy, and
+        /// open nothing. It works for ten minutes.
+        #[arg(long)]
+        print_link: bool,
         /// Wait for the browser to exit, then remove its profile. Without it,
         /// the command returns after the launch.
         #[arg(long)]
@@ -915,8 +937,22 @@ enum ReplayCmd {
         #[arg(long, value_name = "COLLECTION")]
         to: String,
     },
-    /// Delete a session and its send history (the sent flows stay).
+    /// Delete a session and its send history (the sent flows stay). The
+    /// newest 50 deleted ones can be opened again with `reopen`.
     Rm { session: String },
+    /// Open a deleted session again, with its sends: by id or name, else
+    /// the one deleted last.
+    Reopen { session: Option<String> },
+    /// List the deleted sessions that can be opened again, or delete them
+    /// for good.
+    Closed {
+        /// Delete this one for good.
+        #[arg(long, value_name = "ID")]
+        forget: Option<i64>,
+        /// Delete all of them for good.
+        #[arg(long, conflicts_with = "forget")]
+        forget_all: bool,
+    },
     /// Send the session's request and print the response.
     Send {
         session: String,
@@ -1019,6 +1055,10 @@ enum InterceptCmd {
         /// Content-Length set.
         #[arg(long, requires = "raw")]
         decoded: bool,
+        /// Hold the response to this one request too, whatever the filter,
+        /// the rules and `on --responses` say about responses.
+        #[arg(long, conflicts_with = "all")]
+        hold_response: bool,
     },
     /// Drop held messages; the proxy answers the client itself.
     Drop {
@@ -1284,6 +1324,10 @@ enum FlowsCmd {
     /// script around one call of its stack, from the recorded traffic. The
     /// line of the call is marked `>`. Minified script is laid out in lines.
     Source(source::SourceArgs),
+    /// Where the values of a flow's request (parameters, cookies, path,
+    /// headers) come back in its response, and whether their special
+    /// characters were escaped. Nothing is sent.
+    Reflections { id: i64 },
     /// Highlight flows with a colour and/or put a comment on them. The
     /// desktop History list shows both; `highlight:red` and
     /// `comment~"csrf"` find them again. Audited.
@@ -2187,17 +2231,57 @@ async fn dispatch(cli: Cli, out: &Output, oneshot: Option<Client>) -> Result<Exi
         }
         Command::Browser {
             browser,
-            url,
+            mut url,
+            flow,
+            replay,
+            response,
+            browser_session,
+            print_link,
             wait,
             no_link,
             hold,
             unlock_stdin: _,
             browser_args,
         } => {
+            let stored = flow.is_some() || replay.is_some();
+            if !stored && (response || browser_session || print_link) {
+                return Err(Error::invalid(
+                    "--response, --browser-session and --print-link go with --flow or --replay",
+                ));
+            }
             if hold && remote.is_some() {
                 return Err(Error::invalid("--hold is for a project on this machine"));
             }
             let mut c = client().await?;
+            if stored {
+                let json = serde_json::json!({
+                    "flow": flow,
+                    "replay": replay,
+                    "what": if response { "response" } else { "request" },
+                    "cookies": if browser_session { "browser" } else { "request" },
+                    // A remote project's browser is linked where it runs.
+                    "link_only": print_link,
+                })
+                .to_string();
+                let r = c
+                    .open_in_browser(pb::DomJsonRequest { json })
+                    .await
+                    .map_err(st)?;
+                let v: serde_json::Value = serde_json::from_str(&r.into_inner().json)
+                    .map_err(|e| Error::internal(e.to_string()))?;
+                for n in v["notes"].as_array().into_iter().flatten() {
+                    eprintln!("note: {}", n.as_str().unwrap_or_default());
+                }
+                let link = v["link"].as_str().unwrap_or_default().to_string();
+                if print_link || !v["opened"].is_null() {
+                    out.ok(&v, || match v["opened"]["name"].as_str() {
+                        Some(name) => format!("opened in {name}"),
+                        None => link,
+                    });
+                    return Ok(ExitCode::SUCCESS);
+                }
+                url = Some(link);
+            }
             // A remote proxy is reached through an ssh forward that lives in
             // this process, so the command waits for the browser.
             let wait = wait || remote.is_some();
@@ -2561,6 +2645,9 @@ waiting for the browser to exit..."
             });
         }
         Command::Flows(FlowsCmd::Source(a)) => source::source(a, &mut client().await?, out).await?,
+        Command::Flows(FlowsCmd::Reflections { id }) => {
+            reflections::reflections(id, &mut client().await?, out).await?
+        }
         Command::Flows(FlowsCmd::Grep(a)) => grep::grep(a, &mut client().await?, out).await?,
         Command::Flows(FlowsCmd::Reindex { batch }) => {
             let mut c = client().await?;
@@ -2811,9 +2898,20 @@ async fn intercept(cmd: InterceptCmd, c: &mut Client, out: &Output) -> Result<()
                 });
             }
         }
-        InterceptCmd::Forward { ids, all, raw, .. } if all || ids.len() > 1 => {
+        InterceptCmd::Forward {
+            ids,
+            all,
+            raw,
+            hold_response,
+            ..
+        } if all || ids.len() > 1 => {
             if raw.is_some() {
                 return Err(Error::invalid("--raw edits one message; give one id"));
+            }
+            if hold_response {
+                return Err(Error::invalid(
+                    "--hold-response is for one message; give one id",
+                ));
             }
             release_held(c, out, ids, all, false).await?;
         }
@@ -2826,6 +2924,7 @@ async fn intercept(cmd: InterceptCmd, c: &mut Client, out: &Output) -> Result<()
             raw,
             update_content_length,
             decoded,
+            hold_response,
         } => {
             let id = ids[0];
             let raw = match raw {
@@ -2850,16 +2949,22 @@ async fn intercept(cmd: InterceptCmd, c: &mut Client, out: &Output) -> Result<()
                     raw,
                     update_content_length,
                     decoded,
+                    hold_response,
                 })
                 .await
                 .map_err(st)?
                 .into_inner();
             out.ok(&item, || {
-                if edited {
-                    format!("{} {id} forwarded with your edits", item.direction)
-                } else {
-                    format!("{} {id} forwarded", item.direction)
-                }
+                format!(
+                    "{} {id} forwarded{}{}",
+                    item.direction,
+                    if edited { " with your edits" } else { "" },
+                    if hold_response {
+                        "; its response will be held"
+                    } else {
+                        ""
+                    }
+                )
             });
         }
         InterceptCmd::Drop { ids, .. } => {
@@ -4346,7 +4451,64 @@ async fn replay(cmd: ReplayCmd, c: &mut Client, out: &Output) -> Result<(), Erro
                 .session
                 .unwrap_or_default();
             out.ok(&s, || {
-                format!("deleted replay session {} ({})", s.name, s.id)
+                format!(
+                    "deleted replay session {} ({}); open it again with: oxytalon replay reopen {}",
+                    s.name, s.id, s.id
+                )
+            });
+        }
+        ReplayCmd::Reopen { session } => {
+            let s = c
+                .reopen_replay_session(pb::ReopenReplaySessionRequest {
+                    session: session.unwrap_or_default(),
+                })
+                .await
+                .map_err(st)?
+                .into_inner()
+                .session
+                .unwrap_or_default();
+            out.ok(&s, || {
+                format!(
+                    "opened replay session {} ({}) again\n{}",
+                    s.name,
+                    s.id,
+                    human_target(&s)
+                )
+            });
+        }
+        ReplayCmd::Closed { forget, forget_all } if forget.is_some() || forget_all => {
+            let r = c
+                .forget_closed_replay_sessions(pb::ForgetClosedReplaySessionsRequest {
+                    id: forget.unwrap_or_default(),
+                    all: forget_all,
+                })
+                .await
+                .map_err(st)?
+                .into_inner();
+            out.ok(&r, || {
+                format!("deleted {} closed replay sessions for good", r.forgotten)
+            });
+        }
+        ReplayCmd::Closed { .. } => {
+            let r = c
+                .list_closed_replay_sessions(pb::ListReplaySessionsRequest {})
+                .await
+                .map_err(st)?
+                .into_inner();
+            out.ok(&r, || {
+                if r.sessions.is_empty() {
+                    return "no closed replay sessions".into();
+                }
+                let rows = r.sessions.iter().map(|s| {
+                    format!(
+                        "{:>5}  {:<24} {:<40} {:>5} sends",
+                        s.id,
+                        clip(&s.name, 24),
+                        clip(&target_url(&s.target.clone().unwrap_or_default()), 40),
+                        s.send_count
+                    )
+                });
+                rows.collect::<Vec<_>>().join("\n")
             });
         }
         ReplayCmd::Settings {

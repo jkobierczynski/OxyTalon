@@ -997,6 +997,7 @@ pub fn replay_session_to_pb(s: ReplaySession) -> pb::ReplaySession {
         settings: s.settings.map(replay_settings_to_pb),
         collection: s.collection,
         note: s.note,
+        closed_ms: None,
     }
 }
 

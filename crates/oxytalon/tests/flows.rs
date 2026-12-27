@@ -496,6 +496,9 @@ fn decoded_views_end_to_end() {
     assert_eq!(v["data"]["matches"][0]["group"], "gamma", "{v}");
     let (code, _) = one(&["flows", "grep", "x"]);
     assert_eq!(code, 2);
+    let (code, v) = one(&["flows", "reflections", "3"]);
+    assert_eq!(code, 0, "{v}");
+    assert_eq!(v["data"]["flow"], 3, "{v}");
 
     // show: raw by default, decoded on request with what was undone.
     let (_, v) = one(&["flows", "show", "3"]);

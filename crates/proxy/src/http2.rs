@@ -67,7 +67,7 @@ use crate::pipeline::{
     BODY_LIMIT, Buffered, Direction, Interest, Message, Ran, buffer_body, parse_h2_head,
 };
 use crate::server::{
-    Inner, Io, PAGE_LABEL, now_ms, over_limit, parse_authority, redact_out_of_scope,
+    Inner, Io, PAGE_LABEL, now_ms, over_limit, parse_authority, parse_response, redact_out_of_scope,
 };
 use crate::tls::{self, ALPN_H2};
 
@@ -391,6 +391,15 @@ impl Connection {
                         refuse_tagged(respond, 403, "dropped", &reason);
                         return Err(reason);
                     }
+                    Ran::Respond { head, body } => {
+                        f.request = CapturedMessage {
+                            head: original.head,
+                            body: original.body.unwrap_or_default(),
+                            body_truncated: false,
+                            trailers: Vec::new(),
+                        };
+                        return self.answer(&head, body, respond, f);
+                    }
                     Ran::Forward { changed: false } => {}
                     Ran::Forward { changed: true } => {
                         parts = match h2_request_parts(&msg.head) {
@@ -429,6 +438,46 @@ impl Connection {
                 Ok(())
             }
         }
+    }
+
+    /// Answer a stream with a stage's own HTTP/1.1 response.
+    fn answer(
+        &self,
+        head: &[u8],
+        mut body: Vec<u8>,
+        respond: &mut SendResponse<Bytes>,
+        f: &mut NewFlow,
+    ) -> Result<(), String> {
+        let resp = parse_response(head, self.inner.config.limits)
+            .map_err(|e| e.to_string())
+            .and_then(|h| h1_response_to_h2(&h).ok_or_else(|| "bad status".to_string()));
+        let resp = match resp {
+            Ok(r) => r,
+            Err(e) => {
+                let e = format!("a hook stage produced an invalid response: {e}");
+                refuse(respond, 502, &e);
+                return Err(e);
+            }
+        };
+        f.status = Some(resp.status().as_u16());
+        let head = render_response(resp.status(), resp.headers());
+        let sent = respond
+            .send_response(resp, body.is_empty())
+            .and_then(|mut s| match body.is_empty() {
+                true => Ok(()),
+                // `h2` sends it as the client's window allows.
+                false => s.send_data(Bytes::from(body.clone()), true),
+            });
+        let limit = self.inner.capture_limit();
+        let cut = body.len() > limit;
+        body.truncate(limit);
+        f.response = Some(CapturedMessage {
+            head,
+            body,
+            body_truncated: cut,
+            trailers: Vec::new(),
+        });
+        sent.map_err(|e| format!("client: {e}"))
     }
 
     /// Lease an upstream (the connector checks scope) and check this
@@ -711,6 +760,7 @@ impl Connection {
                     }
                 };
                 match ran {
+                    Ran::Respond { .. } => unreachable!("only requests are answered"),
                     Ran::Dropped(reason) => {
                         resp_head = Some((status, before.head));
                         dropped = before.body;
@@ -977,6 +1027,7 @@ impl Connection {
                 }
             };
             match ran {
+                Ran::Respond { .. } => unreachable!("only requests are answered"),
                 Ran::Dropped(reason) => {
                     refuse_tagged(respond, 403, "dropped", &reason);
                     f.response = Some(resp_cap.into_message(resp.raw().to_vec()));

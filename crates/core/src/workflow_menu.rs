@@ -168,20 +168,20 @@ impl Engine {
 
     /// The newest flow a query selects, a recorded proxy response first.
     fn newest_matching_flow(&self, q: &str) -> Result<i64, Error> {
-        let reader = self.reader();
         for candidate in [
             format!("({q}) and component=proxy and status>=100"),
             format!("({q}) and status>=100"),
             q.to_string(),
         ] {
-            let parsed = oxytalon_store::Query::parse(&candidate)
+            let parsed = self
+                .flow_query(&candidate)
                 .map_err(|e| Error::invalid(format!("filter: {}", e.message)))?;
             let page = Page {
                 after: None,
                 limit: 1,
                 oldest_first: false,
             };
-            if let Some(row) = reader.query(&parsed, page)?.into_iter().next() {
+            if let Some(row) = self.reader().query(&parsed, page)?.into_iter().next() {
                 return Ok(row.id);
             }
         }
