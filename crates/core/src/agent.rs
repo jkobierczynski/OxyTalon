@@ -212,6 +212,10 @@ pub enum Action {
     ReplayDelete {
         session: String,
     },
+    /// Open a closed session again; empty is the one closed last.
+    ReplayReopen {
+        session: String,
+    },
     InterceptSet(InterceptSettings),
     InterceptForward {
         id: u64,
@@ -220,6 +224,8 @@ pub enum Action {
         /// `raw` holds a decoded body: it is sent without
         /// `Content-Encoding` and with `Content-Length` set.
         decoded: bool,
+        /// Hold the response to this request too.
+        hold_response: bool,
     },
     InterceptDrop {
         id: u64,
@@ -599,6 +605,7 @@ impl Action {
         match self {
             Action::ReplaySend { .. } => "replay.send",
             Action::ReplayDelete { .. } => "replay.delete",
+            Action::ReplayReopen { .. } => "replay.reopen",
             Action::InterceptSet(_) => "intercept.set",
             Action::InterceptForward { raw: Some(_), .. } => "intercept.forward_edited",
             Action::InterceptForward { .. } => "intercept.forward",
@@ -692,6 +699,7 @@ impl Action {
 pub enum Outcome {
     ReplaySent(Box<ReplaySendResult>),
     ReplayDeleted(ReplaySession),
+    ReplayReopened(ReplaySession),
     Intercept(InterceptSettings),
     /// A held message was forwarded or dropped.
     Released(HeldItem),
@@ -1712,6 +1720,13 @@ impl Engine {
                 format!("delete replay session {session:?}"),
                 serde_json::json!({ "session": session }),
             ),
+            Action::ReplayReopen { session } => (
+                match session.as_str() {
+                    "" => "open the replay session closed last again".to_string(),
+                    s => format!("open closed replay session {s:?} again"),
+                },
+                serde_json::json!({ "session": session }),
+            ),
             Action::InterceptSet(s) => (
                 format!(
                     "turn intercept {}{}",
@@ -1728,7 +1743,11 @@ impl Engine {
                 raw,
                 update_content_length,
                 decoded,
+                hold_response,
             } => {
+                if *hold_response {
+                    self.can_hold_response(*id)?;
+                }
                 if *decoded && raw.is_none() {
                     return Err(Error::invalid(
                         "forwarding decoded needs the edited message (head and decoded body)",
@@ -1743,9 +1762,14 @@ impl Engine {
                     _ => "forward",
                 };
                 let s = format!(
-                    "{what} held {} #{id} to {}: {}",
+                    "{what} held {} #{id} to {}{}: {}",
                     held_kind(&item),
                     item.host,
+                    if *hold_response {
+                        " and hold its response"
+                    } else {
+                        ""
+                    },
                     first_line(&bytes)
                 );
                 request = Some(bytes);
@@ -1758,6 +1782,7 @@ impl Engine {
                         "edited": raw.is_some(),
                         "update_content_length": update_content_length,
                         "decoded": decoded,
+                        "hold_response": hold_response,
                     }),
                 )
             }
@@ -3167,6 +3192,13 @@ impl Engine {
                 }))
                 .await
             }
+            Action::ReplayReopen { session } => {
+                blocking(Box::new(move |e| {
+                    e.reopen_replay_session(&a, &session)
+                        .map(Outcome::ReplayReopened)
+                }))
+                .await
+            }
             Action::InterceptSet(s) => {
                 blocking(Box::new(move |e| {
                     e.set_intercept(&a, s).map(Outcome::Intercept)
@@ -3178,9 +3210,16 @@ impl Engine {
                 raw,
                 update_content_length,
                 decoded,
+                hold_response,
             } => {
+                let opts = crate::hooks::ForwardOptions {
+                    edited: raw,
+                    update_content_length,
+                    decoded,
+                    hold_response,
+                };
                 blocking(Box::new(move |e| {
-                    e.forward_intercepted_as(&a, id, raw, update_content_length, decoded)
+                    e.forward_intercepted_with(&a, id, opts)
                         .map(Outcome::Released)
                 }))
                 .await

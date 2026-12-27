@@ -47,6 +47,8 @@ pub(super) enum HeldAsk {
     Skip(What),
     /// This message, or all marked when it is one of them.
     Release(u64, bool),
+    /// Forward this request and hold the response to it.
+    HoldResponse(u64),
 }
 
 impl Quick {
@@ -76,6 +78,15 @@ impl Quick {
             };
             if ui.button(format!("Forward {what}")).clicked() {
                 ask = Some(HeldAsk::Release(it.id, false));
+            }
+            if n == 1
+                && super::gets_response(it)
+                && ui
+                    .button(format!("Forward {what}, hold its response"))
+                    .on_hover_text("Whatever the filter and the rules say about responses")
+                    .clicked()
+            {
+                ask = Some(HeldAsk::HoldResponse(it.id));
             }
             if ui.button(format!("Drop {what}")).clicked() {
                 ask = Some(HeldAsk::Release(it.id, true));
@@ -338,6 +349,14 @@ impl App {
     pub(super) fn held_asked(&mut self, ask: HeldAsk) {
         match ask {
             HeldAsk::Skip(what) => self.backend.skip_intercept(what),
+            HeldAsk::HoldResponse(id) if self.held_loaded(id) => self.forward_and_hold_response(),
+            HeldAsk::HoldResponse(id) => {
+                self.backend.forward_with(pb::ForwardInterceptedRequest {
+                    id,
+                    hold_response: true,
+                    ..Default::default()
+                });
+            }
             HeldAsk::Release(id, drop) => {
                 let marked = &self.quick.held_marked;
                 let ids = match marked.contains(&id) {

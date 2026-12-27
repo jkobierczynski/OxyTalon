@@ -366,6 +366,7 @@ impl App {
             }
             "queue.forward" => self.forward_selected(self.held_editor.is_modified()),
             "queue.forward-as-received" => self.forward_selected(false),
+            "queue.forward-hold-response" => self.forward_and_hold_response(),
             "queue.drop" => self.drop_selected(),
             "queue.forward-all" => self.release_listed(false),
             "queue.drop-all" => self.release_listed(true),

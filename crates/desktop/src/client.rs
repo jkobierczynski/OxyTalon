@@ -873,6 +873,8 @@ pub enum Reply {
     ReleasedMany(usize, usize, bool),
     ReplaySaved(pb::ReplaySession),
     ReplayDeleted(i64),
+    /// The closed sessions that can be opened again.
+    ReplayClosed(Vec<pb::ReplaySession>),
     ReplaySent(Box<pb::SendReplayReply>),
     /// A session's request options changed (the session as it is now).
     ReplayOptions(pb::ReplaySession),
@@ -951,6 +953,8 @@ pub enum Reply {
     /// A macro ran ("Test macro").
     MacroRun(Box<pb::RunSessionMacroReply>),
     CheckRun(Box<pb::RunSessionCheckReply>),
+    /// `OpenInBrowser`, with the `link_only` that was asked.
+    OpenInBrowser(Box<serde_json::Value>),
     /// A managed browser was launched.
     BrowserOpened(Box<oxytalon_browser::Launched>),
     /// A `CheckScope` answer (or why there is none), for its purpose.
@@ -2158,6 +2162,19 @@ impl Backend {
         })
     }
 
+    /// Where a flow's request values come back in its response
+    /// (`FlowReflections`).
+    pub fn flow_reflections(&self, flow: i64) -> Receiver<Result<serde_json::Value, String>> {
+        self.polled(move |mut c| async move {
+            let r = pb::SearchJsonRequest {
+                json: serde_json::json!({ "flow": flow }).to_string(),
+            };
+            let reply = c.flow_reflections(r).await?.into_inner();
+            serde_json::from_str(&reply.json)
+                .map_err(|e| Status::internal(format!("reflections reply: {e}")))
+        })
+    }
+
     /// One attachment (`GetFindingAttachment`), a PNG decoded off the UI
     /// thread into a picture at most `max_side` pixels each way.
     pub fn finding_picture(&self, id: i64, max_side: usize) -> Receiver<Result<Rendered, String>> {
@@ -2764,16 +2781,22 @@ impl Backend {
         update_content_length: bool,
         decoded: bool,
     ) {
+        self.forward_with(pb::ForwardInterceptedRequest {
+            id,
+            raw,
+            update_content_length,
+            decoded,
+            hold_response: false,
+        });
+    }
+
+    /// As [`Backend::forward`], and hold the response to that request too
+    /// when `req` says so.
+    pub fn forward_with(&self, mut req: pb::ForwardInterceptedRequest) {
         self.call("ForwardIntercepted", move |mut c| async move {
-            let edited = raw.is_some();
-            let r = c
-                .forward_intercepted(pb::ForwardInterceptedRequest {
-                    id,
-                    raw,
-                    update_content_length,
-                    decoded: decoded && edited,
-                })
-                .await?;
+            let edited = req.raw.is_some();
+            req.decoded &= edited;
+            let r = c.forward_intercepted(req).await?;
             Ok(Reply::Released(
                 r.into_inner(),
                 if edited {
@@ -2830,6 +2853,14 @@ impl Backend {
                 .list_replay_sessions(pb::ListReplaySessionsRequest {})
                 .await?;
             Ok(Reply::ReplaySessions(r.into_inner().sessions))
+        });
+        self.call("ListClosedReplaySessions", |mut c| async move {
+            // A daemon from before closed sessions has none to show.
+            let r = c
+                .list_closed_replay_sessions(pb::ListReplaySessionsRequest {})
+                .await
+                .map(|r| r.into_inner().sessions);
+            Ok(Reply::ReplayClosed(r.unwrap_or_default()))
         });
     }
 
@@ -2900,6 +2931,25 @@ impl Backend {
                 })
                 .await?;
             Ok(Reply::ReplaySession(Box::new(r.into_inner())))
+        });
+    }
+
+    /// A link that opens a stored message in a browser (`OpenInBrowser`;
+    /// `req` is its JSON), opened in a linked browser if there is one. A
+    /// draft that was edited is saved first.
+    pub fn open_in_browser(&self, req: serde_json::Value, save: Option<(i64, Vec<u8>)>) {
+        let (tx, _) = self.sender();
+        self.call("OpenInBrowser", move |mut c| async move {
+            if let Some((id, request)) = save {
+                let s = update_request(&mut c, id, request).await?;
+                let _ = tx.send(Msg::Reply(Reply::ReplaySaved(s)));
+            }
+            let link_only = req["link_only"].clone();
+            let json = req.to_string();
+            let r = c.open_in_browser(pb::DomJsonRequest { json }).await?;
+            let mut v = json_of(r.into_inner(), "OpenInBrowser")?;
+            v["link_only"] = link_only;
+            Ok(Reply::OpenInBrowser(Box::new(v)))
         });
     }
 
@@ -2974,6 +3024,31 @@ impl Backend {
             })
             .await?;
             Ok(Reply::ReplayDeleted(id))
+        });
+    }
+
+    /// Open a closed session again.
+    pub fn reopen_replay(&self, id: i64) {
+        self.call("ReopenReplaySession", move |mut c| async move {
+            let r = c
+                .reopen_replay_session(pb::ReopenReplaySessionRequest {
+                    session: id.to_string(),
+                })
+                .await?
+                .into_inner();
+            Ok(Reply::ReplayCreated(r.session.unwrap_or_default()))
+        });
+    }
+
+    /// Delete every closed session for good.
+    pub fn forget_closed_replay(&self) {
+        self.call("ForgetClosedReplaySessions", |mut c| async move {
+            c.forget_closed_replay_sessions(pb::ForgetClosedReplaySessionsRequest {
+                all: true,
+                ..Default::default()
+            })
+            .await?;
+            Ok(Reply::ReplayClosed(Vec::new()))
         });
     }
 

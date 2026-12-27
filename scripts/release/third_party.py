@@ -55,7 +55,8 @@ def main():
                     stack.append(dep["pkg"])
 
     third = sorted(
-        (packages[i] for i in linked if i not in members),
+        # A crate without a source is from this repository (extensions/).
+        (packages[i] for i in linked if i not in members and packages[i]["source"]),
         key=lambda p: (p["name"], p["version"]),
     )
     seen = {}

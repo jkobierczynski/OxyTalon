@@ -1365,3 +1365,92 @@ async fn a_linked_launch_that_fails_says_why() {
     let e = v["error"]["message"].as_str().unwrap();
     assert!(e.contains("no-such-browser"), "{e}");
 }
+
+/// A recorded request is sent again from the browser that is open, with its
+/// own headers and cookies, and a recorded response is shown there without
+/// asking the target for it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_recorded_message_opens_live_in_a_linked_browser() {
+    if browser().is_none() {
+        return;
+    }
+    let dir = tempdir();
+    let (p, _engine) = serve_project(dir.path()).await;
+    let ca = dir.path().join("other-ca");
+    let origin = https_site(untrusted_leaf(&ca), |target| {
+        Some(match target {
+            "/start" => (
+                "text/html\r\nset-cookie: sid=first; Secure; Path=/",
+                "<title>Start</title><script>document.title += ' ran'</script>".into(),
+            ),
+            _ => return None,
+        })
+    })
+    .await;
+    let q = async |args: &[&str]| {
+        let (p, args) = (p.clone(), args.iter().map(|a| a.to_string()));
+        let args: Vec<String> = args.collect();
+        blocking(move || {
+            let args: Vec<&str> = args.iter().map(String::as_str).collect();
+            oxy(&p, &args, Duration::from_secs(90))
+        })
+        .await
+    };
+    let url = format!("https://127.0.0.1:{}/start", origin.port);
+    let (code, v) = q(&["browser", "--url", &url, "--browser-arg=--headless=new"]).await;
+    assert_eq!(code, 0, "{v}");
+    let pid = v["data"]["launched"]["pid"].as_u64().unwrap() as u32;
+    // How many tabs show the page, its script run.
+    let tabs = async |want: usize| {
+        let deadline = Instant::now() + Duration::from_secs(60);
+        loop {
+            let (_, v) = q(&["dom", "page-state"]).await;
+            let tabs = v["data"]["tabs"].as_array().cloned().unwrap_or_default();
+            let ran = |t: &&serde_json::Value| t["title"] == "Start ran" && t["url"] == url;
+            if tabs.iter().filter(ran).count() == want {
+                break;
+            }
+            assert!(Instant::now() < deadline, "not {want} tabs: {v}");
+            tokio::time::sleep(Duration::from_millis(200)).await;
+        }
+    };
+    tabs(1).await;
+    let starts = || {
+        let heads = origin.heads.lock().unwrap();
+        let of = heads.iter().filter(|h| h.starts_with("GET /start "));
+        of.cloned().collect::<Vec<_>>()
+    };
+    assert_eq!(starts().len(), 1);
+    let (_, v) = q(&["flows", "query", "path:/start"]).await;
+    let flow = v["data"]["flows"][0]["id"].to_string();
+
+    // The request had no cookie, and has none again: the browser's own
+    // cookie is not put in.
+    let (code, v) = q(&["browser", "--flow", &flow]).await;
+    assert_eq!(code, 0, "{v}");
+    assert!(v["data"]["opened"]["name"].is_string(), "{v}");
+    tabs(2).await;
+    let sent = starts();
+    assert_eq!(sent.len(), 2, "{sent:?}");
+    assert!(!sent[1].to_lowercase().contains("cookie:"), "{}", sent[1]);
+    // Unless it is asked for.
+    let (code, v) = q(&["browser", "--flow", &flow, "--browser-session"]).await;
+    assert_eq!(code, 0, "{v}");
+    tabs(3).await;
+    let sent = starts();
+    assert!(sent[2].contains("sid=first"), "{}", sent[2]);
+
+    // The stored response is a live page too, and the target hears nothing.
+    let (code, v) = q(&["browser", "--flow", &flow, "--response"]).await;
+    assert_eq!(code, 0, "{v}");
+    tabs(4).await;
+    assert_eq!(starts().len(), 3);
+
+    // A link for another browser opens nothing here.
+    let (code, v) = q(&["browser", "--flow", &flow, "--print-link"]).await;
+    assert_eq!(code, 0, "{v}");
+    let link = v["data"]["link"].as_str().unwrap();
+    assert!(link.starts_with("http://oxytalon/"), "{link}");
+    tabs(4).await;
+    stop(pid);
+}

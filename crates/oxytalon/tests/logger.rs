@@ -161,6 +161,12 @@ async fn the_request_table_from_the_cli() {
         "Status,Token\r\n200,abc\r\n"
     );
 
+    // The saved filter stands for itself in other flow queries too.
+    let (code, out) = run(v(&["flows", "query", "#json-ok"])).await;
+    assert_eq!(code, 0, "{out}");
+    assert_eq!(out["data"]["flows"][0]["id"].as_i64(), Some(id), "{out}");
+    let (code, out) = run(v(&["flows", "query", "#nothing"])).await;
+    assert_eq!(code, 2, "{out}");
     let (code, out) = run(v(&["logger", "views", "rm", "json-ok"])).await;
     assert_eq!(code, 0, "{out}");
     let (code, _) = run(v(&["logger", "views", "rm", "json-ok"])).await;

@@ -415,12 +415,28 @@ async fn rules_and_intercept_from_the_cli() {
                 "--raw",
                 "-",
                 "--update-content-length",
+                "--hold-response",
             ],
             edited.as_bytes(),
         );
         assert_eq!(code, 0, "{}", String::from_utf8_lossy(&out));
         let (code, _) = oxy(p, &["intercept", "drop", &id]);
         assert_eq!(code, 3, "no longer held");
+        // Responses are not held, except this one, as asked.
+        let mut response = None;
+        for _ in 0..200 {
+            let (_, v) = oxy(p, &["intercept", "list"]);
+            if let Some(item) = v["data"]["items"].get(0) {
+                assert_eq!(item["direction"], "response");
+                response = Some(item["id"].as_u64().unwrap().to_string());
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        let id = response.expect("the response is held");
+        let (code, v) = oxy(p, &["intercept", "forward", &id, "--hold-response"]);
+        assert_eq!(code, 2, "a response has no response: {v}");
+        assert_eq!(oxy(p, &["intercept", "forward", &id]).0, 0);
         edited.replace("Content-Length: 2", "Content-Length: 5")
     })
     .await;
@@ -462,7 +478,7 @@ async fn rules_and_intercept_from_the_cli() {
             .iter()
             .map(|h| h["action"].as_str().unwrap())
             .collect();
-        assert_eq!(actions, ["modified", "forwarded_edited"]);
+        assert_eq!(actions, ["modified", "forwarded_edited", "forwarded"]);
 
         // Two more, dropped together; then nothing is left to forward.
         let clients: Vec<_> = (0..2)

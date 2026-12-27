@@ -59,6 +59,10 @@ pub enum PageAsk {
         stop: u32,
         frame: u32,
     },
+    /// Open an address in a new tab, past the browser's cache.
+    Open {
+        url: String,
+    },
 }
 
 /// Its answer.
@@ -71,6 +75,7 @@ pub enum PageAnswer {
     /// Also the answer to a change of them.
     Pauses(Pauses),
     Variables(Vec<Variable>),
+    Opened,
     /// Why there is none.
     Failed(String),
 }
@@ -287,6 +292,7 @@ impl PageAnswer {
                     .map(Variable::bounded)
                     .collect(),
             ),
+            PageAnswer::Opened => PageAnswer::Opened,
             PageAnswer::Failed(why) => PageAnswer::Failed(line(&why)),
         }
     }
@@ -369,6 +375,7 @@ mod tests {
                 ..Default::default()
             }),
             PageAnswer::Value(StateValue::of("v".into())),
+            PageAnswer::Opened,
             PageAnswer::Failed("gone".into()),
         ] {
             let json = serde_json::to_string(&a).unwrap();

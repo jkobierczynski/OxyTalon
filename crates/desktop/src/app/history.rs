@@ -8,6 +8,7 @@ use std::path::PathBuf;
 use egui::{Color32, RichText};
 use oxytalon_api::pb;
 
+use super::open_in_browser::Stored;
 use super::organizer::{HIGHLIGHTS, highlight_color, swatch};
 use super::{App, path_and_query};
 use crate::client::{CopyAs, MAX_COPY_FLOWS};
@@ -1168,6 +1169,7 @@ impl App {
     /// The row menu's copy, save, filter, highlight and comment entries.
     pub(super) fn history_row_menu(&mut self, ui: &mut egui::Ui, row: &pb::FlowSummary) {
         let id = row.id;
+        self.browser_menu(ui, Stored::Flow(id), row.status.is_some());
         self.history_copy_items(ui, &[id], Some(row));
         if ui
             .button("Save raw to file…")

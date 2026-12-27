@@ -15,8 +15,8 @@ pub use oxytalon_replay::diff::{BodyDiff, LineOp, MessageDiff, TextDiff};
 use oxytalon_replay::diff::{Message, diff_messages_with};
 use oxytalon_replay::redirect::{Jar, Next, next_hop};
 use oxytalon_replay::{SendOptions, Target};
+pub use oxytalon_store::{ClosedSession, ReplaySend, ReplaySession, SessionTarget};
 use oxytalon_store::{FlowReader, ReplayUpdate, SessionRef, StoredMessage};
-pub use oxytalon_store::{ReplaySend, ReplaySession, SessionTarget};
 use serde::Serialize;
 
 use crate::session::SessionSel;
@@ -149,7 +149,7 @@ fn redirect_of(flow: &NewFlow) -> Option<(u16, Vec<u8>)> {
 }
 
 /// Head and body of a stored message, the body read in full.
-fn full(reader: &FlowReader, m: &StoredMessage) -> Result<(Vec<u8>, Vec<u8>), Error> {
+pub(crate) fn full(reader: &FlowReader, m: &StoredMessage) -> Result<(Vec<u8>, Vec<u8>), Error> {
     Ok((m.head.clone(), reader.body(m.body_hash.as_deref())?))
 }
 
@@ -369,7 +369,36 @@ impl Engine {
         )
     }
 
-    /// Delete a session and its send history. The sent flows stay in history.
+    /// The closed sessions that can be opened again, the last closed first.
+    pub fn closed_replay_sessions(&self) -> Result<Vec<ClosedSession>, Error> {
+        self.store().closed_replay_sessions()
+    }
+
+    /// Open a closed session again; an empty `session` is the last closed.
+    pub fn reopen_replay_session(
+        &self,
+        actor: &Origin,
+        session: &str,
+    ) -> Result<ReplaySession, Error> {
+        let r = match session.trim() {
+            "" => None,
+            s => Some(SessionRef::parse(s)?),
+        };
+        self.store().reopen_replay_session(actor, r.as_ref())
+    }
+
+    /// Delete closed sessions for good: one, or all of them.
+    pub fn forget_closed_replay_sessions(
+        &self,
+        actor: &Origin,
+        id: Option<i64>,
+    ) -> Result<usize, Error> {
+        crate::agent::human_only(actor, "delete closed replay sessions for good")?;
+        self.store().forget_closed_replay_sessions(actor, id)
+    }
+
+    /// Close a session with its send history; [`Self::reopen_replay_session`]
+    /// brings it back. The sent flows stay in history.
     pub fn delete_replay_session(
         &self,
         actor: &Origin,

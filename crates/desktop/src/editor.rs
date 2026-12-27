@@ -160,6 +160,8 @@ pub enum MessageAction {
     Comparer,
     Organizer,
     Note,
+    BrowserRequest,
+    BrowserResponse,
     CopyUrl,
     CopyCurl,
 }
@@ -173,6 +175,8 @@ impl MessageAction {
             MessageAction::Comparer => "Send to Comparer",
             MessageAction::Organizer => "Save to Organizer…",
             MessageAction::Note => "Add to note…",
+            MessageAction::BrowserRequest => "Open request in browser",
+            MessageAction::BrowserResponse => "Open response in browser",
             MessageAction::CopyUrl => "Copy URL",
             MessageAction::CopyCurl => "Copy as curl command (bash)",
         }
@@ -293,6 +297,8 @@ pub struct ByteEditor {
     hex_anchor: usize,
     /// Rows of 16 bytes the hex pane shows: what Page Up and Page Down move.
     hex_page: usize,
+    /// Ranges the owner marks (sorted), and the generation they are for.
+    marks: (u64, Vec<(Range<usize>, Color32)>),
     /// Scroll the hex pane to the cursor's row on the next frame.
     hex_follow: bool,
     /// Enter types CR LF (raw HTTP/1 heads want CRLF).
@@ -394,6 +400,7 @@ impl ByteEditor {
             low_nibble: false,
             hex_anchor: 0,
             hex_page: 16,
+            marks: (0, Vec::new()),
             hex_follow: false,
             enter_crlf: true,
             wrap: true,
@@ -600,6 +607,21 @@ impl ByteEditor {
     pub fn with_tags_button(mut self) -> Self {
         self.tags_button = true;
         self
+    }
+
+    /// Mark ranges of the bytes as they are now, sorted by start; other
+    /// bytes drop the marks.
+    pub fn set_marks(&mut self, marks: Vec<(Range<usize>, Color32)>) {
+        self.marks = (self.generation, marks);
+    }
+
+    /// The marks that touch `range`.
+    fn marks_in(&self, range: Range<usize>) -> &[(Range<usize>, Color32)] {
+        if self.marks.0 != self.generation {
+            return &[];
+        }
+        let m = &self.marks.1;
+        &m[..m.partition_point(|(r, _)| r.start < range.end)]
     }
 
     /// Select `range` (clamped to the bytes) and scroll to it.
@@ -1086,6 +1108,48 @@ impl ByteEditor {
         }
     }
 
+    /// "Change body encoding": the request's body as another format.
+    fn encoding_menu(&mut self, ui: &mut egui::Ui) -> bool {
+        use crate::body_encoding::{OFFERED, change, current};
+        let now = match current(self.buf.bytes()) {
+            Ok(f) => f,
+            Err(why) => {
+                ui.add_enabled(false, egui::Button::new("Change body encoding"))
+                    .on_disabled_hover_text(why);
+                return false;
+            }
+        };
+        let mut picked = None;
+        ui.menu_button("Change body encoding", |ui| {
+            for (f, label) in OFFERED {
+                let there = f == now;
+                let label = if there {
+                    format!("{label} (now)")
+                } else {
+                    label.to_string()
+                };
+                if ui.add_enabled(!there, egui::Button::new(label)).clicked() {
+                    picked = Some(f);
+                    ui.close();
+                }
+            }
+        });
+        let Some(to) = picked else { return false };
+        match change(self.buf.bytes(), to) {
+            Ok((out, notes)) => {
+                let n = self.buf.len();
+                let changed = self.replace(0..n, &out);
+                self.select(0..0);
+                self.convert_error = (!notes.is_empty()).then(|| notes.join(" "));
+                changed
+            }
+            Err(why) => {
+                self.convert_error = Some(format!("Body encoding not changed: {why}"));
+                false
+            }
+        }
+    }
+
     /// The right-click menu of the text and hex panes, Burp-style: it acts
     /// on the selection, or on the whole message when nothing is selected.
     /// Returns true when the bytes changed.
@@ -1148,6 +1212,9 @@ impl ByteEditor {
                         .on_disabled_hover_text(why);
                 }
             }
+        }
+        if self.method_change && !self.read_only {
+            changed |= self.encoding_menu(ui);
         }
         if self.decoder_button
             && ui
@@ -1542,6 +1609,19 @@ impl ByteEditor {
                         }
                     }
                 }
+                let marks = self.marks_in(0..self.buf.len());
+                if !marks.is_empty() {
+                    let starts = row_starts(&out.galley);
+                    let clip = ui.clip_rect();
+                    for (m, fill) in marks {
+                        for r in range_rects(&out.galley, &starts, m.clone()) {
+                            let r = r.translate(out.galley_pos.to_vec2());
+                            if r.intersects(clip) {
+                                painter.rect_filled(r, 0.0, *fill);
+                            }
+                        }
+                    }
+                }
                 // Find: every hit in view, the current one outlined, and
                 // scroll to it when it was just chosen.
                 if !self.find.hits.is_empty() {
@@ -1789,6 +1869,11 @@ impl ByteEditor {
             let weak = ui.visuals().weak_text_color();
             let sel_bg = ui.visuals().selection.bg_fill;
             let data = self.buf.bytes();
+            let marks: Vec<_> = self
+                .marks_in(range.start * 16..range.end * 16)
+                .iter()
+                .filter(|(m, _)| m.end > range.start * 16)
+                .collect();
             for (k, row) in range.clone().enumerate() {
                 let y = rect.top() + k as f32 * hex_line_h();
                 painter.text(
@@ -1803,13 +1888,15 @@ impl ByteEditor {
                     let Some(&b) = data.get(i) else { break };
                     let hx = rect.left() + cw * (10.0 + 3.0 * j as f32);
                     let ax = rect.left() + cw * (60.0 + j as f32);
-                    if hit_at(&self.find.hits, i) {
+                    let mark = marks.iter().find(|(m, _)| m.contains(&i));
+                    let hit = hit_at(&self.find.hits, i).then_some(HIT);
+                    if let Some(fill) = hit.or(mark.map(|(_, c)| *c)) {
                         for x in [hx, ax] {
                             let w = if x == hx { cw * 2.0 } else { cw };
                             painter.rect_filled(
                                 Rect::from_min_size(egui::pos2(x, y), Vec2::new(w, hex_line_h())),
                                 0.0,
-                                HIT,
+                                fill,
                             );
                         }
                     }

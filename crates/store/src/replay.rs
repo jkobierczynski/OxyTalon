@@ -36,6 +36,38 @@ pub(crate) const SETTINGS_MIGRATION: &str = r#"
 ALTER TABLE replay_sessions ADD COLUMN settings TEXT;
 "#;
 
+/// Deleted sessions, kept so that one closed by mistake can be opened again.
+/// They are in a table of their own: nothing that lists, searches or names
+/// sessions sees them. `sends` is a JSON list of `[flow, sent_ms]`.
+pub(crate) const CLOSED_MIGRATION: &str = r#"
+CREATE TABLE replay_closed (
+    id            INTEGER PRIMARY KEY,
+    name          TEXT NOT NULL,
+    scheme        TEXT NOT NULL,
+    host          TEXT NOT NULL,
+    port          INTEGER NOT NULL,
+    sni           TEXT,
+    http_version  TEXT NOT NULL,
+    request       BLOB NOT NULL,
+    source_flow   INTEGER,
+    created_ms    INTEGER NOT NULL,
+    updated_ms    INTEGER NOT NULL,
+    settings      TEXT,
+    collection    TEXT NOT NULL,
+    note          TEXT NOT NULL,
+    sends         TEXT NOT NULL,
+    closed_seq    INTEGER NOT NULL,
+    closed_ms     INTEGER NOT NULL
+);
+"#;
+
+/// Closed sessions kept; closing more forgets the oldest.
+pub const CLOSED_MAX: usize = 50;
+
+/// What a session and a closed one have in common, as stored.
+const KEPT: &str = "id, name, scheme, host, port, sni, http_version, request, source_flow, \
+    created_ms, updated_ms, settings, collection, note";
+
 /// Longest session name.
 pub const SESSION_NAME_MAX: usize = 64;
 
@@ -120,6 +152,14 @@ pub struct ReplaySession {
     pub note: String,
 }
 
+/// A deleted session that can still be opened again.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct ClosedSession {
+    #[serde(flatten)]
+    pub session: ReplaySession,
+    pub closed_ms: i64,
+}
+
 /// One send of a session: the flow it produced, with its outcome.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct ReplaySend {
@@ -173,6 +213,11 @@ const COLS: &str = "s.id, s.name, s.scheme, s.host, s.port, s.sni, s.http_versio
     s.source_flow, s.created_ms, s.updated_ms, length(s.request), \
     (SELECT count(*) FROM replay_sends r WHERE r.session_id = s.id), s.settings, \
     s.collection, s.note";
+
+/// [`COLS`] of a closed session, then when it was closed.
+const CLOSED_COLS: &str = "s.id, s.name, s.scheme, s.host, s.port, s.sni, s.http_version, \
+    s.source_flow, s.created_ms, s.updated_ms, length(s.request), json_array_length(s.sends), \
+    s.settings, s.collection, s.note, s.closed_ms";
 
 fn session(r: &Row<'_>) -> rusqlite::Result<ReplaySession> {
     Ok(ReplaySession {
@@ -263,9 +308,12 @@ impl Store {
         let now = now_ms();
         let tx = self.conn.transaction().map_err(db_err)?;
         tx.execute(
-            "INSERT INTO replay_sessions (name, scheme, host, port, sni, http_version, request,
+            // Never the id of a closed session: that one gets it back.
+            "INSERT INTO replay_sessions (id, name, scheme, host, port, sni, http_version, request,
                 source_flow, created_ms, updated_ms)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?9)",
+             VALUES (1 + max(coalesce((SELECT max(id) FROM replay_sessions), 0),
+                             coalesce((SELECT max(id) FROM replay_closed), 0)),
+                     ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?9)",
             params![
                 name,
                 target.scheme.as_str(),
@@ -467,7 +515,9 @@ impl Store {
         self.replay_session(&SessionRef::Id(before.id))
     }
 
-    /// Delete a session and its send links. The flows stay in history.
+    /// Close a session: it and its send links leave the project, and the
+    /// newest [`CLOSED_MAX`] closed ones are kept to be opened again. The
+    /// flows stay in history.
     pub fn delete_replay_session(
         &mut self,
         actor: &Origin,
@@ -475,8 +525,27 @@ impl Store {
     ) -> Result<ReplaySession, Error> {
         let s = self.replay_session(r)?;
         let tx = self.conn.transaction().map_err(db_err)?;
+        tx.execute(
+            &format!(
+                "INSERT INTO replay_closed ({KEPT}, sends, closed_seq, closed_ms)
+                 SELECT {KEPT},
+                    (SELECT json_group_array(json_array(flow_id, sent_ms)) FROM
+                        (SELECT flow_id, sent_ms FROM replay_sends WHERE session_id = ?1
+                         ORDER BY id)),
+                    1 + coalesce((SELECT max(closed_seq) FROM replay_closed), 0), ?2
+                 FROM replay_sessions WHERE id = ?1"
+            ),
+            params![s.id, now_ms()],
+        )
+        .map_err(db_err)?;
         tx.execute("DELETE FROM replay_sessions WHERE id = ?1", [s.id])
             .map_err(db_err)?;
+        tx.execute(
+            "DELETE FROM replay_closed WHERE id NOT IN
+                (SELECT id FROM replay_closed ORDER BY closed_seq DESC LIMIT ?1)",
+            [CLOSED_MAX as i64],
+        )
+        .map_err(db_err)?;
         append_audit_tx(
             &tx,
             actor,
@@ -486,6 +555,126 @@ impl Store {
         )?;
         tx.commit().map_err(db_err)?;
         Ok(s)
+    }
+
+    /// The closed sessions that can be opened again, the one closed last
+    /// first, without their request bytes.
+    pub fn closed_replay_sessions(&self) -> Result<Vec<ClosedSession>, Error> {
+        let mut stmt = self
+            .conn
+            .prepare(&format!(
+                "SELECT {CLOSED_COLS} FROM replay_closed s ORDER BY s.closed_seq DESC"
+            ))
+            .map_err(db_err)?;
+        let rows = stmt
+            .query_map([], |r| {
+                Ok(ClosedSession {
+                    session: session(r)?,
+                    closed_ms: r.get(15)?,
+                })
+            })
+            .map_err(db_err)?;
+        rows.collect::<Result<_, _>>().map_err(db_err)
+    }
+
+    /// Open a closed session again (`None`: the one closed last), with its
+    /// id, its sends and, unless another session has it now, its name.
+    pub fn reopen_replay_session(
+        &mut self,
+        actor: &Origin,
+        r: Option<&SessionRef>,
+    ) -> Result<ReplaySession, Error> {
+        let closed = self.closed_replay_sessions()?;
+        let found = closed.into_iter().find(|c| match r {
+            None => true,
+            Some(SessionRef::Id(id)) => c.session.id == *id,
+            Some(SessionRef::Name(n)) => c.session.name == *n,
+        });
+        let Some(old) = found.map(|c| c.session) else {
+            return Err(Error::new(
+                ErrorCode::NotFound,
+                match r {
+                    Some(r) => format!("no closed replay session {r}"),
+                    None => "no closed replay session to open again".into(),
+                },
+            ));
+        };
+        let mut base = old.name.clone();
+        // Room for the number a taken name gets.
+        base.truncate(SESSION_NAME_MAX - 4);
+        let name = match self.unique_replay_name(&old.name)? {
+            n if n == old.name => n,
+            _ => self.unique_replay_name(&base)?,
+        };
+        let tx = self.conn.transaction().map_err(db_err)?;
+        tx.execute(
+            &format!(
+                "INSERT INTO replay_sessions ({KEPT})
+                 SELECT {} FROM replay_closed WHERE id = ?1",
+                KEPT.replacen("name", "?2", 1)
+            ),
+            params![old.id, name],
+        )
+        .map_err(|e| name_taken(e, &name))?;
+        tx.execute(
+            "INSERT INTO replay_sends (session_id, flow_id, sent_ms)
+             SELECT ?1, f.id, json_extract(j.value, '$[1]')
+             FROM replay_closed c, json_each(c.sends) j
+             JOIN flows f ON f.id = json_extract(j.value, '$[0]')
+             WHERE c.id = ?1 ORDER BY j.key",
+            [old.id],
+        )
+        .map_err(db_err)?;
+        tx.execute("DELETE FROM replay_closed WHERE id = ?1", [old.id])
+            .map_err(db_err)?;
+        append_audit_tx(
+            &tx,
+            actor,
+            "replay.reopen",
+            &serde_json::json!({
+                "session_id": old.id,
+                "name": name,
+                "previous_name": (name != old.name).then_some(&old.name),
+            }),
+            "ok",
+        )?;
+        tx.commit().map_err(db_err)?;
+        self.replay_session(&SessionRef::Id(old.id))
+    }
+
+    /// Delete closed sessions for good: the one named, or all. Returns how
+    /// many went.
+    pub fn forget_closed_replay_sessions(
+        &mut self,
+        actor: &Origin,
+        id: Option<i64>,
+    ) -> Result<usize, Error> {
+        let tx = self.conn.transaction().map_err(db_err)?;
+        let n = tx
+            .execute(
+                "DELETE FROM replay_closed WHERE ?1 IS NULL OR id = ?1",
+                [id],
+            )
+            .map_err(db_err)?;
+        if let Some(id) = id
+            && n == 0
+        {
+            return Err(Error::new(
+                ErrorCode::NotFound,
+                format!("no closed replay session {id}"),
+            ));
+        }
+        if n > 0 {
+            append_audit_tx(
+                &tx,
+                actor,
+                "replay.forget_closed",
+                &serde_json::json!({ "session_id": id, "sessions": n }),
+                "ok",
+            )?;
+        }
+        tx.commit().map_err(db_err)?;
+        Ok(n)
     }
 
     /// Link a send's flow to its session and audit the send. `result` is
@@ -749,6 +938,93 @@ mod tests {
                 ("replay.delete", "ok"),
             ]
         );
+        s.verify_audit().unwrap();
+    }
+
+    #[test]
+    fn a_closed_session_opens_again_as_it_was() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut s = Store::create(dir.path()).unwrap();
+        let me = Origin::User("t".into());
+        let by_id = SessionRef::Id;
+        let a = s
+            .create_replay_session(&me, "login", &target(), b"GET / HTTP/1.1\r\n\r\n", Some(7))
+            .unwrap();
+        s.update_replay_session(
+            &me,
+            &by_id(a.id),
+            &ReplayUpdate {
+                collection: Some("Auth".into()),
+                note: Some("works as bob".into()),
+                settings: Some(Some(ReplaySettings::default())),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        for _ in 0..2 {
+            let f = s.insert_flow(&flow()).unwrap();
+            let full = s.replay_session(&by_id(a.id)).unwrap();
+            s.record_replay_send(&me, &full, f.0, "ok").unwrap();
+        }
+        let before = s.replay_session(&by_id(a.id)).unwrap();
+        let sends = s.replay_sends(a.id).unwrap();
+        s.delete_replay_session(&me, &by_id(a.id)).unwrap();
+        // Gone for everything that asks for sessions; its name is free.
+        assert!(s.replay_sessions().unwrap().is_empty());
+        assert!(s.replay_session(&by_id(a.id)).is_err());
+        let closed = s.closed_replay_sessions().unwrap();
+        assert_eq!(closed.len(), 1);
+        assert_eq!((closed[0].session.id, closed[0].session.send_count), (1, 2));
+
+        // A new session never takes the id of a closed one.
+        let b = s
+            .create_replay_session(&me, "login", &target(), b"x", None)
+            .unwrap();
+        assert_eq!(b.id, 2);
+        let back = s.reopen_replay_session(&me, None).unwrap();
+        assert_eq!(back.name, "login-2");
+        assert_eq!(
+            back,
+            ReplaySession {
+                name: "login-2".into(),
+                ..before
+            }
+        );
+        assert_eq!(s.replay_sends(a.id).unwrap(), sends);
+        assert!(s.closed_replay_sessions().unwrap().is_empty());
+        let e = s.reopen_replay_session(&me, None).unwrap_err();
+        assert_eq!(e.code, ErrorCode::NotFound);
+        s.verify_audit().unwrap();
+    }
+
+    #[test]
+    fn closed_sessions_are_bounded_and_can_be_forgotten() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut s = Store::create(dir.path()).unwrap();
+        let me = Origin::User("t".into());
+        for i in 0..CLOSED_MAX + 2 {
+            let x = s
+                .create_replay_session(&me, &format!("s{i}"), &target(), b"x", None)
+                .unwrap();
+            s.delete_replay_session(&me, &SessionRef::Id(x.id)).unwrap();
+        }
+        let closed = s.closed_replay_sessions().unwrap();
+        assert_eq!(closed.len(), CLOSED_MAX);
+        assert_eq!(closed[0].session.name, format!("s{}", CLOSED_MAX + 1));
+        assert_eq!(closed.last().unwrap().session.name, "s2");
+        let named = SessionRef::Name("s5".into());
+        assert_eq!(
+            s.reopen_replay_session(&me, Some(&named)).unwrap().name,
+            "s5"
+        );
+        let id = closed[0].session.id;
+        assert_eq!(s.forget_closed_replay_sessions(&me, Some(id)).unwrap(), 1);
+        assert!(s.forget_closed_replay_sessions(&me, Some(id)).is_err());
+        assert_eq!(
+            s.forget_closed_replay_sessions(&me, None).unwrap(),
+            CLOSED_MAX - 2
+        );
+        assert!(s.closed_replay_sessions().unwrap().is_empty());
         s.verify_audit().unwrap();
     }
 

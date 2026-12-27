@@ -352,6 +352,23 @@ async fn replay_end_to_end() {
         assert_eq!(code, 0);
         let (code, v) = oxy(p, &["replay", "show", "replay"]);
         assert_eq!((code, v["error"]["code"].as_str()), (3, Some("not_found")));
+        // It was only closed: it opens again with its sends.
+        let (_, v) = oxy(p, &["replay", "closed"]);
+        assert_eq!(v["data"]["sessions"][0]["name"], "replay");
+        assert!(
+            v["data"]["sessions"][0]["closed_ms"].is_string()
+                || v["data"]["sessions"][0]["closed_ms"].is_number()
+        );
+        let (code, v) = oxy(p, &["replay", "reopen"]);
+        assert_eq!((code, v["data"]["name"].as_str()), (0, Some("replay")));
+        let (_, v) = oxy(p, &["replay", "show", "replay"]);
+        assert_eq!(v["data"]["sends"].as_array().unwrap().len(), 3);
+        // Until it is deleted for good.
+        oxy(p, &["replay", "rm", "replay"]);
+        let (code, v) = oxy(p, &["replay", "closed", "--forget-all"]);
+        assert_eq!((code, v["data"]["forgotten"].as_u64()), (0, Some(1)));
+        let (code, _) = oxy(p, &["replay", "reopen", "replay"]);
+        assert_eq!(code, 3);
         let (code, _) = oxy(p, &["stop"]);
         assert_eq!(code, 0);
     })

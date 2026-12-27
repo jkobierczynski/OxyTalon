@@ -27,6 +27,7 @@ pub mod api_undocumented;
 pub mod apis;
 pub mod auth;
 pub mod browser_crawl;
+pub mod browser_open;
 mod code_parts;
 pub mod collab_everywhere;
 pub mod collaborator;
@@ -86,6 +87,7 @@ pub mod pools;
 pub mod presets;
 pub mod proxy;
 pub mod pwnfox;
+pub mod reflections;
 pub mod replay;
 pub mod reproduce;
 pub mod request_source;
@@ -123,7 +125,7 @@ pub mod workflow_triggers;
 pub mod workflows;
 pub mod ws;
 
-pub use hooks::{HeldItem, InterceptDecision, InterceptSettings, RuleTest};
+pub use hooks::{ForwardOptions, HeldItem, InterceptDecision, InterceptSettings, RuleTest};
 pub use oxytalon_http::DecodeInfo;
 pub use oxytalon_proxy::PAGE_LABEL;
 pub use oxytalon_scan::report::Format as ReportFormat;
@@ -603,6 +605,8 @@ pub struct Engine {
     request_sources: request_source::Sources,
     /// Linked browsers that answer questions about their pages.
     browsers: Mutex<page_state::Browsers>,
+    /// Links that open a stored message in a browser (`browser_open`).
+    opens: Mutex<browser_open::Opens>,
     /// One new place to pause at a time, so that each gets its own number.
     pausing: tokio::sync::Mutex<()>,
     collab_ew: collab_everywhere::CollabEverywhereState,
@@ -799,6 +803,7 @@ impl Engine {
             pwnfox: pwnfox::PwnFoxState::default(),
             request_sources: request_source::Sources::default(),
             browsers: Default::default(),
+            opens: Default::default(),
             pausing: Default::default(),
             collab_ew: collab_everywhere::CollabEverywhereState::default(),
             registry: modules::Registry::builtin(),
@@ -1038,7 +1043,7 @@ impl Engine {
         oldest_first: bool,
         headers: &[String],
     ) -> Result<FlowPage, Error> {
-        let q = parse_query(query)?;
+        let q = self.flow_query(query)?;
         let limit = match limit {
             0 => DEFAULT_FLOW_LIMIT,
             n => n.min(MAX_FLOW_LIMIT),
@@ -1073,7 +1078,7 @@ impl Engine {
         max_flows: usize,
     ) -> Result<oxytalon_store::SiteMapPage, Error> {
         let q = oxytalon_store::SiteMapQuery {
-            query: parse_query(filter)?,
+            query: self.flow_query(filter)?,
             host: host.map(str::to_string),
             under: under.to_string(),
             depth: depth.clamp(1, MAX_SITEMAP_DEPTH),

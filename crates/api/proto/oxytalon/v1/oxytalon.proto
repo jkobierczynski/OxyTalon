@@ -268,6 +268,13 @@ service OxyTalon {
   // `raw`; offsets are in the bytes searched, so GetFlow with `decoded`
   // and that offset reads on. A read: nothing sent, stored or audited.
   rpc SearchFlowBodies(SearchFlowBodiesRequest) returns (SearchFlowBodiesReply);
+  // Where the values of a stored request come back in its response and how
+  // they were escaped. JSON {"flow"}; reply {"flow", "values" looked for,
+  // "reflections": [{"from": ["query:q"], "value", "places": [{"part"
+  // response.head|response.body (decoded), "offset", "length", "unescaped",
+  // "escaped": [html|url|js], "before", "text", "after"}]}], "notes"}.
+  // A read: nothing sent, stored or audited.
+  rpc FlowReflections(SearchJsonRequest) returns (OrganizerJsonReply);
   // Highlight flows with a colour and/or comment on them (the History
   // list shows both; the query language filters on `highlight` and
   // `comment`). Audited.
@@ -360,7 +367,16 @@ service OxyTalon {
   rpc ListReplaySessions(ListReplaySessionsRequest) returns (ListReplaySessionsReply);
   rpc GetReplaySession(GetReplaySessionRequest) returns (GetReplaySessionReply);
   rpc UpdateReplaySession(UpdateReplaySessionRequest) returns (ReplaySessionReply);
+  // Closes a session. The newest 50 closed ones are kept and can be opened
+  // again.
   rpc DeleteReplaySession(DeleteReplaySessionRequest) returns (ReplaySessionReply);
+  // The closed sessions, the one closed last first (`closed_ms` is set).
+  rpc ListClosedReplaySessions(ListReplaySessionsRequest) returns (ListReplaySessionsReply);
+  // Open a closed session again, with its id and sends. It gets another name
+  // when a session has its name now.
+  rpc ReopenReplaySession(ReopenReplaySessionRequest) returns (ReplaySessionReply);
+  // Delete closed sessions for good. For people only.
+  rpc ForgetClosedReplaySessions(ForgetClosedReplaySessionsRequest) returns (ForgetClosedReplaySessionsReply);
   // Send the session's request as written, with its request options applied
   // (ReplaySettings), through the scope-checked
   // connector. Each send is recorded as a flow and audited. Out of scope is
@@ -472,6 +488,12 @@ service OxyTalon {
   rpc ListDomLeads(DomJsonRequest) returns (OrganizerJsonReply);
   // Forget them all. People only.
   rpc ClearDomLeads(DomJsonRequest) returns (OrganizerJsonReply);
+  // A link that opens a stored request or response in a browser that uses the
+  // proxy, live (crates/core/src/browser_open.rs); opened in a linked browser
+  // when there is one. People only, audited. JSON {"flow" | "replay",
+  // "what"?: "request" | "response", "cookies"?: "request" | "browser",
+  // "link_only"?}. Reply {"link", "url", "valid_minutes", "opened", "notes"}.
+  rpc OpenInBrowser(DomJsonRequest) returns (OrganizerJsonReply);
   // The tabs of the linked managed browsers and what the page in one of them
   // holds right now: names in storage, cookies, console messages; never values.
   // Asked of the running browser, kept nowhere (crates/core/src/page_state.rs).
@@ -4294,6 +4316,10 @@ message ForwardInterceptedRequest {
   // Content-Encoding (and for HTTP/1.x Transfer-Encoding) is removed and
   // Content-Length set, as match-and-replace does for encoded bodies.
   bool decoded = 4;
+  // Hold the response to this request too, once, even when responses are not
+  // held or the filter and the rules leave it out. Only for a held HTTP
+  // request.
+  bool hold_response = 5;
 }
 message DropInterceptedRequest { uint64 id = 1; }
 message ReleaseInterceptedRequest {
@@ -4444,6 +4470,8 @@ message ReplaySession {
   string collection = 11;
   // Words about it, at most 4096 bytes.
   string note = 12;
+  // When it was closed; only in ListClosedReplaySessions.
+  optional int64 closed_ms = 13;
 }
 // How a replay session sends. The built-in defaults are Burp Repeater's:
 // update_content_length, unpack_compressed, normalize_line_endings,
@@ -4545,6 +4573,14 @@ message UpdateReplaySessionRequest {
   optional string note = 10;
 }
 message DeleteReplaySessionRequest { string session = 1; }
+// Its id or name; empty is the session closed last.
+message ReopenReplaySessionRequest { string session = 1; }
+// One closed session, or `all` of them.
+message ForgetClosedReplaySessionsRequest {
+  int64 id = 1;
+  bool all = 2;
+}
+message ForgetClosedReplaySessionsReply { uint32 forgotten = 1; }
 message SendReplayRequest {
   string session = 1;
   // Rewrite the value of each Content-Length header to the body length.

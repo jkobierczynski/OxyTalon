@@ -261,7 +261,8 @@ impl Engine {
             },
             self.stages(),
         )?
-        .with_capture_limit(self.capture_limit_handle());
+        .with_capture_limit(self.capture_limit_handle())
+        .with_open_links(Arc::new(crate::browser_open::Links(Arc::downgrade(self))));
         let listener = oxytalon_proxy::bind(listen).await?;
         let addr = listener
             .local_addr()
