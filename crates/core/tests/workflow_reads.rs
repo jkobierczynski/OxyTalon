@@ -298,6 +298,10 @@ async fn templates_and_the_smuggler_run_as_jobs_and_the_policy_holds_fuzz() {
     let (port, _) = origin(false, 0).await;
     let dir = tempfile::tempdir().unwrap();
     let e = engine(dir.path(), &[port]);
+    // The template scan's own finding is the only one: passive checks look at
+    // its answers too, in the background, and would come first or not at all.
+    e.set_module_enabled(&me(), "scanner.passive", false)
+        .unwrap();
     let checks = dir.path().join("checks");
     std::fs::create_dir_all(&checks).unwrap();
     std::fs::write(checks.join("oxy-home.yaml"), HOME_CHECK).unwrap();

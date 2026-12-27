@@ -6,6 +6,8 @@ edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 publish.workspace = true
+# One test program for every file in tests/: see tests/all.rs.
+autotests = false
 
 [dependencies]
 anyhow.workspace = true
@@ -43,6 +45,9 @@ tokio-rustls.workspace = true
 # The desktop app's daemon start, tested against this binary (desktop_start.rs).
 oxytalon-desktop.workspace = true
 tempfile.workspace = true
+
+[[test]]
+name = "all"
 
 [lints]
 workspace = true

@@ -48,8 +48,20 @@ jobs:
           fi
           /usr/sbin/sshd -V 2>&1 || true
           ssh -V
+      # The runner's second disk: every test makes projects, and each commit
+      # to their databases waits several times longer on the system disk.
+      - name: Temporary files on the fast disk (Windows)
+        if: runner.os == 'Windows'
+        shell: bash
+        run: |
+          mkdir -p /d/t
+          echo 'TMP=D:\t' >> "$GITHUB_ENV"
+          echo 'TEMP=D:\t' >> "$GITHUB_ENV"
       - run: cargo test --locked
         env:
+          # Most of the time tests wait for timers, sockets and browsers, not
+          # for a processor, so twice the runner's cores run at once.
+          RUST_TEST_THREADS: "8"
           # The managed-browser test must run (Chrome is preinstalled on
           # GitHub's runners), not skip.
           OXYTALON_REQUIRE_BROWSER: "1"
