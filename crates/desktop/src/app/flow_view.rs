@@ -89,6 +89,9 @@ pub(super) struct DetailPane {
     /// The daemon laying out a window that starts inside a script, and the
     /// head it goes under.
     window: Option<(Vec<u8>, LaidOut)>,
+    /// Home (false) or End (true) asked for another window: where the cursor
+    /// goes once that is shown.
+    edge: Option<bool>,
     /// The message panes' tabs and the one shown.
     tabs: super::msg_panes::PaneTabs,
 }
@@ -112,6 +115,7 @@ impl DetailPane {
             grpc: Default::default(),
             beautified: false,
             window: None,
+            edge: None,
             tabs: super::msg_panes::PaneTabs::new(tabs_salt),
         }
     }
@@ -217,6 +221,8 @@ impl FlowView {
         self.offset = 0;
         self.req.original = false;
         self.resp.original = false;
+        self.req.edge = None;
+        self.resp.edge = None;
     }
 
     /// Search the flow shown for `s`: on one side when the match's side is
@@ -595,10 +601,24 @@ fn detail_pane(
             ui.label(RichText::new("a hook did not change this side").weak());
         }
     }
-    let truncated = [m.head.as_ref(), m.body.as_ref()]
-        .into_iter()
-        .flatten()
-        .any(|p| p.truncated || p.offset > 0);
+    // The window these bytes are of, which is an older one until the daemon
+    // has answered.
+    let asked = offset;
+    let offset = m.body.as_ref().map_or(asked, |b| b.offset);
+    let parts = || [m.head.as_ref(), m.body.as_ref()].into_iter().flatten();
+    let mut truncated = parts().any(|p| p.truncated || p.offset > 0);
+    // The other side went on to a window this one is too short for: it keeps
+    // what it shows.
+    let mut key = (f.id, pane.original, offset, pane.mode);
+    if offset > 0
+        && parts().all(|p| p.data.is_empty())
+        && let Some(shown) = pane.key
+        && (f.id, pane.original, shown.2, pane.mode) == shown
+    {
+        key = shown;
+        truncated = shown.2 > 0 || parts().any(|p| p.total_len > VIEW_BYTES as u64);
+    }
+    let offset = key.2;
     if m.body_capture_truncated {
         ui.label(
             RichText::new("⚠ the body was cut when it was captured: the stored body is incomplete")
@@ -647,7 +667,6 @@ fn detail_pane(
             }
         });
     }
-    let key = (f.id, pane.original, offset, pane.mode);
     if pane.key != Some(key) {
         pane.view.panes = if pane.mode == DetailMode::Hex {
             Panes::Hex
@@ -657,6 +676,7 @@ fn detail_pane(
         let script = pane.mode == DetailMode::Pretty && is_script(f, &m, response);
         let (bytes, beautified) = pane_bytes(&mut m, pane.mode, script && offset == 0);
         pane.view.set(bytes);
+        pane.view.mid_message = offset > 0;
         pane.beautified = beautified;
         // The strings and comments around a later window are only known from
         // the whole script, which the daemon has.
@@ -668,6 +688,9 @@ fn detail_pane(
             (head, rx)
         });
         pane.key = Some(key);
+        if let Some(end) = pane.edge {
+            pane.view.go_to_edge(end);
+        }
     }
     if let Some((head, rx)) = &pane.window
         && let Ok(r) = rx.try_recv()
@@ -678,6 +701,9 @@ fn detail_pane(
         {
             pane.view.set([head.as_slice(), text.as_bytes()].concat());
             pane.beautified = true;
+            if let Some(end) = pane.edge {
+                pane.view.go_to_edge(end);
+            }
         }
         pane.window = None;
     }
@@ -697,9 +723,34 @@ fn detail_pane(
             pane.grpc.show(ui, env.backend, f.id, response);
         }
         _ => {
+            // Once the window asked for is here, the keys are done.
+            if asked == offset && pane.window.is_none() {
+                pane.edge = None;
+            }
             pane.view.show(ui);
+            if let Some(end) = pane.view.take_edge() {
+                let to = if end { last_window(&m, pane.mode) } else { 0 };
+                if to != offset {
+                    pane.edge = Some(end);
+                    *nav = Some(to);
+                }
+            }
         }
     }
+}
+
+/// Where the last window of a message starts, in the bytes `mode` shows.
+fn last_window(m: &pb::FlowMessage, mode: DetailMode) -> u64 {
+    let body = match mode {
+        DetailMode::Pretty if m.decoding.is_some() => m.decoded_body.as_ref().or(m.body.as_ref()),
+        _ => m.body.as_ref(),
+    };
+    let len = [m.head.as_ref(), body]
+        .into_iter()
+        .flatten()
+        .map(|p| p.total_len)
+        .max();
+    len.unwrap_or(0).saturating_sub(1) / VIEW_BYTES as u64 * VIEW_BYTES as u64
 }
 
 /// The daemon's answer to `Backend::beautify_js`.
@@ -1357,6 +1408,29 @@ mod tests {
             data: b.to_vec(),
             ..Default::default()
         })
+    }
+
+    #[test]
+    fn the_last_window_is_of_the_bytes_shown() {
+        let w = VIEW_BYTES as u64;
+        let of = |n: u64| {
+            Some(pb::Part {
+                total_len: n,
+                ..Default::default()
+            })
+        };
+        let mut m = pb::FlowMessage {
+            head: of(200),
+            body: of(2 * w),
+            ..Default::default()
+        };
+        assert_eq!(last_window(&m, DetailMode::Raw), w);
+        // Decoded, the body is longer.
+        m.decoded_body = of(3 * w + 1);
+        m.decoding = Some(pb::Decoding::default());
+        assert_eq!(last_window(&m, DetailMode::Pretty), 3 * w);
+        assert_eq!(last_window(&m, DetailMode::Raw), w);
+        assert_eq!(last_window(&pb::FlowMessage::default(), DetailMode::Raw), 0);
     }
 
     #[test]

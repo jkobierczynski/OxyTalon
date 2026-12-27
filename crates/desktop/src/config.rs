@@ -25,6 +25,9 @@ pub struct Config {
     /// History hides flows that scope refused.
     #[serde(default)]
     pub hide_out_of_scope: bool,
+    /// The message editors number their lines.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub line_numbers: bool,
     /// The color theme: one of `crate::theme::Theme::as_str()`, or
     /// `custom:<id>` for one of `custom_themes`.
     #[serde(default)]

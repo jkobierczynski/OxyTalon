@@ -44,6 +44,7 @@ enum Cmd {
     SiteMapFilter,
     ClearFilter,
     HideOutOfScope(bool),
+    LineNumbers(bool),
     Intercept(bool),
     ForwardHeld(u64),
     /// Forward the held request on view and hold its response.
@@ -981,6 +982,17 @@ impl App {
             },
             "toggle",
         );
+        let numbers = self.config.line_numbers;
+        l.add(
+            Cmd::LineNumbers(!numbers),
+            "editor.lines",
+            if numbers {
+                "Hide line numbers"
+            } else {
+                "Show line numbers"
+            },
+            "request response panes toggle",
+        );
         l.add(
             Cmd::Appearance,
             "appearance",
@@ -1091,6 +1103,7 @@ impl App {
                 self.save_config();
                 self.apply_filter();
             }
+            Cmd::LineNumbers(on) => crate::editor::set_line_numbers(ctx, on),
             Cmd::Intercept(on) => self.set_intercept(on),
             Cmd::ForwardHeld(id) => self.forward_held(id),
             Cmd::ForwardHoldResponse => self.forward_and_hold_response(),
@@ -1371,6 +1384,7 @@ mod tests {
             "history.scope",
             "appearance",
             "shortcuts",
+            "editor.lines",
             "menu.customise",
             "log",
             "workflows.run-now",
@@ -1379,7 +1393,7 @@ mod tests {
             seen += usize::from(source.matches(&format!("\"{id}\",")).count() > 1);
         }
         // nav.* are put together from two parts.
-        assert_eq!(seen, 28);
+        assert_eq!(seen, 29);
         for (id, title) in flow_actions() {
             assert!(keys.knows(&id));
             assert!(!title.contains('#'), "{title}");

@@ -850,6 +850,7 @@ impl App {
         app.apply_look(ctx);
         crate::keymap::set_active(ctx, &app.keymap);
         crate::panes::load(ctx, &app.config.pane_zoom);
+        crate::editor::set_line_numbers(ctx, app.config.line_numbers);
         Ok(app)
     }
 
@@ -5682,6 +5683,12 @@ impl App {
         // After every pane of this frame is shown.
         if let Some(zooms) = crate::panes::apply_wheel(&ctx) {
             self.config.pane_zoom = zooms;
+            self.save_config();
+        }
+        // Switched in any message editor.
+        let numbers = crate::editor::line_numbers(&ctx);
+        if numbers != self.config.line_numbers {
+            self.config.line_numbers = numbers;
             self.save_config();
         }
         if self.backend.is_connected() {
