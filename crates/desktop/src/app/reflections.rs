@@ -7,6 +7,7 @@ use std::ops::Range;
 use std::sync::mpsc::{Receiver, TryRecvError};
 
 use eframe::egui::{self, Color32, RichText};
+use oxytalon_model::text::visible_line;
 use serde_json::Value;
 
 use super::{AMBER, App};
@@ -44,7 +45,9 @@ struct Reflected {
     /// Special characters that came back unescaped, all places together.
     unescaped: String,
     escaped: Vec<String>,
-    /// The places in the bytes on view, and whether one is unescaped.
+    /// Whether some place can end the markup or string it is in.
+    live: bool,
+    /// The places in the bytes on view, and whether each is such a place.
     places: Vec<(Range<usize>, bool)>,
     count: usize,
     more: bool,
@@ -55,6 +58,15 @@ struct Reflected {
 fn strings(v: &Value) -> Vec<String> {
     let s = v.as_array().into_iter().flatten();
     s.filter_map(Value::as_str).map(str::to_string).collect()
+}
+
+/// Whether a place that came back so can end the markup or string it is in:
+/// not when it was escaped and only characters such as `/` were let through.
+fn is_live(unescaped: &str, escaped: &[String]) -> bool {
+    match escaped {
+        [] => !unescaped.is_empty(),
+        _ => unescaped.contains(['<', '>', '"', '\'', '`']),
+    }
 }
 
 /// Read the reply against the bytes on view (head and body).
@@ -79,7 +91,10 @@ fn read(v: &Value, view: &[u8]) -> Found {
                     one.unescaped.push(c);
                 }
             }
-            for e in strings(&p["escaped"]) {
+            let escaped = strings(&p["escaped"]);
+            let live = is_live(raw, &escaped);
+            one.live |= live;
+            for e in escaped {
                 if !one.escaped.contains(&e) {
                     one.escaped.push(e);
                 }
@@ -97,7 +112,7 @@ fn read(v: &Value, view: &[u8]) -> Found {
                 .get(range.clone())
                 .is_some_and(|b| Some(&*String::from_utf8_lossy(b)) == p["text"].as_str());
             match same {
-                true => one.places.push((range, !raw.is_empty())),
+                true => one.places.push((range, live)),
                 false => out.hidden += 1,
             }
         }
@@ -116,7 +131,7 @@ impl Found {
     fn marks(&self) -> Vec<(Range<usize>, Color32)> {
         let places = self.values.iter().flat_map(|v| &v.places);
         let mut m: Vec<_> = places
-            .map(|(r, raw)| (r.clone(), if *raw { RAW } else { PLAIN }))
+            .map(|(r, live)| (r.clone(), if *live { RAW } else { PLAIN }))
             .collect();
         m.sort_by_key(|(r, _)| (r.start, r.end));
         m
@@ -133,20 +148,16 @@ impl Reflected {
             t = format!("{from}… ×{}{more}", self.count);
         }
         if !self.unescaped.is_empty() {
-            t += &format!("  {}", self.unescaped.escape_debug());
+            t += &format!("  {}", visible_line(&self.unescaped));
         }
         t
     }
 
     fn hover(&self) -> String {
         let value: String = self.value.chars().take(200).collect();
-        let mut t = format!(
-            "{}\n{}",
-            self.from,
-            oxytalon_model::text::visible_line(&value)
-        );
+        let mut t = format!("{}\n{}", self.from, visible_line(&value));
         if !self.unescaped.is_empty() {
-            t += &format!("\nCame back unescaped: {}", self.unescaped.escape_debug());
+            t += &format!("\nCame back unescaped: {}", visible_line(&self.unescaped));
         }
         if !self.escaped.is_empty() {
             t += &format!("\nEscaped as: {}", self.escaped.join(", "));
@@ -202,7 +213,7 @@ impl App {
         ui.horizontal_wrapped(|ui| {
             ui.checkbox(&mut on, "Reflections").on_hover_text(
                 "Mark where the request's values (parameters, cookies, path, headers) come back \
-                 in the response.\nRed: with special characters unescaped. Blue: escaped, or \
+                 in the response.\nRed: with characters that can end markup or a string. Blue: escaped, or \
                  without any.",
             );
             if let Some(e) = &self.reflections.error {
@@ -216,7 +227,7 @@ impl App {
             }
             let mut chip = |ui: &mut egui::Ui, v: &mut Reflected| {
                 let mut text = RichText::new(v.label()).monospace();
-                if !v.unescaped.is_empty() {
+                if v.live {
                     text = text.color(AMBER);
                 }
                 if ui.button(text).on_hover_text(v.hover()).clicked() && !v.places.is_empty() {
@@ -246,7 +257,7 @@ impl App {
                 let t = format!("{} not in the bytes shown", found.hidden);
                 ui.label(RichText::new(t).weak()).on_hover_text(
                     "They are further on, or the body is shown compressed: \
-                     the session's setting Unpack compressed bodies shows it decoded.",
+                     the session's setting Unpack compressed responses shows it decoded.",
                 );
             }
             for n in &found.notes {
@@ -269,6 +280,31 @@ impl App {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn an_escaped_place_is_not_red_for_a_slash() {
+        let place = |text: &str, unescaped: &str, escaped: &[&str]| {
+            json!({
+                "part": "response.head", "offset": 0, "length": text.len(),
+                "text": text, "unescaped": unescaped, "escaped": escaped,
+            })
+        };
+        let read_one = |text: &str, unescaped: &str, escaped: &[&str]| {
+            let v = json!({ "reflections": [{
+                "from": ["query:q"], "value": "x",
+                "places": [place(text, unescaped, escaped)],
+            }] });
+            read(&v, text.as_bytes()).values.remove(0)
+        };
+        let one = read_one("&lt;/b&gt;", "/", &["html"]);
+        assert!(!one.live && !one.places[0].1);
+        let one = read_one("&lt;b>", ">", &["html"]);
+        assert!(one.live && one.places[0].1);
+        // Nothing escaped it: any character that came back counts.
+        let one = read_one("a;\"\n", ";\"\n", &[]);
+        assert!(one.live);
+        assert_eq!(one.label(), "query:q ×1  ;\"\\n");
+    }
 
     #[test]
     fn places_are_marked_only_where_the_bytes_are_the_same() {

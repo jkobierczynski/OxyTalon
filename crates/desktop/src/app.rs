@@ -4016,7 +4016,8 @@ impl App {
             }
         });
         let mut toggled = false;
-        ui.horizontal(|ui| {
+        // Wrapped: the row is wider than a small window.
+        ui.horizontal_wrapped(|ui| {
             let ready = self.held_item.is_some();
             let modified = self.held_editor.is_modified();
             if ui
@@ -4103,9 +4104,8 @@ impl App {
             if modified {
                 ui.label(RichText::new("edited: plain Forward discards the edits").color(AMBER));
             }
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                toggled = inspector_toggle(ui, &mut self.config.inspector_hidden);
-            });
+            ui.separator();
+            toggled = inspector_toggle(ui, &mut self.config.inspector_hidden);
         });
         if toggled {
             self.save_config();

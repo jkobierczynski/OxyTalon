@@ -732,6 +732,24 @@ async fn an_agent_works_under_supervision() {
         let (code, v) = oxy(&pp, &dd, &["findings", "suppress", "clear", "--yes"]);
         assert_eq!(code, 0, "{v}");
 
+        // --- A deleted Replay session: listed for an agent, opened again
+        // once a person agrees.
+        let (code, v) = oxy(&pp, &dd, &["replay", "rm", "pasted"]);
+        assert_eq!(code, 0, "{v}");
+        let l = m.ok("replay_list", json!({ "closed": true }));
+        assert_eq!(l["sessions"][0]["name"], "pasted", "{l}");
+        let held = m.ok("replay_reopen", json!({ "session": "pasted", "wait_s": 0 }));
+        assert_eq!(held["status"], "pending", "{held}");
+        assert_eq!(m.err("replay_get", json!({ "session": "pasted" }))["code"], "not_found");
+        let rid = held["approval_id"].as_u64().unwrap();
+        let (code, v) = oxy(&pp, &dd, &["approvals", "approve", &rid.to_string()]);
+        assert_eq!(code, 0, "{v}");
+        assert_eq!(m.ok("replay_get", json!({ "session": "pasted" }))["session"]["name"], "pasted");
+
+        // --- Where the values of a request come back in its response.
+        let r = m.ok("flow_reflections", json!({ "flow": 1 }));
+        assert!(r.is_object(), "{r}");
+
         // --- Retest: a dry run shows the plan; nothing named is refused.
         let r = m.ok("retest_start", json!({ "finding_ids": [fid], "dry_run": true }));
         assert_eq!(r["job"]["state"], "preview", "{r}");

@@ -358,11 +358,14 @@ fn base_tools() -> Vec<Tool> {
         Tool {
             name: "replay_reopen",
             title: "Open a closed replay session again",
-            description: "Open a deleted replay session again, with its id, request and sends (see replay_list closed=true). Under policy ask a person approves it first. Nothing is sent.",
+            description: "Open a deleted replay session again, with its id, request and sends (see replay_list closed=true). Nothing is sent. May need a person's approval (see wait_s).",
             input_schema: obj(
-                json!({
-                    "session": { "type": "string", "description": "Its name or id; left out: the one deleted last." }
-                }),
+                merge(
+                    json!({
+                        "session": { "type": "string", "description": "Its name or id; left out: the one deleted last." }
+                    }),
+                    wait.clone(),
+                ),
                 &[],
             ),
             read_only: false,
@@ -2201,16 +2204,19 @@ async fn replay_create(ctx: &Ctx, a: &Args<'_>) -> R {
 }
 
 async fn replay_reopen(ctx: &Ctx, a: &Args<'_>) -> R {
-    let s = ctx
+    let r = ctx
         .client()
         .reopen_replay_session(ctx.req(pb::ReopenReplaySessionRequest {
             session: a.str("session")?.unwrap_or_default(),
         }))
-        .await?
-        .into_inner()
-        .session
-        .unwrap_or_default();
-    Ok(json!({ "session": session_json(&s) }))
+        .await;
+    match r {
+        Ok(r) => {
+            let s = r.into_inner().session.unwrap_or_default();
+            Ok(json!({ "session": session_json(&s) }))
+        }
+        Err(s) => pending_or(ctx, a, s, DEFAULT_PART_BYTES).await,
+    }
 }
 
 async fn replay_list(ctx: &Ctx, a: &Args<'_>) -> R {

@@ -107,6 +107,9 @@ oxytalon browser --url https://www.acme.test/ --wait   # waits, then deletes the
 oxytalon browser --browser "/opt/thorium/thorium"     # or OXYTALON_BROWSER=...
 oxytalon browser --browser-arg=--auto-open-devtools-for-tabs
 oxytalon browser --no-link                        # no DevTools link (see Link below)
+oxytalon browser --flow 1234                      # send a recorded request again, live in the browser
+oxytalon browser --flow 1234 --response           # show the recorded response; nothing is sent
+oxytalon browser --replay login --browser-session # a Replay request, with the browser's own cookies
 ```
 
 - **Browser.** Google Chrome, Chromium, Microsoft Edge or Brave, in that order, from their standard locations: `/Applications/*.app` and `~/Applications` on macOS; `%ProgramFiles%`, `%ProgramFiles(x86)%` and `%LOCALAPPDATA%` on Windows; `PATH`, `/usr/bin`, `/opt/google/chrome`, `/opt/microsoft/msedge`, `/opt/brave.com/brave` and `/snap/bin` on Linux. `--browser PATH` (or a name on `PATH`) and `$OXYTALON_BROWSER` override it. If none is found, the error lists every place it looked.
@@ -130,6 +133,10 @@ oxytalon browser --no-link                        # no DevTools link (see Link b
 - **Pause before a request.** **Pauses** in the **Browser** view stops a page of the managed browser just before its script sends a request with a text you choose in its address. Nothing is sent until you press **Continue** (or the resume button Chrome shows in the page). Meanwhile you read what each call holds: the body before it is signed or encrypted, the key, the token. To stop earlier, choose a call further down beside **Sent by** in History and press **Pause here next time**. A pause works once, unless you press **Each time**, and is gone when the browser closes. It works for `fetch` and XHR; for a worker, pause at a place in its code. Values may be keys and logins, so they are not saved in the project, its log or its audit log. `oxytalon dom pause --request /api/orders`, `--at URL:LINE:COLUMN` or `--flow ID [--frame N]`, then `dom pauses`, `dom paused-values` and `dom continue`. Agents see where pages stop (`dom_pauses_list`); they can't pause or continue one, or read its values.
 
 ![A page paused before a request, with the values its code holds](screenshots/desktop/browser-pauses.png)
+
+- **Open a message live.** The Render tab is a picture; this opens the real page. In the desktop, right-click a flow in History and choose **Open in browser**, or press **Browser** above a Replay request. **Send this request** sends its method, headers and body as they are and shows the answer as a page, so its scripts run and you can click on; **with the browser's cookies** uses the cookies the browser holds for that site instead of the request's. **Show this response** shows the recorded answer without sending the request. Either way, what the page itself loads goes to the target through the proxy, under scope, as in any browsing. **Copy link** gives the address (`--print-link` on the command line) for a browser that uses the project's proxy: it is good for ten minutes. The request is sent through the proxy, so it is checked against scope and recorded. Opening messages is for people; agents have no tool for it.
+
+![The menu that opens a Replay request or its response in the browser](screenshots/desktop/replay-open-in-browser.png)
 
 - **Who holds the link.** A browser on such a pipe closes when the pipe does. Without `--wait`, and in the desktop app, a small background process (`oxytalon browser --hold`) therefore keeps it, so the browser stays open when the command returns or the app closes. That process deletes the profile and ends when the browser exits; ending it closes the browser.
 - **Audit.** Every launch is written to the audit log as `browser.launch` (browser, proxy, profile, URL, process id, whether it is linked), through the `RecordBrowserLaunch` call. The daemon cannot see a browser on the client's machine, so this records what the client reports. If the record cannot be written, the browser is closed. A proxy started for the browser is audited as `proxy.start` as usual.
@@ -228,6 +235,7 @@ oxytalon flows show 1234 --raw response | file -    # exactly the captured bytes
 oxytalon flows source 1234               # the code that sent it (managed browser)
 oxytalon flows grep password --filter 'host:app.test' -C 1   # matches in stored flows, with context
 oxytalon flows grep -E 'name="csrf" value="([^"]+)"' -g 1 --id 1234   # pull out a capture group
+oxytalon flows reflections 1234                   # where the request's values come back in the response
 oxytalon flows tail 'status>=500'                 # matching new flows, one JSON object per line
 oxytalon flows mark 41 42 --highlight red --comment "IDOR?"   # --highlight none / --comment "" clears
 oxytalon flows query --header X-Powered-By --header req:Authorization   # header values per flow (up to 8)
@@ -240,6 +248,12 @@ oxytalon flows query --header X-Powered-By --header req:Authorization   # header
 Requests that scope refused are recorded too, with the reason, so nothing is lost. In the desktop History, **Hide out of scope** leaves them out. That covers things like a browser's background traffic before an engagement is open. The setting is remembered, and it is the same as adding `NOT error~"out of scope"` to the filter.
 
 **Grep with context.** `flows grep` (MCP `flows_grep`, API `SearchFlowBodies`) finds a literal (case-insensitive unless `-s`, like `~`) or a regex (`-E`, Rust syntax on bytes, like `~~`) in the heads and bodies of flows named with `--id` or the newest ones a `--filter` selects (20 by default, at most 200), and returns each match with its part, byte offset, line and column and the bytes around it: `-b` bytes of context on each side (80 by default), `-C` whole lines (within the byte cap), `-g N` a capture group, so a token or a base64 blob deep in a large response comes back whole without paging by offset. Bodies are searched decoded (chunked, gzip, deflate, br, zstd undone) unless `--raw`; offsets are in the bytes searched, so `flows show --decoded` (MCP `flow_get` with `decoded` and `offset`) reads on from a match. `--part` narrows it (`request.head`, `response.body`, `bodies`, `heads`, ...). Up to 500 matches per call, counted up to 10 000, paged with `--skip`. Nothing is sent, stored or audited. In the desktop, every message editor's Find bar searches the flow on screen.
+
+**Reflections.** `flows reflections ID` (MCP `flow_reflections`, API `FlowReflections`) finds where values of a request come back in its response: parameters, cookies, path values and headers, as sent, decoded, or escaped for HTML, a URL or JavaScript. Each place says which special characters (`<`, `"` and the like) came back as they were sent, which is where markup injection starts. Values under three characters (four for numbers) are left out, and so are headers every browser sends. At most 300 values and 1,000 places per flow, in the first 4 MiB of the decoded body. It only reads; nothing is sent. Replay marks them in the response ([Replay](#replay)).
+
+**Named filters.** **Saved ▾** beside the filter field keeps the filter in use under a name; choose it there later, or write it in a filter: `#logins AND status=200`. These are the [Logger's saved views](#logger-traffic-observability), so both show the same list, and `flows query`, `tail` and `grep`, the site map and MCP's `flows_query` take the names too. A name that does not exist is an error. Interception and match-and-replace rules take no names. Saving and deleting are for people.
+
+![Saving the filter in use under a name](screenshots/desktop/history-saved-filters.png)
 
 `flows show` never returns unbounded output: each head and body is cut at `--max-bytes` (default 64 KiB) and says how many bytes it has and whether it was cut. `--raw` is the exception: it writes the whole message, as captured, and nothing else.
 
@@ -324,6 +338,7 @@ oxytalon intercept forward 7                          # unchanged
 oxytalon intercept forward 7 --raw req.txt --update-content-length   # edited (`-` reads stdin)
 oxytalon intercept show 7 --raw --decoded > resp.txt  # head as held, body decoded (gzip, br, ... undone)
 oxytalon intercept forward 7 --raw resp.txt --decoded # sent without Content-Encoding, Content-Length set
+oxytalon intercept forward 7 --hold-response          # and hold the response to this one request
 oxytalon intercept drop 7                             # the proxy answers the client with a 403
 oxytalon intercept forward 7 9 12                     # several, unchanged; or --all (drop takes the same)
 oxytalon intercept rules skip --host cdn.acme.test    # stop holding this host (or --ext pdf)
@@ -333,6 +348,10 @@ oxytalon intercept off
 Turning intercept off forwards everything held, unchanged; so does stopping the daemon (it waits up to 5 s for those exchanges to finish). A held HTTP/2 stream that its client resets leaves the queue; an HTTP/1.1 client that disconnects is noticed when its message is released. An edited forward changes what was sent, so it is recorded on the flow (original and sent request) and in the audit log as `intercept.forward_edited` with the actor and the flow id; plain forwards and drops are audited as `intercept.forward` and `intercept.drop`. Intercept settings are not saved: every daemon starts with intercept off.
 
 In the desktop app, **Forward all** and **Drop all** act on the messages listed, or on those marked with Ctrl+click and Shift+click. Right-click a held message for **Don't intercept** its host (exactly) or its file type, which adds a row to the interception rules.
+
+**Forward, hold response** (`--hold-response`, MCP `intercept_forward` `hold_response`) forwards one held request and holds its response, whatever the filter, the rules and the **Hold responses** switch say. Your edits go out with it. Other responses pass as before.
+
+![A held request with Forward, hold response](screenshots/desktop/intercept-hold-response.png)
 
 To work on a held request in Replay without releasing it, use **Send to Replay** (Ctrl+R) in the desktop app's Intercept view: it creates a replay session from the bytes in the editor, your edits included, while the request stays held. From the CLI: `oxytalon intercept show 7 --raw > req.txt`, then `oxytalon replay new --target https://host --raw req.txt`.
 
@@ -481,6 +500,8 @@ oxytalon replay send login --set normalize_line_endings=true   # this send only
 oxytalon replay list
 oxytalon replay show login                            # target, request and send history
 oxytalon replay rm login                              # the sent flows stay in history
+oxytalon replay closed                                # deleted sessions; --forget ID or --forget-all
+oxytalon replay reopen                                # the last one deleted; or name it
 oxytalon diff 1234 1240                               # responses of any two flows, line by line
 oxytalon diff 1234 1240 --request
 ```
@@ -495,6 +516,14 @@ oxytalon replay edit login --note "needs a fresh CSRF token"
 ```
 
 In the desktop's Replay view the collections fold in the session list. Drag a session onto one, or right-click it (or the marked ones): **Move to**. Right-click a collection to rename it, ungroup it or delete its sessions. The session's note is under its name. Screenshot: `docs/screenshots/desktop/replay-collections.png`.
+
+**Closed sessions.** The newest 50 sessions you delete are kept and can be reopened with their request, options, note and list of sends, under the same id. In the desktop, **Closed ▾** above the session list has them, and the Command Palette has **Reopen**. If the name is in use again, the reopened session gets `-2` after it. **Delete for good** removes them. Agents can list them (`replay_list` with `closed`) and reopen one (`replay_reopen`, under the policy); only people delete them for good.
+
+![The list of closed Replay sessions](screenshots/desktop/replay-closed.png)
+
+**Reflections in the response.** After a send, Replay marks where the request's values come back: red where characters that can end markup or a string came through, blue where they were escaped or there were none. The buttons above the response name each value with the characters that came through; a click goes to its next place. The **Reflections** switch turns it off and is remembered.
+
+![Values of the request marked in the response](screenshots/desktop/replay-reflections.png)
 
 - `--update-content-length` rewrites only the value of existing `Content-Length` headers to the body length; it adds nothing.
 - **Request options** (Burp Repeater's per-tab settings) are kept per session, with project defaults for sessions without their own. The keys are `update_content_length`, `unpack_compressed`, `follow_redirects` (`never`, `on_site`, `in_scope`), `redirect_cookies`, `enforce_protocol`, `normalize_line_endings`, `http1_reuse`, `http2_reuse`, `strip_http2_connection`, `http2_alpn_override` and `stream_timeout_ms`. The defaults are Burp Repeater's: `update_content_length`, `unpack_compressed`, `normalize_line_endings`, `http2_reuse` and `strip_http2_connection` on, the rest off. Turn off `update_content_length` and `normalize_line_endings` for byte-exact sends. Each redirect hop is a scope-checked, recorded and audited send, up to 10 hops. A reused connection is checked against the live scope again for every request. In the desktop app they are under **⚙ Options** next to Send.
@@ -1438,13 +1467,13 @@ The steps for Linux, macOS and Windows, and what this does not stop, are in [the
 
 The server speaks MCP 2026-07-28 (stateless: each request names its protocol version in `_meta`; `server/discover`) and the earlier revisions back to 2024-11-05 (the `initialize` handshake), newline-delimited JSON-RPC 2.0. Requests run concurrently and `notifications/cancelled` stops one. Logs go to stderr.
 
-**Tools.** 214 built in (plus one per command of each loaded extension), grouped by what they work on (all reads unless marked; *send* = puts traffic on the wire and passes the agent policy; *change* = changes project state and passes the policy):
+**Tools.** 216 built in (plus one per command of each loaded extension), grouped by what they work on (all reads unless marked; *send* = puts traffic on the wire and passes the agent policy; *change* = changes project state and passes the policy):
 
 | Area | Tools |
 |---|---|
 | Start here | `status` (project, engagement, scope layers, proxy, your policy, budget and pending approvals), `scope_check` |
-| Traffic | `flows_query`, `flow_get`, `flows_grep` (matches with context in stored heads and bodies), `flow_source_code` (the code that sent a request of the managed browser, or that is behind a live DOM lead), `dom_leads_list` (what pages did with outside text while a person browsed), `dom_page_state` (the storage names, cookie flags and telling console messages of a page open in the managed browser; never a value), `dom_pauses_list` (where pages of the managed browser stop, and which stand still now; never a value), `flow_diff`, `sitemap`, `project_search` (everything the project holds), `saved_searches_list`, `search_alerts_list`, `audit_tail`, `flows_mark` (change: highlight and comment flows) |
-| Replay | `replay_list`, `replay_get`, `replay_create` (change), `replay_edit`, `replay_settings` (changes), `replay_send` (send) |
+| Traffic | `flows_query`, `flow_get`, `flows_grep` (matches with context in stored heads and bodies), `flow_reflections` (where a request's values come back in its response), `flow_source_code` (the code that sent a request of the managed browser, or that is behind a live DOM lead), `dom_leads_list` (what pages did with outside text while a person browsed), `dom_page_state` (the storage names, cookie flags and telling console messages of a page open in the managed browser; never a value), `dom_pauses_list` (where pages of the managed browser stop, and which stand still now; never a value), `flow_diff`, `sitemap`, `project_search` (everything the project holds), `saved_searches_list`, `search_alerts_list`, `audit_tail`, `flows_mark` (change: highlight and comment flows) |
+| Replay | `replay_list` (also closed sessions), `replay_get`, `replay_create` (change), `replay_edit`, `replay_settings`, `replay_reopen` (changes), `replay_send` (send) |
 | Message panes | `message_panes_list`, `message_panes_run` |
 | Intercept and rules | `intercept_list`, `intercept_get`, `intercept_forward` (send), `intercept_release` (send), `intercept_drop`, `intercept_skip` (changes), `rules_list`, `rule_test`, `rule_add`, `rule_set_enabled`, `rule_remove` (changes) |
 | Jobs | `fuzz_start`, `fuzz_continue`, `race_start`, `script_start`, `upload_scan_start`, `active_scan_start`, `template_scan_start`, `sequencer_capture` (sends); `jobs_list`, `job_status`, `job_results`, `job_clusters`, `job_cancel`, `jobs_delete` (change); `payloads_list`, `payloads_show`, `resource_pools_list`, `upload_techniques_list`; `active_rules_list`, `templates_list`, `templates_dirs`; `templates_dirs_set` (change) |
@@ -1714,8 +1743,8 @@ Limits are enforced by the host: fuel per call, memory, output sizes. A faulting
 - **gRPC**: a gRPC tab in the flow detail for gRPC and gRPC-Web bodies (messages as JSON with a stored schema, numbered fields without one, the call's status); **Edit as JSON** in Replay and Intercept encodes edited messages back with the schema; the API view's gRPC tab lists services, methods and message types with example messages, and its **gRPC reflection** form fetches a server's schemas.
 - **Inspector**: request and response attributes, query, body and JSON parameters, cookies and headers as name/value rows, URL-decoded. In Replay's request and a held message, click a value to change it: it goes back in encoded for its place, and the rest of the message keeps its bytes.
 - **History**: 27 columns to choose from plus header columns, highlights and comments, multi-select with a bulk menu, copy as curl, Python or PowerShell, follow at the live end; the **filter field** drops down the filters you used before (type to narrow them, ↑/↓ and Enter to apply one, ✕ to forget one), and the actions on the selected flow have a row of their own beneath it.
-- **Selection menu**: right-click a selection (or a whole message) to send it to Replay, the Intruder, the Comparer, the Decoder or an active scan, copy it as curl, hex or encoded, or, in Replay and Intercept, convert it in place (URL, HTML, Base64, hex, JavaScript) or wrap it in a transform tag. **Match and replace…** opens a new rule filled in with the selection; **Insert OAST payload** puts a fresh callback URL or host name at the cursor (Replay, Intercept, Intruder). The Inspector's **Selection** section decodes what is selected (URL, HTML, Base64, hex, JavaScript escapes, JWT). **Pipe through** runs it through one of your saved [external tools](#external-tools).
-- **Filter window** (the funnel beside History's and the Site map's filter): request type, MIME types, status classes, methods, a search term, extensions, annotations and ports, turned into a flow query you can see; **Convert to query** moves it into the filter field to edit by hand.
+- **Selection menu**: right-click a selection (or a whole message) to send it to Replay, the Intruder, the Comparer, the Decoder or an active scan, copy it as curl, hex or encoded, or, in Replay and Intercept, convert it in place (URL, HTML, Base64, hex, JavaScript) or wrap it in a transform tag. **Match and replace…** opens a new rule filled in with the selection; **Insert OAST payload** puts a fresh callback URL or host name at the cursor (Replay, Intercept, Intruder). **Change body encoding** rewrites a request's body as a URL-encoded form, JSON, multipart or XML, with `Content-Type` and `Content-Length` to match (Replay, held requests, Stepper; undo takes it back; what could not be carried over exactly is said). The Inspector's **Selection** section decodes what is selected (URL, HTML, Base64, hex, JavaScript escapes, JWT). **Pipe through** runs it through one of your saved [external tools](#external-tools).
+- **Filter window** (the funnel beside History's and the Site map's filter): request type, MIME types, status classes, methods, a search term, extensions, annotations and ports, turned into a flow query you can see; **Convert to query** moves it into the filter field to edit by hand. **Saved ▾** beside it keeps filters under a name.
 - **Appearance** (the **Aa** button, Ctrl+,): grouped themes, dark and light (Rosé Pine Dawn, Tokyo Night Light, Everforest light, Ayu light, Paper, Snow, Ivory, High contrast light and more), twelve **soft light** themes on dimmed backgrounds (Linen, Parchment, Oatmeal, Clay, Rose dust, Lavender grey, Dusk blue, Sea glass, Eucalyptus, Lichen, Fog, Pebble), **your own themes** (Save as…, rename, delete, copy and import as text), colour overrides per pane, separate request and response pane colours, a font, size and **colour** per kind of text (a colour too close to the background is not used), **text weight** (thin to bold, so light themes are not faint), whole-UI zoom; the Windows title bar follows the theme.
 - **Syntax colours** in every message editor: the HTTP head, and HTML, JavaScript, JSON and CSS bodies, with 18 colour schemes (or the theme's own).
 - **Layout**: request and response side by side, stacked or in tabs, with a split you drag (Replay has its own Rows/Columns switch); Normal, Compact or Dense rows in History and the Site map; the Intercept switch, Forward/Drop and Back/Forward at the top left, and the proxy button, Command Palette and Appearance at the foot of the sidebar, each group movable by its grip; resizable Decoder panes.
