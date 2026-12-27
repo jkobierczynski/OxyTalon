@@ -3823,7 +3823,7 @@ dependencies = [
 
 [[package]]
 name = "oxytalon"
-version = "0.9.0"
+version = "0.9.1"
 dependencies = [
  "anyhow",
  "clap",
@@ -3858,7 +3858,7 @@ dependencies = [
 
 [[package]]
 name = "oxytalon-active"
-version = "0.9.0"
+version = "0.9.1"
 dependencies = [
  "flate2",
  "oxytalon-apimodel",
@@ -3875,7 +3875,7 @@ dependencies = [
 
 [[package]]
 name = "oxytalon-api"
-version = "0.9.0"
+version = "0.9.1"
 dependencies = [
  "http",
  "http-body-util",
@@ -3906,7 +3906,7 @@ dependencies = [
 
 [[package]]
 name = "oxytalon-apimodel"
-version = "0.9.0"
+version = "0.9.1"
 dependencies = [
  "oxytalon-model",
  "regex",
@@ -3916,7 +3916,7 @@ dependencies = [
 
 [[package]]
 name = "oxytalon-auth"
-version = "0.9.0"
+version = "0.9.1"
 dependencies = [
  "base64 0.23.1",
  "flate2",
@@ -3929,7 +3929,7 @@ dependencies = [
 
 [[package]]
 name = "oxytalon-browser"
-version = "0.9.0"
+version = "0.9.1"
 dependencies = [
  "oxytalon-api",
  "oxytalon-cdp",
@@ -3946,7 +3946,7 @@ dependencies = [
 
 [[package]]
 name = "oxytalon-cdp"
-version = "0.9.0"
+version = "0.9.1"
 dependencies = [
  "oxytalon-model",
  "oxytalon-winsec",
@@ -3958,7 +3958,7 @@ dependencies = [
 
 [[package]]
 name = "oxytalon-checks"
-version = "0.9.0"
+version = "0.9.1"
 dependencies = [
  "oxytalon-codec",
  "oxytalon-fuzz",
@@ -3972,7 +3972,7 @@ dependencies = [
 
 [[package]]
 name = "oxytalon-codec"
-version = "0.9.0"
+version = "0.9.1"
 dependencies = [
  "oxytalon-http",
  "serde",
@@ -3982,7 +3982,7 @@ dependencies = [
 
 [[package]]
 name = "oxytalon-compare"
-version = "0.9.0"
+version = "0.9.1"
 dependencies = [
  "regex",
  "serde",
@@ -3991,7 +3991,7 @@ dependencies = [
 
 [[package]]
 name = "oxytalon-core"
-version = "0.9.0"
+version = "0.9.1"
 dependencies = [
  "base64 0.23.1",
  "bytes",
@@ -4054,7 +4054,7 @@ dependencies = [
 
 [[package]]
 name = "oxytalon-crawl"
-version = "0.9.0"
+version = "0.9.1"
 dependencies = [
  "oxytalon-cdp",
  "oxytalon-model",
@@ -4065,7 +4065,7 @@ dependencies = [
 
 [[package]]
 name = "oxytalon-desktop"
-version = "0.9.0"
+version = "0.9.1"
 dependencies = [
  "arboard",
  "content-type-core",
@@ -4098,7 +4098,7 @@ dependencies = [
 
 [[package]]
 name = "oxytalon-discover"
-version = "0.9.0"
+version = "0.9.1"
 dependencies = [
  "oxytalon-compare",
  "oxytalon-crawl",
@@ -4109,7 +4109,7 @@ dependencies = [
 
 [[package]]
 name = "oxytalon-dom"
-version = "0.9.0"
+version = "0.9.1"
 dependencies = [
  "oxytalon-model",
  "serde",
@@ -4118,7 +4118,7 @@ dependencies = [
 
 [[package]]
 name = "oxytalon-ext"
-version = "0.9.0"
+version = "0.9.1"
 dependencies = [
  "oxytalon-market",
  "oxytalon-model",
@@ -4130,7 +4130,7 @@ dependencies = [
 
 [[package]]
 name = "oxytalon-fuzz"
-version = "0.9.0"
+version = "0.9.1"
 dependencies = [
  "oxytalon-codec",
  "oxytalon-model",
@@ -4142,7 +4142,7 @@ dependencies = [
 
 [[package]]
 name = "oxytalon-grpc"
-version = "0.9.0"
+version = "0.9.1"
 dependencies = [
  "base64 0.23.1",
  "flate2",
@@ -4158,7 +4158,7 @@ dependencies = [
 
 [[package]]
 name = "oxytalon-highlight"
-version = "0.9.0"
+version = "0.9.1"
 dependencies = [
  "oxytalon-model",
  "regex",
@@ -4168,7 +4168,7 @@ dependencies = [
 
 [[package]]
 name = "oxytalon-http"
-version = "0.9.0"
+version = "0.9.1"
 dependencies = [
  "base64 0.23.1",
  "brotli-decompressor",
@@ -4183,7 +4183,7 @@ dependencies = [
 
 [[package]]
 name = "oxytalon-import"
-version = "0.9.0"
+version = "0.9.1"
 dependencies = [
  "base64 0.23.1",
  "oxytalon-apimodel",
@@ -4196,7 +4196,7 @@ dependencies = [
 
 [[package]]
 name = "oxytalon-intruder"
-version = "0.9.0"
+version = "0.9.1"
 dependencies = [
  "boa_engine",
  "oxytalon-fuzz",
@@ -4206,7 +4206,7 @@ dependencies = [
 
 [[package]]
 name = "oxytalon-jsminer"
-version = "0.9.0"
+version = "0.9.1"
 dependencies = [
  "base64 0.23.1",
  "oxytalon-model",
@@ -4217,7 +4217,7 @@ dependencies = [
 
 [[package]]
 name = "oxytalon-market"
-version = "0.9.0"
+version = "0.9.1"
 dependencies = [
  "base64 0.23.1",
  "oxytalon-model",
@@ -4230,7 +4230,7 @@ dependencies = [
 
 [[package]]
 name = "oxytalon-mcp"
-version = "0.9.0"
+version = "0.9.1"
 dependencies = [
  "oxytalon-api",
  "oxytalon-core",
@@ -4247,7 +4247,7 @@ dependencies = [
 
 [[package]]
 name = "oxytalon-miner"
-version = "0.9.0"
+version = "0.9.1"
 dependencies = [
  "oxytalon-compare",
  "regex",
@@ -4257,7 +4257,7 @@ dependencies = [
 
 [[package]]
 name = "oxytalon-model"
-version = "0.9.0"
+version = "0.9.1"
 dependencies = [
  "ipnet",
  "serde",
@@ -4267,7 +4267,7 @@ dependencies = [
 
 [[package]]
 name = "oxytalon-net"
-version = "0.9.0"
+version = "0.9.1"
 dependencies = [
  "oxytalon-model",
  "serde",
@@ -4277,7 +4277,7 @@ dependencies = [
 
 [[package]]
 name = "oxytalon-oast"
-version = "0.9.0"
+version = "0.9.1"
 dependencies = [
  "aes",
  "base64 0.23.1",
@@ -4302,7 +4302,7 @@ dependencies = [
 
 [[package]]
 name = "oxytalon-proxy"
-version = "0.9.0"
+version = "0.9.1"
 dependencies = [
  "bytes",
  "h2",
@@ -4325,7 +4325,7 @@ dependencies = [
 
 [[package]]
 name = "oxytalon-replay"
-version = "0.9.0"
+version = "0.9.1"
 dependencies = [
  "bytes",
  "h2",
@@ -4344,7 +4344,7 @@ dependencies = [
 
 [[package]]
 name = "oxytalon-scan"
-version = "0.9.0"
+version = "0.9.1"
 dependencies = [
  "flate2",
  "oxytalon-model",
@@ -4358,7 +4358,7 @@ dependencies = [
 
 [[package]]
 name = "oxytalon-sequencer"
-version = "0.9.0"
+version = "0.9.1"
 dependencies = [
  "flate2",
  "regex",
@@ -4368,7 +4368,7 @@ dependencies = [
 
 [[package]]
 name = "oxytalon-session"
-version = "0.9.0"
+version = "0.9.1"
 dependencies = [
  "base64 0.23.1",
  "hex",
@@ -4381,7 +4381,7 @@ dependencies = [
 
 [[package]]
 name = "oxytalon-smuggle"
-version = "0.9.0"
+version = "0.9.1"
 dependencies = [
  "oxytalon-compare",
  "oxytalon-model",
@@ -4391,7 +4391,7 @@ dependencies = [
 
 [[package]]
 name = "oxytalon-store"
-version = "0.9.0"
+version = "0.9.1"
 dependencies = [
  "hex",
  "lz4_flex",
@@ -4408,7 +4408,7 @@ dependencies = [
 
 [[package]]
 name = "oxytalon-transform"
-version = "0.9.0"
+version = "0.9.1"
 dependencies = [
  "flate2",
  "oxytalon-codec",
@@ -4421,7 +4421,7 @@ dependencies = [
 
 [[package]]
 name = "oxytalon-upload"
-version = "0.9.0"
+version = "0.9.1"
 dependencies = [
  "oxytalon-active",
  "oxytalon-model",
@@ -4430,7 +4430,7 @@ dependencies = [
 
 [[package]]
 name = "oxytalon-verify"
-version = "0.9.0"
+version = "0.9.1"
 dependencies = [
  "oxytalon-compare",
  "regex",
@@ -4440,7 +4440,7 @@ dependencies = [
 
 [[package]]
 name = "oxytalon-vuln"
-version = "0.9.0"
+version = "0.9.1"
 dependencies = [
  "flate2",
  "oxytalon-model",
@@ -4451,7 +4451,7 @@ dependencies = [
 
 [[package]]
 name = "oxytalon-winsec"
-version = "0.9.0"
+version = "0.9.1"
 dependencies = [
  "tempfile",
  "tokio",
@@ -4460,7 +4460,7 @@ dependencies = [
 
 [[package]]
 name = "oxytalon-workflow"
-version = "0.9.0"
+version = "0.9.1"
 dependencies = [
  "boa_engine",
  "oxytalon-codec",
