@@ -33,23 +33,25 @@ pub fn decoding_label(c: Codec) -> &'static str {
 }
 
 /// The steps of the right-click menu's **Convert selection** submenu:
-/// label and step. Each one replaces the selection with its result.
-pub const CONVERSIONS: [(&str, Op); 15] = [
-    ("URL-encode", enc(Codec::Url)),
-    ("URL-encode (keep URL characters)", enc(Codec::UrlFull)),
-    ("URL-decode", dec(Codec::Url)),
-    ("HTML-encode", enc(Codec::Html)),
-    ("HTML-decode", dec(Codec::Html)),
-    ("Base64-encode", enc(Codec::Base64)),
-    ("Base64-decode", dec(Codec::Base64)),
-    ("Base64URL-encode", enc(Codec::Base64Url)),
-    ("Base64URL-decode", dec(Codec::Base64Url)),
-    ("Hex-encode", enc(Codec::Hex)),
-    ("Hex-decode", dec(Codec::Hex)),
-    ("JavaScript-escape", enc(Codec::Js)),
-    ("JavaScript \\u-escape every character", enc(Codec::Unicode)),
-    ("JavaScript-unescape", dec(Codec::Js)),
-    ("Beautify JavaScript", dec(Codec::JsBeautify)),
+/// id, label and step. Each one replaces the selection with its result, and
+/// each can have a key (`keymap`, the action `convert.<id>`).
+#[rustfmt::skip]
+pub const CONVERSIONS: [(&str, &str, Op); 15] = [
+    ("url-encode", "URL-encode", enc(Codec::Url)),
+    ("url-encode-keep", "URL-encode (keep URL characters)", enc(Codec::UrlFull)),
+    ("url-decode", "URL-decode", dec(Codec::Url)),
+    ("html-encode", "HTML-encode", enc(Codec::Html)),
+    ("html-decode", "HTML-decode", dec(Codec::Html)),
+    ("base64-encode", "Base64-encode", enc(Codec::Base64)),
+    ("base64-decode", "Base64-decode", dec(Codec::Base64)),
+    ("base64url-encode", "Base64URL-encode", enc(Codec::Base64Url)),
+    ("base64url-decode", "Base64URL-decode", dec(Codec::Base64Url)),
+    ("hex-encode", "Hex-encode", enc(Codec::Hex)),
+    ("hex-decode", "Hex-decode", dec(Codec::Hex)),
+    ("js-escape", "JavaScript-escape", enc(Codec::Js)),
+    ("js-escape-all", "JavaScript \\u-escape every character", enc(Codec::Unicode)),
+    ("js-unescape", "JavaScript-unescape", dec(Codec::Js)),
+    ("js-beautify", "Beautify JavaScript", dec(Codec::JsBeautify)),
 ];
 
 const fn enc(codec: Codec) -> Op {
@@ -137,7 +139,7 @@ mod tests {
     #[test]
     fn conversions_round_trip() {
         let src = b"a b&<x>=\"1\"";
-        let find = |label: &str| CONVERSIONS.iter().find(|(l, _)| *l == label).unwrap().1;
+        let find = |label: &str| CONVERSIONS.iter().find(|c| c.1 == label).unwrap().2;
         for (enc, dec) in [
             ("URL-encode", "URL-decode"),
             ("HTML-encode", "HTML-decode"),

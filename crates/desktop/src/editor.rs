@@ -342,6 +342,10 @@ pub struct ByteEditor {
     /// frame: the `find` shortcut opens this editor's Find bar.
     had_focus: bool,
     focused: bool,
+    /// As `had_focus`, for the text and hex panes only: the keys that convert
+    /// the selection work there, not while typing in the Find field.
+    pane_had_focus: bool,
+    pane_focused: bool,
 }
 
 /// Where an editor notes the frame in which one of its widgets had focus.
@@ -394,6 +398,8 @@ impl ByteEditor {
             generation: 0,
             had_focus: false,
             focused: false,
+            pane_had_focus: false,
+            pane_focused: false,
         }
     }
 
@@ -654,6 +660,13 @@ impl ByteEditor {
             self.find.open = true;
             self.find.focus = true;
         }
+        let mut converted = false;
+        self.pane_had_focus = std::mem::take(&mut self.pane_focused);
+        if self.pane_had_focus {
+            for i in crate::keymap::take_convert(ui.ctx()) {
+                converted |= self.convert_selection(i);
+            }
+        }
         let changed = match self.pane {
             Some(pane) => {
                 let fill = crate::theme::pane_color(ui.ctx(), ui.visuals(), pane);
@@ -673,7 +686,34 @@ impl ByteEditor {
             let frame = ui.ctx().cumulative_frame_nr();
             ui.ctx().data_mut(|d| d.insert_temp(focus_key(), frame));
         }
-        changed
+        changed || converted
+    }
+
+    /// Put the selection through a step of [`crate::selection::CONVERSIONS`]
+    /// and select the result. What stands in the way is shown above the
+    /// bytes. Returns true when the bytes were replaced.
+    fn convert_selection(&mut self, index: usize) -> bool {
+        let (_, label, op) = crate::selection::CONVERSIONS[index];
+        let n = self.buf.len();
+        let r = self.sel.start.min(n)..self.sel.end.min(n);
+        let out = if self.read_only {
+            Err("this message is read-only; send it to Replay to change it".to_string())
+        } else if r.is_empty() {
+            Err("select what to convert first".to_string())
+        } else {
+            crate::selection::convert(op, &self.buf.bytes()[r.clone()])
+        };
+        match out {
+            Ok(out) => {
+                self.convert_error = None;
+                self.hex_follow = true;
+                self.replace(r, &out)
+            }
+            Err(e) => {
+                self.convert_error = Some(format!("{label}: {e}"));
+                false
+            }
+        }
     }
 
     fn show_inner(&mut self, ui: &mut egui::Ui) -> bool {
@@ -1158,22 +1198,18 @@ impl ByteEditor {
                             .weak(),
                     );
                 }
-                for (label, op) in crate::selection::CONVERSIONS {
+                for (i, (_, label, op)) in crate::selection::CONVERSIONS.iter().enumerate() {
+                    let key = crate::keymap::convert_label(ui.ctx(), i);
+                    let mut button = egui::Button::new(*label);
+                    if !key.is_empty() {
+                        button = button.shortcut_text(key);
+                    }
                     if ui
-                        .add_enabled(has_sel, egui::Button::new(label))
+                        .add_enabled(has_sel, button)
                         .on_hover_text(op.codec.describe())
                         .clicked()
                     {
-                        let r = self.sel.start.min(n)..self.sel.end.min(n);
-                        match crate::selection::convert(op, &self.buf.bytes()[r.clone()]) {
-                            Ok(out) => {
-                                let len = out.len();
-                                changed |= self.replace(r.clone(), &out);
-                                self.select(r.start..r.start + len);
-                                self.convert_error = None;
-                            }
-                            Err(e) => self.convert_error = Some(format!("{label}: {e}")),
-                        }
+                        changed |= self.convert_selection(i);
                         ui.close();
                     }
                 }
@@ -1427,6 +1463,7 @@ impl ByteEditor {
                     }
                 }
                 self.focused |= out.response.has_focus();
+                self.pane_focused |= out.response.has_focus();
                 // A right-click must not move the cursor (TextEdit treats
                 // any press as one): put the selection back, so the menu
                 // acts on what was selected.
@@ -1603,6 +1640,7 @@ impl ByteEditor {
             }
             if resp.has_focus() {
                 self.focused = true;
+                self.pane_focused = true;
                 ui.memory_mut(|m| {
                     m.set_focus_lock_filter(
                         resp.id,
@@ -1938,6 +1976,110 @@ mod tests {
             copied.iter().all(|c| *c == copy || *c == settled),
             "{copied:?}"
         );
+    }
+
+    /// One frame of the editor, with `keys` (and Shift or not) pressed.
+    fn frame(ctx: &egui::Context, e: &mut ByteEditor, keys: &[(&str, bool)]) -> bool {
+        // Let go again too, or the next press counts as a repeat.
+        let both = keys.iter().flat_map(|k| [(k, true), (k, false)]);
+        let events = both.map(|((key, shift), pressed)| egui::Event::Key {
+            key: egui::Key::from_name(key).unwrap(),
+            physical_key: None,
+            pressed,
+            repeat: false,
+            modifiers: egui::Modifiers {
+                // As on Linux and Windows, where the text field deletes
+                // with Ctrl+U and Ctrl+H.
+                ctrl: true,
+                command: true,
+                shift: *shift,
+                ..Default::default()
+            },
+        });
+        run(ctx, e, events.collect())
+    }
+
+    fn run(ctx: &egui::Context, e: &mut ByteEditor, events: Vec<egui::Event>) -> bool {
+        let input = egui::RawInput {
+            events,
+            ..Default::default()
+        };
+        let mut changed = false;
+        let mut out = ctx.run_ui(input, |ui| changed |= e.show(ui));
+        out.textures_delta.clear();
+        changed
+    }
+
+    /// Click in the text pane.
+    fn click(ctx: &egui::Context, e: &mut ByteEditor) {
+        let pos = egui::pos2(60.0, 60.0);
+        let button = |pressed| egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        };
+        run(ctx, e, vec![]);
+        run(ctx, e, vec![egui::Event::PointerMoved(pos)]);
+        run(ctx, e, vec![button(true)]);
+        run(ctx, e, vec![button(false)]);
+        run(ctx, e, vec![]);
+        assert!(e.pane_focused, "the click missed the text pane");
+    }
+
+    #[test]
+    fn keys_convert_the_selection_and_delete_nothing() {
+        let ctx = egui::Context::default();
+        crate::keymap::set_active(&ctx, &crate::keymap::Keymap::default());
+        let mut e = ByteEditor::new("m", false);
+        e.set(b"x=<a b>&y=1".to_vec());
+        click(&ctx, &mut e);
+        // Nothing selected: said so, and the line is not deleted.
+        for key in ["U", "H", "B"] {
+            assert!(!frame(&ctx, &mut e, &[(key, false)]));
+            assert_eq!(e.bytes(), b"x=<a b>&y=1", "{key}");
+            assert!(e.convert_error.take().unwrap().contains("select"));
+        }
+        for (key, there) in [
+            ("U", &b"x=%3Ca%20b%3E&y=1"[..]),
+            ("H", b"x=&lt;a b&gt;&y=1"),
+            ("B", b"x=PGEgYj4=&y=1"),
+        ] {
+            e.select(2..7);
+            frame(&ctx, &mut e, &[]);
+            assert!(frame(&ctx, &mut e, &[(key, false)]), "{key}");
+            assert_eq!(e.bytes(), there, "{key}");
+            // The result is selected, so Shift takes it back at once.
+            assert!(frame(&ctx, &mut e, &[(key, true)]), "{key}");
+            assert_eq!(e.bytes(), b"x=<a b>&y=1", "Shift+{key}");
+        }
+    }
+
+    #[test]
+    fn keys_convert_nothing_in_a_read_only_message() {
+        let ctx = egui::Context::default();
+        crate::keymap::set_active(&ctx, &crate::keymap::Keymap::default());
+        let mut e = ByteEditor::new("m", true);
+        e.set(b"a b".to_vec());
+        click(&ctx, &mut e);
+        e.select(0..3);
+        frame(&ctx, &mut e, &[]);
+        assert!(!frame(&ctx, &mut e, &[("U", false)]));
+        assert_eq!(e.bytes(), b"a b");
+        assert!(e.convert_error.unwrap().contains("read-only"));
+    }
+
+    #[test]
+    fn an_editor_without_the_focus_leaves_the_keys_alone() {
+        let ctx = egui::Context::default();
+        crate::keymap::set_active(&ctx, &crate::keymap::Keymap::default());
+        let mut e = ByteEditor::new("m", false);
+        e.set(b"a b".to_vec());
+        frame(&ctx, &mut e, &[]);
+        e.select(0..3);
+        assert!(!frame(&ctx, &mut e, &[("U", false)]));
+        assert_eq!(e.bytes(), b"a b");
+        assert!(e.convert_error.is_none());
     }
 
     #[test]
