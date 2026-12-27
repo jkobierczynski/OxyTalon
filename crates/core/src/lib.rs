@@ -1043,7 +1043,7 @@ impl Engine {
         oldest_first: bool,
         headers: &[String],
     ) -> Result<FlowPage, Error> {
-        let q = parse_query(query)?;
+        let q = self.flow_query(query)?;
         let limit = match limit {
             0 => DEFAULT_FLOW_LIMIT,
             n => n.min(MAX_FLOW_LIMIT),
@@ -1078,7 +1078,7 @@ impl Engine {
         max_flows: usize,
     ) -> Result<oxytalon_store::SiteMapPage, Error> {
         let q = oxytalon_store::SiteMapQuery {
-            query: parse_query(filter)?,
+            query: self.flow_query(filter)?,
             host: host.map(str::to_string),
             under: under.to_string(),
             depth: depth.clamp(1, MAX_SITEMAP_DEPTH),

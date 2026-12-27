@@ -77,6 +77,7 @@ mod render_view;
 mod replay_options;
 mod replay_sends;
 mod rule_dialog;
+mod saved_filters;
 mod scope;
 mod search;
 mod sent_by;
@@ -442,6 +443,7 @@ pub struct App {
     focus_filter: bool,
     /// History's filter field, with the filters used before.
     filter_field: crate::filter_recent::FilterField,
+    saved_filters: saved_filters::SavedFilters,
     hist: history::HistoryUi,
     /// History's filter settings window, while open.
     filter_dialog: Option<history_filter::FilterDialog>,
@@ -680,6 +682,7 @@ impl App {
             filter_input: String::new(),
             focus_filter: false,
             filter_field: Default::default(),
+            saved_filters: Default::default(),
             hist,
             filter_dialog: None,
             list_for_sitemap: false,
@@ -2841,6 +2844,10 @@ impl App {
                 self.focus_filter = false;
             }
             self.filter_button(ui, crate::history_filter::Target::History);
+            if let Some(f) = self.saved_filters_menu(ui) {
+                self.filter_input = f;
+                self.apply_typed_filter();
+            }
             match act {
                 Some(Act::Apply) => self.apply_typed_filter(),
                 Some(Act::Forget(f)) => {

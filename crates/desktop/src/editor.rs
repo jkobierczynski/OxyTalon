@@ -1108,6 +1108,48 @@ impl ByteEditor {
         }
     }
 
+    /// "Change body encoding": the request's body as another format.
+    fn encoding_menu(&mut self, ui: &mut egui::Ui) -> bool {
+        use crate::body_encoding::{OFFERED, change, current};
+        let now = match current(self.buf.bytes()) {
+            Ok(f) => f,
+            Err(why) => {
+                ui.add_enabled(false, egui::Button::new("Change body encoding"))
+                    .on_disabled_hover_text(why);
+                return false;
+            }
+        };
+        let mut picked = None;
+        ui.menu_button("Change body encoding", |ui| {
+            for (f, label) in OFFERED {
+                let there = f == now;
+                let label = if there {
+                    format!("{label} (now)")
+                } else {
+                    label.to_string()
+                };
+                if ui.add_enabled(!there, egui::Button::new(label)).clicked() {
+                    picked = Some(f);
+                    ui.close();
+                }
+            }
+        });
+        let Some(to) = picked else { return false };
+        match change(self.buf.bytes(), to) {
+            Ok((out, notes)) => {
+                let n = self.buf.len();
+                let changed = self.replace(0..n, &out);
+                self.select(0..0);
+                self.convert_error = (!notes.is_empty()).then(|| notes.join(" "));
+                changed
+            }
+            Err(why) => {
+                self.convert_error = Some(format!("Body encoding not changed: {why}"));
+                false
+            }
+        }
+    }
+
     /// The right-click menu of the text and hex panes, Burp-style: it acts
     /// on the selection, or on the whole message when nothing is selected.
     /// Returns true when the bytes changed.
@@ -1170,6 +1212,9 @@ impl ByteEditor {
                         .on_disabled_hover_text(why);
                 }
             }
+        }
+        if self.method_change && !self.read_only {
+            changed |= self.encoding_menu(ui);
         }
         if self.decoder_button
             && ui

@@ -13,6 +13,9 @@ path = "src/main.rs"
 
 [dependencies]
 arboard.workspace = true
+# The converter extension's own code (in the extensions workspace, no
+# dependencies), so the menu and the extension convert alike.
+content-type-core = { path = "../../extensions/examples/content-type-core" }
 eframe.workspace = true
 # The built-in monochrome emoji fonts (no new crate: they ship in
 # epaint_default_fonts): the view menu's icons, and emoji in messages.

@@ -996,7 +996,7 @@ impl OxyTalon for Service {
         let filter = req
             .into_inner()
             .flow_query
-            .map(|q| oxytalon_core::parse_query(&q))
+            .map(|q| self.engine.flow_query(&q))
             .transpose()
             .map_err(to_status)?
             .map(Arc::new);
