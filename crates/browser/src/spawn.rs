@@ -45,7 +45,8 @@ impl Spawned {
 }
 
 fn quiet(cmd: &mut Command) -> &mut Command {
-    cmd.stdin(Stdio::null())
+    oxytalon_cdp::no_window(cmd)
+        .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null())
 }
