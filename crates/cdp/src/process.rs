@@ -31,6 +31,22 @@ pub(crate) struct Process {
     #[cfg(unix)]
     child: Option<std::process::Child>,
     stderr: Arc<Mutex<Vec<u8>>>,
+    /// The browser was told to stop.
+    #[cfg(windows)]
+    killed: bool,
+}
+
+/// Start this command without a console window. On Windows a console
+/// program (`taskkill`, say) started by a process that has no console (the
+/// desktop app, the daemon, the process that holds a browser) otherwise gets
+/// a new one, which flashes up on the screen. Elsewhere this does nothing.
+pub fn no_window(cmd: &mut std::process::Command) -> &mut std::process::Command {
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        cmd.creation_flags(oxytalon_winsec::CREATE_NO_WINDOW);
+    }
+    cmd
 }
 
 pub(crate) type Pipes = (Box<dyn Read + Send>, Box<dyn std::io::Write + Send>);
@@ -109,7 +125,12 @@ pub(crate) fn spawn(browser: &Path, args: Vec<OsString>) -> std::io::Result<(Pro
     // Only the browser holds its ends now, so its exit gives us EOF.
     drop((cmd_r, rep_w, err_w));
     let stderr = drain_stderr(err_r);
-    Ok((Process { pid, stderr }, (Box::new(rep_r), Box::new(cmd_w))))
+    let process = Process {
+        pid,
+        stderr,
+        killed: false,
+    };
+    Ok((process, (Box::new(rep_r), Box::new(cmd_w))))
 }
 
 impl Process {
@@ -149,12 +170,73 @@ impl Process {
         #[cfg(windows)]
         {
             use std::process::{Command, Stdio};
-            let _ = Command::new("taskkill")
+            // Once: afterwards the pid may be another process's.
+            if std::mem::replace(&mut self.killed, true) {
+                return;
+            }
+            let _ = no_window(&mut Command::new("taskkill"))
                 .args(["/F", "/T", "/PID", &self.pid.to_string()])
                 .stdin(Stdio::null())
                 .stdout(Stdio::null())
                 .stderr(Stdio::null())
                 .status();
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::path::{Path, PathBuf};
+
+    fn sources(dir: &Path, out: &mut Vec<PathBuf>) {
+        for e in std::fs::read_dir(dir).unwrap() {
+            let p = e.unwrap().path();
+            if p.is_dir() {
+                sources(&p, out);
+            } else if p.extension().is_some_and(|e| e == "rs") {
+                out.push(p);
+            }
+        }
+    }
+
+    /// A file that starts programs and never says "no window" flashes a
+    /// console window on Windows.
+    #[test]
+    fn programs_are_started_without_a_console_window() {
+        // These start programs on Unix only.
+        const UNIX_ONLY: &[&str] = &[
+            "browser/src/holder.rs",
+            "cdp/src/profile.rs",
+            "oxytalon/src/lock.rs",
+            "oxytalon/src/main.rs",
+            // Its Windows part is a test, with a console of its own.
+            "winsec/src/win.rs",
+        ];
+        let crates = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
+        let mut files = Vec::new();
+        for c in std::fs::read_dir(crates).unwrap() {
+            let src = c.unwrap().path().join("src");
+            if src.is_dir() {
+                sources(&src, &mut files);
+            }
+        }
+        let (mut starts, mut bad) = (0, Vec::new());
+        for f in files {
+            let name = f.strip_prefix(crates).unwrap().to_string_lossy();
+            let name = name.replace('\\', "/");
+            let text = std::fs::read_to_string(&f).unwrap();
+            if !text.contains("Command::new(\"") && !text.contains("process::Command") {
+                continue;
+            }
+            starts += 1;
+            // Built here, run with the flag by `panes::run_command`.
+            let elsewhere = name == "core/src/pipes.rs";
+            let flagged = text.contains("no_window(") || text.contains(".creation_flags(");
+            if !flagged && !elsewhere && !UNIX_ONLY.contains(&name.as_str()) {
+                bad.push(name);
+            }
+        }
+        assert!(starts > 5, "the sources were not found");
+        assert!(bad.is_empty(), "start these with `no_window`: {bad:?}");
     }
 }

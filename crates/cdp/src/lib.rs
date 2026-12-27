@@ -32,6 +32,7 @@ pub use conn::{CdpError, Connection, DEFAULT_TIMEOUT, Event, Events, MAX_QUEUED_
 pub use discover::{BROWSER_ENV, Browser, find};
 pub use launch::{Closed, Headless, HeadlessOptions, Network, Page, headless_args};
 pub use piped::Piped;
+pub use process::no_window;
 
 /// Standard base64 with padding (RFC 4648).
 pub fn base64(data: &[u8]) -> String {

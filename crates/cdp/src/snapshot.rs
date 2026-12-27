@@ -292,7 +292,7 @@ fn render_in(profile: &Profile, page: &Page<'_>, opts: &Options) -> Result<Png, 
     let argv = args(profile.dir(), &file, &out, opts);
     // A short-lived child that is always waited for (or killed), so std's
     // spawn is enough here; see `crate::spawn` for long-lived ones.
-    let mut child = Command::new(&opts.browser)
+    let mut child = crate::no_window(&mut Command::new(&opts.browser))
         .args(&argv)
         .stdin(Stdio::null())
         .stdout(Stdio::null())
