@@ -205,3 +205,22 @@ async fn an_agent_probe_is_held_and_sends_nothing_first() {
 
     closed(e).await;
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_zero_timeout_falls_back_to_the_default() {
+    // A JSON request with `timeout_ms: 0` must not plan a 0 ms timeout (every
+    // probe then "timed out after 0 ms" and the probe did nothing); 0 means
+    // "unset", like `rate`, so it falls back to the default.
+    let dir = tempfile::tempdir().unwrap();
+    let e = engine(dir.path(), 8080);
+    let mut r = probe_req(8080);
+    r.timeout_ms = Some(0);
+    let spec = e.plan_version_probe(&r).unwrap();
+    assert_eq!(spec.timeout_ms, 15_000, "0 must fall back to the default");
+
+    // A real value is kept.
+    r.timeout_ms = Some(2_000);
+    assert_eq!(e.plan_version_probe(&r).unwrap().timeout_ms, 2_000);
+
+    closed(e).await;
+}

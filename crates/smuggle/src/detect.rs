@@ -21,6 +21,36 @@ use crate::technique::Technique;
 
 const MARK: &str = "oxs";
 
+/// Framing and hop-by-hop headers the differential comparison must ignore.
+///
+/// A smuggling follow-up often differs from the clean baseline only in how the
+/// connection was framed — `Transfer-Encoding: chunked` where the baseline sent
+/// `Content-Length`, or a hop-by-hop header a proxy rewrote. With an identical
+/// status and body that is not a desync, but `oxytalon_compare`'s default
+/// `DYNAMIC_HEADERS` set does not list these (it lists `content-length`), so
+/// the header diff alone would score [`Verdict::Different`] and, on a stable
+/// single origin, confirm a false positive. The differential test judges a
+/// desync from the status and body, so these headers are excluded. Names are
+/// matched case-insensitively.
+const IGNORED_DIFF_HEADERS: &[&str] = &[
+    "transfer-encoding",
+    "connection",
+    "keep-alive",
+    "upgrade",
+    "proxy-connection",
+    "te",
+    "trailer",
+];
+
+/// The [`Comparer`] options for the differential follow-up comparison:
+/// defaults plus [`IGNORED_DIFF_HEADERS`].
+fn diff_options() -> Options {
+    Options {
+        ignore_headers: IGNORED_DIFF_HEADERS.iter().map(|h| h.to_string()).collect(),
+        ..Options::default()
+    }
+}
+
 /// A request for the engine to run. Every [`send`](Self::sends) is written to
 /// one fresh connection, in order, **before any response is read** (a
 /// write-batch/read-batch); then one response is read per send that asked for
@@ -267,7 +297,7 @@ impl Smuggle {
             canary,
             techniques,
             limits,
-            cmp: Comparer::new(Options::default()).expect("default masks compile"),
+            cmp: Comparer::new(diff_options()).expect("default masks compile"),
             next_id: 1,
             requests: 0,
             baseline: None,

@@ -369,6 +369,34 @@ fn an_accepted_attack_with_an_answered_difference_confirms() {
 }
 
 #[test]
+fn a_framing_header_only_difference_does_not_confirm() {
+    // The attack is accepted (200), and the follow-up comes back with the same
+    // status and body as the clean baseline, differing only by a framing /
+    // hop-by-hop header: `Transfer-Encoding: chunked` where the baseline sent
+    // none. On a stable single origin that is not a desync — but because
+    // `transfer-encoding` is not in the comparer's default dynamic-header set,
+    // the header diff alone used to score Verdict::Different, confirm High, and
+    // produce a false positive (the phpinfo-style reports). The differential
+    // now ignores framing headers, so this is no longer an attributable
+    // difference: only the (unavoidable) hanging timing probe remains, a Low
+    // timing-only candidate, never a confirmed High.
+    let mut victim = ok(200, b"<html>home</html>", 11);
+    victim.head =
+        b"HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nTransfer-Encoding: chunked\r\n".to_vec();
+    let report = run_custom_differential(ok(200, b"<html>home</html>", 11), victim);
+    assert_eq!(report.findings.len(), 1);
+    let f = &report.findings[0];
+    assert_ne!(
+        f.confidence,
+        Confidence::High,
+        "a framing-header-only difference must not confirm: {f:?}"
+    );
+    assert_eq!(f.signal, "timing");
+    assert_eq!(f.confidence, Confidence::Low);
+    assert_eq!(f.verified_rounds, 0);
+}
+
+#[test]
 fn timing_only_is_low_confidence() {
     let lab = Lab {
         vuln: Some("cl.te".into()),
