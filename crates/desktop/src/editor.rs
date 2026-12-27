@@ -364,6 +364,13 @@ pub struct ByteEditor {
     /// the selection work there, not while typing in the Find field.
     pane_had_focus: bool,
     pane_focused: bool,
+    /// The text and cursor before a change that was not typed (the menu, a
+    /// button): Ctrl+Z in the text pane goes back to exactly that.
+    undo_point: Option<(Range<usize>, String)>,
+    /// Another message was loaded: Ctrl+Z must not bring back the last one.
+    forget_undo: bool,
+    /// Give the text pane the keyboard on the next frame.
+    refocus: bool,
 }
 
 /// **Insert OAST payload**, picked in an editor's right-click menu.
@@ -435,6 +442,9 @@ impl ByteEditor {
             focused: false,
             pane_had_focus: false,
             pane_focused: false,
+            undo_point: None,
+            forget_undo: false,
+            refocus: false,
         }
     }
 
@@ -589,12 +599,21 @@ impl ByteEditor {
         (!self.sel.is_empty()).then(|| self.selected_bytes())
     }
 
+    /// Remember the text as it is, as one step of Ctrl+Z. Called before a
+    /// change that the text widget does not see happen.
+    fn mark_undo(&mut self) {
+        if self.undo_point.is_none() {
+            self.undo_point = Some((self.sel.clone(), self.buf.text().to_string()));
+        }
+    }
+
     /// Put `with` in place of `range` and select it. Returns false when
     /// read-only or the range is outside the bytes.
     pub fn replace(&mut self, range: Range<usize>, with: &[u8]) -> bool {
         if self.read_only || range.start > range.end || range.end > self.buf.len() {
             return false;
         }
+        self.mark_undo();
         self.buf.splice(range.clone(), with);
         self.generation += 1;
         self.sel = range.start..range.start + with.len();
@@ -652,6 +671,10 @@ impl ByteEditor {
 
     /// Load new bytes; they become the "unmodified" reference.
     pub fn set(&mut self, b: Vec<u8>) {
+        if self.buf.bytes() != b.as_slice() {
+            self.undo_point = None;
+            self.forget_undo = true;
+        }
         self.original = b.clone();
         self.buf = ByteBuffer::new(b);
         self.sel = 0..0;
@@ -691,7 +714,13 @@ impl ByteEditor {
 
     pub fn revert(&mut self) {
         let o = self.original.clone();
+        let forget = self.forget_undo;
+        self.mark_undo();
+        let before = self.undo_point.take();
         self.set(o);
+        // The same message: Ctrl+Z brings the edits back.
+        self.undo_point = before;
+        self.forget_undo = forget;
     }
 
     pub fn bytes(&self) -> &[u8] {
@@ -714,6 +743,7 @@ impl ByteEditor {
         }
         let n = self.buf.len();
         let (a, b) = (self.sel.start.min(n), self.sel.end.min(n));
+        self.mark_undo();
         self.buf.splice(b..b, end);
         self.buf.splice(a..a, start);
         self.generation += 1;
@@ -729,6 +759,7 @@ impl ByteEditor {
         }
         let (out, removed) = remove_all(self.buf.bytes(), marker);
         if removed > 0 {
+            self.mark_undo();
             self.buf = ByteBuffer::new(out);
             self.generation += 1;
             self.sel = 0..0;
@@ -1190,10 +1221,24 @@ impl ByteEditor {
         }
     }
 
-    /// The right-click menu of the text and hex panes, Burp-style: it acts
-    /// on the selection, or on the whole message when nothing is selected.
-    /// Returns true when the bytes changed.
+    /// The right-click menu. When it changed the message, or asked for
+    /// something to put into it, the text pane gets the keyboard back, so
+    /// Ctrl+Z works at once. Returns true when the bytes changed.
     fn context_menu(&mut self, ui: &mut egui::Ui) -> bool {
+        let asked = self.oast_ask.is_some() || self.pipe.is_some();
+        let changed = self.menu_items(ui);
+        let asks = !asked && (self.oast_ask.is_some() || self.pipe.is_some());
+        if !self.read_only && self.panes != Panes::Hex && (changed || asks) {
+            self.refocus = true;
+            ui.ctx().request_repaint();
+        }
+        changed
+    }
+
+    /// The items of the right-click menu, Burp-style: they act on the
+    /// selection, or on the whole message when nothing is selected.
+    /// Returns true when the bytes changed.
+    fn menu_items(&mut self, ui: &mut egui::Ui) -> bool {
         let mut changed = false;
         let n = self.buf.len();
         let has_sel = !self.sel.is_empty();
@@ -1311,6 +1356,7 @@ impl ByteEditor {
         }
         if !self.read_only && ui.button("Paste").clicked() {
             if let Ok(text) = arboard::Clipboard::new().and_then(|mut c| c.get_text()) {
+                self.mark_undo();
                 let at = self.buf.paste(self.sel.clone(), &text);
                 self.sel = at..at;
                 self.push_cursor = true;
@@ -1504,6 +1550,10 @@ impl ByteEditor {
 
     fn text_pane(&mut self, ui: &mut egui::Ui) -> bool {
         let id = ui.make_persistent_id(("raw-text", self.salt));
+        self.push_undo(ui.ctx(), id);
+        if std::mem::take(&mut self.refocus) {
+            ui.memory_mut(|m| m.request_focus(id));
+        }
         if self.push_cursor {
             let mut state = egui::text_edit::TextEditState::load(ui.ctx(), id).unwrap_or_default();
             state.cursor.set_char_range(Some(CCursorRange::two(
@@ -1791,6 +1841,27 @@ impl ByteEditor {
         changed
     }
 
+    /// Tell the text widget's undo history what happened outside it.
+    fn push_undo(&mut self, ctx: &egui::Context, id: egui::Id) {
+        let forget = std::mem::take(&mut self.forget_undo);
+        let point = self.undo_point.take();
+        if !forget && point.is_none() {
+            return;
+        }
+        let mut state = egui::text_edit::TextEditState::load(ctx, id).unwrap_or_default();
+        let mut undo = if forget {
+            Default::default()
+        } else {
+            state.undoer()
+        };
+        if let Some((sel, text)) = point {
+            let cursor = CCursorRange::two(CCursor::new(sel.start), CCursor::new(sel.end));
+            undo.add_undo(&(cursor, text));
+        }
+        state.set_undoer(undo);
+        state.store(ctx, id);
+    }
+
     /// Paste with the clipboard's exact text. egui-winit turns CRLF into LF
     /// before the text widget sees a paste, which breaks raw HTTP/1 heads, so
     /// a paste into the focused text pane is taken over: the clipboard is read
@@ -1811,6 +1882,7 @@ impl ByteEditor {
             return false;
         };
         ui.input_mut(|i| i.events.retain(|e| !matches!(e, egui::Event::Paste(_))));
+        self.mark_undo();
         let at = self.buf.paste(self.sel.clone(), &text);
         self.sel = at..at;
         self.push_cursor = true;
@@ -2347,6 +2419,144 @@ mod tests {
         assert!(!frame(&ctx, &mut e, &[("U", false)]));
         assert_eq!(e.bytes(), b"a b");
         assert!(e.convert_error.is_none());
+    }
+
+    /// One frame of the text pane; the texts drawn, with where they are.
+    fn text_frame(
+        ctx: &egui::Context,
+        e: &mut ByteEditor,
+        time: f64,
+        events: Vec<egui::Event>,
+    ) -> Vec<(String, egui::Pos2)> {
+        fn texts(s: &egui::Shape, out: &mut Vec<(String, egui::Pos2)>) {
+            match s {
+                egui::Shape::Text(t) => out.push((
+                    t.galley.text().to_string(),
+                    t.visual_bounding_rect().center(),
+                )),
+                egui::Shape::Vec(v) => v.iter().for_each(|s| texts(s, out)),
+                _ => {}
+            }
+        }
+        let input = egui::RawInput {
+            events,
+            time: Some(time),
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(1200.0, 900.0),
+            )),
+            ..Default::default()
+        };
+        let mut out = ctx.run_ui(input, |ui| {
+            e.text_pane(ui);
+        });
+        out.textures_delta.clear();
+        let mut found = Vec::new();
+        out.shapes.iter().for_each(|s| texts(&s.shape, &mut found));
+        found
+    }
+
+    fn press(at: egui::Pos2, button: egui::PointerButton, pressed: bool) -> egui::Event {
+        egui::Event::PointerButton {
+            pos: at,
+            button,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        }
+    }
+
+    fn command(key: egui::Key) -> egui::Event {
+        egui::Event::Key {
+            key,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: egui::Modifiers::COMMAND,
+        }
+    }
+
+    /// Right-click in the text, then click these menu items; the mouse
+    /// stays where the last one was.
+    fn pick(ctx: &egui::Context, e: &mut ByteEditor, t: &mut f64, items: &[&str]) {
+        let mut step = |e: &mut ByteEditor, events| {
+            *t += 0.05;
+            text_frame(ctx, e, *t, events)
+        };
+        let at = egui::pos2(300.0, 300.0);
+        step(e, vec![egui::Event::PointerMoved(at)]);
+        step(e, vec![press(at, egui::PointerButton::Secondary, true)]);
+        step(e, vec![press(at, egui::PointerButton::Secondary, false)]);
+        for item in items {
+            step(e, vec![]);
+            let drawn = step(e, vec![]);
+            let (_, at) = drawn
+                .iter()
+                .find(|(s, _)| s.starts_with(item))
+                .unwrap_or_else(|| panic!("no {item} in {drawn:?}"));
+            step(e, vec![egui::Event::PointerMoved(*at)]);
+            step(e, vec![press(*at, egui::PointerButton::Primary, true)]);
+            step(e, vec![press(*at, egui::PointerButton::Primary, false)]);
+        }
+        step(e, vec![]);
+    }
+
+    const FORM: &[u8] = b"POST /a HTTP/1.1\r\nHost: a.test\r\n\
+        Content-Type: application/x-www-form-urlencoded\r\nContent-Length: 7\r\n\r\na=1&b=2";
+
+    #[test]
+    fn undo_works_at_once_after_a_change_from_the_menu() {
+        for items in [
+            &["Change body encoding", "JSON"][..],
+            &["Change request method"][..],
+        ] {
+            let ctx = egui::Context::default();
+            let mut e = ByteEditor::new("m", false).with_method_change();
+            e.set(FORM.to_vec());
+            let mut t = 0.0;
+            // Never clicked in the text: the pane did not have the keyboard.
+            pick(&ctx, &mut e, &mut t, items);
+            let changed = e.bytes().to_vec();
+            assert_ne!(changed, FORM, "{items:?}");
+            text_frame(&ctx, &mut e, t + 0.1, vec![command(egui::Key::Z)]);
+            assert_eq!(e.bytes(), FORM, "{items:?}");
+            text_frame(&ctx, &mut e, t + 0.2, vec![command(egui::Key::Y)]);
+            assert_eq!(e.bytes(), changed, "{items:?}");
+        }
+    }
+
+    #[test]
+    fn a_converted_selection_stays_selected_and_undoes_in_one_step() {
+        let ctx = egui::Context::default();
+        let mut e = ByteEditor::new("m", false);
+        e.set(b"x=a b;y".to_vec());
+        e.select(2..5);
+        let mut t = 0.0;
+        pick(&ctx, &mut e, &mut t, &["Convert selection", "URL-encode"]);
+        let encoded = e.selected().map(<[u8]>::to_vec);
+        assert!(encoded.is_some_and(|b| b != b"a b"), "{:?}", e.selection());
+        text_frame(&ctx, &mut e, t + 0.1, vec![command(egui::Key::Z)]);
+        assert_eq!(e.bytes(), b"x=a b;y");
+    }
+
+    #[test]
+    fn undo_never_brings_back_another_message() {
+        let ctx = egui::Context::default();
+        let mut e = ByteEditor::new("m", false);
+        e.set(b"GET /one".to_vec());
+        e.refocus = true;
+        text_frame(&ctx, &mut e, 0.1, vec![]);
+        e.set(b"GET /two".to_vec());
+        text_frame(&ctx, &mut e, 0.2, vec![]);
+        text_frame(&ctx, &mut e, 0.3, vec![command(egui::Key::Z)]);
+        assert_eq!(e.bytes(), b"GET /two");
+        // Revert is the same message: the edits come back.
+        e.replace(5..8, b"2");
+        text_frame(&ctx, &mut e, 0.4, vec![]);
+        e.revert();
+        text_frame(&ctx, &mut e, 0.5, vec![]);
+        assert_eq!(e.bytes(), b"GET /two");
+        text_frame(&ctx, &mut e, 0.6, vec![command(egui::Key::Z)]);
+        assert_eq!(e.bytes(), b"GET /2");
     }
 
     #[test]
