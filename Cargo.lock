@@ -4165,6 +4165,7 @@ dependencies = [
 name = "oxytalon-http"
 version = "0.9.0"
 dependencies = [
+ "base64 0.23.1",
  "brotli-decompressor",
  "bytes",
  "flate2",

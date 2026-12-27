@@ -798,7 +798,13 @@ pub fn intercept_settings_from_pb(s: pb::InterceptSettings) -> InterceptSettings
 }
 
 pub fn held_item_to_pb(i: HeldItem) -> pb::InterceptedItem {
+    let file_extension = if i.websocket {
+        String::new()
+    } else {
+        oxytalon_core::intercept_rules::file_extension(&i.target)
+    };
     pb::InterceptedItem {
+        file_extension,
         id: i.id,
         direction: i.direction,
         scheme: i.scheme,

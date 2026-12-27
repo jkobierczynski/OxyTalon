@@ -75,6 +75,17 @@ pub(crate) enum RulesCmd {
         #[arg(long)]
         negate: Option<bool>,
     },
+    /// Leave a host or a file type alone from now on: adds "and not" rows to
+    /// the tables that would hold it. What is held already stays.
+    #[command(group(clap::ArgGroup::new("what").required(true)))]
+    Skip {
+        /// An exact host name or address.
+        #[arg(long, group = "what")]
+        host: Option<String>,
+        /// A file name extension, such as `woff2`.
+        #[arg(long, group = "what")]
+        ext: Option<String>,
+    },
     /// Remove a row.
     Rm {
         #[command(flatten)]
@@ -191,6 +202,18 @@ pub(crate) async fn rules(cmd: RulesCmd, c: &mut Client, out: &Output) -> Result
             if let Some(n) = negate {
                 r.negate = n;
             }
+        }
+        RulesCmd::Skip { host, ext } => {
+            use pb::skip_intercept_request::What;
+            let what = host.map(What::Host).or(ext.map(What::FileExtension));
+            let r = c
+                .skip_intercept(pb::SkipInterceptRequest { what })
+                .await
+                .map_err(st)?
+                .into_inner();
+            let shown = r.rules.clone().unwrap_or_default();
+            out.ok(&r, || human_rules(&shown, r.defaults));
+            return Ok(());
         }
         RulesCmd::Rm { table, n } => {
             let rows = table.rows(&mut rules);

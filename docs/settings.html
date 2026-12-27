@@ -76,6 +76,7 @@ oxytalon intercept rules add --request url 'login|admin'          <span class="c
 oxytalon intercept rules add --request --or method '^(PUT|DELETE)$'
 oxytalon intercept rules add --response --not content_type 'image/'
 oxytalon intercept rules disable --request 2
+oxytalon intercept rules skip --host cdn.acme.test               <span class="c"># stop holding this host; --ext pdf for a file type</span>
 oxytalon intercept rules reset                                   <span class="c"># the default tables back</span>
 oxytalon intercept rules on-start restore                        <span class="c"># intercept comes back on as last set (default: off)</span></pre>
 

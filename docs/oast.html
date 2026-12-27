@@ -139,6 +139,7 @@ oxytalon events tail                               <span class="c"># oast_intera
 
 <h2 id="desktop">16.5 In the desktop app</h2>
 <p>The <strong>Collaborator</strong> view sets the provider, mints payloads (<strong>Copy URL</strong>, DNS name, e-mail), and lists payloads and callbacks live with their raw text; its tab shows a count of unseen callbacks. In History, right-click a flow and choose <strong>OAST payload for #N…</strong> to mint one tied to that request.</p>
+<p>To put one straight into a request, right-click in the editor of a held message, Replay or the Intruder and choose <strong>Insert OAST payload</strong>, as a URL or as a host name. A new payload goes in at the cursor or over the selection, labelled with where it went, so a callback says what it answers.</p>
 
 <h2 id="agents">16.6 For agents</h2>
 <p>MCP <code>oast_new_payload</code> mints a payload. It needs no approval because it sends nothing; the agent still has to place it in a request, and that send is gated as usual. <code>oast_payloads</code> and <code>oast_interactions</code> are read-only. API: <code>OastNewPayload</code>, <code>OastGetPayload</code>, <code>OastListPayloads</code>, <code>OastListInteractions</code>, and the <code>oast_interaction</code> event.</p>

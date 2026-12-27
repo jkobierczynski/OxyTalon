@@ -1133,6 +1133,28 @@ impl OxyTalon for Service {
         }
     }
 
+    async fn skip_intercept(
+        &self,
+        req: Request<pb::SkipInterceptRequest>,
+    ) -> Result<Response<pb::InterceptRulesReply>, Status> {
+        use oxytalon_core::intercept_rules::Skip;
+        use pb::skip_intercept_request::What;
+        let actor = self.actor(&req);
+        let skip = match req.into_inner().what {
+            Some(What::Host(h)) => Skip::Host(h),
+            Some(What::FileExtension(e)) => Skip::FileExtension(e),
+            None => {
+                return Err(to_status(Error::invalid(
+                    "say what to leave alone: a host or a file extension",
+                )));
+            }
+        };
+        match self.perform(&actor, Action::InterceptSkip(skip)).await? {
+            Outcome::InterceptRules(r) => Ok(Response::new(convert::intercept_rules_to_pb(*r))),
+            o => Err(unexpected(o)),
+        }
+    }
+
     async fn test_highlight_rules(
         &self,
         req: Request<pb::TestHighlightRulesRequest>,
@@ -1313,6 +1335,35 @@ impl OxyTalon for Service {
         }
     }
 
+    async fn release_intercepted(
+        &self,
+        req: Request<pb::ReleaseInterceptedRequest>,
+    ) -> Result<Response<pb::ReleaseInterceptedReply>, Status> {
+        let actor = self.actor(&req);
+        let r = req.into_inner();
+        if r.all != r.ids.is_empty() {
+            return Err(to_status(Error::invalid(
+                "name the held messages, or ask for all of them",
+            )));
+        }
+        // Fixed here, so an approval covers what was held when it was asked.
+        let ids = match r.all {
+            true => self.engine.intercepted().iter().map(|i| i.id).collect(),
+            false => r.ids,
+        };
+        if ids.is_empty() {
+            return Ok(Response::new(pb::ReleaseInterceptedReply::default()));
+        }
+        let action = Action::InterceptRelease { ids, drop: r.drop };
+        match self.perform(&actor, action).await? {
+            Outcome::ReleasedMany(r) => Ok(Response::new(pb::ReleaseInterceptedReply {
+                released: r.released,
+                gone: r.gone,
+            })),
+            o => Err(unexpected(o)),
+        }
+    }
+
     async fn list_match_replace_rules(
         &self,
         _req: Request<pb::ListMatchReplaceRulesRequest>,
@@ -1483,7 +1534,18 @@ impl OxyTalon for Service {
         use pb::create_replay_session_request::Source;
         let actor = self.writer(&req)?;
         let r = req.into_inner();
+        let name = (!r.name.is_empty()).then_some(r.name);
         let source = match r.source {
+            Some(Source::Text(text)) => {
+                let (session, notes) = blocking(&self.engine, move |e| {
+                    e.paste_replay_session(&actor, name.as_deref(), &text, &r.collection)
+                })
+                .await?;
+                return Ok(Response::new(pb::ReplaySessionReply {
+                    session: Some(convert::replay_session_to_pb(session)),
+                    notes,
+                }));
+            }
             Some(Source::FlowId(id)) => ReplaySource::Flow(id),
             Some(Source::Raw(raw)) => ReplaySource::Raw {
                 url: raw.url,
@@ -1498,17 +1560,18 @@ impl OxyTalon for Service {
             },
             None => {
                 return Err(to_status(Error::invalid(
-                    "give a source: a flow id or a raw request with a target URL",
+                    "give a source: a flow id, a raw request with a target URL, or a URL or \
+                     curl command as text",
                 )));
             }
         };
-        let name = (!r.name.is_empty()).then_some(r.name);
         let session = blocking(&self.engine, move |e| {
             e.create_replay_session_in(&actor, name.as_deref(), source, &r.collection)
         })
         .await?;
         Ok(Response::new(pb::ReplaySessionReply {
             session: Some(convert::replay_session_to_pb(session)),
+            ..Default::default()
         }))
     }
 
@@ -1576,6 +1639,7 @@ impl OxyTalon for Service {
         .await?;
         Ok(Response::new(pb::ReplaySessionReply {
             session: Some(convert::replay_session_to_pb(session)),
+            ..Default::default()
         }))
     }
 
@@ -1589,6 +1653,7 @@ impl OxyTalon for Service {
         match self.perform(&actor, action).await? {
             Outcome::ReplayDeleted(session) => Ok(Response::new(pb::ReplaySessionReply {
                 session: Some(convert::replay_session_to_pb(session)),
+                ..Default::default()
             })),
             o => Err(unexpected(o)),
         }

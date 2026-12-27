@@ -463,6 +463,46 @@ async fn rules_and_intercept_from_the_cli() {
             .map(|h| h["action"].as_str().unwrap())
             .collect();
         assert_eq!(actions, ["modified", "forwarded_edited"]);
+
+        // Two more, dropped together; then nothing is left to forward.
+        let clients: Vec<_> = (0..2)
+            .map(|_| {
+                std::thread::spawn(move || {
+                    use std::io::{Read, Write};
+                    let mut c = std::net::TcpStream::connect(proxy).unwrap();
+                    let head = format!(
+                        "GET http://localhost:{port}/held HTTP/1.1\r\nHost: localhost:{port}\r\nConnection: close\r\n\r\n"
+                    );
+                    c.write_all(head.as_bytes()).unwrap();
+                    let mut out = Vec::new();
+                    c.read_to_end(&mut out).unwrap();
+                })
+            })
+            .collect();
+        for _ in 0..200 {
+            let (_, v) = oxy(p, &["intercept", "status"]);
+            if v["data"]["held"] == 2 {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        let (code, v) = oxy(p, &["intercept", "drop", "--all"]);
+        assert_eq!(code, 0, "{v}");
+        assert_eq!(v["data"]["released"].as_array().map(Vec::len), Some(2), "{v}");
+        for c in clients {
+            c.join().unwrap();
+        }
+        let (_, v) = oxy(p, &["intercept", "status"]);
+        assert_eq!(v["data"]["held"], 0);
+
+        // A Replay session from a pasted curl command.
+        let curl = "curl 'http://localhost/api?x=1' -H 'X-Test: y' --data-raw 'a=b' -k";
+        let (code, out) = oxy_with(p, &["replay", "new", "--from-text", "-"], curl.as_bytes());
+        let out = String::from_utf8(out).unwrap();
+        assert_eq!(code, 0, "{out}");
+        assert!(out.contains("localhost"), "{out}");
+        let (code, out) = oxy_with(p, &["replay", "new", "--from-text", "-"], b"no request");
+        assert_ne!(code, 0, "{}", String::from_utf8_lossy(&out));
         let (code, v) = oxy(p, &["intercept", "off"]);
         assert_eq!(code, 0, "{v}");
         assert_eq!(v["data"]["enabled"], false);

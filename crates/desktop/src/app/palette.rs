@@ -47,6 +47,9 @@ enum Cmd {
     Intercept(bool),
     ForwardHeld(u64),
     DropHeld(u64),
+    /// Forward (or, when set, drop) the messages held when it was listed.
+    ReleaseHeld(Vec<u64>, bool),
+    PasteReplay,
     StartProxy,
     StopProxy,
     PauseRecording(bool),
@@ -712,6 +715,30 @@ impl App {
             )
             .detail = "It never reaches its destination".into();
         }
+        let held: Vec<u64> = self.queue.items.iter().map(|i| i.id).collect();
+        if held.len() > 1 {
+            let n = held.len();
+            l.add(
+                Cmd::ReleaseHeld(held.clone(), false),
+                "queue.forward-all",
+                format!("Forward all {n} held messages"),
+                "intercept",
+            );
+            l.add(
+                Cmd::ReleaseHeld(held, true),
+                "queue.drop-all",
+                format!("Drop all {n} held messages"),
+                "intercept",
+            )
+            .detail = "They never reach their destination".into();
+        }
+        l.add(
+            Cmd::PasteReplay,
+            "replay.paste",
+            "New Replay session from the clipboard",
+            "paste url curl import repeater",
+        )
+        .detail = "A URL, a curl command or a whole request".into();
         if self.view == View::Replay && self.replay.is_some() && !self.replay_sending {
             l.add(
                 Cmd::SendReplay,
@@ -1034,6 +1061,8 @@ impl App {
             Cmd::Intercept(on) => self.set_intercept(on),
             Cmd::ForwardHeld(id) => self.forward_held(id),
             Cmd::DropHeld(id) => self.backend.drop_held(id),
+            Cmd::ReleaseHeld(ids, drop) => self.release_held(ids, drop),
+            Cmd::PasteReplay => self.replay_paste(),
             Cmd::StartProxy => self
                 .backend
                 .start_proxy_as_saved(self.listen_input.trim().to_string()),
@@ -1279,6 +1308,9 @@ mod tests {
         for id in [
             "held.forward",
             "held.drop",
+            "queue.forward-all",
+            "queue.drop-all",
+            "replay.paste",
             "replay.send",
             "nav.back",
             "nav.forward",
@@ -1307,7 +1339,7 @@ mod tests {
             seen += usize::from(source.matches(&format!("\"{id}\",")).count() > 1);
         }
         // nav.* are put together from two parts.
-        assert_eq!(seen, 23);
+        assert_eq!(seen, 26);
         for (id, title) in flow_actions() {
             assert!(keys.knows(&id));
             assert!(!title.contains('#'), "{title}");

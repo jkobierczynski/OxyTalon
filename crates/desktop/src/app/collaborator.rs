@@ -67,6 +67,13 @@ pub struct CollabUi {
     error: Option<String>,
 }
 
+impl CollabUi {
+    /// Ask for the lists again when the view is next shown.
+    pub(super) fn reload(&mut self) {
+        self.loaded = false;
+    }
+}
+
 impl Default for CollabUi {
     fn default() -> Self {
         CollabUi {

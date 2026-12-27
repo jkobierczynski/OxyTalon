@@ -76,7 +76,11 @@ oxytalon replay send dvwa-sqli --update-content-length  <span class="c"># fix Co
 
 <span class="c"># from raw bytes</span>
 oxytalon replay new --target http://192.168.56.101 --raw req.txt --name hand
+
+<span class="c"># from a URL or a curl command (a browser's "Copy as cURL"); - reads stdin</span>
+oxytalon replay new --from-text curl.txt --name copied
 oxytalon replay list</pre>
+<p id="paste">In the desktop app, <strong>Paste URL or curl</strong> above the session list does the same with what is on the clipboard. The command is only read: nothing runs, no variable is filled in, and a command that takes data from a file is refused. What a request cannot carry, such as a curl option for the connection, is named in a note.</p>
 <p>The request options (§9.3) decide what changes on the way out. With Burp's defaults, <code>Content-Length</code> is set to the body length and HTTP/1 head lines end with CRLF. Turn both off and HTTP/1.x sends are <strong>byte-exact</strong>: what the request holds goes on the wire unchanged. HTTP/2 sessions (<code>--http-version 2</code>) write the head as <code>:method: GET</code> lines and send through <code>h2</code>. <code>--sni</code> sends a different TLS server name than the host. Every send is a flow with your origin and an audited <code>replay.send</code>; a send refused by scope is recorded too. <code>replay rm</code> deletes the session and its history, but the flows it sent stay.</p>
 <figure>
 <img src="screenshots/replay-open.png" alt="Replay view with a sent session and its response" style="max-width:100%;border:1px solid #2a3550;border-radius:8px">

@@ -655,9 +655,9 @@ impl Results {
 /// `Attack`; the jobs and the Results sub-tab are shared on `FuzzerUi`.
 pub struct Attack {
     /// Stable id for egui and the tab bar.
-    id: u64,
+    pub(super) id: u64,
     /// The tab label, editable (double-click to rename).
-    name: String,
+    pub(super) name: String,
     pub(crate) mode: Mode,
     pub(crate) form: Form,
     pub(crate) editor: ByteEditor,
@@ -736,7 +736,8 @@ impl Attack {
             form: Form::default(),
             editor: ByteEditor::new("fuzz-base", false)
                 .with_section_signs()
-                .with_tags_button(),
+                .with_tags_button()
+                .with_url_typing(),
             script_code: default_script().to_string(),
             versions: Default::default(),
             base_label: String::new(),
@@ -830,6 +831,12 @@ impl FuzzerUi {
 
     pub(crate) fn cur_mut(&mut self) -> &mut Attack {
         &mut self.attacks[self.active]
+    }
+
+    /// The base request of the attack tab `id`, if it is still there.
+    pub(super) fn editor_of(&mut self, id: u64) -> Option<&mut ByteEditor> {
+        let a = self.attacks.iter_mut().find(|a| a.id == id)?;
+        Some(&mut a.editor)
     }
 
     /// Add a fresh attack tab and make it active.

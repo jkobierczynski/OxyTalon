@@ -97,7 +97,8 @@ impl DetailPane {
     fn new(salt: &'static str, pane: crate::theme::MessagePane) -> Self {
         let mut view = ByteEditor::new(salt, true)
             .with_decoder_button()
-            .with_pipes();
+            .with_pipes()
+            .with_rules();
         view.panes = Panes::Text;
         view.pane = Some(pane);
         // Built once per view (at start and when a project opens).
@@ -312,6 +313,7 @@ impl FlowView {
                         salt,
                         sections,
                         extracted.as_ref().map(|(_, s)| s),
+                        None,
                         |ui| selection.show(ui, salt, [Some(&mut req.view), Some(&mut resp.view)]),
                     );
                 });
@@ -779,24 +781,114 @@ pub(super) struct EditorInspector {
     /// The sections and what they were read from (each side's generation).
     sections: Option<([Option<u64>; 2], Vec<Section>)>,
     selection: SelectionUi,
+    edit: Option<ValueEdit>,
+}
+
+/// A value being changed in the Inspector.
+struct ValueEdit {
+    section: &'static str,
+    row: usize,
+    name: String,
+    text: String,
+    /// Why the message did not take it.
+    error: Option<String>,
+    /// Just opened: the field takes the focus, its text selected.
+    fresh: bool,
+}
+
+/// What the rows need to change a value: the change under way, the sides
+/// that can be edited (request, response), and whether the text is to be
+/// put into the message now.
+struct Editing<'a> {
+    edit: &'a mut Option<ValueEdit>,
+    sides: [bool; 2],
+    put: bool,
+}
+
+impl Editing<'_> {
+    fn allows(&self, section: &str, name: &str) -> bool {
+        self.sides[usize::from(section.starts_with("resp"))]
+            && crate::inspector_edit::editable(section, name)
+    }
+
+    fn at(&self, section: &str, row: usize) -> bool {
+        let e = self.edit.as_ref();
+        e.is_some_and(|e| e.section == section && e.row == row)
+    }
+
+    /// The field in the value's place, with its error under it.
+    fn field(&mut self, ui: &mut egui::Ui) {
+        let Some(e) = self.edit.as_mut() else { return };
+        let mut cancel = false;
+        ui.vertical(|ui| {
+            // Several lines (a multipart field, JSON text): Enter is text.
+            let lines = e.text.lines().count();
+            let field = if lines > 1 {
+                egui::TextEdit::multiline(&mut e.text).desired_rows(lines.min(8))
+            } else {
+                egui::TextEdit::singleline(&mut e.text)
+            };
+            let mut out = field
+                .id_salt("inspector-value")
+                .font(crate::fonts::code(12.0))
+                .desired_width(ui.available_width())
+                .show(ui);
+            if std::mem::take(&mut e.fresh) {
+                out.response.request_focus();
+                let end = egui::text::CCursor::new(e.text.chars().count());
+                let all = egui::text::CCursorRange::two(egui::text::CCursor::new(0), end);
+                out.state.cursor.set_char_range(Some(all));
+                out.state.store(ui.ctx(), out.response.id);
+            }
+            if out.response.lost_focus() {
+                let (enter, esc) = ui.input(|i| {
+                    (
+                        i.key_pressed(egui::Key::Enter),
+                        i.key_pressed(egui::Key::Escape),
+                    )
+                });
+                self.put |= enter && lines <= 1;
+                cancel = esc;
+            }
+            ui.horizontal(|ui| {
+                let set = ui.small_button("Set");
+                self.put |= set
+                    .on_hover_text("Encode it again and put it into the message")
+                    .clicked();
+                cancel |= ui.small_button("Cancel").clicked();
+            });
+            if let Some(why) = &e.error {
+                ui.label(RichText::new(why).small().color(super::AMBER));
+            }
+        });
+        if cancel {
+            *self.edit = None;
+        }
+    }
 }
 
 impl EditorInspector {
     /// Draw the Inspector as a resizable pane on the right of `ui`, keyed
     /// by `salt`. `request` and `response` are the editors shown (either
-    /// may be missing: a held response has no request).
+    /// may be missing: a held response has no request). Values of an
+    /// editable message can be changed; `plain_body` says that its body is
+    /// shown decoded, whatever its head says. Returns the message as it was
+    /// before a change made here.
     pub fn show(
         &mut self,
         ui: &mut egui::Ui,
         salt: &'static str,
-        request: Option<&mut ByteEditor>,
-        response: Option<&mut ByteEditor>,
-    ) {
+        mut request: Option<&mut ByteEditor>,
+        mut response: Option<&mut ByteEditor>,
+        plain_body: bool,
+    ) -> Option<Vec<u8>> {
         let key = [
             request.as_ref().map(|e| e.generation()),
             response.as_ref().map(|e| e.generation()),
         ];
         if self.sections.as_ref().map(|(k, _)| *k) != Some(key) {
+            // The rows may be others now.
+            self.edit = None;
             let req = request.as_ref().map(|e| decoded_raw(e.bytes()));
             let resp = response.as_ref().map(|e| decoded_raw(e.bytes()));
             self.sections = Some((key, inspector::inspect(req.as_deref(), resp.as_deref())));
@@ -815,16 +907,44 @@ impl EditorInspector {
             .all(|e| e.as_ref().is_none_or(|e| e.bytes().is_empty()));
         let sections = if empty { &[][..] } else { sections };
         let selection = &mut self.selection;
+        let editable = |e: &Option<&mut ByteEditor>| e.as_ref().is_some_and(|e| !e.is_read_only());
+        let mut editing = Editing {
+            sides: [editable(&request), editable(&response)],
+            edit: &mut self.edit,
+            put: false,
+        };
         crate::panes::Pane::right(salt)
             .resizable(true)
             .default_size(320.0)
             .min_size(160.0)
             .show(ui, |ui| {
                 ui.set_min_size(ui.available_size());
-                inspector_ui(ui, salt, sections, None, |ui| {
-                    selection.show(ui, salt, [request, response])
+                let sides = [request.as_deref_mut(), response.as_deref_mut()];
+                inspector_ui(ui, salt, sections, None, Some(&mut editing), |ui| {
+                    selection.show(ui, salt, sides)
                 });
             });
+        if !editing.put {
+            return None;
+        }
+        let e = self.edit.as_mut()?;
+        let editor = match e.section.starts_with("resp") {
+            true => response?,
+            false => request?,
+        };
+        let before = editor.bytes().to_vec();
+        match crate::inspector_edit::set(&before, e.section, e.row, &e.name, &e.text, plain_body) {
+            Ok(edited) => {
+                editor.apply(edited);
+                self.edit = None;
+                Some(before)
+            }
+            Err(why) => {
+                e.error = Some(why);
+                e.fresh = true;
+                None
+            }
+        }
     }
 }
 
@@ -855,6 +975,7 @@ fn inspector_ui(
     salt: &'static str,
     sections: &[Section],
     extracted: Option<&Section>,
+    mut editing: Option<&mut Editing>,
     selection: impl FnOnce(&mut egui::Ui),
 ) {
     ui.strong("Inspector");
@@ -871,12 +992,12 @@ fn inspector_ui(
                     // empty (closed) opens once it has rows.
                     .id_salt(("inspector", salt, s.key, n > 0))
                     .default_open(n > 0 && !s.key.ends_with("headers"))
-                    .show(ui, |ui| section_rows(ui, s));
+                    .show(ui, |ui| section_rows(ui, s, editing.as_deref_mut()));
             }
         });
 }
 
-fn section_rows(ui: &mut egui::Ui, s: &Section) {
+fn section_rows(ui: &mut egui::Ui, s: &Section, mut editing: Option<&mut Editing>) {
     if s.rows.is_empty() {
         ui.label(RichText::new("none").weak());
         return;
@@ -884,7 +1005,8 @@ fn section_rows(ui: &mut egui::Ui, s: &Section) {
     let width = ui.available_width();
     let name_w = (width * 0.38).max(crate::panes::z(60.0));
     let row_h = crate::panes::z(18.0);
-    for r in &s.rows {
+    for (i, r) in s.rows.iter().enumerate() {
+        let can = editing.as_ref().is_some_and(|e| e.allows(s.key, &r.name));
         let shown = r.decoded.as_deref().unwrap_or(&r.value);
         ui.horizontal(|ui| {
             ui.allocate_ui_with_layout(
@@ -896,6 +1018,11 @@ fn section_rows(ui: &mut egui::Ui, s: &Section) {
                         .on_hover_text(&r.name);
                 },
             );
+            if let Some(e) = editing.as_deref_mut()
+                && e.at(s.key, i)
+            {
+                return e.field(ui);
+            }
             let mut text = RichText::new(one_line(shown)).monospace();
             if r.decoded.is_some() {
                 text = text.italics();
@@ -914,15 +1041,21 @@ fn section_rows(ui: &mut egui::Ui, s: &Section) {
                         ui.label(RichText::new(cut(d)).weak());
                     }
                     ui.label(
-                        RichText::new("click: copy value · right-click: more")
-                            .weak()
-                            .small(),
+                        RichText::new(if can {
+                            "click: change it · right-click: copy"
+                        } else {
+                            "click: copy value · right-click: more"
+                        })
+                        .weak()
+                        .small(),
                     );
                 });
-            if resp.clicked() {
+            if resp.clicked() && !can {
                 ui.ctx().copy_text(r.value.clone());
             }
+            let mut change = resp.clicked() && can;
             resp.context_menu(|ui| {
+                change |= can && ui.button("Change value").clicked();
                 if ui.button("Copy value").clicked() {
                     ui.ctx().copy_text(r.value.clone());
                 }
@@ -935,6 +1068,16 @@ fn section_rows(ui: &mut egui::Ui, s: &Section) {
                     ui.ctx().copy_text(r.name.clone());
                 }
             });
+            if change && let Some(e) = editing.as_deref_mut() {
+                *e.edit = Some(ValueEdit {
+                    section: s.key,
+                    row: i,
+                    name: r.name.clone(),
+                    text: shown.to_string(),
+                    error: None,
+                    fresh: true,
+                });
+            }
         });
         if let Some(d) = &r.detail {
             ui.horizontal(|ui| {
@@ -1214,6 +1357,65 @@ mod tests {
             data: b.to_vec(),
             ..Default::default()
         })
+    }
+
+    #[test]
+    fn a_value_is_changed_in_the_inspector_of_an_editable_message() {
+        let ctx = egui::Context::default();
+        let mut req = ByteEditor::new("m", false);
+        req.set(b"GET /?q=a%20b HTTP/1.1\r\nHost: a.test\r\n\r\n".to_vec());
+        let mut insp = EditorInspector::default();
+        let frame = |insp: &mut EditorInspector, req: &mut ByteEditor, events| {
+            let input = egui::RawInput {
+                events,
+                ..Default::default()
+            };
+            let mut before = None;
+            let mut out = ctx.run_ui(input, |ui| {
+                before = insp.show(ui, "t", Some(req), None, false);
+            });
+            out.textures_delta.clear();
+            before
+        };
+        frame(&mut insp, &mut req, vec![]);
+        insp.edit = Some(ValueEdit {
+            section: "req.query",
+            row: 0,
+            name: "q".into(),
+            text: "a b&c".into(),
+            error: None,
+            fresh: true,
+        });
+        // The field takes the focus, then Enter puts the value in.
+        frame(&mut insp, &mut req, vec![]);
+        frame(&mut insp, &mut req, vec![]);
+        let enter = egui::Event::Key {
+            key: egui::Key::Enter,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: egui::Modifiers::NONE,
+        };
+        let before = frame(&mut insp, &mut req, vec![enter]);
+        assert!(before.is_some_and(|b| b.starts_with(b"GET /?q=a%20b ")));
+        assert!(
+            req.bytes().starts_with(b"GET /?q=a%20b%26c "),
+            "{}",
+            String::from_utf8_lossy(req.bytes())
+        );
+        assert!(insp.edit.is_none());
+        // Another message: a change under way is dropped.
+        insp.edit = Some(ValueEdit {
+            section: "req.query",
+            row: 0,
+            name: "q".into(),
+            text: "x".into(),
+            error: None,
+            fresh: false,
+        });
+        req.set(b"GET /?z=1 HTTP/1.1\r\n\r\n".to_vec());
+        frame(&mut insp, &mut req, vec![]);
+        assert!(insp.edit.is_none());
     }
 
     #[test]
