@@ -245,7 +245,10 @@ impl Engine {
                 .max_requests
                 .unwrap_or(DEFAULT_MAX_REQUESTS)
                 .clamp(1, MAX_REQUESTS),
-            timeout_ms: r.timeout_ms.unwrap_or(DEFAULT_TIMEOUT_MS),
+            timeout_ms: r
+                .timeout_ms
+                .filter(|v| *v > 0)
+                .unwrap_or(DEFAULT_TIMEOUT_MS),
             max_duration_ms: r.max_duration_ms.unwrap_or(0),
             session,
         })
