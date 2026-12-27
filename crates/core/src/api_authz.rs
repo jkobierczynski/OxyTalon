@@ -1034,7 +1034,14 @@ async fn run(
 
         let request = prepared_request(&raw, cell.unsafe_op);
         let outcome = engine
-            .send_under(&live.actor, &target, &request, &cell.identity, &opts)
+            .send_under(
+                &live.actor,
+                &target,
+                &request,
+                &cell.identity,
+                &opts,
+                Some(id),
+            )
             .await;
         sent += 1;
         let expected = plan.policy.expected(op, &cell.identity);
@@ -1449,7 +1456,14 @@ async fn run(
             continue;
         }
         let outcome = engine
-            .send_under(&live.actor, &target, &modified, &cell.requester, &opts)
+            .send_under(
+                &live.actor,
+                &target,
+                &modified,
+                &cell.requester,
+                &opts,
+                Some(id),
+            )
             .await;
         sent += 1;
         let (actual, status, similarity, flow_id) = match outcome {

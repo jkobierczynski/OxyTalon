@@ -79,7 +79,7 @@
 </td>
 <td width="50%" valign="top">
 <a href="docs/screenshots/desktop/dashboard.png"><img src="docs/screenshots/desktop/dashboard.png" alt="Dashboard"></a>
-<br><b>Dashboard</b>. Every tool's jobs in one place, findings at a glance, and shared rate and concurrency pools.
+<br><b>Dashboard</b>. Everything OxyTalon sends, by people and agents, in one filtered list, findings at a glance, and shared rate and concurrency pools.
 </td>
 </tr>
 </table>
@@ -119,7 +119,7 @@ Each module links to its section in **[docs/FEATURES.md](docs/FEATURES.md)**, wh
 | Module | What it does |
 | --- | --- |
 | [**Intruder (fuzzer) & race**](docs/FEATURES.md#fuzzer-and-race-mode) | Sniper, battering ram, pitchfork, cluster bomb in attack tabs; generated payloads, per-set processors, grep payloads, recursive grep, redirects; rate-limit retries and `fuzz continue`; response clustering; last-byte and HTTP/2 single-packet races; attacks scripted in JavaScript (Turbo Intruder style). |
-| [**Dashboard & resource pools**](docs/FEATURES.md#fuzzer-and-race-mode) | Every tool's jobs in one place, findings at a glance, and named concurrency and rate budgets shared between jobs. |
+| [**Dashboard & resource pools**](docs/FEATURES.md#fuzzer-and-race-mode) | Everything OxyTalon sends in one filtered list (jobs and single sends, by people and agents), findings at a glance, and named concurrency and rate budgets shared between jobs. |
 | [**Active scanner**](docs/FEATURES.md#active-scanning) | 69 rules (SQLi, XSS, SSTI, XXE, SSRF, command injection, JWT, CORS, a payload-free backslash differential rule, …) with policies, intrusive opt-in and verification of every finding. |
 | [**Templates**](docs/FEATURES.md#templates-nuclei-format) | Nuclei-format HTTP templates from directories you choose. |
 | [**Upload scanner**](docs/FEATURES.md#upload-scanner) | What a server does with an uploaded file: served active, stored outside its folder, executed, XXE, SSRF; confirmed only by a callback. |
@@ -157,7 +157,7 @@ Each module links to its section in **[docs/FEATURES.md](docs/FEATURES.md)**, wh
 
 | Module | What it does |
 | --- | --- |
-| [**MCP server**](docs/FEATURES.md#ai-agents-mcp) | 216 tools for Claude Code, Codex, Cursor or any MCP client, with bounded results. |
+| [**MCP server**](docs/FEATURES.md#ai-agents-mcp) | 217 tools for Claude Code, Codex, Cursor or any MCP client, with bounded results. |
 | [**Agent policy**](docs/FEATURES.md#approvals-and-agent-policy) | Ask or auto mode, approval queue with exact bytes, hourly budgets, kill switch; every action attributed and audited; text from targets marked as untrusted, and a passphrase lock for agents that share your account. |
 
 ### 🧩 Modules and extensibility

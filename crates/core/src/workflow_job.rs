@@ -188,6 +188,7 @@ impl WorkflowJob {
             children: Vec::new(),
             child_sent: 0,
         };
+        host.inner.job = Some(id);
         host.inner.guard.start_clock();
         let opts = oxytalon_workflow::RunOptions { trace: spec.trace };
         let report = oxytalon_workflow::run_with(&compiled, input, &mut host, opts).await;

@@ -32,6 +32,7 @@ mod compare;
 mod console;
 mod crawl;
 mod crawl_browser;
+mod dash_sends;
 mod dashboard;
 pub mod decoder;
 mod discover;
@@ -930,6 +931,7 @@ impl App {
         self.response_shown = None;
         self.diff_rows.clear();
         self.agent = agent::AgentUi::default();
+        self.dashboard = dashboard::DashboardUi::default();
         self.findings = findings::FindingsUi::default();
         self.verify = verification::VerifyUi::default();
         self.scope = scope::ScopeUi::default();

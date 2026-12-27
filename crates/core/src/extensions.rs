@@ -988,6 +988,8 @@ struct EngineSender {
     ext: String,
     command: String,
     tokens_approved: bool,
+    /// The workflow run (a job) this command is a step of.
+    job: Option<i64>,
     flows: Arc<Mutex<Vec<i64>>>,
 }
 
@@ -1028,8 +1030,11 @@ impl Sender for EngineSender {
         if let Some(r) = &sent.refusal {
             return Err(r.message.clone());
         }
-        let source = oxytalon_store::FlowSource::new(&format!("{MODULE_PREFIX}{}", self.ext))
-            .test(Some(&self.command));
+        let source = oxytalon_store::FlowSource {
+            job_id: self.job,
+            ..oxytalon_store::FlowSource::new(&format!("{MODULE_PREFIX}{}", self.ext))
+                .test(Some(&self.command))
+        };
         let flow_id = self
             .engine
             .store_flow_as(&sent.flow, source)
@@ -1119,7 +1124,18 @@ impl Engine {
     pub fn run_extension_command(
         self: &Arc<Self>,
         actor: &Origin,
+        spec: ExtCommandSpec,
+    ) -> Result<CommandRun, Error> {
+        self.run_extension_command_in(actor, spec, None)
+    }
+
+    /// [`run_extension_command`](Self::run_extension_command) as a step of a
+    /// job: its requests name that job.
+    pub(crate) fn run_extension_command_in(
+        self: &Arc<Self>,
+        actor: &Origin,
         mut spec: ExtCommandSpec,
+        job: Option<i64>,
     ) -> Result<CommandRun, Error> {
         self.resolve_ext_command(&mut spec)?;
         let resolved = spec.resolved.clone().expect("resolved above");
@@ -1145,6 +1161,7 @@ impl Engine {
                     ext: spec.id.clone(),
                     command: spec.command.clone(),
                     tokens_approved: spec.tokens_approved,
+                    job,
                     flows: flows.clone(),
                 }),
                 resolved.max_sends,

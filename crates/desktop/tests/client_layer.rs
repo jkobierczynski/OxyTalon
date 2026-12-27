@@ -3990,6 +3990,12 @@ fn the_request_table_through_the_client_layer() {
         serde_json::json!([flow, "GET"]),
         "{page}"
     );
+    // The Dashboard's list of sends leaves out what a browser sent.
+    let sends = polled(
+        h.backend
+            .logger_json(LoggerCall::Sends, serde_json::json!({"flows": 5000})),
+    );
+    assert_eq!(sends["runs"], serde_json::json!([]), "{sends}");
     // Following: nothing newer than the newest row.
     let newer = table(serde_json::json!({"after": flow, "oldest_first": true}));
     assert_eq!(newer["rows"], serde_json::json!([]), "{newer}");

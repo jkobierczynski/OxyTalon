@@ -396,6 +396,13 @@ impl Store {
                     params![main, l.profile],
                 )
                 .map_err(db_err)?;
+                // Sent for a job's request, it belongs to that job.
+                tx.execute(
+                    "UPDATE flows SET job_id = COALESCE(job_id,
+                        (SELECT job_id FROM flows WHERE id = ?2)) WHERE id = ?1",
+                    params![l.flow_id, main],
+                )
+                .map_err(db_err)?;
             }
         }
         tx.commit().map_err(db_err)

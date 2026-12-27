@@ -203,6 +203,7 @@ impl Engine {
             &args,
         )?;
         let (live, rx) = self.register_job(job.id, actor);
+        crate::session::use_for_job(&session, job.id);
         self.publish_job(&job.actor, job.id, "script_attack", &progress_of(&job));
         let engine = self.clone();
         let id = job.id;

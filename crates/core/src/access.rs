@@ -471,12 +471,16 @@ impl crate::Engine {
         request: &[u8],
         profile: &str,
         opts: &oxytalon_replay::SendOptions,
+        job: Option<i64>,
     ) -> Result<Option<oxytalon_replay::Sent>, oxytalon_model::Error> {
         let outcome = if profile == UNAUTHENTICATED {
             let stripped = strip_credentials(request);
             oxytalon_replay::send(self.connector(), send_target, &stripped, opts).await
         } else {
             let u = self.session_use(&crate::session::SessionSel::named(profile.to_string()))?;
+            if let Some(id) = job {
+                u.of_job(id);
+            }
             self.session_send(&u, actor, send_target, request, opts, true)
                 .await
                 .map(|r| r.sent)
@@ -617,7 +621,7 @@ impl crate::Engine {
                         continue;
                     };
                     let flow = self
-                        .send_under(actor, &send_target, &modified, &swap.profile, &opts)
+                        .send_under(actor, &send_target, &modified, &swap.profile, &opts, None)
                         .await?;
                     let (verdict, test_status, test_flow_id) =
                         self.grade(&base, flow, threshold, &swap.profile);
@@ -727,7 +731,7 @@ impl crate::Engine {
             }
             for (method, modified) in variants {
                 let flow = self
-                    .send_under(actor, &send_target, &modified, profile, &opts)
+                    .send_under(actor, &send_target, &modified, profile, &opts, None)
                     .await?;
                 let (verdict, test_status, test_flow_id) =
                     self.grade(&base, flow, threshold, profile);

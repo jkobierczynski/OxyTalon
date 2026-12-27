@@ -161,6 +161,31 @@ async fn the_request_table_from_the_cli() {
         "Status,Token\r\n200,abc\r\n"
     );
 
+    // The browser's request is no send; one from Replay is, also when scope
+    // refused it. The run's query finds it, and who sent it narrows.
+    let (code, out) = run(v(&["logger", "sends"])).await;
+    assert_eq!(code, 0, "{out}");
+    assert_eq!(out["data"]["runs"], serde_json::json!([]), "{out}");
+    let raw = dir.path().join("far.txt");
+    std::fs::write(&raw, "http://127.0.0.1:9/x").unwrap();
+    let raw = raw.to_str().unwrap();
+    let new = v(&["replay", "new", "--from-text", raw, "--name", "far"]);
+    let (code, out) = run(new).await;
+    assert_eq!(code, 0, "{out}");
+    let (code, _) = run(v(&["replay", "send", "far"])).await;
+    assert_ne!(code, 0, "out of scope");
+    let (code, out) = run(v(&["logger", "sends", "--origin", "user", "--since", "1h"])).await;
+    assert_eq!(code, 0, "{out}");
+    let sent = &out["data"]["runs"][0];
+    assert_eq!(sent["kind"], "replay", "{out}");
+    assert_eq!(sent["results"], serde_json::json!({"refused": 1}), "{out}");
+    let query = sent["query"].as_str().unwrap();
+    let (code, out) = run(v(&["flows", "query", query])).await;
+    assert_eq!(code, 0, "{out}");
+    assert_eq!(out["data"]["flows"][0]["host"], "127.0.0.1", "{out}");
+    let (_, out) = run(v(&["logger", "sends", "--origin", "agent"])).await;
+    assert_eq!(out["data"]["runs"], serde_json::json!([]), "{out}");
+
     // The saved filter stands for itself in other flow queries too.
     let (code, out) = run(v(&["flows", "query", "#json-ok"])).await;
     assert_eq!(code, 0, "{out}");

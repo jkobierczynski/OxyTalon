@@ -38,6 +38,7 @@ pub mod registries;
 mod replay;
 pub mod rules;
 pub mod search;
+mod sends;
 mod sessions;
 mod settings;
 pub mod sitemap;
@@ -117,6 +118,7 @@ pub use search::{
     AlertSelection, SavedSearch, SearchAlert, SearchDoc, SearchFlow, SearchGroup,
     SearchHistoryEntry, SearchMarks, Span,
 };
+pub use sends::{MAX_SEND_FLOWS, NOT_SENDS, RUN_GAP_MS, SendFilter, SendPage, SendRun};
 pub use sessions::{SessionFlowLink, StoredProfile};
 pub use sitemap::{SiteMapPage, SiteMapQuery, SiteNode, StatusCounts};
 pub use suppress::{

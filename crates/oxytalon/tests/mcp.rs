@@ -797,6 +797,12 @@ async fn an_agent_works_under_supervision() {
         assert_eq!(e["code"], "permission_denied", "{e}");
         let r = m.ok("replay_send", json!({ "session": "login" }));
         assert_eq!(r["flow"]["status"], 200, "auto: sent at once: {r}");
+        // What an agent sends without a job is on the list of sends.
+        let l = m.ok("logger_sends", json!({ "origin": format!("agent:{AGENT}") }));
+        let run = &l["runs"][0];
+        assert_eq!(run["kind"], "replay", "{l}");
+        let found = m.ok("flows_query", json!({ "query": run["query"] }));
+        assert_eq!(found["flows"][0]["id"], r["flow"]["id"], "{found}");
         let e = m.err("replay_send", json!({ "session": "login" }));
         assert_eq!(e["code"], "permission_denied");
         assert!(e["message"].as_str().unwrap().contains("budget exhausted"), "{e}");
@@ -2481,6 +2487,9 @@ async fn a_person_and_an_agent_organize_evidence() {
         assert_eq!(v["count"], 1, "{v}");
         assert!(v["next"].is_null(), "{v}");
         m.err("logger_table", json!({ "columns": ["nope"] }));
+        let v = m.ok("logger_sends", json!({}));
+        assert!(v["runs"].as_array().unwrap().iter().all(|r| r["kind"] != "proxy"), "{v}");
+        m.err("logger_sends", json!({ "kinds": "replay" }));
         let v = m.ok("logger_views_list", json!({}));
         assert_eq!(v["views"][0]["name"], "traffic", "{v}");
         let findings = m.ok("logger_timeline", json!({ "kinds": ["finding"] }));

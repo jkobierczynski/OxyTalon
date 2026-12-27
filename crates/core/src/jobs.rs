@@ -1059,6 +1059,7 @@ impl Engine {
         resumed: Option<crate::fuzz_run::Resumed>,
     ) {
         let (live, rx) = self.register_job(id, actor);
+        crate::session::use_for_job(&session, id);
         if let Ok(job) = self.store().job(id) {
             self.publish_job(&job.actor, id, "fuzz", &progress_of(&job));
         }
@@ -1123,6 +1124,7 @@ impl Engine {
             &args,
         )?;
         let (live, rx) = self.register_job(job.id, actor);
+        crate::session::use_for_job(&session, job.id);
         self.publish_job(&job.actor, job.id, "race", &progress_of(&job));
         let engine = self.clone();
         let id = job.id;
@@ -1171,6 +1173,7 @@ impl Engine {
             &args,
         )?;
         let (live, rx) = self.register_job(job.id, actor);
+        crate::session::use_for_job(&session, job.id);
         self.publish_job(&job.actor, job.id, "active_scan", &progress_of(&job));
         let engine = self.clone();
         let id = job.id;
@@ -1686,7 +1689,7 @@ async fn ws_payload(
         let id = if refused {
             None
         } else {
-            Some(engine2.record_flow(flow)?.0)
+            Some(engine2.record_job_flow(flow, r2.job_id)?)
         };
         if let Some(id) = id {
             engine2.store().insert_ws_messages(id, 0, &messages)?;
@@ -1824,7 +1827,7 @@ pub(crate) async fn record_reflecting(
     tokio::task::spawn_blocking(move || {
         if !result.refused {
             // Refused requests were never sent: no flow, the result says why.
-            result.flow_id = Some(engine.record_flow(flow)?.0);
+            result.flow_id = Some(engine.record_job_flow(flow, result.job_id)?);
         }
         engine.store().insert_job_result(&result)?;
         Ok(result)
@@ -1850,6 +1853,7 @@ fn fuzz_redirect_of(flow: &NewFlow) -> Option<(u16, Vec<u8>)> {
 /// HTTP only (the `next_hop` builder rewrites HTTP/1.x and HTTP/2 heads).
 async fn follow_fuzz(
     engine: &Arc<Engine>,
+    job: i64,
     opts: &SendOptions,
     first_target: &oxytalon_replay::Target,
     first_request: &[u8],
@@ -1902,7 +1906,7 @@ async fn follow_fuzz(
         // newest response takes its place and the caller grades the last one.
         let leaving = std::mem::replace(&mut sent, next).flow;
         let engine2 = engine.clone();
-        let id = tokio::task::spawn_blocking(move || engine2.record_flow(leaving).map(|r| r.0))
+        let id = tokio::task::spawn_blocking(move || engine2.record_job_flow(leaving, job))
             .await
             .map_err(|e| Error::internal(e.to_string()))??;
         hops.push(id);
@@ -2333,9 +2337,9 @@ async fn run_fuzz(
                             let engine2 = engine.clone();
                             let flow = sent.flow;
                             tokio::task::spawn_blocking(move || {
-                                let id = engine2.record_flow(flow)?.0;
+                                let main = engine2.record_job_flow(flow, id)?;
                                 if !links.is_empty() {
-                                    engine2.link_session(&links, Some(id))?;
+                                    engine2.link_session(&links, Some(main))?;
                                 }
                                 Ok::<(), Error>(())
                             })
@@ -2387,7 +2391,7 @@ async fn run_fuzz(
                             && fuzz_redirect_of(&sent.flow).is_some()
                         {
                             let (final_sent, hops, note) =
-                                follow_fuzz(&engine, &opts, &target, &bytes, sent, &settings)
+                                follow_fuzz(&engine, id, &opts, &target, &bytes, sent, &settings)
                                     .await?;
                             sent = final_sent;
                             if !hops.is_empty() || note.is_some() {
@@ -2630,7 +2634,7 @@ async fn run_recursive(
                 let flow = sent.flow;
                 let links2 = links.clone();
                 if let Err(e) = tokio::task::spawn_blocking(move || {
-                    let fid = engine2.record_flow(flow)?.0;
+                    let fid = engine2.record_job_flow(flow, id)?;
                     if !links2.is_empty() {
                         engine2.link_session(&links2, Some(fid))?;
                     }

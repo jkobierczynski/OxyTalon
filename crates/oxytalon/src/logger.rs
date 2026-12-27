@@ -77,6 +77,32 @@ impl TimelineArgs {
     }
 }
 
+#[derive(Args)]
+pub(crate) struct SendsArgs {
+    /// Who: user, agent (any of them), user:NAME or agent:NAME.
+    #[arg(long, value_name = "WHO")]
+    origin: Option<String>,
+    /// Only this tool: replay, websocket, access, compare, macro,
+    /// session-check, session-token, workflow or ext:ID. Repeatable.
+    #[arg(long = "kind", value_name = "TOOL")]
+    kinds: Vec<String>,
+    /// Text in the host name.
+    #[arg(long, value_name = "TEXT")]
+    host: Option<String>,
+    /// Only requests since: an age (`30s`, `15m`, `2h`, `1d`) or epoch ms.
+    #[arg(long, value_name = "WHEN", value_parser = parse_when)]
+    since: Option<i64>,
+    /// Only requests until: an age or epoch ms.
+    #[arg(long, value_name = "WHEN", value_parser = parse_when)]
+    until: Option<i64>,
+    /// Older ones: the number the page before ended with.
+    #[arg(long, value_name = "ID")]
+    before: Option<i64>,
+    /// How many requests to read for the page (up to 50000).
+    #[arg(long, default_value_t = 5000)]
+    flows: usize,
+}
+
 #[derive(Subcommand)]
 pub(crate) enum LoggerCmd {
     /// A page of the timeline, newest first. `--cursor` with the `next`
@@ -116,6 +142,11 @@ pub(crate) enum LoggerCmd {
         #[arg(long, value_name = "ID")]
         finding: Option<i64>,
     },
+    /// What was sent outside jobs, newest first: Replay sends, access
+    /// checks, extension commands, session macros and the like, by people
+    /// and agents. Requests of one tool by one sender to one host without a
+    /// pause of ten minutes are one line. Jobs are in `oxytalon fuzz list`.
+    Sends(SendsArgs),
     /// Every request in the columns you pick, narrowed by a flow query:
     /// fields, header values and values a regex captures, newest first.
     Table(log_table::TableArgs),
@@ -272,12 +303,81 @@ pub(crate) async fn logger(cmd: LoggerCmd, c: &mut Client, out: &Output) -> Resu
                 }
             });
         }
+        LoggerCmd::Sends(a) => sends(a, c, out).await?,
         LoggerCmd::Table(a) => log_table::table(a, c, out).await?,
         LoggerCmd::Export(a) => log_table::export(a, c, out).await?,
         LoggerCmd::Columns => log_table::columns(c, out).await?,
         LoggerCmd::Views(cmd) => log_table::views(cmd, c, out).await?,
     }
     Ok(())
+}
+
+async fn sends(a: SendsArgs, c: &mut Client, out: &Output) -> Result<(), Error> {
+    let req = json!({
+        "origin": a.origin,
+        "kinds": a.kinds,
+        "host": a.host,
+        "since_ms": a.since,
+        "until_ms": a.until,
+        "before": a.before,
+        "flows": a.flows,
+    });
+    let r = c
+        .list_sends(pb::LoggerJsonRequest {
+            json: req.to_string(),
+        })
+        .await
+        .map_err(st)?
+        .into_inner();
+    let page: Value =
+        serde_json::from_str(&r.json).map_err(|e| Error::internal(format!("bad reply: {e}")))?;
+    out.ok(&page, || {
+        let mut t: Vec<String> = page["runs"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .map(send_line)
+            .collect();
+        if t.is_empty() {
+            t.push("nothing was sent outside jobs, or nothing matches".into());
+        }
+        if let Some(n) = page["next"].as_i64() {
+            t.push(format!("more: --before {n}"));
+        }
+        t.join("\n")
+    });
+    Ok(())
+}
+
+/// `2026-12-07 10:31:05Z  replay  agent:bot  https://a.test:443  12 request(s): 2xx 11, 5xx 1  [login]`
+fn send_line(r: &Value) -> String {
+    let results: Vec<String> = r["results"]
+        .as_object()
+        .into_iter()
+        .flatten()
+        .map(|(k, n)| format!("{k} {n}"))
+        .collect();
+    let labels: Vec<&str> = r["labels"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_str)
+        .collect();
+    let labels = match labels.join(", ") {
+        l if l.is_empty() => l,
+        l => format!("  [{}]", clip(&l, 60)),
+    };
+    format!(
+        "{}  {:<14} {:<18} {}://{}:{}  {} request(s): {}{labels}",
+        when(r["last_ms"].as_i64().unwrap_or(0)),
+        clip(s(r, "kind"), 24),
+        clip(s(r, "actor"), 24),
+        s(r, "scheme"),
+        s(r, "host"),
+        r["port"],
+        r["requests"],
+        results.join(", "),
+    )
 }
 
 fn human_trace(t: &Value) -> String {

@@ -3478,6 +3478,7 @@ mod tests {
             "organizer_export",
             "logger_timeline",
             "logger_trace",
+            "logger_sends",
             "logger_table",
             "logger_views_list",
             "notes_list",
