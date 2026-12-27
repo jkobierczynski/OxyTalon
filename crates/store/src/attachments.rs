@@ -202,8 +202,19 @@ impl Store {
     /// Link more flows to a finding as occurrences (each once; flows that do
     /// not exist are refused). Returns how many were new.
     pub fn link_finding_flows(&mut self, finding_id: i64, flows: &[i64]) -> Result<usize, Error> {
-        let now = now_ms();
         let tx = self.conn.transaction().map_err(db_err)?;
+        let added = Self::link_flows_tx(&tx, finding_id, flows)?;
+        tx.commit().map_err(db_err)?;
+        Ok(added)
+    }
+
+    /// [`Self::link_finding_flows`] in the caller's transaction.
+    pub(crate) fn link_flows_tx(
+        tx: &rusqlite::Transaction<'_>,
+        finding_id: i64,
+        flows: &[i64],
+    ) -> Result<usize, Error> {
+        let now = now_ms();
         let exists: Option<i64> = tx
             .query_row("SELECT id FROM findings WHERE id = ?1", [finding_id], |r| {
                 r.get(0)
@@ -246,24 +257,12 @@ impl Store {
                 .map_err(db_err)?;
             }
         }
-        tx.commit().map_err(db_err)?;
         Ok(added)
     }
 
     /// Replace a finding's manual reproduction steps (empty clears them).
     pub fn set_finding_steps(&self, finding_id: i64, steps: &[String]) -> Result<(), Error> {
-        if steps.len() > MAX_STEPS {
-            return Err(Error::invalid(format!("at most {MAX_STEPS} steps")));
-        }
-        let steps: Vec<String> = steps
-            .iter()
-            .map(|s| s.trim().chars().take(MAX_STEP_LEN).collect::<String>())
-            .filter(|s| !s.is_empty())
-            .collect();
-        let json = (!steps.is_empty())
-            .then(|| serde_json::to_string(&steps))
-            .transpose()
-            .map_err(|e| Error::internal(e.to_string()))?;
+        let json = steps_json(steps)?;
         let n = self
             .conn
             .execute(
@@ -294,6 +293,22 @@ impl Store {
             Some(Some(j)) => serde_json::from_str(&j).map_err(|e| Error::internal(e.to_string())),
         }
     }
+}
+
+/// Reproduction steps as they are stored; `None` when there are none.
+pub(crate) fn steps_json(steps: &[String]) -> Result<Option<String>, Error> {
+    if steps.len() > MAX_STEPS {
+        return Err(Error::invalid(format!("at most {MAX_STEPS} steps")));
+    }
+    let steps: Vec<String> = steps
+        .iter()
+        .map(|s| s.trim().chars().take(MAX_STEP_LEN).collect::<String>())
+        .filter(|s| !s.is_empty())
+        .collect();
+    (!steps.is_empty())
+        .then(|| serde_json::to_string(&steps))
+        .transpose()
+        .map_err(|e| Error::internal(e.to_string()))
 }
 
 #[cfg(test)]

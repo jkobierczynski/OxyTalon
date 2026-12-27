@@ -154,6 +154,13 @@ const FLOW_CMDS: &[(&str, &str, &str, &str, FlowCmd)] = &[
         FlowCmd::Message(MessageAction::Note),
     ),
     (
+        "finding",
+        "Record a finding from flow #…",
+        "report vulnerability issue manual write",
+        "",
+        FlowCmd::Message(MessageAction::Finding),
+    ),
+    (
         "browser-request",
         "Open the request of flow # in a browser",
         "replay live page",
@@ -1166,6 +1173,7 @@ impl App {
             FlowCmd::Message(MessageAction::Note) => {
                 self.add_to_note(vec![crate::notebook::Ref::flow(id)], None);
             }
+            FlowCmd::Message(MessageAction::Finding) => self.record_finding_form(id, None),
             FlowCmd::Message(
                 a @ (MessageAction::BrowserRequest | MessageAction::BrowserResponse),
             ) => self.open_flow_message(id, a),

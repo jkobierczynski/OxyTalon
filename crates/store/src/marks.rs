@@ -417,11 +417,9 @@ mod tests {
             "req:content-type".to_string(),
             "X-None".to_string(),
         ];
-        let rows = s
-            .flow_reader()
-            .unwrap()
-            .query_with_headers(&Query::parse("").unwrap(), page, &names)
-            .unwrap();
+        let reader = s.flow_reader().unwrap();
+        let mut rows = reader.query(&Query::parse("").unwrap(), page).unwrap();
+        reader.fill_headers(&mut rows, &names).unwrap();
         assert_eq!(
             rows[0].headers.get("Server").map(String::as_str),
             Some("lab")

@@ -45,6 +45,7 @@ mod lock;
 mod log_table;
 mod logger;
 mod logging;
+mod manual_finding;
 mod mine;
 mod modules;
 mod network;
@@ -701,6 +702,11 @@ enum FindingsCmd {
         #[command(flatten)]
         filter: FindingFilterArgs,
     },
+    /// Record a finding by hand: what a flow shows, written down for the
+    /// report beside what the scanners found.
+    Add(manual_finding::AddArgs),
+    /// Change a finding that was recorded by hand. What is left out stays.
+    Edit(manual_finding::EditArgs),
     /// Triage a finding (audited).
     SetStatus {
         id: i64,
@@ -1292,9 +1298,21 @@ enum FlowsCmd {
         /// Continue after this flow id (the previous page's `next_after_id`).
         #[arg(long)]
         after: Option<i64>,
-        /// Oldest first.
-        #[arg(long)]
+        /// Oldest first; with --sort, the smallest value first.
+        #[arg(long, visible_alias = "ascending")]
         oldest_first: bool,
+        /// Order by a column instead of by id, largest value first: method,
+        /// host, path, status, length, mime, ext, params, title, comment,
+        /// extracted, time, ms, ttfb, origin, component, sent_by, tab,
+        /// identity, test, job, req_type, req_length, server, location,
+        /// cookies, ip, tls, version, resp:HEADER or req:HEADER.
+        #[arg(
+            long,
+            value_name = "COLUMN",
+            default_value = "",
+            hide_default_value = true
+        )]
+        sort: String,
         /// Also show this header's value per flow: NAME or resp:NAME for a
         /// response header, req:NAME for a request header. Repeatable (8).
         #[arg(long = "header", value_name = "NAME")]
@@ -2578,6 +2596,7 @@ waiting for the browser to exit..."
             limit,
             after,
             oldest_first,
+            sort,
             headers,
         }) => {
             let mut c = client().await?;
@@ -2588,6 +2607,8 @@ waiting for the browser to exit..."
                     after_id: after,
                     oldest_first,
                     headers,
+                    sort,
+                    by_id: false,
                 })
                 .await
                 .map_err(st)?
@@ -3428,6 +3449,8 @@ async fn findings(cmd: FindingsCmd, c: &mut Client, out: &Output) -> Result<(), 
                 s
             });
         }
+        FindingsCmd::Add(a) => manual_finding::add(c, out, a).await?,
+        FindingsCmd::Edit(a) => manual_finding::edit(c, out, a).await?,
         FindingsCmd::SetStatus { id, status, note } => {
             let f = c
                 .set_finding_status(pb::SetFindingStatusRequest {

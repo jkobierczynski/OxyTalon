@@ -17,6 +17,7 @@ use serde::Serialize;
 use oxytalon_http::decode::{DecodeLimits, Decoded, decode_message};
 
 use crate::blob::BlobStore;
+use crate::flow_sort::{self, FlowSort};
 use crate::query::{self, Atom, Bytes, Compiled, Query, ReEngine, ReSource, Side};
 use crate::{DB_FILE, Store, db_err};
 
@@ -179,11 +180,16 @@ pub struct FlowSummary {
     pub page: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub tab: Option<u32>,
-    /// Header values asked for with [`FlowReader::query_with_headers`],
+    /// Header values asked for with [`FlowReader::fill_headers`],
     /// by the name as asked (`Server`, `req:Authorization`); repeated
     /// headers joined with `, `. Absent headers are left out.
     #[serde(skip_serializing_if = "std::collections::BTreeMap::is_empty")]
     pub headers: std::collections::BTreeMap<String, String>,
+    /// Where the flow stands in the order it was listed in, when that is a
+    /// column's ([`FlowReader::query_sorted`]): rows order by this text,
+    /// then by id.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub sort_key: Option<String>,
 }
 
 /// A message as stored: the head, and a reference to the body blob.
@@ -686,6 +692,39 @@ const CONFIRM_COLS: &str = "req_head, resp_head, \
     CASE WHEN resp_decoded_len IS NULL THEN resp_body_hash ELSE resp_decoded_hash END, \
     req_body_indexed, resp_body_indexed";
 
+/// What to select for `c`: the summary, and what [`FlowReader::confirm`]
+/// needs when SQL alone does not decide the query.
+fn columns_of(c: &Compiled) -> String {
+    if c.exact() {
+        return SUMMARY_COLS.to_string();
+    }
+    let atoms: Vec<String> = c
+        .atoms
+        .iter()
+        .map(|a| match a {
+            Atom::Sql(s) => s.clone(),
+            Atom::Contains { .. } => "NULL".into(),
+            // A column regex reads its value from this slot; head/body
+            // regexes read bytes in `confirm`, so select NULL.
+            Atom::Regex { select, .. } => select.clone(),
+        })
+        .collect();
+    format!("{SUMMARY_COLS}, {CONFIRM_COLS}, {}", atoms.join(", "))
+}
+
+/// Bind by index: a parameter can be absent from the final SQL (a byte
+/// condition under NOT has no candidate filter), and `?N` keeps the rest
+/// stable.
+fn bind(stmt: &mut rusqlite::Statement<'_>, params: &[SqlValue]) -> Result<(), Error> {
+    for (i, v) in params.iter().enumerate() {
+        let name = format!("?{}", i + 1);
+        if let Some(idx) = stmt.parameter_index(&name).map_err(db_err)? {
+            stmt.raw_bind_parameter(idx, v).map_err(db_err)?;
+        }
+    }
+    Ok(())
+}
+
 fn cut(s: String, truncated: &mut bool) -> String {
     if s.len() <= SUMMARY_TEXT_MAX {
         return s;
@@ -802,6 +841,7 @@ impl FlowReader {
         .map_err(db_err)?;
         conn.execute_batch("PRAGMA busy_timeout=5000;")
             .map_err(db_err)?;
+        flow_sort::register(&conn).map_err(db_err)?;
         Ok(Self {
             conn,
             blobs: BlobStore::new(project),
@@ -1009,18 +1049,38 @@ impl FlowReader {
         self.run(&c, page, None)
     }
 
-    /// Flows matching `q`, one page, each with the values of the headers
-    /// `names` lists (see [`crate::marks::check_header_names`]).
-    pub fn query_with_headers(
+    /// Flows matching `q`, one page, in the order of `sort` (`page.after`
+    /// goes on after that flow, `page.oldest_first` puts the smallest value
+    /// first); each row has its [`FlowSummary::sort_key`].
+    pub fn query_sorted(
         &self,
         q: &Query,
         page: Page,
-        names: &[String],
+        sort: &FlowSort,
     ) -> Result<Vec<FlowSummary>, Error> {
+        let c = query::compile(q)?;
+        self.run_sorted(&c, page, sort)
+    }
+
+    /// Give rows listed by id the key they have in the order of `sort`.
+    pub fn fill_sort_keys(&self, rows: &mut [FlowSummary], sort: &FlowSort) -> Result<(), Error> {
+        let mut st = self
+            .conn
+            .prepare(&format!("SELECT {} FROM flows WHERE id = ?1", sort.sql()))
+            .map_err(db_err)?;
+        for row in rows {
+            let key = st.query_row([row.id], |r| r.get(0)).map_err(db_err)?;
+            row.sort_key = Some(flow_sort::key_text(key));
+        }
+        Ok(())
+    }
+
+    /// Give each row the values of the headers `names` lists (see
+    /// [`crate::marks::check_header_names`]).
+    pub fn fill_headers(&self, rows: &mut [FlowSummary], names: &[String]) -> Result<(), Error> {
         let names = crate::marks::check_header_names(names)?;
-        let mut rows = self.query(q, page)?;
         if names.is_empty() || rows.is_empty() {
-            return Ok(rows);
+            return Ok(());
         }
         let ids: Vec<String> = rows.iter().map(|r| r.id.to_string()).collect();
         let mut stmt = self
@@ -1035,7 +1095,7 @@ impl FlowReader {
             .map_err(db_err)?
             .collect::<Result<_, _>>()
             .map_err(db_err)?;
-        for row in &mut rows {
+        for row in rows {
             let Some((req, resp)) = heads.get(&row.id) else {
                 continue;
             };
@@ -1049,7 +1109,7 @@ impl FlowReader {
                 }
             }
         }
-        Ok(rows)
+        Ok(())
     }
 
     /// Whether flow `id` matches `q` (for filtered live tails).
@@ -1092,38 +1152,18 @@ impl FlowReader {
         }
         let order = if page.oldest_first { "ASC" } else { "DESC" };
         let exact = c.exact();
-        let sql = if exact {
-            let limit = param(SqlValue::Integer(page.limit as i64));
-            format!(
-                "SELECT {SUMMARY_COLS} FROM flows WHERE {filter} ORDER BY id {order} LIMIT {limit}"
-            )
+        let limit = if exact {
+            format!("LIMIT {}", param(SqlValue::Integer(page.limit as i64)))
         } else {
             // Candidates stream in order; each is confirmed until the page is full.
-            let atoms: Vec<String> = c
-                .atoms
-                .iter()
-                .map(|a| match a {
-                    Atom::Sql(s) => s.clone(),
-                    Atom::Contains { .. } => "NULL".into(),
-                    // A column regex reads its value from this slot; head/body
-                    // regexes read bytes in `confirm`, so select NULL.
-                    Atom::Regex { select, .. } => select.clone(),
-                })
-                .collect();
-            format!(
-                "SELECT {SUMMARY_COLS}, {CONFIRM_COLS}, {} FROM flows WHERE {filter} ORDER BY id {order}",
-                atoms.join(", ")
-            )
+            String::new()
         };
+        let sql = format!(
+            "SELECT {} FROM flows WHERE {filter} ORDER BY id {order} {limit}",
+            columns_of(c)
+        );
         let mut stmt = self.conn.prepare(&sql).map_err(db_err)?;
-        // Bind by index: a parameter can be absent from the final SQL (a byte
-        // condition under NOT has no candidate filter), and `?N` keeps the rest stable.
-        for (i, v) in params.iter().enumerate() {
-            let name = format!("?{}", i + 1);
-            if let Some(idx) = stmt.parameter_index(&name).map_err(db_err)? {
-                stmt.raw_bind_parameter(idx, v).map_err(db_err)?;
-            }
-        }
+        bind(&mut stmt, &params)?;
         let engines = c.regex_engines()?;
         let mut rows = stmt.raw_query();
         let mut out = Vec::new();
@@ -1132,6 +1172,82 @@ impl FlowReader {
                 continue;
             }
             out.push(summary(r).map_err(db_err)?);
+            if out.len() >= page.limit {
+                break;
+            }
+        }
+        Ok(out)
+    }
+
+    fn run_sorted(
+        &self,
+        c: &Compiled,
+        page: Page,
+        sort: &FlowSort,
+    ) -> Result<Vec<FlowSummary>, Error> {
+        if page.limit == 0 {
+            return Ok(Vec::new());
+        }
+        let exact = c.exact();
+        let key = sort.sql();
+        let (op, dir) = if page.oldest_first {
+            (">", "ASC")
+        } else {
+            ("<", "DESC")
+        };
+        // The ids alone are sorted, so heads never go through the sorter;
+        // each row is read (and confirmed) by its id, until the page is full.
+        let mut params = c.params.clone();
+        let mut filter = c.candidates();
+        if let Some(after) = page.after {
+            params.push(SqlValue::Integer(after));
+            let n = params.len();
+            filter = format!(
+                "{filter} AND ({key}, id) {op} ((SELECT {key} FROM flows WHERE id = ?{n}), ?{n})"
+            );
+        }
+        let limit = if exact {
+            params.push(SqlValue::Integer(page.limit as i64));
+            format!("LIMIT ?{}", params.len())
+        } else {
+            String::new()
+        };
+        let mut order = self
+            .conn
+            .prepare(&format!(
+                "SELECT id, {key} FROM flows WHERE {filter} ORDER BY 2 {dir}, 1 {dir} {limit}"
+            ))
+            .map_err(db_err)?;
+        bind(&mut order, &params)?;
+
+        let mut params = c.params.clone();
+        params.push(SqlValue::Null);
+        let id_param = params.len();
+        let mut one = self
+            .conn
+            .prepare(&format!(
+                "SELECT {} FROM flows WHERE id = ?{id_param}",
+                columns_of(c)
+            ))
+            .map_err(db_err)?;
+        let engines = c.regex_engines()?;
+        let mut out = Vec::new();
+        let mut ids = order.raw_query();
+        while let Some(r) = ids.next().map_err(db_err)? {
+            let id: i64 = r.get(0).map_err(db_err)?;
+            let key: SqlValue = r.get(1).map_err(db_err)?;
+            params[id_param - 1] = SqlValue::Integer(id);
+            bind(&mut one, &params)?;
+            let mut rows = one.raw_query();
+            let Some(row) = rows.next().map_err(db_err)? else {
+                continue;
+            };
+            if !exact && !self.confirm(c, row, &engines)? {
+                continue;
+            }
+            let mut f = summary(row).map_err(db_err)?;
+            f.sort_key = Some(flow_sort::key_text(key));
+            out.push(f);
             if out.len() >= page.limit {
                 break;
             }
@@ -1297,6 +1413,82 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let s = Store::create(dir.path()).unwrap();
         (dir, s)
+    }
+
+    /// Every page of `q` in the order of `sort`, `size` rows at a time.
+    fn sorted(s: &Store, q: &str, sort: &str, asc: bool, size: usize) -> Vec<FlowSummary> {
+        let reader = s.flow_reader().unwrap();
+        let (q, sort) = (
+            Query::parse(q).unwrap(),
+            FlowSort::parse(sort).unwrap().unwrap(),
+        );
+        let mut out: Vec<FlowSummary> = Vec::new();
+        loop {
+            let page = Page {
+                after: out.last().map(|f| f.id),
+                limit: size,
+                oldest_first: asc,
+            };
+            let rows = reader.query_sorted(&q, page, &sort).unwrap();
+            let full = rows.len() == size;
+            out.extend(rows);
+            if !full {
+                return out;
+            }
+        }
+    }
+
+    #[test]
+    fn flows_list_in_the_order_of_a_column() {
+        let (_dir, mut s) = store();
+        for (host, target, status, body) in [
+            ("b.test", "/a.js?x=1&y=2", Some(200), &b"0123456789"[..]),
+            ("A.test", "/z", Some(404), b"hit"),
+            ("a.test", "/b.css", None, b""),
+            ("c.test", "/a.js?x=1", Some(200), b"hit"),
+            ("a.test", "/c", Some(500), b"a longer hit"),
+        ] {
+            let resp = status.map(|_| ("text/plain", body));
+            s.insert_flow(&flow(host, target, status, resp)).unwrap();
+        }
+        let ids = |q: &str, sort: &str, asc: bool| {
+            let all = sorted(&s, q, sort, asc, 100);
+            // Pages of any size give the same list, each flow once.
+            for size in [1, 2, 3] {
+                assert_eq!(sorted(&s, q, sort, asc, size), all, "{sort} by {size}");
+            }
+            // The keys say where a row goes.
+            assert!(all.windows(2).all(|w| {
+                let key = |f: &FlowSummary| (f.sort_key.clone().unwrap(), f.id);
+                (key(&w[0]) < key(&w[1])) == asc
+            }));
+            all.iter().map(|f| f.id).collect::<Vec<_>>()
+        };
+        // Equal values order by id; a missing one comes first.
+        assert_eq!(ids("", "status", true), [3, 1, 4, 2, 5]);
+        assert_eq!(ids("", "status", false), [5, 2, 4, 1, 3]);
+        assert_eq!(ids("", "host", true), [2, 3, 5, 1, 4]);
+        assert_eq!(ids("", "length", true), [3, 2, 4, 1, 5]);
+        assert_eq!(ids("", "ext", true), [2, 5, 3, 1, 4]);
+        assert_eq!(ids("", "params", false), [1, 4, 5, 3, 2]);
+        assert_eq!(ids("", "path", true), [4, 1, 3, 5, 2]);
+        assert_eq!(ids("", "resp:content-length", true), [3, 1, 5, 2, 4]);
+        // Under a filter SQL decides, and one that reads the bodies.
+        assert_eq!(ids("status>=400", "host", false), [5, 2]);
+        assert_eq!(ids("resp.body~~\"hit$\"", "length", false), [5, 4, 2]);
+        for c in crate::FLOW_SORT_COLUMNS.iter().filter(|c| **c != "id") {
+            assert_eq!(ids("", c, true).len(), 5, "{c}");
+        }
+
+        // A list by id with the keys, to place new flows in a sorted one.
+        let reader = s.flow_reader().unwrap();
+        let sort = FlowSort::parse("host").unwrap().unwrap();
+        let mut rows = reader.query(&Query::parse("").unwrap(), ALL).unwrap();
+        reader.fill_sort_keys(&mut rows, &sort).unwrap();
+        for f in sorted(&s, "", "host", true, 100) {
+            let same = rows.iter().find(|r| r.id == f.id).unwrap();
+            assert_eq!(same.sort_key, f.sort_key);
+        }
     }
 
     const ALL: Page = Page {

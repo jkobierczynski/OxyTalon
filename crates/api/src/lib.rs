@@ -1046,13 +1046,15 @@ impl OxyTalon for Service {
     ) -> Result<Response<pb::QueryFlowsReply>, Status> {
         let r = req.into_inner();
         let page = blocking(&self.engine, move |e| {
-            e.query_flows_with_headers(
-                &r.query,
-                r.limit as usize,
-                r.after_id,
-                r.oldest_first,
-                &r.headers,
-            )
+            e.list_flows(&oxytalon_core::FlowListing {
+                query: &r.query,
+                limit: r.limit as usize,
+                after: r.after_id,
+                oldest_first: r.oldest_first,
+                headers: &r.headers,
+                sort: &r.sort,
+                by_id: r.by_id,
+            })
         })
         .await?;
         Ok(Response::new(convert::flow_page_to_pb(page)))
@@ -3179,6 +3181,38 @@ impl OxyTalon for Service {
             note: r.note,
         };
         match self.perform(&actor, action).await? {
+            Outcome::Finding(f) => Ok(Response::new(convert::finding_to_pb(*f))),
+            o => Err(unexpected(o)),
+        }
+    }
+
+    async fn record_finding(
+        &self,
+        req: Request<pb::FindingsJsonRequest>,
+    ) -> Result<Response<pb::Finding>, Status> {
+        let actor = self.actor(&req);
+        let r: oxytalon_core::manual_finding::RecordFinding =
+            from_json(&req.into_inner().json, "finding")?;
+        match self
+            .perform(&actor, Action::FindingAdd(Box::new(r)))
+            .await?
+        {
+            Outcome::Finding(f) => Ok(Response::new(convert::finding_to_pb(*f))),
+            o => Err(unexpected(o)),
+        }
+    }
+
+    async fn edit_finding(
+        &self,
+        req: Request<pb::FindingsJsonRequest>,
+    ) -> Result<Response<pb::Finding>, Status> {
+        let actor = self.actor(&req);
+        let r: oxytalon_core::manual_finding::EditFinding =
+            from_json(&req.into_inner().json, "finding change")?;
+        match self
+            .perform(&actor, Action::FindingEdit(Box::new(r)))
+            .await?
+        {
             Outcome::Finding(f) => Ok(Response::new(convert::finding_to_pb(*f))),
             o => Err(unexpected(o)),
         }
@@ -5896,8 +5930,7 @@ mod tests {
                 query: "host:*.test".into(),
                 limit: 1,
                 after_id: r.next_after_id,
-                oldest_first: false,
-                headers: Vec::new(),
+                ..Default::default()
             })
             .await
             .unwrap()

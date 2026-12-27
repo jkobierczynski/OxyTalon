@@ -388,6 +388,10 @@ pub enum Action {
         status: oxytalon_model::FindingStatus,
         note: Option<String>,
     },
+    /// Record a finding by hand.
+    FindingAdd(Box<crate::manual_finding::RecordFinding>),
+    /// Change a finding recorded by hand.
+    FindingEdit(Box<crate::manual_finding::EditFinding>),
     /// Remove finished jobs and their results; `None` removes every
     /// finished job (the caller's own, for an agent).
     JobsDelete {
@@ -510,6 +514,8 @@ impl Action {
             | Action::NoteDelete { .. }
             | Action::ApiDelete { .. }
             | Action::WorkflowDelete { .. } => true,
+            // So does rewriting a finding somebody recorded.
+            Action::FindingEdit(_) => true,
             // Replacing a note's text loses what a person wrote there.
             Action::NoteEdit { edit, .. } => edit.body.is_some(),
             Action::ApiAuthzPolicySet { policy, .. } => policy.is_none(),
@@ -661,6 +667,8 @@ impl Action {
                 op: JobOp::Cancel, ..
             } => "job.cancel",
             Action::FindingSetStatus { .. } => "finding.set_status",
+            Action::FindingAdd(_) => "finding.create",
+            Action::FindingEdit(_) => "finding.update",
             Action::JobsDelete { .. } => "job.delete",
             Action::OrganizerDelete { .. } => "organizer.delete",
             Action::OrganizerDeleteCollection { .. } => "organizer.collection.delete",
@@ -1453,6 +1461,14 @@ impl Engine {
             }
             Action::ScopeCheck { host, port, .. } => {
                 hold = self.name_standing(host, *port)? == Standing::New;
+                0
+            }
+            Action::FindingAdd(r) => {
+                self.check_new_finding(actor, r)?;
+                0
+            }
+            Action::FindingEdit(e) => {
+                self.check_finding_edit(actor, e)?;
                 0
             }
             Action::ApiImport { .. } => {
@@ -2473,6 +2489,24 @@ impl Engine {
                     serde_json::json!({ "id": id, "from": f.status, "to": status, "note": note }),
                 )
             }
+            Action::FindingAdd(r) => {
+                let url = self.check_new_finding(actor, r)?;
+                (
+                    format!(
+                        "record a {} finding on {url}: {}",
+                        visible_line(&r.severity),
+                        visible_line(&r.title)
+                    ),
+                    serde_json::json!(r),
+                )
+            }
+            Action::FindingEdit(e) => {
+                let f = self.check_finding_edit(actor, e)?;
+                (
+                    format!("change finding {} ({}, {})", f.id, f.title, f.host),
+                    serde_json::json!(e),
+                )
+            }
             Action::ExtensionCommand(spec) => {
                 let r = spec.resolved.as_ref().expect("resolved before describing");
                 let mut params = spec.params.clone();
@@ -3426,6 +3460,20 @@ impl Engine {
             Action::FindingSetStatus { id, status, note } => {
                 blocking(Box::new(move |e| {
                     e.set_finding_status(&a, id, status, note.as_deref())
+                        .map(|f| Outcome::Finding(Box::new(f)))
+                }))
+                .await
+            }
+            Action::FindingAdd(r) => {
+                blocking(Box::new(move |e| {
+                    e.record_finding(&a, &r)
+                        .map(|f| Outcome::Finding(Box::new(f)))
+                }))
+                .await
+            }
+            Action::FindingEdit(f) => {
+                blocking(Box::new(move |e| {
+                    e.edit_finding(&a, &f)
                         .map(|f| Outcome::Finding(Box::new(f)))
                 }))
                 .await

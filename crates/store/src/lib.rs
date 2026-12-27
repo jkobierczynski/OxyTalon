@@ -20,6 +20,7 @@ pub mod components;
 pub mod dom;
 pub mod extensions;
 pub mod findings;
+mod flow_sort;
 mod flows;
 pub mod highlight;
 mod imports;
@@ -27,6 +28,7 @@ pub mod jobs;
 pub mod jsminer;
 pub mod leads;
 mod logger;
+mod manual;
 mod marks;
 pub mod miner;
 pub mod note_pictures;
@@ -61,10 +63,11 @@ pub use findings::{
     Finding, FindingCounts, FindingDetail, FindingDiff, FindingFilter, FindingFlow, LastRetest,
     NewVerification, Occurrence, Recorded, SOURCE_ACCESS, SOURCE_ACTIVE, SOURCE_API, SOURCE_AUTH,
     SOURCE_DOM, SOURCE_EVERYWHERE, SOURCE_EXTENSION, SOURCE_HIGHLIGHT, SOURCE_JSMINER,
-    SOURCE_MINER, SOURCE_PASSIVE, SOURCE_SEQUENCER, SOURCE_SMUGGLE, SOURCE_TEMPLATE, SOURCE_UPLOAD,
-    SOURCE_VULN, SOURCE_WORKFLOW, VERIFICATIONS_SHOWN, Verification, VerifyOutcome, VerifyTrigger,
-    initial_tier,
+    SOURCE_MANUAL, SOURCE_MINER, SOURCE_PASSIVE, SOURCE_SEQUENCER, SOURCE_SMUGGLE, SOURCE_TEMPLATE,
+    SOURCE_UPLOAD, SOURCE_VULN, SOURCE_WORKFLOW, VERIFICATIONS_SHOWN, Verification, VerifyOutcome,
+    VerifyTrigger, initial_tier,
 };
+pub use flow_sort::{FLOW_SORT_COLUMNS, FlowSort};
 pub use flows::{
     FTS_BODY_MAX, FlowReader, FlowRecord, FlowSummary, Page, ReindexProgress, SUMMARY_TEXT_MAX,
     StoredMessage, content_type, path_of, search_body,
@@ -87,6 +90,7 @@ pub use logger::{
     TimelinePage, TraceFinding, TraceJob, TraceOast, TraceRef, TraceStep, job_component,
     request_result,
 };
+pub use manual::{ManualEdit, ManualFinding};
 pub use marks::{
     COMMENT_MAX, FlowMark, MARK_MAX, MAX_HEADER_COLUMNS, check_header_names, flow_highlight,
 };

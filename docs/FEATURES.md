@@ -1294,6 +1294,8 @@ Every recorded flow is checked by the passive scanner after it is stored, off th
 ```
 oxytalon findings list [--severity high,critical | --min-severity medium] [--status open] [--host '*.acme.test'] [--check cors]
 oxytalon findings show 12                              # description, evidence, remediation, the flows
+oxytalon findings add --flow 812 --title "Invoices of other customers can be read" --severity high --evidence '"customer":"Globex"'   # one you found yourself
+oxytalon findings edit 57 --severity critical          # only findings written by hand
 oxytalon findings set-status 12 false-positive --note "test key, revoked"   # open|confirmed|false-positive|fixed
 oxytalon checks list | show ID | enable ID | disable ID   # per project, audited
 oxytalon scan passive                                  # scanner counters since the daemon started
@@ -1312,6 +1314,8 @@ The desktop app's **Findings** view (Ctrl+6) lists findings with severity checkb
 A **scan-to-scan diff** compares the findings two finished scans (active, template or access jobs) saw: *new* in the later one, *still present*, *not seen again* (fixed or not reached) and *reopened* (marked fixed but seen again). Use it to retest after a fix or to see what changed between releases.
 
 Agents read findings with `findings_list`, `findings_diff` and `finding_get`; `finding_set_status` is a change, held for approval under `ask`.
+
+**Findings written by hand** stand in the same list and reports, with source `manual`. In the desktop, select the proof in a message and choose **Record finding…**; on the command line it is `findings add`, for agents `finding_add` (with approval, and at most `likely`). They can be edited later; a scanner's finding cannot.
 
 ### Verification, suppression and retest
 
@@ -1479,7 +1483,7 @@ The server speaks MCP 2026-07-28 (stateless: each request names its protocol ver
 | Message panes | `message_panes_list`, `message_panes_run` |
 | Intercept and rules | `intercept_list`, `intercept_get`, `intercept_forward` (send), `intercept_release` (send), `intercept_drop`, `intercept_skip` (changes), `rules_list`, `rule_test`, `rule_add`, `rule_set_enabled`, `rule_remove` (changes) |
 | Jobs | `fuzz_start`, `fuzz_continue`, `race_start`, `script_start`, `upload_scan_start`, `active_scan_start`, `template_scan_start`, `sequencer_capture` (sends); `jobs_list`, `job_status`, `job_results`, `job_clusters`, `job_cancel`, `jobs_delete` (change); `payloads_list`, `payloads_show`, `resource_pools_list`, `upload_techniques_list`; `active_rules_list`, `templates_list`, `templates_dirs`; `templates_dirs_set` (change) |
-| Findings | `findings_list`, `findings_diff`, `finding_get`, `suppress_rules_list`, `suppress_rules_test`, `suppress_rule_suggest`; `finding_set_status`, `suppress_rules_set` (changes) |
+| Findings | `findings_list`, `findings_diff`, `finding_get`, `suppress_rules_list`, `suppress_rules_test`, `suppress_rule_suggest`; `finding_set_status`, `finding_add`, `finding_edit`, `suppress_rules_set` (changes) |
 | Access control | `access_run`, `access_horizontal`, `access_vertical` (sends) |
 | Comparer and Sequencer | `compare_flows`, `compare_identities` (send), `sequencer_analyze` |
 | Sessions | `sessions_list`, `session_get`, `session_flows`; `session_create`, `session_update`, `session_delete` (changes; credentials, signers and secrets are for people only); `session_macro_test`, `session_check_test` (sends) |
