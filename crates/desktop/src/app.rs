@@ -74,6 +74,7 @@ mod proxy_settings;
 mod quick;
 mod reflections;
 mod render_view;
+mod replay_closed;
 mod replay_options;
 mod replay_sends;
 mod rule_dialog;
@@ -520,6 +521,8 @@ pub struct App {
     replay_editor: ByteEditor,
     /// The past send looked at instead of the draft.
     replay_sends: replay_sends::Sends,
+    /// Deleted sessions that can be opened again, the last one first.
+    replay_closed: Vec<pb::ReplaySession>,
     /// The Inspector beside Replay's request and response.
     replay_inspector: flow_view::EditorInspector,
     /// Edit as JSON for a gRPC request, and the session it was opened on.
@@ -742,6 +745,7 @@ impl App {
                 .with_tags_button()
                 .with_method_change(),
             replay_sends: Default::default(),
+            replay_closed: Vec::new(),
             replay_inspector: Default::default(),
             replay_grpc: Default::default(),
             replay_grpc_for: None,
@@ -1275,6 +1279,7 @@ impl App {
                 }
                 self.log.info(format!("saved replay session {}", s.name));
             }
+            Reply::ReplayClosed(list) => self.replay_closed = list,
             Reply::ReplayDeleted(id) => {
                 self.replay_marked.remove(&id);
                 if self.replay_selected == Some(id) {
@@ -1813,11 +1818,11 @@ impl App {
             ui.label(RichText::new(shown).monospace());
             ui.label(
                 RichText::new(if ids.len() == 1 {
-                    "The session, its saved request and its versions are deleted. \
-                     The flows it sent stay in History. This cannot be undone."
+                    "You can open it again from Closed, with its saved request and its sends; \
+                     request versions not saved are lost. The flows it sent stay in History."
                 } else {
-                    "The sessions, their saved requests and their versions are deleted. \
-                     The flows they sent stay in History. This cannot be undone."
+                    "You can open them again from Closed, with their saved requests and sends; \
+                     request versions not saved are lost. The flows they sent stay in History."
                 })
                 .weak(),
             );
@@ -4605,6 +4610,7 @@ impl App {
                     {
                         self.replay_ask_delete();
                     }
+                    self.replay_closed_menu(ui);
                 });
                 let (toggle, range) = ui.input(|i| (i.modifiers.command, i.modifiers.shift));
                 let sessions = std::mem::take(&mut self.sessions);

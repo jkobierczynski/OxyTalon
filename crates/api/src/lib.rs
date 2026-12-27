@@ -1660,6 +1660,59 @@ impl OxyTalon for Service {
         }
     }
 
+    async fn list_closed_replay_sessions(
+        &self,
+        _req: Request<pb::ListReplaySessionsRequest>,
+    ) -> Result<Response<pb::ListReplaySessionsReply>, Status> {
+        let closed = blocking(&self.engine, |e| e.closed_replay_sessions()).await?;
+        Ok(Response::new(pb::ListReplaySessionsReply {
+            sessions: closed
+                .into_iter()
+                .map(|c| pb::ReplaySession {
+                    closed_ms: Some(c.closed_ms),
+                    ..convert::replay_session_to_pb(c.session)
+                })
+                .collect(),
+        }))
+    }
+
+    async fn reopen_replay_session(
+        &self,
+        req: Request<pb::ReopenReplaySessionRequest>,
+    ) -> Result<Response<pb::ReplaySessionReply>, Status> {
+        let actor = self.actor(&req);
+        let r = req.into_inner();
+        let action = Action::ReplayReopen { session: r.session };
+        match self.perform(&actor, action).await? {
+            Outcome::ReplayReopened(session) => Ok(Response::new(pb::ReplaySessionReply {
+                session: Some(convert::replay_session_to_pb(session)),
+                ..Default::default()
+            })),
+            o => Err(unexpected(o)),
+        }
+    }
+
+    async fn forget_closed_replay_sessions(
+        &self,
+        req: Request<pb::ForgetClosedReplaySessionsRequest>,
+    ) -> Result<Response<pb::ForgetClosedReplaySessionsReply>, Status> {
+        let actor = self.actor(&req);
+        let r = req.into_inner();
+        if r.all == (r.id != 0) {
+            return Err(Status::invalid_argument(
+                "name one closed replay session, or all of them",
+            ));
+        }
+        let id = (!r.all).then_some(r.id);
+        let n = blocking(&self.engine, move |e| {
+            e.forget_closed_replay_sessions(&actor, id)
+        })
+        .await?;
+        Ok(Response::new(pb::ForgetClosedReplaySessionsReply {
+            forgotten: n as u32,
+        }))
+    }
+
     async fn send_replay(
         &self,
         req: Request<pb::SendReplayRequest>,

@@ -52,6 +52,7 @@ enum Cmd {
     /// Forward (or, when set, drop) the messages held when it was listed.
     ReleaseHeld(Vec<u64>, bool),
     PasteReplay,
+    ReopenReplay,
     StartProxy,
     StopProxy,
     PauseRecording(bool),
@@ -763,6 +764,14 @@ impl App {
             "paste url curl import repeater",
         )
         .detail = "A URL, a curl command or a whole request".into();
+        if let Some(s) = self.replay_closed.first() {
+            l.add(
+                Cmd::ReopenReplay,
+                "replay.reopen",
+                format!("Open closed Replay session {} again", s.name),
+                "reopen undo delete repeater tab",
+            );
+        }
         if self.view == View::Replay && self.replay.is_some() && !self.replay_sending {
             l.add(
                 Cmd::SendReplay,
@@ -1088,6 +1097,7 @@ impl App {
             Cmd::DropHeld(id) => self.backend.drop_held(id),
             Cmd::ReleaseHeld(ids, drop) => self.release_held(ids, drop),
             Cmd::PasteReplay => self.replay_paste(),
+            Cmd::ReopenReplay => self.replay_reopen_last(),
             Cmd::StartProxy => self
                 .backend
                 .start_proxy_as_saved(self.listen_input.trim().to_string()),
@@ -1340,6 +1350,7 @@ mod tests {
             "queue.forward-all",
             "queue.drop-all",
             "replay.paste",
+            "replay.reopen",
             "replay.send",
             "nav.back",
             "nav.forward",
@@ -1368,7 +1379,7 @@ mod tests {
             seen += usize::from(source.matches(&format!("\"{id}\",")).count() > 1);
         }
         // nav.* are put together from two parts.
-        assert_eq!(seen, 27);
+        assert_eq!(seen, 28);
         for (id, title) in flow_actions() {
             assert!(keys.knows(&id));
             assert!(!title.contains('#'), "{title}");

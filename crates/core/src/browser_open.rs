@@ -279,13 +279,12 @@ fn request_as(
     Ok((lines.render(), body, unconditional))
 }
 
+/// A head, a body, and what differs from the stored message.
+type Shown = (Vec<u8>, Vec<u8>, Vec<String>);
+
 /// A stored response as the HTTP/1.1 response the browser gets: its body
 /// decoded, `Content-Length` to match. `Err` when there is no page in it.
-fn response_as(
-    head: &[u8],
-    raw_body: &[u8],
-    cut: bool,
-) -> Result<(Vec<u8>, Vec<u8>, Vec<String>), String> {
+fn response_as(head: &[u8], raw_body: &[u8], cut: bool) -> Result<Shown, String> {
     let mut notes = Vec::new();
     let decoded = oxytalon_http::decode_message(head, raw_body, cut, &DecodeLimits::default());
     let lines = HeadLines::parse(head);

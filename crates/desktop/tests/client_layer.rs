@@ -401,6 +401,26 @@ fn history_intercept_and_replay_through_the_client_layer() {
     });
     assert_eq!(err.code, "out_of_scope", "{err}");
 
+    // A deleted session is listed as closed and opens again.
+    h.backend.delete_replay(session.id);
+    h.reply("session deleted", |r| match r {
+        Reply::ReplayDeleted(id) if *id == session.id => Some(()),
+        _ => None,
+    });
+    h.backend.list_replay();
+    let closed = h.reply("closed sessions", |r| match r {
+        Reply::ReplayClosed(l) if !l.is_empty() => Some(l.clone()),
+        _ => None,
+    });
+    assert_eq!(closed[0].id, session.id);
+    assert!(closed[0].closed_ms.is_some());
+    h.backend.reopen_replay(session.id);
+    let again = h.reply("session opened again", |r| match r {
+        Reply::ReplayCreated(s) => Some(s.clone()),
+        _ => None,
+    });
+    assert_eq!((again.id, &again.name), (session.id, &session.name));
+
     h.backend.close();
     h.backend.block_on(one.finish());
 }

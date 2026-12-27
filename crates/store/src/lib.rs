@@ -106,8 +106,8 @@ pub use organizer::{
 };
 pub use query::{Query, QueryError};
 pub use replay::{
-    ReplaySend, ReplaySession, ReplayUpdate, SESSION_NAME_MAX, SessionRef, SessionTarget,
-    validate_session_name,
+    ClosedSession, ReplaySend, ReplaySession, ReplayUpdate, SESSION_NAME_MAX, SessionRef,
+    SessionTarget, validate_session_name,
 };
 pub use rules::{
     MatchKind, MatchReplaceRule, RULE_TRANSFORM_STEPS_MAX, RuleDirection, RulePart, RuleSpec,
@@ -219,6 +219,7 @@ BEGIN SELECT RAISE(ABORT, 'the audit log is append-only'); END;
     sources::MIGRATION,
     leads::MIGRATION,
     note_pictures::MIGRATION,
+    replay::CLOSED_MIGRATION,
 ];
 
 const GENESIS: &str = "0000000000000000000000000000000000000000000000000000000000000000";

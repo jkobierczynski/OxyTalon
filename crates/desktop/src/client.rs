@@ -873,6 +873,8 @@ pub enum Reply {
     ReleasedMany(usize, usize, bool),
     ReplaySaved(pb::ReplaySession),
     ReplayDeleted(i64),
+    /// The closed sessions that can be opened again.
+    ReplayClosed(Vec<pb::ReplaySession>),
     ReplaySent(Box<pb::SendReplayReply>),
     /// A session's request options changed (the session as it is now).
     ReplayOptions(pb::ReplaySession),
@@ -2852,6 +2854,14 @@ impl Backend {
                 .await?;
             Ok(Reply::ReplaySessions(r.into_inner().sessions))
         });
+        self.call("ListClosedReplaySessions", |mut c| async move {
+            // A daemon from before closed sessions has none to show.
+            let r = c
+                .list_closed_replay_sessions(pb::ListReplaySessionsRequest {})
+                .await
+                .map(|r| r.into_inner().sessions);
+            Ok(Reply::ReplayClosed(r.unwrap_or_default()))
+        });
     }
 
     pub fn create_replay(&self, flow_id: i64) {
@@ -3014,6 +3024,31 @@ impl Backend {
             })
             .await?;
             Ok(Reply::ReplayDeleted(id))
+        });
+    }
+
+    /// Open a closed session again.
+    pub fn reopen_replay(&self, id: i64) {
+        self.call("ReopenReplaySession", move |mut c| async move {
+            let r = c
+                .reopen_replay_session(pb::ReopenReplaySessionRequest {
+                    session: id.to_string(),
+                })
+                .await?
+                .into_inner();
+            Ok(Reply::ReplayCreated(r.session.unwrap_or_default()))
+        });
+    }
+
+    /// Delete every closed session for good.
+    pub fn forget_closed_replay(&self) {
+        self.call("ForgetClosedReplaySessions", |mut c| async move {
+            c.forget_closed_replay_sessions(pb::ForgetClosedReplaySessionsRequest {
+                all: true,
+                ..Default::default()
+            })
+            .await?;
+            Ok(Reply::ReplayClosed(Vec::new()))
         });
     }
 

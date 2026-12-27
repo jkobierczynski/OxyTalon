@@ -367,7 +367,16 @@ service OxyTalon {
   rpc ListReplaySessions(ListReplaySessionsRequest) returns (ListReplaySessionsReply);
   rpc GetReplaySession(GetReplaySessionRequest) returns (GetReplaySessionReply);
   rpc UpdateReplaySession(UpdateReplaySessionRequest) returns (ReplaySessionReply);
+  // Closes a session. The newest 50 closed ones are kept and can be opened
+  // again.
   rpc DeleteReplaySession(DeleteReplaySessionRequest) returns (ReplaySessionReply);
+  // The closed sessions, the one closed last first (`closed_ms` is set).
+  rpc ListClosedReplaySessions(ListReplaySessionsRequest) returns (ListReplaySessionsReply);
+  // Open a closed session again, with its id and sends. It gets another name
+  // when a session has its name now.
+  rpc ReopenReplaySession(ReopenReplaySessionRequest) returns (ReplaySessionReply);
+  // Delete closed sessions for good. For people only.
+  rpc ForgetClosedReplaySessions(ForgetClosedReplaySessionsRequest) returns (ForgetClosedReplaySessionsReply);
   // Send the session's request as written, with its request options applied
   // (ReplaySettings), through the scope-checked
   // connector. Each send is recorded as a flow and audited. Out of scope is
@@ -4461,6 +4470,8 @@ message ReplaySession {
   string collection = 11;
   // Words about it, at most 4096 bytes.
   string note = 12;
+  // When it was closed; only in ListClosedReplaySessions.
+  optional int64 closed_ms = 13;
 }
 // How a replay session sends. The built-in defaults are Burp Repeater's:
 // update_content_length, unpack_compressed, normalize_line_endings,
@@ -4562,6 +4573,14 @@ message UpdateReplaySessionRequest {
   optional string note = 10;
 }
 message DeleteReplaySessionRequest { string session = 1; }
+// Its id or name; empty is the session closed last.
+message ReopenReplaySessionRequest { string session = 1; }
+// One closed session, or `all` of them.
+message ForgetClosedReplaySessionsRequest {
+  int64 id = 1;
+  bool all = 2;
+}
+message ForgetClosedReplaySessionsReply { uint32 forgotten = 1; }
 message SendReplayRequest {
   string session = 1;
   // Rewrite the value of each Content-Length header to the body length.

@@ -937,8 +937,22 @@ enum ReplayCmd {
         #[arg(long, value_name = "COLLECTION")]
         to: String,
     },
-    /// Delete a session and its send history (the sent flows stay).
+    /// Delete a session and its send history (the sent flows stay). The
+    /// newest 50 deleted ones can be opened again with `reopen`.
     Rm { session: String },
+    /// Open a deleted session again, with its sends: by id or name, else
+    /// the one deleted last.
+    Reopen { session: Option<String> },
+    /// List the deleted sessions that can be opened again, or delete them
+    /// for good.
+    Closed {
+        /// Delete this one for good.
+        #[arg(long, value_name = "ID")]
+        forget: Option<i64>,
+        /// Delete all of them for good.
+        #[arg(long, conflicts_with = "forget")]
+        forget_all: bool,
+    },
     /// Send the session's request and print the response.
     Send {
         session: String,
@@ -4437,7 +4451,64 @@ async fn replay(cmd: ReplayCmd, c: &mut Client, out: &Output) -> Result<(), Erro
                 .session
                 .unwrap_or_default();
             out.ok(&s, || {
-                format!("deleted replay session {} ({})", s.name, s.id)
+                format!(
+                    "deleted replay session {} ({}); open it again with: oxytalon replay reopen {}",
+                    s.name, s.id, s.id
+                )
+            });
+        }
+        ReplayCmd::Reopen { session } => {
+            let s = c
+                .reopen_replay_session(pb::ReopenReplaySessionRequest {
+                    session: session.unwrap_or_default(),
+                })
+                .await
+                .map_err(st)?
+                .into_inner()
+                .session
+                .unwrap_or_default();
+            out.ok(&s, || {
+                format!(
+                    "opened replay session {} ({}) again\n{}",
+                    s.name,
+                    s.id,
+                    human_target(&s)
+                )
+            });
+        }
+        ReplayCmd::Closed { forget, forget_all } if forget.is_some() || forget_all => {
+            let r = c
+                .forget_closed_replay_sessions(pb::ForgetClosedReplaySessionsRequest {
+                    id: forget.unwrap_or_default(),
+                    all: forget_all,
+                })
+                .await
+                .map_err(st)?
+                .into_inner();
+            out.ok(&r, || {
+                format!("deleted {} closed replay sessions for good", r.forgotten)
+            });
+        }
+        ReplayCmd::Closed { .. } => {
+            let r = c
+                .list_closed_replay_sessions(pb::ListReplaySessionsRequest {})
+                .await
+                .map_err(st)?
+                .into_inner();
+            out.ok(&r, || {
+                if r.sessions.is_empty() {
+                    return "no closed replay sessions".into();
+                }
+                let rows = r.sessions.iter().map(|s| {
+                    format!(
+                        "{:>5}  {:<24} {:<40} {:>5} sends",
+                        s.id,
+                        clip(&s.name, 24),
+                        clip(&target_url(&s.target.clone().unwrap_or_default()), 40),
+                        s.send_count
+                    )
+                });
+                rows.collect::<Vec<_>>().join("\n")
             });
         }
         ReplayCmd::Settings {

@@ -212,6 +212,10 @@ pub enum Action {
     ReplayDelete {
         session: String,
     },
+    /// Open a closed session again; empty is the one closed last.
+    ReplayReopen {
+        session: String,
+    },
     InterceptSet(InterceptSettings),
     InterceptForward {
         id: u64,
@@ -601,6 +605,7 @@ impl Action {
         match self {
             Action::ReplaySend { .. } => "replay.send",
             Action::ReplayDelete { .. } => "replay.delete",
+            Action::ReplayReopen { .. } => "replay.reopen",
             Action::InterceptSet(_) => "intercept.set",
             Action::InterceptForward { raw: Some(_), .. } => "intercept.forward_edited",
             Action::InterceptForward { .. } => "intercept.forward",
@@ -694,6 +699,7 @@ impl Action {
 pub enum Outcome {
     ReplaySent(Box<ReplaySendResult>),
     ReplayDeleted(ReplaySession),
+    ReplayReopened(ReplaySession),
     Intercept(InterceptSettings),
     /// A held message was forwarded or dropped.
     Released(HeldItem),
@@ -1712,6 +1718,13 @@ impl Engine {
             }
             Action::ReplayDelete { session } => (
                 format!("delete replay session {session:?}"),
+                serde_json::json!({ "session": session }),
+            ),
+            Action::ReplayReopen { session } => (
+                match session.as_str() {
+                    "" => "open the replay session closed last again".to_string(),
+                    s => format!("open closed replay session {s:?} again"),
+                },
                 serde_json::json!({ "session": session }),
             ),
             Action::InterceptSet(s) => (
@@ -3176,6 +3189,13 @@ impl Engine {
                 blocking(Box::new(move |e| {
                     e.delete_replay_session(&a, &session)
                         .map(Outcome::ReplayDeleted)
+                }))
+                .await
+            }
+            Action::ReplayReopen { session } => {
+                blocking(Box::new(move |e| {
+                    e.reopen_replay_session(&a, &session)
+                        .map(Outcome::ReplayReopened)
                 }))
                 .await
             }

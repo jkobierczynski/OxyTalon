@@ -305,6 +305,7 @@ const FIXED: &[Row] = &[
     ("replay.save", "Save", "Replay", &["replay"], "Ctrl+S"),
     ("replay.paste", "New session from a pasted URL or curl command", "Replay", ANY, ""),
     ("replay.delete", "Delete the marked sessions", "Replay", &["replay"], "Delete"),
+    ("replay.reopen", "Open the session closed last again", "Replay", ANY, ""),
     ("notes.save", "Save the note", "Notes", &["notes"], "Ctrl+S"),
     ("notes.paste-code", "Paste as a code block", "Notes", &["notes"], "Ctrl+Shift+V"),
     ("agent.approve", "Approve", "Agent", &["agent"], "Ctrl+Enter"),
