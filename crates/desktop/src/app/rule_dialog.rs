@@ -88,6 +88,30 @@ impl RuleDialog {
         }
     }
 
+    /// A new rule that matches what was selected in a message editor;
+    /// `flow` is the stored flow it can be tried on.
+    pub(super) fn for_selection(
+        ws: bool,
+        response: bool,
+        part: &str,
+        header: String,
+        regex: bool,
+        pattern: String,
+        flow: Option<i64>,
+    ) -> Self {
+        let short: String = pattern.chars().take(40).collect();
+        Self {
+            name: format!("Replace {short}"),
+            direction: usize::from(response),
+            part: RULE_PARTS.iter().position(|p| p.0 == part).unwrap_or(0),
+            header,
+            regex,
+            pattern,
+            flow: flow.map(|f| f.to_string()).unwrap_or_default(),
+            ..Self::new(ws)
+        }
+    }
+
     /// A new rule filled in from a preset.
     pub(super) fn from_preset(s: &pb::MatchReplaceRuleSpec) -> Self {
         Self {

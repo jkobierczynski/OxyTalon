@@ -319,6 +319,18 @@ pub struct ByteEditor {
     /// app picks it up with [`ByteEditor::take_pipe`].
     pub pipes: bool,
     pipe: Option<PipeAsk>,
+    /// Offer **Match and replace…** on a selection in the right-click menu;
+    /// the app picks it up with [`ByteEditor::take_rule`].
+    rules: bool,
+    rule: Option<Range<usize>>,
+    /// Offer **Insert OAST payload** (editable editors whose bytes are
+    /// sent): whether the `oast` module is on, `None` hides the menu. The
+    /// app sets it each frame.
+    pub oast: Option<bool>,
+    oast_ask: Option<OastAsk>,
+    /// URL-encode what is typed in the text pane (the switch in the
+    /// toolbar); `None`: not offered.
+    pub url_typing: Option<bool>,
     /// The selection (or everything) and its range, when that button was
     /// pressed.
     to_decoder: Option<(Vec<u8>, Range<usize>)>,
@@ -346,6 +358,17 @@ pub struct ByteEditor {
     /// the selection work there, not while typing in the Find field.
     pane_had_focus: bool,
     pane_focused: bool,
+}
+
+/// **Insert OAST payload**, picked in an editor's right-click menu.
+#[derive(Debug, Clone)]
+pub struct OastAsk {
+    /// Only the host name, instead of a URL.
+    pub host: bool,
+    /// The bytes it replaces.
+    pub range: Range<usize>,
+    /// The editor's [`ByteEditor::generation`] then.
+    pub generation: u64,
 }
 
 /// Where an editor notes the frame in which one of its widgets had focus.
@@ -385,6 +408,11 @@ impl ByteEditor {
             payloads: None,
             pipes: false,
             pipe: None,
+            rules: false,
+            rule: None,
+            oast: None,
+            oast_ask: None,
+            url_typing: None,
             to_decoder: None,
             actions: Vec::new(),
             action: None,
@@ -436,6 +464,46 @@ impl ByteEditor {
     /// The external tool picked in the right-click menu, once.
     pub fn take_pipe(&mut self) -> Option<PipeAsk> {
         self.pipe.take()
+    }
+
+    /// Offer **Match and replace…** on a selection.
+    pub fn with_rules(mut self) -> Self {
+        self.rules = true;
+        self
+    }
+
+    /// The bytes a match-and-replace rule was asked for, once.
+    pub fn take_rule(&mut self) -> Option<Range<usize>> {
+        self.rule.take()
+    }
+
+    /// Offer the **URL-encode** switch, off.
+    pub fn with_url_typing(mut self) -> Self {
+        self.url_typing = Some(false);
+        self
+    }
+
+    /// The OAST payload asked for in the right-click menu, once.
+    pub fn take_oast(&mut self) -> Option<OastAsk> {
+        self.oast_ask.take()
+    }
+
+    pub fn is_read_only(&self) -> bool {
+        self.read_only
+    }
+
+    /// Say under the panes why something asked for here did not happen.
+    pub fn fail(&mut self, why: impl Into<String>) {
+        self.convert_error = Some(why.into());
+    }
+
+    /// The message with one value changed (the Inspector's edit).
+    pub fn apply(&mut self, e: crate::inspector_edit::Edited) {
+        if self.replace(0..self.buf.len(), &e.message) {
+            // The cursor goes there. A selection would open the Inspector's
+            // Selection section and move the rows from under the pointer.
+            self.select(e.at.end..e.at.end);
+        }
     }
 
     /// The **Pipe through** submenu: the selection, or the whole message,
@@ -724,33 +792,31 @@ impl ByteEditor {
             let body = bytes::body_len(self.buf.bytes())
                 .map(|b| format!(" · body {b}"))
                 .unwrap_or_default();
-            ui.label(
-                egui::RichText::new(format!(
-                    "{n} bytes{body} · cursor {} (0x{:x}) · selection {}",
-                    self.sel.start,
-                    self.sel.start,
-                    if self.sel.is_empty() {
-                        "none".to_string()
-                    } else {
-                        format!("{}..{} ({} bytes)", self.sel.start, self.sel.end, self.sel.len())
-                    }
-                ))
-                .small(),
+            let selection = if self.sel.is_empty() {
+                "none".to_string()
+            } else {
+                let s = &self.sel;
+                format!("{}..{} ({} bytes)", s.start, s.end, s.len())
+            };
+            let status = format!(
+                "{n} bytes{body} · cursor {0} (0x{0:x}) · selection {selection}",
+                self.sel.start
             );
-            if !self.read_only && self.is_modified() {
-                ui.label(egui::RichText::new("modified").small().color(MARKER));
-            }
-            if let Some(e) = &self.convert_error {
-                let r = ui.label(egui::RichText::new(format!("⚠ {e}")).small().color(MARKER));
-                if r.clicked() {
-                    self.convert_error = None;
-                }
-            }
+            let modified = !self.read_only && self.is_modified();
+            // On a narrow editor the two Copy buttons go: the right-click
+            // menu has them too.
+            let roomy = self.read_only || ui.available_width() >= crate::panes::z(760.0);
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 if self.panes != Panes::Hex {
                     ui.checkbox(&mut self.wrap, "Wrap");
                 }
                 if !self.read_only {
+                    if let Some(on) = &mut self.url_typing {
+                        ui.checkbox(on, "URL-encode").on_hover_text(
+                            "URL-encode what you type in the text: a space becomes %20, & \
+                             becomes %26. Enter and pasted text stay as they are.",
+                        );
+                    }
                     ui.checkbox(&mut self.enter_crlf, "Enter = CR LF")
                         .on_hover_text("Enter types CR LF instead of a bare LF. Existing bytes are never changed.");
                     if ui
@@ -802,22 +868,37 @@ impl ByteEditor {
                 {
                     self.send_to_decoder();
                 }
-                if ui
+                if roomy
+                    && ui
                     .button("Copy hex")
                     .on_hover_text("Copy the selection (or everything) as hex")
                     .clicked()
                 {
                     ui.ctx().copy_text(hex_string(self.selected_bytes()));
                 }
-                if ui
+                if roomy
+                    && ui
                     .button("Copy text")
                     .on_hover_text("Copy the selection (or everything) as UTF-8 text, invalid bytes replaced")
                     .clicked()
                 {
                     ui.ctx().copy_text(bytes::lossy(self.selected_bytes()));
                 }
+                // What the buttons leave free: cut off, never under them.
+                ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                    if modified {
+                        ui.label(egui::RichText::new("modified").small().color(MARKER));
+                    }
+                    ui.add(egui::Label::new(egui::RichText::new(status).small()).truncate());
+                });
             });
         });
+        if let Some(e) = &self.convert_error {
+            let r = ui.label(egui::RichText::new(format!("⚠ {e}")).small().color(MARKER));
+            if r.on_hover_text("Click to hide").clicked() {
+                self.convert_error = None;
+            }
+        }
         self.refresh_hits();
         // The panes take the space left above the Find bar, which sits at
         // the bottom like a find bar in a browser or Burp's message editor.
@@ -1188,6 +1269,16 @@ impl ByteEditor {
             self.find.focus = true;
             ui.close();
         }
+        if self.rules
+            && ui
+                .add_enabled(has_sel, egui::Button::new("Match and replace…"))
+                .on_hover_text("A new proxy rule that matches the selection, to fill in and save")
+                .on_disabled_hover_text("Select the text the rule should match first")
+                .clicked()
+        {
+            self.rule = Some(self.sel.start.min(n)..self.sel.end.min(n));
+            ui.close();
+        }
         if !self.read_only {
             ui.separator();
             ui.menu_button("Convert selection", |ui| {
@@ -1236,6 +1327,9 @@ impl ByteEditor {
                     changed |= self.wrap_in_tag(t);
                 }
             }
+            if let Some(on) = self.oast {
+                self.oast_menu(ui, on);
+            }
             if let Some(lib) = self.payloads.clone().filter(|l| !l.groups.is_empty()) {
                 {
                     let mut pick: Option<Vec<u8>> = None;
@@ -1278,6 +1372,67 @@ impl ByteEditor {
             }
         }
         changed
+    }
+
+    /// **Insert OAST payload**: a fresh callback address in place of the
+    /// selection, or at the cursor.
+    fn oast_menu(&mut self, ui: &mut egui::Ui, on: bool) {
+        ui.add_enabled_ui(on, |ui| {
+            ui.menu_button("Insert OAST payload", |ui| {
+                for (label, host) in [("As a URL", false), ("As a host name", true)] {
+                    if ui.button(label).clicked() {
+                        let n = self.buf.len();
+                        self.oast_ask = Some(OastAsk {
+                            host,
+                            range: self.sel.start.min(n)..self.sel.end.min(n),
+                            generation: self.generation,
+                        });
+                        ui.close();
+                    }
+                }
+            })
+            .response
+            .on_hover_text(
+                "A new address of your OAST provider; who calls it shows in the Collaborator",
+            )
+            .on_disabled_hover_text(
+                "The module Collaborator (OAST) is off: switch it on in Project > Modules",
+            );
+        });
+    }
+
+    /// With the **URL-encode** switch on, turn the characters typed into
+    /// the focused text pane into their URL encoding before it takes them.
+    fn encode_typing(&self, ui: &egui::Ui, id: egui::Id) {
+        if self.url_typing != Some(true) || !ui.memory(|m| m.has_focus(id)) {
+            return;
+        }
+        let encoded = |t: &str| -> String {
+            let mut out = String::new();
+            for c in t.chars() {
+                let mut b = [0; 4];
+                let c = c.encode_utf8(&mut b);
+                if self.section_signs && c == "§" {
+                    // A payload marker, not text of the request.
+                    out.push('§');
+                } else {
+                    let e = oxytalon_codec::text::url_encode_component(c.as_bytes());
+                    out.push_str(&String::from_utf8_lossy(&e));
+                }
+            }
+            out
+        };
+        ui.input_mut(|i| {
+            for e in &mut i.events {
+                if let egui::Event::Text(t) | egui::Event::Ime(egui::ImeEvent::Commit(t)) = e
+                    // Some systems send Enter as text.
+                    && t != "\n"
+                    && t != "\r"
+                {
+                    *t = encoded(t);
+                }
+            }
+        });
     }
 
     fn text_pane(&mut self, ui: &mut egui::Ui) -> bool {
@@ -1358,6 +1513,9 @@ impl ByteEditor {
             .show(ui, |ui| {
                 if !read_only && self.exact_paste(ui, id) {
                     changed = true;
+                }
+                if !read_only {
+                    self.encode_typing(ui, id);
                 }
                 let mut edit_text = self.buf.text().to_string();
                 let mut view_text: &str = self.buf.text();
@@ -2080,6 +2238,45 @@ mod tests {
         assert!(!frame(&ctx, &mut e, &[("U", false)]));
         assert_eq!(e.bytes(), b"a b");
         assert!(e.convert_error.is_none());
+    }
+
+    #[test]
+    fn typing_is_url_encoded_only_while_the_switch_is_on() {
+        let ctx = egui::Context::default();
+        let mut e = ByteEditor::new("m", false)
+            .with_url_typing()
+            .with_section_signs();
+        e.set(Vec::new());
+        let type_in = |e: &mut ByteEditor, event: egui::Event| {
+            for events in [vec![], vec![event]] {
+                let input = egui::RawInput {
+                    events,
+                    ..Default::default()
+                };
+                let mut out = ctx.run_ui(input, |ui| {
+                    let id = ui.make_persistent_id(("raw-text", e.salt));
+                    ui.memory_mut(|m| m.request_focus(id));
+                    e.text_pane(ui);
+                });
+                out.textures_delta.clear();
+            }
+        };
+        let text = |t: &str| egui::Event::Text(t.into());
+        type_in(&mut e, text("a &"));
+        assert_eq!(e.bytes(), b"a &");
+        e.set(Vec::new());
+        e.url_typing = Some(true);
+        type_in(&mut e, text("a &\u{e9}\u{a7}"));
+        assert_eq!(e.bytes(), "a%20%26%C3%A9\u{a7}".as_bytes());
+    }
+
+    #[test]
+    fn a_click_in_the_menu_is_handed_over_once() {
+        let mut e = ByteEditor::new("m", false).with_rules();
+        e.rule = Some(1..2);
+        assert_eq!(e.take_rule(), Some(1..2));
+        assert_eq!(e.take_rule(), None);
+        assert!(!e.is_read_only() && ByteEditor::new("r", true).is_read_only());
     }
 
     #[test]

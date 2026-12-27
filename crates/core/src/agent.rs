@@ -411,6 +411,13 @@ pub enum Action {
     SuppressRulesSet(Vec<oxytalon_store::SuppressRule>),
     /// Replace the interception rule tables.
     InterceptRulesSet(crate::intercept_rules::InterceptRules),
+    /// Leave a host or file extension out of what intercept holds.
+    InterceptSkip(crate::intercept_rules::Skip),
+    /// Forward (unchanged) or drop several held messages.
+    InterceptRelease {
+        ids: Vec<u64>,
+        drop: bool,
+    },
     /// Enable or disable a passive check.
     CheckSet {
         id: String,
@@ -655,6 +662,9 @@ impl Action {
             Action::HighlightRulesSet(_) => "highlight.rules.set",
             Action::SuppressRulesSet(_) => "findings.suppress.set",
             Action::InterceptRulesSet(_) => "intercept.rules.set",
+            Action::InterceptSkip(_) => "intercept.rules.skip",
+            Action::InterceptRelease { drop: true, .. } => "intercept.drop_many",
+            Action::InterceptRelease { .. } => "intercept.forward_many",
             Action::CheckSet { enabled: true, .. } => "scan.check.enable",
             Action::CheckSet { .. } => "scan.check.disable",
             Action::ModuleSet { .. } => "modules.set",
@@ -685,6 +695,7 @@ pub enum Outcome {
     Intercept(InterceptSettings),
     /// A held message was forwarded or dropped.
     Released(HeldItem),
+    ReleasedMany(crate::hooks::ReleasedMany),
     Rule(MatchReplaceRule),
     Rules {
         rules: Vec<MatchReplaceRule>,
@@ -2484,6 +2495,42 @@ impl Engine {
                 ),
                 serde_json::json!({ "module": id, "enabled": enabled }),
             ),
+            Action::InterceptSkip(skip) => {
+                self.intercept_rules()?.rules.without(skip)?;
+                (
+                    format!("stop intercept from holding {}", skip.describe()),
+                    serde_json::json!({ "skip": skip }),
+                )
+            }
+            Action::InterceptRelease { ids, drop } => {
+                let items = ids
+                    .iter()
+                    .map(|id| self.intercepted_item(*id))
+                    .collect::<Result<Vec<_>, _>>()?;
+                let lines: Vec<String> = items
+                    .iter()
+                    .map(|i| {
+                        format!(
+                            "#{} {} {}://{}:{} {}",
+                            i.id,
+                            held_kind(i),
+                            i.scheme,
+                            i.host,
+                            i.port,
+                            first_line(&i.raw)
+                        )
+                    })
+                    .collect();
+                (
+                    format!(
+                        "{} {} held message(s): {}",
+                        if *drop { "drop" } else { "forward unchanged" },
+                        items.len(),
+                        lines.join("; ")
+                    ),
+                    serde_json::json!({ "items": ids, "messages": lines, "drop": drop }),
+                )
+            }
             Action::InterceptRulesSet(rules) => (
                 format!(
                     "replace the interception rules (requests: {}; responses: {}; at start: {})",
@@ -3406,6 +3453,20 @@ impl Engine {
                 blocking(Box::new(move |e| {
                     e.set_module_enabled(&a, &id, enabled)
                         .map(|m| Outcome::Module(Box::new(m)))
+                }))
+                .await
+            }
+            Action::InterceptSkip(skip) => {
+                blocking(Box::new(move |e| {
+                    e.skip_intercept(&a, &skip)
+                        .map(|r| Outcome::InterceptRules(Box::new(r)))
+                }))
+                .await
+            }
+            Action::InterceptRelease { ids, drop } => {
+                blocking(Box::new(move |e| {
+                    e.release_intercepted(&a, &ids, drop)
+                        .map(Outcome::ReleasedMany)
                 }))
                 .await
             }

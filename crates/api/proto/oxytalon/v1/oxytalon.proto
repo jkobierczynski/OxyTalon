@@ -319,6 +319,9 @@ service OxyTalon {
   rpc ForwardIntercepted(ForwardInterceptedRequest) returns (InterceptedItem);
   // Drop a held message; the proxy answers the client itself.
   rpc DropIntercepted(DropInterceptedRequest) returns (InterceptedItem);
+  // Forward (unchanged) or drop several held messages, or everything held.
+  // Each is audited as its own `intercept.forward` or `intercept.drop`.
+  rpc ReleaseIntercepted(ReleaseInterceptedRequest) returns (ReleaseInterceptedReply);
   // Interception rules: which requests and responses intercept holds (Burp's
   // request/response interception rules), and whether intercept comes back
   // on at start. A project setting; the defaults until changed.
@@ -326,6 +329,10 @@ service OxyTalon {
   // Replace both tables (checked first). Audited `intercept.rules.set`;
   // agents need approval (class Change).
   rpc SetInterceptRules(InterceptRules) returns (InterceptRulesReply);
+  // "Don't intercept this": leave one host or file extension out of what
+  // both tables hold. What is held already stays held. Audited
+  // `intercept.rules.set`; agents need approval (class Change).
+  rpc SkipIntercept(SkipInterceptRequest) returns (InterceptRulesReply);
 
   // Match-and-replace rules, applied in order to every proxied message.
   rpc ListMatchReplaceRules(ListMatchReplaceRulesRequest) returns (MatchReplaceRules);
@@ -4218,6 +4225,14 @@ message InterceptRulesReply {
   // The default tables, for a "reset" in clients.
   InterceptRules default_rules = 3;
 }
+message SkipInterceptRequest {
+  oneof what {
+    // A host name or address, exactly (its subdomains are still held).
+    string host = 1;
+    // A file extension without the dot, such as "png".
+    string file_extension = 2;
+  }
+}
 message InterceptSettings {
   bool enabled = 1;
   // A flow query; only matching messages are held. Unset holds everything.
@@ -4264,6 +4279,9 @@ message InterceptedItem {
   // opcode ("text" or "binary"), `target` the handshake path, and
   // `http_version` "WebSocket". Forward an edited payload as `raw`.
   bool websocket = 15;
+  // The target's file extension, lower case, without the dot; empty when it
+  // has none (`SkipInterceptRequest.file_extension`).
+  string file_extension = 16;
 }
 message ForwardInterceptedRequest {
   uint64 id = 1;
@@ -4278,6 +4296,18 @@ message ForwardInterceptedRequest {
   bool decoded = 4;
 }
 message DropInterceptedRequest { uint64 id = 1; }
+message ReleaseInterceptedRequest {
+  repeated uint64 ids = 1;
+  // Everything held at this moment (then without ids).
+  bool all = 2;
+  // Drop them instead of forwarding them.
+  bool drop = 3;
+}
+message ReleaseInterceptedReply {
+  repeated uint64 released = 1;
+  // Not held any more when their turn came.
+  repeated uint64 gone = 2;
+}
 
 message ListMatchReplaceRulesRequest {}
 message MatchReplaceRules { repeated MatchReplaceRule rules = 1; }
@@ -4467,6 +4497,9 @@ message CreateReplaySessionRequest {
     // Copy this flow's target and request bytes.
     int64 flow_id = 2;
     RawReplaySource raw = 3;
+    // A pasted URL or curl command. It is only read: nothing is run and no
+    // file it names is opened.
+    string text = 5;
   }
   // Put the session into this collection.
   string collection = 4;
@@ -4479,7 +4512,11 @@ message RawReplaySource {
   // "HTTP/1.1" when unset.
   optional string http_version = 4;
 }
-message ReplaySessionReply { ReplaySession session = 1; }
+message ReplaySessionReply {
+  ReplaySession session = 1;
+  // What a pasted curl command asked for that the request does not carry.
+  repeated string notes = 2;
+}
 message ListReplaySessionsRequest {}
 message ListReplaySessionsReply { repeated ReplaySession sessions = 1; }
 message GetReplaySessionRequest { string session = 1; }

@@ -2,7 +2,7 @@
 //! the intercept queue, and the error log. Every method is a pure state
 //! change, so it is unit tested without a window or a daemon.
 
-use std::collections::{HashSet, VecDeque};
+use std::collections::{BTreeSet, HashSet, VecDeque};
 
 use oxytalon_api::pb;
 
@@ -348,10 +348,13 @@ impl InterceptQueue {
     }
 
     /// The item after `id` in the queue (or the one before, if last), to
-    /// select once `id` is released.
-    pub fn neighbour(&self, id: u64) -> Option<u64> {
-        let after = self.items.iter().find(|i| i.id > id).map(|i| i.id);
-        after.or_else(|| self.items.iter().rev().find(|i| i.id < id).map(|i| i.id))
+    /// select once `id` is released; those `leaving` too are passed over.
+    pub fn neighbour(&self, id: u64, leaving: &BTreeSet<u64>) -> Option<u64> {
+        let stay = || {
+            let ids = self.items.iter().map(|i| i.id);
+            ids.filter(|i| !leaving.contains(i))
+        };
+        stay().find(|&i| i > id).or(stay().rfind(|&i| i < id))
     }
 
     pub fn contains(&self, id: u64) -> bool {
@@ -834,8 +837,13 @@ mod tests {
         assert_eq!(q.items[0].scheme, "https");
         q.on_held(&held(3));
         q.on_held(&held(5));
-        assert_eq!(q.neighbour(3), Some(5));
-        assert_eq!(q.neighbour(5), Some(3));
+        let none = BTreeSet::new();
+        assert_eq!(q.neighbour(3, &none), Some(5));
+        assert_eq!(q.neighbour(5, &none), Some(3));
+        // Released together: the one that stays is shown, or none.
+        assert_eq!(q.neighbour(1, &BTreeSet::from([1, 3])), Some(5));
+        assert_eq!(q.neighbour(3, &BTreeSet::from([5])), Some(1));
+        assert_eq!(q.neighbour(3, &BTreeSet::from([1, 5])), None);
         q.on_released(5);
         q.on_held(&held(5));
         assert!(!q.contains(5), "a released id never comes back");

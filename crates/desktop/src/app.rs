@@ -70,6 +70,7 @@ mod pipes;
 mod playbooks;
 mod pools;
 mod proxy_settings;
+mod quick;
 mod render_view;
 mod replay_options;
 mod replay_sends;
@@ -264,17 +265,17 @@ struct Place {
     ext: Option<String>,
 }
 
-/// The sessions a click on `id` marks: a plain click marks only it,
+/// The rows a click on `id` marks: a plain click marks only it,
 /// Ctrl (Cmd) toggles it, Shift adds the range from `anchor` in list order.
-fn mark_sessions(
-    marked: &mut std::collections::BTreeSet<i64>,
-    order: &[i64],
-    anchor: Option<i64>,
-    id: i64,
+fn mark_rows<T: Copy + Ord>(
+    marked: &mut std::collections::BTreeSet<T>,
+    order: &[T],
+    anchor: Option<T>,
+    id: T,
     toggle: bool,
     range: bool,
 ) {
-    let pos = |x: i64| order.iter().position(|&o| o == x);
+    let pos = |x: T| order.iter().position(|&o| o == x);
     if range && let (Some(a), Some(b)) = (anchor.and_then(pos), pos(id)) {
         let (lo, hi) = (a.min(b), a.max(b));
         marked.extend(&order[lo..=hi]);
@@ -523,6 +524,8 @@ pub struct App {
     /// Request versions (Repeater-style tabs) for the selected session,
     /// client-side only.
     replay_versions: crate::versions::Versions,
+    /// Marked held messages, and what the message editors asked for.
+    quick: quick::Quick,
     /// Sessions marked in the list (Ctrl/Shift+click) for deleting.
     replay_marked: std::collections::BTreeSet<i64>,
     /// Sessions waiting for the delete confirmation.
@@ -690,8 +693,10 @@ impl App {
             held_selected: None,
             held_item: None,
             held_editor: ByteEditor::new("held", false)
+                .with_url_typing()
                 .with_decoder_button()
-                .with_pipes(),
+                .with_pipes()
+                .with_rules(),
             held_panes: Default::default(),
             held_pane_tabs: msg_panes::PaneTabs::new("held-pane"),
             panes_settings: Default::default(),
@@ -717,9 +722,11 @@ impl App {
             replay_selected: None,
             replay: None,
             replay_editor: ByteEditor::new("replay", false)
+                .with_url_typing()
                 .with_pane(crate::theme::MessagePane::Request)
                 .with_decoder_button()
                 .with_pipes()
+                .with_rules()
                 .with_tags_button()
                 .with_method_change(),
             replay_sends: Default::default(),
@@ -727,6 +734,7 @@ impl App {
             replay_grpc: Default::default(),
             replay_grpc_for: None,
             replay_versions: Default::default(),
+            quick: Default::default(),
             replay_marked: Default::default(),
             replay_confirm_delete: None,
             replay_defaults: oxytalon_api::convert::replay_settings_to_pb(
@@ -739,7 +747,8 @@ impl App {
             response_view: ByteEditor::new("replay-response", true)
                 .with_pane(crate::theme::MessagePane::Response)
                 .with_decoder_button()
-                .with_pipes(),
+                .with_pipes()
+                .with_rules(),
             response_title: String::new(),
             response_shown: None,
             diff_a: String::new(),
@@ -895,6 +904,7 @@ impl App {
         self.held_selected = None;
         self.held_item = None;
         self.sessions.clear();
+        self.quick = Default::default();
         self.replay_marked.clear();
         self.replay_confirm_delete = None;
         self.replay_selected = None;
@@ -1042,8 +1052,8 @@ impl App {
                 }
             }
             K::InterceptReleased(r) => {
-                let next = self.queue.neighbour(r.id);
                 self.queue.on_released(r.id);
+                let next = self.quick.on_released(&self.queue, r.id);
                 if self.held_selected == Some(r.id) {
                     if r.action == "abandoned" {
                         self.log.info(format!(
@@ -1203,6 +1213,7 @@ impl App {
                 self.log
                     .info(format!("{action} held {} #{}", it.direction, it.id));
             }
+            Reply::ReleasedMany(n, gone, drop) => self.released_many(n, gone, drop),
             Reply::Rules(rules) => {
                 self.rules = rules;
             }
@@ -1218,11 +1229,12 @@ impl App {
                 }
             }
             Reply::ReplaySessions(s) => self.sessions = s,
-            Reply::ReplayCreated(s) => {
-                self.log.info(format!("replay session {} created", s.name));
-                self.view = View::Replay;
-                self.select_session(s.id);
-                self.backend.list_replay();
+            Reply::ReplayCreated(s) => self.replay_created(s),
+            Reply::ReplayPasted(s, notes) => {
+                for n in notes {
+                    self.log.info(format!("pasted request: {n}"));
+                }
+                self.replay_created(s);
             }
             Reply::ReplaySession(r) => {
                 let same = self
@@ -3875,6 +3887,7 @@ impl App {
             }
             ui.separator();
             ui.label(format!("{} held", self.queue.items.len()));
+            self.queue_buttons(ui);
         });
         ui.separator();
         crate::panes::Pane::left("held-queue")
@@ -3898,6 +3911,11 @@ impl App {
                     self.held_selected,
                 );
                 let mut pick = keys.pick;
+                if pick.is_some() {
+                    // A key moves the selection alone, like a plain click.
+                    self.quick.held_marked.clear();
+                }
+                let mut asked = None;
                 egui::ScrollArea::vertical()
                     .auto_shrink(false)
                     .show(ui, |ui| {
@@ -3936,17 +3954,23 @@ impl App {
                                 )
                             };
                             let r = ui.selectable_label(
-                                Some(it.id) == self.held_selected,
+                                self.quick.is_marked(it.id, self.held_selected),
                                 RichText::new(label).monospace(),
                             );
                             keys.row(it.id, &r);
                             if r.clicked() {
                                 pick = Some(it.id);
                             }
+                            if let Some(ask) = self.quick.held_menu(&r, it) {
+                                asked = Some(ask);
+                            }
                         }
                     });
                 if let Some(id) = pick {
-                    self.select_held(id);
+                    self.pick_held(ui, id);
+                }
+                if let Some(ask) = asked {
+                    self.held_asked(ask);
                 }
             });
         let Some(id) = self.held_selected else {
@@ -3955,21 +3979,20 @@ impl App {
         };
         ui.horizontal(|ui| match &self.held_item {
             Some(it) => {
-                ui.label(
-                    RichText::new(format!(
-                        "#{id} {} {} {}://{}:{}{} · {} · {} bytes",
-                        it.direction,
-                        it.method,
-                        it.scheme,
-                        it.host,
-                        it.port,
-                        path_and_query(&it.target).unwrap_or(&it.target),
-                        it.http_version,
-                        it.raw_len
-                    ))
-                    .strong()
-                    .monospace(),
+                let title = format!(
+                    "#{id} {} {} {}://{}:{}{} · {} · {} bytes",
+                    it.direction,
+                    it.method,
+                    it.scheme,
+                    it.host,
+                    it.port,
+                    path_and_query(&it.target).unwrap_or(&it.target),
+                    it.http_version,
+                    it.raw_len
                 );
+                // One line, whole on hover: a long URL would push the
+                // Inspector off screen.
+                ui.add(egui::Label::new(RichText::new(title).strong().monospace()).truncate());
             }
             None => {
                 ui.label("Loading…");
@@ -4140,7 +4163,9 @@ impl App {
             } else {
                 (Some(&mut self.held_editor), None)
             };
-            self.held_inspector.show(ui, "held-inspector", req, resp);
+            let plain = self.held_decoded;
+            self.held_inspector
+                .show(ui, "held-inspector", req, resp, plain);
         }
         if !websocket && let Some(item) = &self.held_item {
             self.held_panes.poll(ui.ctx(), &self.backend);
@@ -4516,7 +4541,7 @@ impl App {
             .default_size(300.0)
             .show(ui, |ui| {
                 ui.set_min_size(ui.available_size());
-                ui.horizontal(|ui| {
+                ui.horizontal_wrapped(|ui| {
                     ui.strong("Sessions");
                     let from = self.selected_flow;
                     if ui
@@ -4535,6 +4560,18 @@ impl App {
                         && let Some(id) = from
                     {
                         self.backend.create_replay(id);
+                    }
+                    if ui
+                        .button("Paste URL or curl")
+                        .on_hover_text(self.keymap.tip(
+                            "A new session from what is on the clipboard: a URL, a curl command \
+                             (as a browser's developer tools copy it) or a whole request. \
+                             Nothing is sent.",
+                            "replay.paste",
+                        ))
+                        .clicked()
+                    {
+                        self.replay_paste();
                     }
                     let n = if self.replay_marked.is_empty() {
                         usize::from(self.replay_selected.is_some())
@@ -4631,7 +4668,7 @@ impl App {
                     if self.replay_marked.is_empty() {
                         self.replay_marked.extend(anchor);
                     }
-                    mark_sessions(&mut self.replay_marked, &order, anchor, id, toggle, range);
+                    mark_rows(&mut self.replay_marked, &order, anchor, id, toggle, range);
                     // Ctrl-clicking the open session off keeps it open.
                     if !(toggle && !self.replay_marked.contains(&id)) {
                         self.select_session(id);
@@ -4767,8 +4804,14 @@ impl App {
                 Some(_) => &mut self.replay_sends.view,
                 None => &mut self.replay_editor,
             };
-            self.replay_inspector
-                .show(ui, "replay-inspector", Some(request), response);
+            let before =
+                self.replay_inspector
+                    .show(ui, "replay-inspector", Some(request), response, false);
+            if let Some(before) = before {
+                // ◀ Back returns to the request as it was.
+                self.replay_versions.snapshot(&before);
+                self.replay_versions.snapshot(self.replay_editor.bytes());
+            }
         }
         if self.config.replay_columns {
             // Request left, response right, split by a handle the person
@@ -5482,6 +5525,10 @@ impl App {
         let tags = self.modules.shows("transform");
         self.replay_editor.tags_button = tags;
         self.fuzzer.cur_mut().editor.tags_button = tags;
+        let oast = Some(self.modules.enabled("oast"));
+        self.held_editor.oast = oast;
+        self.replay_editor.oast = oast;
+        self.fuzzer.cur_mut().editor.oast = oast;
         match self.view {
             View::History => self.history_view(ui),
             View::Proxy => self.intercept_view(ui),
@@ -5532,6 +5579,7 @@ impl App {
         self.palette_window(&ctx);
         self.decoder_pickup();
         self.pipes_update(&ctx);
+        self.quick_update();
         self.verify_poll();
         self.verify_dialogs(&ctx);
         self.active_dialog(&ctx);
@@ -5721,15 +5769,15 @@ mod tests {
     fn sessions_are_marked_by_click_ctrl_and_shift() {
         let order = [10, 11, 12, 13];
         let mut m = std::collections::BTreeSet::new();
-        mark_sessions(&mut m, &order, None, 11, false, false);
+        mark_rows(&mut m, &order, None, 11, false, false);
         assert_eq!(m.iter().copied().collect::<Vec<_>>(), [11]);
-        mark_sessions(&mut m, &order, Some(11), 13, true, false);
+        mark_rows(&mut m, &order, Some(11), 13, true, false);
         assert_eq!(m.iter().copied().collect::<Vec<_>>(), [11, 13]);
-        mark_sessions(&mut m, &order, Some(11), 13, true, false);
+        mark_rows(&mut m, &order, Some(11), 13, true, false);
         assert_eq!(m.iter().copied().collect::<Vec<_>>(), [11]);
-        mark_sessions(&mut m, &order, Some(10), 12, false, true);
+        mark_rows(&mut m, &order, Some(10), 12, false, true);
         assert_eq!(m.iter().copied().collect::<Vec<_>>(), [10, 11, 12]);
-        mark_sessions(&mut m, &order, Some(10), 13, false, false);
+        mark_rows(&mut m, &order, Some(10), 13, false, false);
         assert_eq!(m.iter().copied().collect::<Vec<_>>(), [13]);
     }
 

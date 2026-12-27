@@ -1419,3 +1419,115 @@ async fn a_rule_is_tried_on_a_stored_flow() {
     assert!(h.engine.match_replace_rules().unwrap().is_empty());
     assert_eq!(seen.lock().unwrap().len(), 1);
 }
+
+/// "Don't intercept this", and releasing several held messages at once.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_host_or_type_is_left_alone_and_several_messages_are_released() {
+    use oxytalon_core::agent::{Action, Performed};
+    use oxytalon_core::intercept_rules::Skip;
+    let (origin, seen) = plain_origin().await;
+    let mut h = start().await;
+    let port = origin.port();
+    let on = InterceptSettings {
+        enabled: true,
+        filter: None,
+        responses: false,
+        websockets: false,
+    };
+    h.engine.set_intercept(&me(), on).unwrap();
+    let proxy = h.proxy;
+    let send = |host: &str, path: &str| {
+        let req = format!("GET http://{host}:{port}{path} HTTP/1.1\r\nHost: {host}:{port}\r\n\r\n");
+        tokio::spawn(async move {
+            let mut c = TcpStream::connect(proxy).await.unwrap();
+            c.write_all(req.as_bytes()).await.unwrap();
+            read_response(&mut c).await
+        })
+    };
+    let rules_set = |h: &Harness| {
+        let log = h.engine.audit(100).unwrap();
+        log.iter()
+            .filter(|a| a.action == "intercept.rules.set")
+            .count()
+    };
+
+    // Three are held; two are forwarded with an id that is long gone.
+    let mut clients = Vec::new();
+    let mut ids = Vec::new();
+    for path in ["/one", "/two", "/three.report"] {
+        clients.push(send("localhost", path));
+        ids.push(held(&mut h).await);
+    }
+    let r = h
+        .engine
+        .release_intercepted(&me(), &[ids[0], 9999, ids[1]], false)
+        .unwrap();
+    assert_eq!((r.released, r.gone), (vec![ids[0], ids[1]], vec![9999]));
+    let third = clients.pop().unwrap();
+    for c in clients {
+        assert_eq!(c.await.unwrap().0, 200);
+    }
+    // An agent drops the third only once a person agrees.
+    let agent = Origin::Agent("icpt".into());
+    let drop_it = Action::InterceptRelease {
+        ids: vec![ids[2]],
+        drop: true,
+    };
+    let Performed::Pending(a) = h.engine.perform(&agent, drop_it).await.unwrap() else {
+        panic!("expected approval")
+    };
+    assert!(h.engine.intercepted_item(ids[2]).is_ok(), "still held");
+    assert!(
+        h.engine
+            .approve(&me(), a.id)
+            .await
+            .unwrap()
+            .outcome
+            .unwrap()
+            .ok
+    );
+    assert_eq!(third.await.unwrap().0, 403);
+    assert_eq!(seen.lock().unwrap().len(), 2, "the dropped one never left");
+    let log = h.engine.audit(100).unwrap();
+    let count = |action: &str| log.iter().filter(|a| a.action == action).count();
+    assert_eq!(
+        (count("intercept.forward"), count("intercept.drop")),
+        (2, 1)
+    );
+
+    // A file type is left alone; other requests of the host are held.
+    let ext = Skip::FileExtension("report".into());
+    h.engine.skip_intercept(&me(), &ext).unwrap();
+    assert_eq!(send("localhost", "/a.report").await.unwrap().0, 200);
+    let client = send("localhost", "/four");
+    let id = held(&mut h).await;
+    let target = h.engine.intercepted_item(id).unwrap().target;
+    assert!(target.ends_with("/four"), "{target}");
+    h.engine.release_intercepted(&me(), &[id], false).unwrap();
+    assert_eq!(client.await.unwrap().0, 200);
+    // The same again writes nothing.
+    let before = rules_set(&h);
+    h.engine.skip_intercept(&me(), &ext).unwrap();
+    assert_eq!(rules_set(&h), before);
+
+    // A host, by an agent: only with approval.
+    let skip = Action::InterceptSkip(Skip::Host("localhost".into()));
+    let Performed::Pending(a) = h.engine.perform(&agent, skip).await.unwrap() else {
+        panic!("expected approval")
+    };
+    assert_eq!(rules_set(&h), before, "nothing changed yet");
+    let done = h.engine.approve(&me(), a.id).await.unwrap();
+    assert!(done.outcome.unwrap().ok);
+    assert_eq!(send("localhost", "/five").await.unwrap().0, 200);
+
+    // What is no host and no extension is refused.
+    for bad in ["", "a b", "x/y"] {
+        assert!(
+            h.engine
+                .skip_intercept(&me(), &Skip::Host(bad.into()))
+                .is_err()
+        );
+        let ext = Skip::FileExtension(bad.into());
+        assert!(h.engine.skip_intercept(&me(), &ext).is_err());
+    }
+}

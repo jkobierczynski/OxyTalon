@@ -289,6 +289,20 @@ impl InterceptRules {
         }
     }
 
+    /// The tables with `skip` left out of what they hold. A row at the end
+    /// would join the last `or` group only, so every enabled group gets one
+    /// that says "and not"; a table that holds everything gets it as its
+    /// only enabled row. Groups that say so already stay as they are, and so
+    /// do response groups that only hold responses to held requests.
+    pub fn without(&self, skip: &Skip) -> Result<Self, Error> {
+        let row = skip.row()?;
+        let mut out = self.clone();
+        exclude(&mut out.request, &row);
+        exclude(&mut out.response, &row);
+        out.compile()?;
+        Ok(out)
+    }
+
     /// Check both tables and compile them.
     pub fn compile(&self) -> Result<CompiledRules, Error> {
         Ok(CompiledRules {
@@ -299,6 +313,80 @@ impl InterceptRules {
                 fix_newlines: self.fix_newlines,
             },
         })
+    }
+}
+
+/// What intercept is told to leave alone ("don't intercept this host").
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Skip {
+    /// This host name or address, exactly.
+    Host(String),
+    /// Paths with this file extension (without the dot).
+    FileExtension(String),
+}
+
+impl Skip {
+    fn row(&self) -> Result<InterceptRule, Error> {
+        let (field, value) = match self {
+            Skip::Host(h) => (RuleField::Domain, h.trim()),
+            Skip::FileExtension(e) => (RuleField::FileExtension, e.trim().trim_start_matches('.')),
+        };
+        let ok = |c: char| !c.is_whitespace() && !c.is_control() && !"/?#".contains(c);
+        if value.is_empty() || !value.chars().all(ok) {
+            return Err(Error::invalid(match self {
+                Skip::Host(_) => "give the host to leave alone, such as cdn.example.com",
+                Skip::FileExtension(_) => "give the file extension to leave alone, such as png",
+            }));
+        }
+        let cond = format!("^{}$", regex::escape(&value.to_lowercase()));
+        Ok(rule(true, Join::And, field, true, &cond))
+    }
+
+    pub fn describe(&self) -> String {
+        match self {
+            Skip::Host(h) => format!("host {h}"),
+            Skip::FileExtension(e) => format!("file extension {e}"),
+        }
+    }
+}
+
+/// The file extension of a request target, lower case, without the dot;
+/// empty when it has none.
+pub fn file_extension(target: &str) -> String {
+    let path_query = path_query(target);
+    let path = path_query.split(['?', '#']).next().unwrap_or_default();
+    let last = path.rsplit('/').next().unwrap_or_default();
+    match last.rsplit_once('.') {
+        Some((_, ext)) => ext.to_ascii_lowercase(),
+        None => String::new(),
+    }
+}
+
+/// Add `row` to every enabled group of `table` that lacks it.
+fn exclude(table: &mut Vec<InterceptRule>, row: &InterceptRule) {
+    let enabled: Vec<usize> = (0..table.len()).filter(|i| table[*i].enabled).collect();
+    if enabled.is_empty() {
+        table.push(row.clone());
+        return;
+    }
+    let mut groups: Vec<Vec<usize>> = Vec::new();
+    for i in enabled {
+        match groups.last_mut() {
+            Some(g) if table[i].join == Join::And => g.push(i),
+            _ => groups.push(vec![i]),
+        }
+    }
+    // From the end, so the positions before stay right.
+    for g in groups.into_iter().rev() {
+        let has = g.iter().any(|i| {
+            let r = &table[*i];
+            (r.field, r.negate, &r.condition) == (row.field, row.negate, &row.condition)
+                || (r.field == RuleField::WasIntercepted && !r.negate)
+        });
+        if !has && let Some(last) = g.last() {
+            table.insert(last + 1, row.clone());
+        }
     }
 }
 
@@ -495,12 +583,7 @@ impl<'a> View<'a> {
     }
 
     fn extension(&self) -> String {
-        let path = self.path_query.split(['?', '#']).next().unwrap_or_default();
-        let last = path.rsplit('/').next().unwrap_or_default();
-        match last.rsplit_once('.') {
-            Some((stem, ext)) if !stem.is_empty() || !ext.is_empty() => ext.to_ascii_lowercase(),
-            _ => String::new(),
-        }
+        file_extension(&self.path_query)
     }
 
     /// Request cookies, or response `Set-Cookie` pairs.
@@ -729,6 +812,17 @@ impl Engine {
         })
     }
 
+    /// Leave a host or a file extension alone from now on. What is held
+    /// already stays held. Agents come through `perform`.
+    pub fn skip_intercept(&self, actor: &Origin, skip: &Skip) -> Result<InterceptRulesView, Error> {
+        let now = self.intercept_rules()?;
+        let rules = now.rules.without(skip)?;
+        if rules == now.rules {
+            return Ok(now);
+        }
+        self.set_intercept_rules(actor, rules)
+    }
+
     /// Go back to the default tables (start-up behaviour kept).
     pub fn reset_intercept_rules(&self, actor: &Origin) -> Result<InterceptRulesView, Error> {
         let on_start = self.intercept_rules()?.rules.on_start;
@@ -742,6 +836,49 @@ impl Engine {
 mod tests {
     use super::*;
     use oxytalon_model::{HookEvent, HttpVersion, Scheme};
+
+    #[test]
+    fn leaving_a_host_alone_holds_in_every_group() {
+        let holds = |r: &InterceptRules, host: &str, target: &str| {
+            let mut m = req(target, "", "a=1");
+            m.host = host.into();
+            r.compile().unwrap().holds(&m)
+        };
+        let host = Skip::Host("CDN.acme.test".into());
+        let mut r = InterceptRules::defaults();
+        r.request[1].enabled = true;
+        r.request[2].enabled = true;
+        let skipped = r.without(&host).unwrap();
+        for target in ["/x", "/x?a=1", "/x.png"] {
+            assert!(!holds(&skipped, "cdn.acme.test", target), "{target}");
+            assert!(holds(&skipped, "app.acme.test", target), "{target}");
+            // The dot is a dot, and a longer name is another host.
+            assert!(holds(&skipped, "cdnxacme.test", target));
+            assert!(holds(&skipped, "a.cdn.acme.test", target));
+        }
+        assert_eq!(skipped.request.len(), r.request.len() + 3);
+        // Responses are held with their requests only, so nothing to add.
+        assert_eq!(skipped.response, r.response);
+        assert_eq!(skipped.without(&host).unwrap(), skipped, "once is enough");
+
+        // A table that holds everything, also with only disabled rows.
+        let mut all = InterceptRules::defaults();
+        all.response.clear();
+        for row in &mut all.request {
+            row.enabled = false;
+        }
+        let png = all.without(&Skip::FileExtension(".PNG".into())).unwrap();
+        assert!(!holds(&png, "app.acme.test", "/a.png?v=1"));
+        assert!(holds(&png, "app.acme.test", "/a.js"));
+        assert_eq!(png.response.len(), 1);
+
+        for bad in ["", " ", "a b", "a/b"] {
+            assert!(all.without(&Skip::Host(bad.into())).is_err(), "{bad:?}");
+        }
+        assert_eq!(file_extension("http://a.test/x/y.Tar.GZ?q=.js"), "gz");
+        assert_eq!(file_extension("http://a.test"), "");
+        assert_eq!(file_extension("/v1.2/users"), "");
+    }
 
     fn req(target: &str, head_extra: &str, body: &str) -> Message {
         Message {

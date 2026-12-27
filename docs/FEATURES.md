@@ -325,10 +325,14 @@ oxytalon intercept forward 7 --raw req.txt --update-content-length   # edited (`
 oxytalon intercept show 7 --raw --decoded > resp.txt  # head as held, body decoded (gzip, br, ... undone)
 oxytalon intercept forward 7 --raw resp.txt --decoded # sent without Content-Encoding, Content-Length set
 oxytalon intercept drop 7                             # the proxy answers the client with a 403
+oxytalon intercept forward 7 9 12                     # several, unchanged; or --all (drop takes the same)
+oxytalon intercept rules skip --host cdn.acme.test    # stop holding this host (or --ext pdf)
 oxytalon intercept off
 ```
 
 Turning intercept off forwards everything held, unchanged; so does stopping the daemon (it waits up to 5 s for those exchanges to finish). A held HTTP/2 stream that its client resets leaves the queue; an HTTP/1.1 client that disconnects is noticed when its message is released. An edited forward changes what was sent, so it is recorded on the flow (original and sent request) and in the audit log as `intercept.forward_edited` with the actor and the flow id; plain forwards and drops are audited as `intercept.forward` and `intercept.drop`. Intercept settings are not saved: every daemon starts with intercept off.
+
+In the desktop app, **Forward all** and **Drop all** act on the messages listed, or on those marked with Ctrl+click and Shift+click. Right-click a held message for **Don't intercept** its host (exactly) or its file type, which adds a row to the interception rules.
 
 To work on a held request in Replay without releasing it, use **Send to Replay** (Ctrl+R; **Send to Intruder** is Ctrl+I) in the desktop app's Intercept view: it creates a replay session from the bytes in the editor, your edits included, while the request stays held. From the CLI: `oxytalon intercept show 7 --raw > req.txt`, then `oxytalon replay new --target https://host --raw req.txt`.
 
@@ -338,7 +342,7 @@ The desktop's **Proxy > Settings** tab (and the same calls from the CLI and the 
 
 | Setting | CLI | What it does |
 | --- | --- | --- |
-| Interception rules | `oxytalon intercept rules list\|add\|edit\|rm\|move\|reset\|on-start\|edits` | Two ordered tables (requests, responses) of `{field, condition, and/or, negate}` rows decide what intercept holds. Defaults skip static files and hold a response only when its request was held. `on-start restore` brings intercept back as it was last set. Edited messages get their `Content-Length` and head ending fixed unless switched off. |
+| Interception rules | `oxytalon intercept rules list\|add\|skip\|edit\|rm\|move\|reset\|on-start\|edits` | Two ordered tables (requests, responses) of `{field, condition, and/or, negate}` rows decide what intercept holds. Defaults skip static files and hold a response only when its request was held. `on-start restore` brings intercept back as it was last set. Edited messages get their `Content-Length` and head ending fixed unless switched off. |
 | Proxy listeners | `oxytalon proxy listeners list\|add\|edit\|rm\|start\|stop` | Up to 16 named listeners, each with its own address, remote access, HTTP/1.1-only switch and CA page; saved rows start with the daemon. |
 | CA certificate | `oxytalon ca show\|export [--key-out]\|import\|regenerate --yes` | Export the project CA with its key, bring your own CA, or make a new one; a running proxy signs with the new CA at once. Local browsers can fetch the certificate from `http://oxytalon/`. |
 | History logging | `oxytalon proxy logging show\|set\|pause\|resume\|reset` | Pause recording, drop out-of-scope flows, store only heads (or nothing) for static assets, and set the capture limit. `Proxy-Connection` and `Proxy-Authorization` never leave the proxy. |
@@ -464,6 +468,7 @@ A replay session holds a target (scheme, host, port, optional SNI override, HTTP
 ```
 oxytalon replay new --from-flow 1234 --name login     # copy a flow's target and request bytes
 oxytalon flows show 1234 --raw request | oxytalon replay new --target https://api.acme.test --raw -
+oxytalon replay new --from-text curl.txt              # a URL or a curl command (only read, never run)
 oxytalon replay show login --raw > req.txt            # edit the bytes in any editor ...
 oxytalon replay edit login --raw req.txt              # ... and load them back
 oxytalon replay edit login --target https://staging.acme.test:8443 --sni api.acme.test
@@ -1433,7 +1438,7 @@ The steps for Linux, macOS and Windows, and what this does not stop, are in [the
 
 The server speaks MCP 2026-07-28 (stateless: each request names its protocol version in `_meta`; `server/discover`) and the earlier revisions back to 2024-11-05 (the `initialize` handshake), newline-delimited JSON-RPC 2.0. Requests run concurrently and `notifications/cancelled` stops one. Logs go to stderr.
 
-**Tools.** 212 built in (plus one per command of each loaded extension), grouped by what they work on (all reads unless marked; *send* = puts traffic on the wire and passes the agent policy; *change* = changes project state and passes the policy):
+**Tools.** 214 built in (plus one per command of each loaded extension), grouped by what they work on (all reads unless marked; *send* = puts traffic on the wire and passes the agent policy; *change* = changes project state and passes the policy):
 
 | Area | Tools |
 |---|---|
@@ -1441,7 +1446,7 @@ The server speaks MCP 2026-07-28 (stateless: each request names its protocol ver
 | Traffic | `flows_query`, `flow_get`, `flows_grep` (matches with context in stored heads and bodies), `flow_source_code` (the code that sent a request of the managed browser, or that is behind a live DOM lead), `dom_leads_list` (what pages did with outside text while a person browsed), `dom_page_state` (the storage names, cookie flags and telling console messages of a page open in the managed browser; never a value), `dom_pauses_list` (where pages of the managed browser stop, and which stand still now; never a value), `flow_diff`, `sitemap`, `project_search` (everything the project holds), `saved_searches_list`, `search_alerts_list`, `audit_tail`, `flows_mark` (change: highlight and comment flows) |
 | Replay | `replay_list`, `replay_get`, `replay_create` (change), `replay_edit`, `replay_settings` (changes), `replay_send` (send) |
 | Message panes | `message_panes_list`, `message_panes_run` |
-| Intercept and rules | `intercept_list`, `intercept_get`, `intercept_forward` (send), `intercept_drop` (change), `rules_list`, `rule_test`, `rule_add`, `rule_set_enabled`, `rule_remove` (changes) |
+| Intercept and rules | `intercept_list`, `intercept_get`, `intercept_forward` (send), `intercept_release` (send), `intercept_drop`, `intercept_skip` (changes), `rules_list`, `rule_test`, `rule_add`, `rule_set_enabled`, `rule_remove` (changes) |
 | Jobs | `fuzz_start`, `fuzz_continue`, `race_start`, `script_start`, `upload_scan_start`, `active_scan_start`, `template_scan_start`, `sequencer_capture` (sends); `jobs_list`, `job_status`, `job_results`, `job_clusters`, `job_cancel`, `jobs_delete` (change); `payloads_list`, `payloads_show`, `resource_pools_list`, `upload_techniques_list`; `active_rules_list`, `templates_list`, `templates_dirs`; `templates_dirs_set` (change) |
 | Findings | `findings_list`, `findings_diff`, `finding_get`, `suppress_rules_list`, `suppress_rules_test`, `suppress_rule_suggest`; `finding_set_status`, `suppress_rules_set` (changes) |
 | Access control | `access_run`, `access_horizontal`, `access_vertical` (sends) |
@@ -1705,11 +1710,11 @@ Limits are enforced by the host: fuel per call, memory, output sizes. A faulting
 
 `oxytalon-desktop --project DIR` (or `--remote ssh://...`) is a gRPC client of the daemon with no engine logic of its own: it starts the daemon if needed and reconnects when it goes away. Each module adds its tab: History, Proxy, Replay, Project, Agent, Findings, Intruder, Dashboard, Site map, Decoder, Transform, Sessions, WebSockets, Imports, API, Crawler, Discovery, Attack surface, Sequencer, Comparer, Auth, JS Miner, Smuggler, DOM, Collaborator, Organizer, Highlighter, Workflows, Logger, and one per extension view. Right-click a tab to move it.
 
-- **Message editor**: exact bytes with text and hex panes, CR LF kept on paste; Pretty (JSON re-indented, minified JavaScript beautified), Raw, Hex and **Render** (the page drawn by a headless browser, offline and without scripts unless you allow them); a **find bar** with regex and case options in every editor (Ctrl+F; in Proxy Ctrl+S, because Ctrl+F forwards there). Ctrl+U, Ctrl+H and Ctrl+B URL-, HTML- and Base64-encode the selection of a message you can edit; with Shift they decode it.
+- **Message editor**: exact bytes with text and hex panes, CR LF kept on paste; Pretty (JSON re-indented, minified JavaScript beautified), Raw, Hex and **Render** (the page drawn by a headless browser, offline and without scripts unless you allow them); a **find bar** with regex and case options in every editor (Ctrl+F; in Proxy Ctrl+S, because Ctrl+F forwards there). Ctrl+U, Ctrl+H and Ctrl+B URL-, HTML- and Base64-encode the selection of a message you can edit; with Shift they decode it. A **URL-encode** switch in the request editors encodes what you type.
 - **gRPC**: a gRPC tab in the flow detail for gRPC and gRPC-Web bodies (messages as JSON with a stored schema, numbered fields without one, the call's status); **Edit as JSON** in Replay and Intercept encodes edited messages back with the schema; the API view's gRPC tab lists services, methods and message types with example messages, and its **gRPC reflection** form fetches a server's schemas.
-- **Inspector**: request and response attributes, query, body and JSON parameters, cookies and headers as name/value rows, URL-decoded.
+- **Inspector**: request and response attributes, query, body and JSON parameters, cookies and headers as name/value rows, URL-decoded. In Replay's request and a held message, click a value to change it: it goes back in encoded for its place, and the rest of the message keeps its bytes.
 - **History**: 27 columns to choose from plus header columns, highlights and comments, multi-select with a bulk menu, copy as curl, Python or PowerShell, follow at the live end; the **filter field** drops down the filters you used before (type to narrow them, ↑/↓ and Enter to apply one, ✕ to forget one), and the actions on the selected flow have a row of their own beneath it.
-- **Selection menu**: right-click a selection (or a whole message) to send it to Replay, the Intruder, the Comparer, the Decoder or an active scan, copy it as curl, hex or encoded, or, in Replay and Intercept, convert it in place (URL, HTML, Base64, hex, JavaScript) or wrap it in a transform tag. The Inspector's **Selection** section decodes what is selected (URL, HTML, Base64, hex, JavaScript escapes, JWT). **Pipe through** runs it through one of your saved [external tools](#external-tools).
+- **Selection menu**: right-click a selection (or a whole message) to send it to Replay, the Intruder, the Comparer, the Decoder or an active scan, copy it as curl, hex or encoded, or, in Replay and Intercept, convert it in place (URL, HTML, Base64, hex, JavaScript) or wrap it in a transform tag. **Match and replace…** opens a new rule filled in with the selection; **Insert OAST payload** puts a fresh callback URL or host name at the cursor (Replay, Intercept, Intruder). The Inspector's **Selection** section decodes what is selected (URL, HTML, Base64, hex, JavaScript escapes, JWT). **Pipe through** runs it through one of your saved [external tools](#external-tools).
 - **Filter window** (the funnel beside History's and the Site map's filter): request type, MIME types, status classes, methods, a search term, extensions, annotations and ports, turned into a flow query you can see; **Convert to query** moves it into the filter field to edit by hand.
 - **Appearance** (the **Aa** button, Ctrl+,): grouped themes, dark and light (Rosé Pine Dawn, Tokyo Night Light, Everforest light, Ayu light, Paper, Snow, Ivory, High contrast light and more), twelve **soft light** themes on dimmed backgrounds (Linen, Parchment, Oatmeal, Clay, Rose dust, Lavender grey, Dusk blue, Sea glass, Eucalyptus, Lichen, Fog, Pebble), **your own themes** (Save as…, rename, delete, copy and import as text), colour overrides per pane, separate request and response pane colours, a font, size and **colour** per kind of text (a colour too close to the background is not used), **text weight** (thin to bold, so light themes are not faint), whole-UI zoom; the Windows title bar follows the theme.
 - **Syntax colours** in every message editor: the HTTP head, and HTML, JavaScript, JSON and CSS bodies, with 18 colour schemes (or the theme's own).

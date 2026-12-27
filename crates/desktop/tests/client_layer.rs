@@ -288,10 +288,43 @@ fn history_intercept_and_replay_through_the_client_layer() {
         "update Content-Length: {}",
         String::from_utf8_lossy(&at_origin)
     );
+
+    // Several at once, one of them gone already.
+    let clients: Vec<_> = (0..2)
+        .map(|_| {
+            let proxy = proxy.clone();
+            std::thread::spawn(move || get(&proxy, port, "/held"))
+        })
+        .collect();
+    let mut ids = h.wait("two held", |h, _| {
+        let ids: Vec<u64> = h.queue.items.iter().map(|i| i.id).collect();
+        (ids.len() == 2).then_some(ids)
+    });
+    ids.push(held);
+    h.backend.release_held(ids, false);
+    h.reply("released together", |r| match r {
+        Reply::ReleasedMany(2, 1, false) => Some(()),
+        _ => None,
+    });
+    for c in clients {
+        let resp = c.join().unwrap();
+        assert!(String::from_utf8_lossy(&resp).ends_with("ok /held"));
+    }
     h.backend.set_intercept(pb::InterceptSettings::default());
 
+    // A pasted curl command becomes a session; what it cannot carry is said.
+    h.backend
+        .create_replay_text("curl http://127.0.0.1/pasted -H 'X-A: 1' --compressed -k".into());
+    h.reply("pasted", |r| match r {
+        Reply::ReplayPasted(s, _) => {
+            assert!(s.request.starts_with(b"GET /pasted "));
+            Some(())
+        }
+        _ => None,
+    });
+
     // The stored flow keeps the original next to what was sent.
-    h.history.reset("path:/held*", false);
+    h.history.reset("path:/held-edited", false);
     let flow_id = h.wait("edited flow listed", |h, _| {
         h.history.rows.front().map(|r| r.id)
     });

@@ -325,11 +325,12 @@ fn base_tools() -> Vec<Tool> {
         Tool {
             name: "replay_create",
             title: "Create a replay session",
-            description: "Create a replay session (a named target plus raw request bytes) from a captured flow (from_flow) or from a URL and raw request. Nothing is sent. Edit it with replay_edit, send it with replay_send.",
+            description: "Create a replay session (a named target plus raw request bytes) from a captured flow (from_flow), from a URL and raw request, or from text: a URL or a curl command. Nothing is sent. Edit it with replay_edit, send it with replay_send.",
             input_schema: obj(
                 merge(
                     json!({
                         "from_flow": { "type": "integer", "description": "Copy this flow's target and request." },
+                        "text": { "type": "string", "description": "A URL, or a curl command (bash or Windows cmd, such as a browser's Copy as cURL). Only read: nothing is run and no file it names is opened. `notes` says what it asked for that the request does not carry." },
                         "url": { "type": "string", "description": "Target for a raw request: http(s)://host[:port] (the path comes from the request line)." },
                         "name": { "type": "string", "description": "1-64 of A-Z a-z 0-9 . _ - (default flow-ID or replay, made unique)." },
                         "collection": { "type": "string", "description": "Put it into this collection (made when it is new)." },
@@ -1413,7 +1414,7 @@ pub async fn call(ctx: &Ctx, name: &str, args: &Map<String, Value>) -> R {
         "intercept_get" => intercept_get(ctx, &a).await,
         "intercept_forward" => intercept_forward(ctx, &a).await,
         "intercept_drop" => intercept_drop(ctx, &a).await,
-        "intercept_rules_list" | "intercept_rules_set" => {
+        "intercept_rules_list" | "intercept_rules_set" | "intercept_skip" | "intercept_release" => {
             match intercept_rules::call(ctx, name, &a).await {
                 Some(r) => r,
                 None => Err(ToolError::invalid(format!("unknown tool {name}"))),
@@ -2141,7 +2142,14 @@ async fn flow_diff(ctx: &Ctx, a: &Args<'_>) -> R {
 
 async fn replay_create(ctx: &Ctx, a: &Args<'_>) -> R {
     use pb::create_replay_session_request::Source;
+    let text = a.str("text")?;
     let source = match (a.int("from_flow")?, a.str("url")?, a.request()?) {
+        (None, None, None) if text.is_some() => Source::Text(text.unwrap_or_default()),
+        _ if text.is_some() => {
+            return Err(ToolError::invalid(
+                "text stands alone: no from_flow, url or request",
+            ));
+        }
         (Some(id), None, None) => Source::FlowId(id),
         (None, Some(url), Some(request)) => Source::Raw(pb::RawReplaySource {
             url,
@@ -2151,11 +2159,11 @@ async fn replay_create(ctx: &Ctx, a: &Args<'_>) -> R {
         }),
         _ => {
             return Err(ToolError::invalid(
-                "give either from_flow, or url and request",
+                "give either from_flow, or url and request, or text",
             ));
         }
     };
-    let s = ctx
+    let r = ctx
         .client()
         .create_replay_session(ctx.req(pb::CreateReplaySessionRequest {
             name: a.str("name")?.unwrap_or_default(),
@@ -2163,11 +2171,11 @@ async fn replay_create(ctx: &Ctx, a: &Args<'_>) -> R {
             collection: a.str("collection")?.unwrap_or_default(),
         }))
         .await?
-        .into_inner()
-        .session
-        .unwrap_or_default();
+        .into_inner();
+    let s = r.session.unwrap_or_default();
     Ok(json!({
         "session": session_json(&s),
+        "notes": r.notes,
         "next": format!("read it with replay_get session={:?}, change it with replay_edit, send it with replay_send", s.name),
     }))
 }
@@ -3522,6 +3530,8 @@ mod tests {
             "ws_send",
             "intercept_forward",
             "intercept_drop",
+            "intercept_release",
+            "intercept_skip",
             "rule_add",
             "rule_set_enabled",
             "rule_remove",

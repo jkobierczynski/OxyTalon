@@ -384,6 +384,9 @@ impl App {
             "queue.forward" => self.forward_selected(self.held_editor.is_modified()),
             "queue.forward-as-received" => self.forward_selected(false),
             "queue.drop" => self.drop_selected(),
+            "queue.forward-all" => self.release_listed(false),
+            "queue.drop-all" => self.release_listed(true),
+            "replay.paste" => self.replay_paste(),
             "queue.to-replay" if self.held_is_sendable() => self.held_to_replay(),
             "queue.to-intruder" if self.held_is_sendable() && self.modules.shows("fuzzer") => {
                 self.held_to_intruder();
