@@ -769,7 +769,7 @@ impl ByteEditor {
         } else if r.is_empty() {
             Err("select what to convert first".to_string())
         } else {
-            crate::selection::convert(op, &self.buf.bytes()[r.clone()])
+            crate::selection::convert_or_say(op, &self.buf.bytes()[r.clone()])
         };
         match out {
             Ok(out) => {
@@ -2210,6 +2210,28 @@ mod tests {
             // The result is selected, so Shift takes it back at once.
             assert!(frame(&ctx, &mut e, &[(key, true)]), "{key}");
             assert_eq!(e.bytes(), b"x=<a b>&y=1", "Shift+{key}");
+        }
+    }
+
+    #[test]
+    fn a_key_that_changes_nothing_says_so() {
+        let ctx = egui::Context::default();
+        crate::keymap::set_active(&ctx, &crate::keymap::Keymap::default());
+        let mut e = ByteEditor::new("m", false);
+        e.set(b"admin".to_vec());
+        click(&ctx, &mut e);
+        for (key, shift, says) in [
+            ("U", false, "letters, digits"),
+            ("U", true, "no %XX"),
+            ("H", false, "only & < >"),
+            ("H", true, "no entity"),
+        ] {
+            e.select(0..5);
+            frame(&ctx, &mut e, &[]);
+            assert!(!frame(&ctx, &mut e, &[(key, shift)]), "{key} {shift}");
+            assert_eq!(e.bytes(), b"admin");
+            let why = e.convert_error.take().expect("said nothing");
+            assert!(why.contains(says), "{why}");
         }
     }
 

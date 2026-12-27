@@ -75,6 +75,25 @@ pub fn convert(op: Op, bytes: &[u8]) -> Result<Vec<u8>, String> {
         .map_err(|e| e.to_string())
 }
 
+/// As [`convert`], for a step that replaces the selection: a result equal to
+/// the selection is an error that says why, or the step looks broken.
+pub fn convert_or_say(op: Op, bytes: &[u8]) -> Result<Vec<u8>, String> {
+    let out = convert(op, bytes)?;
+    if out != bytes {
+        return Ok(out);
+    }
+    Err(match (op.dir, op.codec) {
+        (Dir::Encode, Codec::Url) => {
+            "nothing to encode: letters, digits and - . _ ~ stay as they are"
+        }
+        (Dir::Encode, Codec::Html) => "nothing to encode: only & < > \" and ' are encoded",
+        (Dir::Decode, Codec::Url) => "nothing to decode: the selection has no %XX",
+        (Dir::Decode, Codec::Html) => "nothing to decode: the selection has no entity like &lt;",
+        _ => "this leaves the selection as it is",
+    }
+    .to_string())
+}
+
 /// The selection decoded from `codec`. Decoding that changes nothing (no
 /// `%XX` in "URL encoding", no entity in "HTML encoding") is an error too:
 /// there was nothing to decode.
