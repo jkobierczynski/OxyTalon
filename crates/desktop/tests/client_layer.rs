@@ -2538,6 +2538,18 @@ fn js_miner_through_the_client_layer() {
     let got = rx.recv_timeout(Duration::from_secs(20)).unwrap();
     assert!(got.is_err());
 
+    // Nor a stored message to open in one.
+    let req = serde_json::json!({ "flow": 7, "what": "request", "link_only": true });
+    h.backend.open_in_browser(req, None);
+    h.wait("the error for a link to nothing", |_, m| match m {
+        Msg::Reply(Reply::OpenInBrowser(v)) => panic!("{v}"),
+        Msg::Error { op, err } if *op == "OpenInBrowser" => {
+            assert_eq!(err.code, "not_found", "{err:?}");
+            Some(())
+        }
+        _ => None,
+    });
+
     // Nor is there a page to pause.
     let got = h.backend.page_pauses();
     let got = got.recv_timeout(Duration::from_secs(20)).unwrap().unwrap();

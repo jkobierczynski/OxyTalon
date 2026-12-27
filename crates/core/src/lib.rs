@@ -27,6 +27,7 @@ pub mod api_undocumented;
 pub mod apis;
 pub mod auth;
 pub mod browser_crawl;
+pub mod browser_open;
 mod code_parts;
 pub mod collab_everywhere;
 pub mod collaborator;
@@ -86,6 +87,7 @@ pub mod pools;
 pub mod presets;
 pub mod proxy;
 pub mod pwnfox;
+pub mod reflections;
 pub mod replay;
 pub mod reproduce;
 pub mod request_source;
@@ -603,6 +605,8 @@ pub struct Engine {
     request_sources: request_source::Sources,
     /// Linked browsers that answer questions about their pages.
     browsers: Mutex<page_state::Browsers>,
+    /// Links that open a stored message in a browser (`browser_open`).
+    opens: Mutex<browser_open::Opens>,
     /// One new place to pause at a time, so that each gets its own number.
     pausing: tokio::sync::Mutex<()>,
     collab_ew: collab_everywhere::CollabEverywhereState,
@@ -799,6 +803,7 @@ impl Engine {
             pwnfox: pwnfox::PwnFoxState::default(),
             request_sources: request_source::Sources::default(),
             browsers: Default::default(),
+            opens: Default::default(),
             pausing: Default::default(),
             collab_ew: collab_everywhere::CollabEverywhereState::default(),
             registry: modules::Registry::builtin(),

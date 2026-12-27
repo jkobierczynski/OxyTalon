@@ -951,6 +951,8 @@ pub enum Reply {
     /// A macro ran ("Test macro").
     MacroRun(Box<pb::RunSessionMacroReply>),
     CheckRun(Box<pb::RunSessionCheckReply>),
+    /// `OpenInBrowser`, with the `link_only` that was asked.
+    OpenInBrowser(Box<serde_json::Value>),
     /// A managed browser was launched.
     BrowserOpened(Box<oxytalon_browser::Launched>),
     /// A `CheckScope` answer (or why there is none), for its purpose.
@@ -2906,6 +2908,25 @@ impl Backend {
                 })
                 .await?;
             Ok(Reply::ReplaySession(Box::new(r.into_inner())))
+        });
+    }
+
+    /// A link that opens a stored message in a browser (`OpenInBrowser`;
+    /// `req` is its JSON), opened in a linked browser if there is one. A
+    /// draft that was edited is saved first.
+    pub fn open_in_browser(&self, req: serde_json::Value, save: Option<(i64, Vec<u8>)>) {
+        let (tx, _) = self.sender();
+        self.call("OpenInBrowser", move |mut c| async move {
+            if let Some((id, request)) = save {
+                let s = update_request(&mut c, id, request).await?;
+                let _ = tx.send(Msg::Reply(Reply::ReplaySaved(s)));
+            }
+            let link_only = req["link_only"].clone();
+            let json = req.to_string();
+            let r = c.open_in_browser(pb::DomJsonRequest { json }).await?;
+            let mut v = json_of(r.into_inner(), "OpenInBrowser")?;
+            v["link_only"] = link_only;
+            Ok(Reply::OpenInBrowser(Box::new(v)))
         });
     }
 

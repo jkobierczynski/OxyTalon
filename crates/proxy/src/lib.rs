@@ -8,6 +8,7 @@ pub mod ca;
 mod ca_der;
 pub mod ca_page;
 mod http2;
+pub mod open;
 pub mod pipeline;
 pub mod server;
 pub mod socks5;
@@ -15,6 +16,7 @@ pub mod tls;
 pub mod ws;
 
 pub use ca::{CaHandle, CaInfo, CertificateAuthority};
+pub use open::{OPEN_PATH, OpenLinks};
 pub use pipeline::{
     BODY_LIMIT, BoxFuture, Direction, Handoff, Interest, Message, Outcome, Pipeline, Stage, Verdict,
 };

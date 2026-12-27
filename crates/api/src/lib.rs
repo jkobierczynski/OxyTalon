@@ -3965,6 +3965,16 @@ impl OxyTalon for Service {
         ))
     }
 
+    async fn open_in_browser(
+        &self,
+        req: Request<pb::DomJsonRequest>,
+    ) -> Result<Response<pb::OrganizerJsonReply>, Status> {
+        let actor = self.writer(&req)?;
+        let r = from_json(&req.into_inner().json, "open in browser request")?;
+        let v = self.engine.open_in_browser_json(&actor, r).await;
+        Ok(json_reply(&v.map_err(to_status)?))
+    }
+
     async fn get_page_state(
         &self,
         req: Request<pb::DomJsonRequest>,
@@ -4172,6 +4182,17 @@ impl OxyTalon for Service {
             from_json(&req.into_inner().json, "search")?;
         Ok(json_reply(
             &blocking(&self.engine, move |e| e.global_search_json(&actor, &r)).await?,
+        ))
+    }
+
+    async fn flow_reflections(
+        &self,
+        req: Request<pb::SearchJsonRequest>,
+    ) -> Result<Response<pb::OrganizerJsonReply>, Status> {
+        let r: oxytalon_core::reflections::ReflectionsReq =
+            from_json(&req.into_inner().json, "reflections request")?;
+        Ok(json_reply(
+            &blocking(&self.engine, move |e| e.flow_reflections(&r)).await?,
         ))
     }
 

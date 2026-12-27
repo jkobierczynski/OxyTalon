@@ -22,6 +22,8 @@ use crate::source::{frames, place, text};
 /// How long the browser may take over one answer. Less than the daemon
 /// waits, so that it hears why.
 const ANSWER: Duration = Duration::from_secs(8);
+/// How long the browser may take to forget its cache.
+const CLEAR: Duration = Duration::from_secs(3);
 /// How long until a daemon that does not take the link is asked again.
 const AGAIN: Duration = Duration::from_secs(3);
 
@@ -454,6 +456,18 @@ async fn answer(
                     })
                     .collect()
             }))
+        }
+        PageAsk::Open { url } => {
+            // A page the browser kept would never reach the proxy, which is
+            // where the stored message takes its place.
+            if let Some(session) = tabs.with(|t| t.tabs.values().next().map(|t| t.session.clone()))
+            {
+                let what = "Network.clearBrowserCache";
+                let _ = conn.call_in(Some(&session), what, json!({}), CLEAR).await;
+            }
+            let tab = json!({ "url": url });
+            conn.call("Target.createTarget", tab).await.map_err(told)?;
+            PageAnswer::Opened
         }
         PageAsk::State { tab } => {
             let (all, notes) = kept(conn, &sessions(tab)?).await.map_err(told)?;

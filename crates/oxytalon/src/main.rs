@@ -226,6 +226,27 @@ enum Command {
         /// Page to open (default: about:blank).
         #[arg(long)]
         url: Option<String>,
+        /// Open the request of this flow: the browser sends it as captured
+        /// (method, headers, body) in place of its own page load, and shows
+        /// the answer live. In a linked browser that is open, else a new one.
+        #[arg(long, value_name = "ID", conflicts_with_all = ["url", "hold"])]
+        flow: Option<i64>,
+        /// Open the saved request of this Replay session (name or id).
+        #[arg(long, value_name = "SESSION", conflicts_with_all = ["url", "hold", "flow"])]
+        replay: Option<String>,
+        /// Show the stored response instead of sending the request: the
+        /// target gets nothing for the page itself. With --replay, that of
+        /// the last send.
+        #[arg(long)]
+        response: bool,
+        /// Send the request with the browser's own cookies instead of those
+        /// it was captured with.
+        #[arg(long, conflicts_with = "response")]
+        browser_session: bool,
+        /// Print a link for a browser of your own that uses the proxy, and
+        /// open nothing. It works for ten minutes.
+        #[arg(long)]
+        print_link: bool,
         /// Wait for the browser to exit, then remove its profile. Without it,
         /// the command returns after the launch.
         #[arg(long)]
@@ -2191,17 +2212,57 @@ async fn dispatch(cli: Cli, out: &Output, oneshot: Option<Client>) -> Result<Exi
         }
         Command::Browser {
             browser,
-            url,
+            mut url,
+            flow,
+            replay,
+            response,
+            browser_session,
+            print_link,
             wait,
             no_link,
             hold,
             unlock_stdin: _,
             browser_args,
         } => {
+            let stored = flow.is_some() || replay.is_some();
+            if !stored && (response || browser_session || print_link) {
+                return Err(Error::invalid(
+                    "--response, --browser-session and --print-link go with --flow or --replay",
+                ));
+            }
             if hold && remote.is_some() {
                 return Err(Error::invalid("--hold is for a project on this machine"));
             }
             let mut c = client().await?;
+            if stored {
+                let json = serde_json::json!({
+                    "flow": flow,
+                    "replay": replay,
+                    "what": if response { "response" } else { "request" },
+                    "cookies": if browser_session { "browser" } else { "request" },
+                    // A remote project's browser is linked where it runs.
+                    "link_only": print_link,
+                })
+                .to_string();
+                let r = c
+                    .open_in_browser(pb::DomJsonRequest { json })
+                    .await
+                    .map_err(st)?;
+                let v: serde_json::Value = serde_json::from_str(&r.into_inner().json)
+                    .map_err(|e| Error::internal(e.to_string()))?;
+                for n in v["notes"].as_array().into_iter().flatten() {
+                    eprintln!("note: {}", n.as_str().unwrap_or_default());
+                }
+                let link = v["link"].as_str().unwrap_or_default().to_string();
+                if print_link || !v["opened"].is_null() {
+                    out.ok(&v, || match v["opened"]["name"].as_str() {
+                        Some(name) => format!("opened in {name}"),
+                        None => link,
+                    });
+                    return Ok(ExitCode::SUCCESS);
+                }
+                url = Some(link);
+            }
             // A remote proxy is reached through an ssh forward that lives in
             // this process, so the command waits for the browser.
             let wait = wait || remote.is_some();

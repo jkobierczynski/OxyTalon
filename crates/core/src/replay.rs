@@ -149,7 +149,7 @@ fn redirect_of(flow: &NewFlow) -> Option<(u16, Vec<u8>)> {
 }
 
 /// Head and body of a stored message, the body read in full.
-fn full(reader: &FlowReader, m: &StoredMessage) -> Result<(Vec<u8>, Vec<u8>), Error> {
+pub(crate) fn full(reader: &FlowReader, m: &StoredMessage) -> Result<(Vec<u8>, Vec<u8>), Error> {
     Ok((m.head.clone(), reader.body(m.body_hash.as_deref())?))
 }
 

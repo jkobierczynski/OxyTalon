@@ -153,6 +153,20 @@ const FLOW_CMDS: &[(&str, &str, &str, &str, FlowCmd)] = &[
         FlowCmd::Message(MessageAction::Note),
     ),
     (
+        "browser-request",
+        "Open the request of flow # in a browser",
+        "replay live page",
+        "browser.open",
+        FlowCmd::Message(MessageAction::BrowserRequest),
+    ),
+    (
+        "browser-response",
+        "Open the response of flow # in a browser",
+        "show live page render",
+        "browser.open",
+        FlowCmd::Message(MessageAction::BrowserResponse),
+    ),
+    (
         "references",
         "Find links to flow #",
         "references locator search",
@@ -1142,6 +1156,9 @@ impl App {
             FlowCmd::Message(MessageAction::Note) => {
                 self.add_to_note(vec![crate::notebook::Ref::flow(id)], None);
             }
+            FlowCmd::Message(
+                a @ (MessageAction::BrowserRequest | MessageAction::BrowserResponse),
+            ) => self.open_flow_message(id, a),
             FlowCmd::Message(MessageAction::CopyCurl) => self
                 .backend
                 .flow_copy(vec![id], crate::client::CopyAs::Curl),
@@ -1351,7 +1368,7 @@ mod tests {
             seen += usize::from(source.matches(&format!("\"{id}\",")).count() > 1);
         }
         // nav.* are put together from two parts.
-        assert_eq!(seen, 26);
+        assert_eq!(seen, 27);
         for (id, title) in flow_actions() {
             assert!(keys.knows(&id));
             assert!(!title.contains('#'), "{title}");

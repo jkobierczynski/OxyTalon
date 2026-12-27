@@ -1523,7 +1523,10 @@ impl Engine {
     /// The stages the proxy runs, in order.
     pub(crate) fn stages(self: &Arc<Self>) -> oxytalon_proxy::Pipeline {
         oxytalon_proxy::Pipeline::new(vec![
-            // First, so no other stage (and no queue) sees PwnFox's header.
+            // Before every other, so they see the stored message and not the
+            // page load it takes the place of.
+            Arc::new(crate::browser_open::OpenStage(Arc::downgrade(self))),
+            // So early that no other stage (and no queue) sees PwnFox's header.
             Arc::new(crate::pwnfox::PwnFoxStage(Arc::downgrade(self))),
             Arc::new(MatchReplaceStage(Arc::downgrade(self))),
             // After match-and-replace, before intercept: the tester sees and

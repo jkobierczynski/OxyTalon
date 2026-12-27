@@ -160,6 +160,8 @@ pub enum MessageAction {
     Comparer,
     Organizer,
     Note,
+    BrowserRequest,
+    BrowserResponse,
     CopyUrl,
     CopyCurl,
 }
@@ -173,6 +175,8 @@ impl MessageAction {
             MessageAction::Comparer => "Send to Comparer",
             MessageAction::Organizer => "Save to Organizer…",
             MessageAction::Note => "Add to note…",
+            MessageAction::BrowserRequest => "Open request in browser",
+            MessageAction::BrowserResponse => "Open response in browser",
             MessageAction::CopyUrl => "Copy URL",
             MessageAction::CopyCurl => "Copy as curl command (bash)",
         }

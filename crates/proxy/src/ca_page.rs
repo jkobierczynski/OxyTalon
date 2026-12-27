@@ -87,7 +87,7 @@ pub fn respond(method: &str, path: &str, ca: &CertificateAuthority, loopback: bo
     out
 }
 
-fn plain(code: u16, reason: &str, body: &str) -> Vec<u8> {
+pub(crate) fn plain(code: u16, reason: &str, body: &str) -> Vec<u8> {
     format!(
         "HTTP/1.1 {code} {reason}\r\nContent-Type: text/plain; charset=utf-8\r\n\
          X-OxyTalon: ca-page\r\nConnection: close\r\nContent-Length: {}\r\n\r\n{body}",

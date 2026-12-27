@@ -61,6 +61,7 @@ mod msg_panes;
 mod network;
 mod note_pictures;
 mod notes;
+mod open_in_browser;
 mod organizer;
 mod page_state;
 mod palette;
@@ -1374,6 +1375,7 @@ impl App {
                 self.hist.copy = Some(text);
                 self.log.info(what);
             }
+            Reply::OpenInBrowser(v) => self.opened_in_browser(&v),
             Reply::BrowserOpened(l) => {
                 self.log.info(format!(
                     "opened {} (pid {}) with proxy {}{}{}; profile {}",
@@ -2708,11 +2710,15 @@ impl App {
     /// Open the managed browser with the path and URL given in the Project
     /// view (empty: the browser found, and its start page).
     fn open_managed_browser(&self) {
-        let path = self.browser_input.trim();
         let url = self.browser_url_input.trim();
+        self.open_managed_browser_at((!url.is_empty()).then(|| url.to_string()));
+    }
+
+    fn open_managed_browser_at(&self, url: Option<String>) {
+        let path = self.browser_input.trim();
         self.backend.open_browser(
             (!path.is_empty()).then(|| PathBuf::from(path)),
-            (!url.is_empty()).then(|| url.to_string()),
+            url,
             self.project.as_ref(),
         );
     }
@@ -3639,6 +3645,12 @@ impl App {
             MessageAction::CopyUrl,
             MessageAction::CopyCurl,
         ]);
+        if self.modules.has_action("browser.open") {
+            out.extend([
+                MessageAction::BrowserRequest,
+                MessageAction::BrowserResponse,
+            ]);
+        }
         out
     }
 
@@ -3654,6 +3666,9 @@ impl App {
             MessageAction::Note => {
                 let quote = self.flow_view.selected().map(<[u8]>::to_vec);
                 self.add_to_note(vec![Ref::flow(id)], quote.as_deref());
+            }
+            MessageAction::BrowserRequest | MessageAction::BrowserResponse => {
+                self.open_flow_message(id, a)
             }
             MessageAction::CopyUrl => {
                 if let Some(url) = auth::request_url(f) {
@@ -4768,6 +4783,7 @@ impl App {
                     },
                 );
             }
+            self.replay_browser_menu(ui, s.id);
             if ui
                 .button("Delete session")
                 .on_hover_text("Delete this session (asks first; its sends stay in History)")
