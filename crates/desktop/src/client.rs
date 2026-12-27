@@ -2162,6 +2162,26 @@ impl Backend {
         })
     }
 
+    /// Write down a finding by hand (`RecordFinding`), or change one
+    /// (`EditFinding`).
+    pub fn save_finding(
+        &self,
+        edit: bool,
+        req: serde_json::Value,
+    ) -> Receiver<Result<pb::Finding, String>> {
+        self.polled(move |mut c| async move {
+            let r = pb::FindingsJsonRequest {
+                json: req.to_string(),
+            };
+            Ok(if edit {
+                c.edit_finding(r).await?
+            } else {
+                c.record_finding(r).await?
+            }
+            .into_inner())
+        })
+    }
+
     /// Where a flow's request values come back in its response
     /// (`FlowReflections`).
     pub fn flow_reflections(&self, flow: i64) -> Receiver<Result<serde_json::Value, String>> {

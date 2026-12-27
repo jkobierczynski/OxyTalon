@@ -716,6 +716,31 @@ async fn an_agent_works_under_supervision() {
         assert_eq!(f["finding"]["status_by"], format!("agent:{AGENT}"));
         assert_eq!(m.err("finding_get", json!({ "id": 999 }))["code"], "not_found");
 
+        // --- A finding written by hand: evidence the flow does not hold and
+        // a confirmed tier are refused at once; the rest waits for a person.
+        let add = |evidence: &str, tier: &str| {
+            json!({ "flow": 4, "title": "Old server software", "severity": "medium",
+                "evidence": evidence, "tier": tier, "steps": ["Ask for the page"], "wait_s": 0 })
+        };
+        assert_eq!(m.err("finding_add", add("nginx/9.9", "likely"))["code"], "invalid_argument");
+        assert_eq!(m.err("finding_add", add("Apache/2.4.41", "confirmed"))["code"], "invalid_argument");
+        let held = m.ok("finding_add", add("Apache/2.4.41", "likely"));
+        assert_eq!(held["status"], "pending", "{held}");
+        assert!(m.ok("findings_list", json!({ "source": "manual" }))["findings"].as_array().unwrap().is_empty());
+        let aid = held["approval_id"].as_u64().unwrap();
+        let (code, v) = oxy(&pp, &dd, &["approvals", "approve", &aid.to_string()]);
+        assert_eq!(code, 0, "{v}");
+        let l = m.ok("findings_list", json!({ "source": "manual" }));
+        assert_eq!(l["findings"][0]["title"], "Old server software", "{l}");
+        assert_eq!(l["findings"][0]["tier"], "likely", "{l}");
+        let own = l["findings"][0]["id"].as_i64().unwrap();
+        let held = m.ok("finding_edit", json!({ "id": own, "severity": "high", "wait_s": 0 }));
+        assert_eq!(held["status"], "pending", "{held}");
+        let eid = held["approval_id"].as_u64().unwrap();
+        let (code, v) = oxy(&pp, &dd, &["approvals", "approve", &eid.to_string()]);
+        assert_eq!(code, 0, "{v}");
+        assert_eq!(m.ok("finding_get", json!({ "id": own }))["finding"]["severity"], "high");
+
         // --- Suppress similar: a read; saving rules waits for a person.
         let sug = m.ok("suppress_rule_suggest", json!({ "finding_id": fid }));
         assert_eq!(sug["rule"]["check"], "server-banner", "{sug}");

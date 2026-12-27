@@ -677,6 +677,16 @@ service OxyTalon {
   // (raw text and a curl command), what to look for, the control, the
   // last verification and the stored proof. `redact` hides credentials.
   rpc GetFindingProof(FindingsJsonRequest) returns (OrganizerJsonReply);
+  // Record a finding by hand (source `manual`): `{"flow", "title",
+  // "severity", "description", "remediation", "cwe", "references", "param",
+  // "evidence", "evidence_in", "flows", "steps", "tier"}`; flow, title and
+  // severity are needed. Nothing is sent; audited `finding.create`.
+  // `conflict` when it stands already.
+  rpc RecordFinding(FindingsJsonRequest) returns (Finding);
+  // Change a finding recorded by hand: `{"id"}` and what to change
+  // (`flows` are added); audited `finding.update`. Scan findings are
+  // refused.
+  rpc EditFinding(FindingsJsonRequest) returns (Finding);
   // A finding's attachments (screenshots a workflow stored), without their
   // bytes: {"finding_id"}.
   rpc ListFindingAttachments(FindingsJsonRequest) returns (OrganizerJsonReply);

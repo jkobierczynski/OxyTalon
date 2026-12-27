@@ -788,6 +788,53 @@ fn base_tools() -> Vec<Tool> {
             open_world: false,
         },
         Tool {
+            name: "finding_add",
+            title: "Record a finding by hand",
+            description: "Write down something you saw in a request or its response that no check reported, so that it stands in Findings and in the report. evidence must be text the flow really holds. You can say likely or tentative; a person or a retest confirms it. A finding with the same title on the same place already there is a conflict naming it. Sends nothing. Audited. May need a person's approval (see wait_s).",
+            input_schema: obj(
+                merge(
+                    merge(
+                        json!({
+                            "flow": { "type": "integer", "description": "The flow that shows it." },
+                            "title": { "type": "string", "description": "One line, such as \"Order lookup shows other customers' orders\"." },
+                            "severity": { "type": "string", "enum": ["info", "low", "medium", "high", "critical"] },
+                            "param": { "type": "string", "description": "The parameter, header or cookie it is in." }
+                        }),
+                        manual_finding_texts(),
+                    ),
+                    wait.clone(),
+                ),
+                &["flow", "title", "severity", "evidence"],
+            ),
+            read_only: false,
+            destructive: false,
+            idempotent: false,
+            open_world: false,
+        },
+        Tool {
+            name: "finding_edit",
+            title: "Change a finding recorded by hand",
+            description: "Change a finding of source manual. What is left out stays; references and steps replace what was there, flows are added. Audited. Always needs a person's approval (see wait_s).",
+            input_schema: obj(
+                merge(
+                    merge(
+                        json!({
+                            "id": { "type": "integer" },
+                            "title": { "type": "string" },
+                            "severity": { "type": "string", "enum": ["info", "low", "medium", "high", "critical"] }
+                        }),
+                        manual_finding_texts(),
+                    ),
+                    wait.clone(),
+                ),
+                &["id"],
+            ),
+            read_only: false,
+            destructive: true,
+            idempotent: true,
+            open_world: false,
+        },
+        Tool {
             name: "finding_set_status",
             title: "Triage a finding",
             description: "Set a finding's status: open, confirmed (you verified it), false_positive (with a note why) or fixed. Audited. May need a person's approval (see wait_s).",
@@ -1459,6 +1506,8 @@ pub async fn call(ctx: &Ctx, name: &str, args: &Map<String, Value>) -> R {
         "findings_list" => findings_list(ctx, &a).await,
         "findings_diff" => findings_diff(ctx, &a).await,
         "finding_get" => finding_get(ctx, &a).await,
+        "finding_add" => finding_by_hand(ctx, &a, false).await,
+        "finding_edit" => finding_by_hand(ctx, &a, true).await,
         "finding_set_status" => finding_set_status(ctx, &a).await,
         "module_set" => module_set(ctx, &a).await,
         "extensions_list" => extensions_list(ctx).await,
@@ -3293,6 +3342,42 @@ async fn module_set(ctx: &Ctx, a: &Args<'_>) -> R {
     }
 }
 
+/// The arguments `finding_add` and `finding_edit` share.
+fn manual_finding_texts() -> Value {
+    json!({
+        "description": { "type": "string", "description": "What is wrong and why it matters." },
+        "remediation": { "type": "string", "description": "How to fix it." },
+        "cwe": { "type": "integer", "minimum": 0, "description": "The CWE number." },
+        "references": { "type": "array", "items": { "type": "string" } },
+        "evidence": { "type": "string", "description": "Text of the flow that shows it, exactly as the message has it (bodies decoded). Secrets in it are cut when it is stored." },
+        "evidence_in": { "type": "string", "enum": ["url", "request_head", "request_body", "response_head", "response_body"], "description": "Which part it is in; found by itself when left out." },
+        "steps": { "type": "array", "items": { "type": "string" }, "description": "How to reproduce it, one step each." },
+        "flows": { "type": "array", "items": { "type": "integer" }, "description": "More flows that show it." },
+        "tier": { "type": "string", "enum": ["likely", "tentative"], "description": "How sure you are; likely by default." }
+    })
+}
+
+/// `finding_add` and `finding_edit`: the arguments are the request, less
+/// how long to wait.
+async fn finding_by_hand(ctx: &Ctx, a: &Args<'_>, edit: bool) -> R {
+    a.req_int(if edit { "id" } else { "flow" })?;
+    let mut m = a.0.clone();
+    m.remove("wait_s");
+    m.retain(|_, v| !v.is_null());
+    let req = ctx.req(pb::FindingsJsonRequest {
+        json: Value::Object(m).to_string(),
+    });
+    let r = if edit {
+        ctx.client().edit_finding(req).await
+    } else {
+        ctx.client().record_finding(req).await
+    };
+    match r {
+        Ok(f) => Ok(json!({ "finding": finding_row(&f.into_inner()) })),
+        Err(s) => pending_or(ctx, a, s, DEFAULT_PART_BYTES).await,
+    }
+}
+
 async fn finding_set_status(ctx: &Ctx, a: &Args<'_>) -> R {
     let id = a.req_int("id")?;
     let status = a.req_str("status")?;
@@ -3542,6 +3627,9 @@ mod tests {
         assert!(
             !triage.read_only && !triage.destructive && triage.idempotent && !triage.open_world
         );
+        let written = get("finding_add");
+        assert!(!written.read_only && !written.destructive && !written.idempotent);
+        assert!(!written.open_world && get("finding_edit").destructive);
         let create = get("replay_create");
         assert!(!create.read_only && !create.destructive && !create.open_world);
         let mint = get("oast_new_payload");
@@ -3582,6 +3670,8 @@ mod tests {
             "rule_add",
             "rule_set_enabled",
             "rule_remove",
+            "finding_add",
+            "finding_edit",
             "finding_set_status",
             "module_set",
             "highlight_rules_set",

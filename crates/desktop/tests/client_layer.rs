@@ -3903,6 +3903,33 @@ fn finding_verification_through_the_client_layer() {
     );
     assert_eq!(j.total, 1, "{:?}", j.message);
     assert_eq!(j.sent, 0);
+    // One written by hand from the same flow, then changed.
+    let f = answer(h.backend.save_finding(
+        false,
+        serde_json::json!({ "flow": 1, "title": "Old software", "severity": "medium",
+            "evidence": "Old/1.0", "steps": ["Open the page"] }),
+    ));
+    assert_eq!(
+        (f.source.as_str(), f.tier.as_str()),
+        ("manual", "confirmed")
+    );
+    let g = answer(
+        h.backend
+            .save_finding(true, serde_json::json!({ "id": f.id, "severity": "high" })),
+    );
+    assert_eq!((g.id, g.severity.as_str()), (f.id, "high"));
+    let p = answer(h.backend.findings_json(
+        FindingsCall::Proof,
+        serde_json::json!({ "finding_id": f.id }),
+    ));
+    assert_eq!(p["steps"], serde_json::json!(["Open the page"]), "{p}");
+    let e = h
+        .backend
+        .save_finding(true, serde_json::json!({ "id": id, "severity": "high" }))
+        .recv_timeout(Duration::from_secs(30))
+        .expect("an answer");
+    assert!(e.is_err(), "a scanner's finding is not one to edit");
+
     h.backend.block_on(one.finish());
 }
 

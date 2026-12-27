@@ -45,6 +45,7 @@ mod lock;
 mod log_table;
 mod logger;
 mod logging;
+mod manual_finding;
 mod mine;
 mod modules;
 mod network;
@@ -701,6 +702,11 @@ enum FindingsCmd {
         #[command(flatten)]
         filter: FindingFilterArgs,
     },
+    /// Record a finding by hand: what a flow shows, written down for the
+    /// report beside what the scanners found.
+    Add(manual_finding::AddArgs),
+    /// Change a finding that was recorded by hand. What is left out stays.
+    Edit(manual_finding::EditArgs),
     /// Triage a finding (audited).
     SetStatus {
         id: i64,
@@ -3443,6 +3449,8 @@ async fn findings(cmd: FindingsCmd, c: &mut Client, out: &Output) -> Result<(), 
                 s
             });
         }
+        FindingsCmd::Add(a) => manual_finding::add(c, out, a).await?,
+        FindingsCmd::Edit(a) => manual_finding::edit(c, out, a).await?,
         FindingsCmd::SetStatus { id, status, note } => {
             let f = c
                 .set_finding_status(pb::SetFindingStatusRequest {

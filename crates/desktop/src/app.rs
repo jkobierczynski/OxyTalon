@@ -54,6 +54,7 @@ mod jsminer;
 mod lock;
 mod log_table;
 mod logger;
+mod manual_finding;
 mod marketplace;
 mod menu;
 mod mine;
@@ -562,6 +563,8 @@ pub struct App {
     // Findings.
     findings: findings::FindingsUi,
     verify: verification::VerifyUi,
+    /// The form for a finding written by hand.
+    manual: Option<manual_finding::Form>,
     /// Session profiles (the Sessions view, and the pickers).
     profiles: sessions::SessionsUi,
     /// The session profile Replay sends with (empty: none).
@@ -778,6 +781,7 @@ impl App {
             lock: lock::LockUi::default(),
             findings: findings::FindingsUi::default(),
             verify: verification::VerifyUi::default(),
+            manual: None,
             profiles: sessions::SessionsUi::default(),
             replay_profile: String::new(),
             fuzzer: fuzzer::FuzzerUi::default(),
@@ -3661,6 +3665,14 @@ impl App {
                         self.add_to_note(vec![Ref::flow(id)], None);
                         ui.close();
                     }
+                    if ui
+                        .button(format!("Record finding from #{id}…"))
+                        .on_hover_text("Write down what it shows, for Findings and the report")
+                        .clicked()
+                    {
+                        self.record_finding_form(id, None);
+                        ui.close();
+                    }
                     self.workflow_run_submenu(ui, workflow_menu::Target::Flow(id));
                     ui.separator();
                     self.history_row_menu(ui, &row);
@@ -3718,6 +3730,7 @@ impl App {
         out.extend([
             MessageAction::Organizer,
             MessageAction::Note,
+            MessageAction::Finding,
             MessageAction::CopyUrl,
             MessageAction::CopyCurl,
         ]);
@@ -3742,6 +3755,10 @@ impl App {
             MessageAction::Note => {
                 let quote = self.flow_view.selected().map(<[u8]>::to_vec);
                 self.add_to_note(vec![Ref::flow(id)], quote.as_deref());
+            }
+            MessageAction::Finding => {
+                let shown = self.flow_view.selected().map(<[u8]>::to_vec);
+                self.record_finding_form(id, shown.as_deref());
             }
             MessageAction::BrowserRequest | MessageAction::BrowserResponse => {
                 self.open_flow_message(id, a)
@@ -5674,6 +5691,7 @@ impl App {
         self.quick_update();
         self.verify_poll();
         self.verify_dialogs(&ctx);
+        self.manual_finding_dialog(&ctx);
         self.active_dialog(&ctx);
         self.smuggle_dialog(&ctx);
         self.upload_dialog(&ctx);

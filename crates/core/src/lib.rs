@@ -68,6 +68,7 @@ mod lockwatch;
 pub mod log_table;
 pub mod logger;
 pub mod logging;
+pub mod manual_finding;
 pub mod mine;
 pub mod mine_auto;
 pub mod miner;

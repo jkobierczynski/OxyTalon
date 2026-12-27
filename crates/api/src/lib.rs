@@ -3186,6 +3186,38 @@ impl OxyTalon for Service {
         }
     }
 
+    async fn record_finding(
+        &self,
+        req: Request<pb::FindingsJsonRequest>,
+    ) -> Result<Response<pb::Finding>, Status> {
+        let actor = self.actor(&req);
+        let r: oxytalon_core::manual_finding::RecordFinding =
+            from_json(&req.into_inner().json, "finding")?;
+        match self
+            .perform(&actor, Action::FindingAdd(Box::new(r)))
+            .await?
+        {
+            Outcome::Finding(f) => Ok(Response::new(convert::finding_to_pb(*f))),
+            o => Err(unexpected(o)),
+        }
+    }
+
+    async fn edit_finding(
+        &self,
+        req: Request<pb::FindingsJsonRequest>,
+    ) -> Result<Response<pb::Finding>, Status> {
+        let actor = self.actor(&req);
+        let r: oxytalon_core::manual_finding::EditFinding =
+            from_json(&req.into_inner().json, "finding change")?;
+        match self
+            .perform(&actor, Action::FindingEdit(Box::new(r)))
+            .await?
+        {
+            Outcome::Finding(f) => Ok(Response::new(convert::finding_to_pb(*f))),
+            o => Err(unexpected(o)),
+        }
+    }
+
     async fn organizer_save(
         &self,
         req: Request<pb::OrganizerSaveRequest>,

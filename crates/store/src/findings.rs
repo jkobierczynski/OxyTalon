@@ -117,6 +117,8 @@ pub const SOURCE_EVERYWHERE: &str = "everywhere";
 /// served active, a path traversal, or an out-of-band callback confirming
 /// execution, XXE or SSRF from an uploaded file).
 pub const SOURCE_UPLOAD: &str = "upload";
+/// The `source` of findings written by hand (`crate::manual`).
+pub const SOURCE_MANUAL: &str = "manual";
 
 /// Migration 12: for active-scan findings, the attack payload that
 /// triggered the finding (first occurrence; redacted like evidence).
@@ -509,7 +511,7 @@ pub struct FindingCounts {
 /// Check, host, path (empty for host-wide checks) and parameter, joined by
 /// `\x1f`; for a further alert of a ZAP rule (`10035-1`) its ref follows,
 /// so two alerts of one check on one parameter stay two findings.
-fn dedup_key(issue: &Issue, host: &str, path: &str) -> String {
+pub(crate) fn dedup_key(issue: &Issue, host: &str, path: &str) -> String {
     let path = match issue.dedup {
         Dedup::Host => "",
         Dedup::Path => path,
@@ -547,7 +549,7 @@ pub fn url_of(scheme: Scheme, host: &str, port: u16, path: &str) -> String {
     }
 }
 
-fn to_json<T: Serialize>(v: &T) -> Result<String, Error> {
+pub(crate) fn to_json<T: Serialize>(v: &T) -> Result<String, Error> {
     serde_json::to_string(v).map_err(|e| Error::internal(e.to_string()))
 }
 
@@ -982,10 +984,29 @@ impl Store {
         if issues.is_empty() {
             return Ok(Vec::new());
         }
-        let now = now_ms();
-        let host = flow.host.to_ascii_lowercase();
         let rules = self.live_suppress()?;
         let tx = self.conn.transaction().map_err(db_err)?;
+        let out = Self::issues_tx(
+            &tx, &rules, flow, issues, details, payloads, source, raised_by,
+        )?;
+        tx.commit().map_err(db_err)?;
+        Ok(out)
+    }
+
+    /// Records `issues` in the caller's transaction.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn issues_tx(
+        tx: &rusqlite::Transaction<'_>,
+        rules: &crate::suppress::CompiledSuppress,
+        flow: &FindingFlow<'_>,
+        issues: &[Issue],
+        details: &[Option<serde_json::Value>],
+        payloads: &[Option<String>],
+        source: Option<&str>,
+        raised_by: &Origin,
+    ) -> Result<Vec<Recorded>, Error> {
+        let now = now_ms();
+        let host = flow.host.to_ascii_lowercase();
         let mut out = Vec::with_capacity(issues.len());
         // Checks with a new per-path finding on this host: storm candidates.
         let mut storm_checks: Vec<&str> = Vec::new();
@@ -1140,7 +1161,7 @@ impl Store {
                     };
                     if let Some(rule) = rules.matching(&target) {
                         crate::suppress::suppress_tx(
-                            &tx,
+                            tx,
                             &Origin::System,
                             id,
                             rule,
@@ -1186,7 +1207,7 @@ impl Store {
                     )
                     .map_err(db_err)?;
                     append_audit_tx(
-                        &tx,
+                        tx,
                         &Origin::System,
                         "finding.reopen",
                         &serde_json::json!({
@@ -1207,9 +1228,8 @@ impl Store {
             });
         }
         for check in storm_checks {
-            crate::suppress::storm_tx(&tx, check, &host)?;
+            crate::suppress::storm_tx(tx, check, &host)?;
         }
-        tx.commit().map_err(db_err)?;
         Ok(out)
     }
 
@@ -1411,8 +1431,18 @@ impl Store {
     /// chose and is audited as `finding.set_tier`. Machine verifications are not audited
     /// (like findings themselves); their flows are recorded.
     pub fn record_verification(&mut self, v: &NewVerification<'_>) -> Result<Verification, Error> {
-        let note = v.note.map(str::trim).filter(|n| !n.is_empty());
         let tx = self.conn.transaction().map_err(db_err)?;
+        let out = Self::verification_tx(&tx, v)?;
+        tx.commit().map_err(db_err)?;
+        Ok(out)
+    }
+
+    /// [`Self::record_verification`] in the caller's transaction.
+    pub(crate) fn verification_tx(
+        tx: &rusqlite::Transaction<'_>,
+        v: &NewVerification<'_>,
+    ) -> Result<Verification, Error> {
+        let note = v.note.map(str::trim).filter(|n| !n.is_empty());
         let (check, before, action, own): (String, String, Option<String>, Option<String>) = tx
             .query_row(
                 "SELECT check_id, tier, suppress_action, suppressed_tier FROM findings WHERE id = ?1",
@@ -1488,7 +1518,7 @@ impl Store {
         }
         if v.trigger == VerifyTrigger::Manual {
             append_audit_tx(
-                &tx,
+                tx,
                 v.actor,
                 "finding.set_tier",
                 &serde_json::json!({
@@ -1501,7 +1531,6 @@ impl Store {
                 "ok",
             )?;
         }
-        tx.commit().map_err(db_err)?;
         Ok(Verification {
             id,
             finding_id: v.finding_id,

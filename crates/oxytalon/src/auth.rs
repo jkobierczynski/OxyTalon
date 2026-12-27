@@ -177,7 +177,7 @@ fn parse(r: pb::OrganizerJsonReply) -> Result<Value, Error> {
 
 /// A value that may be `@FILE` (read the file) or literal text; `-` reads
 /// stdin either way.
-fn value_or_file(s: &str) -> Result<String, Error> {
+pub(crate) fn value_or_file(s: &str) -> Result<String, Error> {
     if let Some(path) = s.strip_prefix('@') {
         return String::from_utf8(read_input(std::path::Path::new(path))?)
             .map_err(|_| Error::invalid(format!("{path} is not UTF-8 text")));
