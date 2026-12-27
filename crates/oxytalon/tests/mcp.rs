@@ -454,6 +454,10 @@ async fn an_agent_works_under_supervision() {
         assert_eq!(q["flows"][0]["url"], format!("http://127.0.0.1:{port}/login?x=1"));
         let e = m.err("flows_query", json!({ "query": "hots:x" }));
         assert_eq!(e["code"], "invalid_argument");
+        let by = m.ok("flows_query", json!({ "sort": "length" }));
+        assert!(by["count"].as_u64() >= Some(1), "{by}");
+        let e = m.err("flows_query", json!({ "sort": "colour" }));
+        assert_eq!(e["code"], "invalid_argument");
         // Marks: a highlight and comment a person sees in History.
         let id = q["flows"][0]["id"].clone();
         let mk = m.ok("flows_mark", json!({ "ids": [id, 9999], "highlight": "green", "comment": "agent: login form" }));

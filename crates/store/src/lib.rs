@@ -20,6 +20,7 @@ pub mod components;
 pub mod dom;
 pub mod extensions;
 pub mod findings;
+mod flow_sort;
 mod flows;
 pub mod highlight;
 mod imports;
@@ -64,6 +65,7 @@ pub use findings::{
     SOURCE_VULN, SOURCE_WORKFLOW, VERIFICATIONS_SHOWN, Verification, VerifyOutcome, VerifyTrigger,
     initial_tier,
 };
+pub use flow_sort::{FLOW_SORT_COLUMNS, FlowSort};
 pub use flows::{
     FTS_BODY_MAX, FlowReader, FlowRecord, FlowSummary, Page, ReindexProgress, SUMMARY_TEXT_MAX,
     StoredMessage, content_type, path_of, search_body,

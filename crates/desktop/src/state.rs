@@ -2,6 +2,7 @@
 //! the intercept queue, and the error log. Every method is a pure state
 //! change, so it is unit tested without a window or a daemon.
 
+use std::cmp::Ordering;
 use std::collections::{BTreeSet, HashSet, VecDeque};
 
 use oxytalon_api::pb;
@@ -28,6 +29,8 @@ pub struct PageRequest {
     pub newer: bool,
     /// Header values to list with each row (header columns).
     pub headers: Vec<String>,
+    /// The column the listing is ordered by; empty: by id.
+    pub sort: String,
 }
 
 /// The history table: rows loaded so far, in display order.
@@ -41,6 +44,10 @@ pub struct PageRequest {
 #[derive(Debug, Default)]
 pub struct History {
     pub query: String,
+    /// The column to order by, as `QueryFlowsRequest.sort` names it; empty:
+    /// by id. Change it before a [`reset`](Self::reset), which keeps it.
+    pub sort: String,
+    /// Oldest first, or the smallest value first in the order of a column.
     pub oldest_first: bool,
     pub rows: VecDeque<pb::FlowSummary>,
     ids: HashSet<i64>,
@@ -85,6 +92,7 @@ impl History {
     pub fn reset(&mut self, query: &str, oldest_first: bool) {
         *self = History {
             query: query.trim().to_string(),
+            sort: std::mem::take(&mut self.sort),
             oldest_first,
             generation: self.generation + 1,
             page_size: self.page_size,
@@ -95,6 +103,22 @@ impl History {
 
     pub fn generation(&self) -> u64 {
         self.generation
+    }
+
+    /// Whether the rows are in the order of a column, not of their ids.
+    pub fn sorted(&self) -> bool {
+        !self.sort.is_empty()
+    }
+
+    /// Whether `a` is listed before `b`.
+    fn before(&self, a: &pb::FlowSummary, b: &pb::FlowSummary) -> bool {
+        let order = a.sort_key.cmp(&b.sort_key).then(a.id.cmp(&b.id));
+        order
+            == if self.oldest_first {
+                Ordering::Less
+            } else {
+                Ordering::Greater
+            }
     }
 
     pub fn is_loading(&self) -> bool {
@@ -119,11 +143,12 @@ impl History {
             return Some(self.request(self.next_after_id, self.oldest_first, false));
         }
         // Newer flows: in oldest-first order they belong at the end, so wait
-        // until the listing reached it (paging will find them otherwise).
+        // until the listing reached it (paging will find them otherwise). In
+        // the order of a column they can belong anywhere.
         if self.newer_pending
             && self.started
             && !self.newer_in_flight
-            && (!self.oldest_first || self.next_after_id.is_none())
+            && (self.sorted() || !self.oldest_first || self.next_after_id.is_none())
             && !self.page_in_flight
         {
             self.newer_pending = false;
@@ -146,6 +171,7 @@ impl History {
             },
             newer,
             headers: self.headers.clone(),
+            sort: self.sort.clone(),
         }
     }
 
@@ -183,13 +209,12 @@ impl History {
             for f in reply.flows {
                 // Its page is still to come.
                 let below = self.next_after_id.is_some()
-                    && self.rows.back().is_some_and(|last| f.id < last.id);
+                    && self.rows.back().is_some_and(|last| self.before(last, &f));
                 if !below && self.ids.insert(f.id) {
                     self.live_added += 1;
-                    // Nearly always at the end; between other rows when the
-                    // filter began to match it later (see `on_sources`).
-                    let oldest_first = self.oldest_first;
-                    let at = self.rows.partition_point(|r| (r.id < f.id) == oldest_first);
+                    // By id nearly always at the end; between other rows when
+                    // the filter began to match it later (see `on_sources`).
+                    let at = self.rows.partition_point(|r| self.before(r, &f));
                     self.rows.insert(at, f);
                 }
             }
@@ -774,6 +799,52 @@ mod tests {
         assert_eq!(n.after_id, Some(9));
         h.on_page(&n, page(&[10], None));
         assert_eq!(ids(&h), [1, 2, 3, 9, 10]);
+    }
+
+    #[test]
+    fn new_flows_find_their_place_in_a_sorted_list() {
+        let keyed = |rows: &[(i64, &str)], next| pb::QueryFlowsReply {
+            flows: rows
+                .iter()
+                .map(|&(id, key)| pb::FlowSummary {
+                    sort_key: Some(key.into()),
+                    ..summary(id)
+                })
+                .collect(),
+            next_after_id: next,
+        };
+        let mut h = History {
+            sort: "length".into(),
+            ..Default::default()
+        };
+        h.reset("", false);
+        let r = h.poll().unwrap();
+        assert_eq!((r.sort.as_str(), r.newer), ("length", false));
+        h.on_page(&r, keyed(&[(2, "9"), (7, "5"), (3, "5")], Some(3)));
+        h.on_flow_recorded(8);
+        let n = h.poll().unwrap();
+        // Asked for by id after the newest seen, not the last listed.
+        assert_eq!(
+            (n.newer, n.after_id, n.sort.as_str()),
+            (true, Some(7), "length")
+        );
+        // One that belongs on a later page waits for it.
+        h.on_page(&n, keyed(&[(8, "5"), (9, "1"), (10, "99")], None));
+        assert_eq!(ids(&h), [10, 2, 8, 7, 3]);
+        h.want_more = true;
+        let r = h.poll().unwrap();
+        assert_eq!(r.after_id, Some(3));
+        h.on_page(&r, keyed(&[(4, "2"), (9, "1")], None));
+        assert_eq!(ids(&h), [10, 2, 8, 7, 3, 4, 9]);
+        // The other way round, without waiting for the end.
+        h.reset("", true);
+        assert!(h.sorted(), "a new filter keeps the order");
+        let r = h.poll().unwrap();
+        h.on_page(&r, keyed(&[(9, "1"), (4, "2")], Some(4)));
+        h.on_flow_recorded(11);
+        let n = h.poll().unwrap();
+        h.on_page(&n, keyed(&[(11, "15"), (12, "7")], None));
+        assert_eq!(ids(&h), [9, 11, 4]);
     }
 
     #[test]

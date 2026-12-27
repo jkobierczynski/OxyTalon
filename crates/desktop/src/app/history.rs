@@ -577,6 +577,9 @@ pub(super) struct HistoryUi {
     pub to_live_end: bool,
     /// Scroll to the first row on the next frame (the list started over).
     pub to_start: bool,
+    /// The first row in view last frame and where it stood, to keep it there
+    /// when new flows come in above it in the order of a column.
+    pub top_row: Option<(i64, usize)>,
     /// Rows the table showed last frame: what Page Up and Page Down move.
     pub page: usize,
 }
@@ -622,6 +625,41 @@ impl HistoryUi {
             unseen: 0,
             to_live_end: false,
             to_start: false,
+            top_row: None,
+        }
+    }
+
+    /// How the daemon names the order of a column, and whether its first
+    /// click lists the smallest first: text from A, numbers from the
+    /// largest. An extension's columns are filled here, so they have none.
+    pub fn sort_of(&self, c: ColRef) -> Option<(String, bool)> {
+        match c {
+            ColRef::Builtin(i) if COLS[i].col == Col::Id => Some((String::new(), false)),
+            ColRef::Builtin(i) => {
+                let number = matches!(
+                    COLS[i].col,
+                    Col::Status
+                        | Col::Length
+                        | Col::Params
+                        | Col::Time
+                        | Col::Duration
+                        | Col::Ttfb
+                        | Col::Tab
+                        | Col::Job
+                        | Col::ReqLength
+                        | Col::Tls
+                );
+                Some((COLS[i].key.to_string(), !number))
+            }
+            ColRef::Header(i) => {
+                let name = &self.header_cols[i];
+                let sort = match name.split_once(':') {
+                    Some((side, name)) => format!("{}:{name}", side.to_ascii_lowercase()),
+                    None => format!("resp:{name}"),
+                };
+                Some((sort, true))
+            }
+            ColRef::Ext(_) => None,
         }
     }
 
@@ -950,12 +988,38 @@ impl App {
     pub(super) fn start_history(&mut self, q: String, oldest_first: bool) {
         self.history.reset(&q, oldest_first);
         self.hist.unseen = 0;
+        self.hist.top_row = None;
         self.hist.to_start = true;
-        if let Some(id) = self.selected_flow {
+        // In the order of a column the flow can be anywhere, and what was
+        // asked for is the start of the list.
+        if self.history.sorted() {
+            self.reveal_flow = None;
+            self.scroll_to_selected = false;
+        } else if let Some(id) = self.selected_flow {
             self.reveal_flow = Some(id);
             self.reveal_quiet = true;
             self.scroll_to_selected = true;
         }
+    }
+
+    /// A click on the header of column `c`: order by it, then the other way
+    /// round, then newest first again.
+    pub(super) fn sort_history(&mut self, c: ColRef) {
+        let Some((sort, ascending)) = self.hist.sort_of(c) else {
+            return;
+        };
+        let now = (self.history.sort.as_str(), self.history.oldest_first);
+        let next = if sort.is_empty() {
+            (String::new(), now.0.is_empty() && !now.1)
+        } else if now.0 != sort {
+            (sort, ascending)
+        } else if now.1 == ascending {
+            (sort, !ascending)
+        } else {
+            (String::new(), false)
+        };
+        self.history.sort = next.0;
+        self.restart_history(next.1);
     }
 
     /// Reload the shared flow list for the view on screen: History's own
@@ -1417,8 +1481,8 @@ pub(super) enum Reveal {
 }
 
 /// The next step towards showing flow `id` in `history` (its row is not
-/// loaded yet). The listing is ordered by id, so a flow beyond the newest
-/// row (or, oldest first, before the first) is not in it.
+/// loaded yet). In a listing ordered by id a flow beyond the newest row (or,
+/// oldest first, before the first) is not in it.
 pub(super) fn reveal_step(history: &state::History, id: i64) -> Reveal {
     if history.filter_error.is_some() {
         return Reveal::Missing("the filter is invalid");
@@ -1426,13 +1490,14 @@ pub(super) fn reveal_step(history: &state::History, id: i64) -> Reveal {
     if history.is_loading() {
         return Reveal::Wait;
     }
-    let beyond = history.rows.front().is_some_and(|first| {
-        if history.oldest_first {
-            id < first.id
-        } else {
-            id > first.id
-        }
-    });
+    let beyond = !history.sorted()
+        && history.rows.front().is_some_and(|first| {
+            if history.oldest_first {
+                id < first.id
+            } else {
+                id > first.id
+            }
+        });
     if beyond || history.at_end() {
         return Reveal::Missing("the filter hides it");
     }

@@ -382,6 +382,7 @@ pub fn flow_summary_to_pb(f: FlowSummary) -> pb::FlowSummary {
         sent_by: f.sent_by,
         page: f.page,
         tab: f.tab,
+        sort_key: f.sort_key,
     }
 }
 

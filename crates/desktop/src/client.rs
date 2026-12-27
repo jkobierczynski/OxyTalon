@@ -2409,9 +2409,7 @@ impl Backend {
                     .query_flows(pb::QueryFlowsRequest {
                         query: format!("id={id}"),
                         limit: 1,
-                        after_id: None,
-                        oldest_first: false,
-                        headers: Vec::new(),
+                        ..Default::default()
                     })
                     .await?
                     .into_inner()
@@ -2530,6 +2528,8 @@ impl Backend {
                     after_id: req.after_id,
                     oldest_first: req.oldest_first,
                     headers: req.headers.clone(),
+                    sort: req.sort.clone(),
+                    by_id: req.newer,
                 })
                 .await;
             Ok(match r {
@@ -3600,9 +3600,7 @@ impl Backend {
                 .query_flows(pb::QueryFlowsRequest {
                     query,
                     limit: 1,
-                    after_id: None,
-                    oldest_first: false,
-                    headers: Vec::new(),
+                    ..Default::default()
                 })
                 .await?
                 .into_inner()
@@ -5754,9 +5752,7 @@ impl Backend {
                 .query_flows(pb::QueryFlowsRequest {
                     query: crate::state::AGENT_FLOWS_QUERY.into(),
                     limit: 100,
-                    after_id: None,
-                    oldest_first: false,
-                    headers: Vec::new(),
+                    ..Default::default()
                 })
                 .await?
                 .into_inner()

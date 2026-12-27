@@ -832,13 +832,14 @@ impl Engine {
         } else {
             MAX_ROWS_BODIES
         };
-        let page = self.query_flows_with_headers(
-            &t.query,
-            limit.min(max),
+        let page = self.list_flows(&crate::FlowListing {
+            query: &t.query,
+            limit: limit.min(max),
             after,
             oldest_first,
-            &t.compiled.headers(),
-        )?;
+            headers: &t.compiled.headers(),
+            ..Default::default()
+        })?;
         let mut rows = Vec::with_capacity(page.flows.len());
         for f in page.flows {
             let texts = if parts.is_empty() {

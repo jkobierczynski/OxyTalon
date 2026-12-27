@@ -1046,13 +1046,15 @@ impl OxyTalon for Service {
     ) -> Result<Response<pb::QueryFlowsReply>, Status> {
         let r = req.into_inner();
         let page = blocking(&self.engine, move |e| {
-            e.query_flows_with_headers(
-                &r.query,
-                r.limit as usize,
-                r.after_id,
-                r.oldest_first,
-                &r.headers,
-            )
+            e.list_flows(&oxytalon_core::FlowListing {
+                query: &r.query,
+                limit: r.limit as usize,
+                after: r.after_id,
+                oldest_first: r.oldest_first,
+                headers: &r.headers,
+                sort: &r.sort,
+                by_id: r.by_id,
+            })
         })
         .await?;
         Ok(Response::new(convert::flow_page_to_pb(page)))
@@ -5887,8 +5889,7 @@ mod tests {
                 query: "host:*.test".into(),
                 limit: 1,
                 after_id: r.next_after_id,
-                oldest_first: false,
-                headers: Vec::new(),
+                ..Default::default()
             })
             .await
             .unwrap()

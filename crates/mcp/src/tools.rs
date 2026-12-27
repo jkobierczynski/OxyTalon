@@ -270,7 +270,8 @@ fn base_tools() -> Vec<Tool> {
                     "query": { "type": "string", "description": "Flow query; empty matches all." },
                     "limit": { "type": "integer", "minimum": 1, "maximum": render::MAX_FLOWS, "description": "Rows (default 20, max 100)." },
                     "after_id": { "type": "integer", "description": "Continue after this id (next_after_id of the previous page)." },
-                    "oldest_first": { "type": "boolean" },
+                    "oldest_first": { "type": "boolean", "description": "Oldest first; with sort, the smallest value first." },
+                    "sort": { "type": "string", "description": "Order by a column instead of by id, largest value first: method, host, path, status, length, mime, ext, params, title, comment, extracted, time, ms, ttfb, origin, component, sent_by, tab, identity, test, job, req_type, req_length, server, location, cookies, ip, tls, version, resp:HEADER or req:HEADER. E.g. length for the largest responses, ms for the slowest. Page with the same sort." },
                     "headers": { "type": "array", "items": { "type": "string" }, "maxItems": 8, "description": "Also show these headers' values per row: NAME or resp:NAME (response), req:NAME (request)." }
                 }),
                 &[],
@@ -1894,6 +1895,8 @@ async fn flows_query(ctx: &Ctx, a: &Args<'_>) -> R {
             after_id: a.int("after_id")?,
             oldest_first: a.flag("oldest_first")?,
             headers: a.strs("headers")?,
+            sort: a.str("sort")?.unwrap_or_default(),
+            by_id: false,
         }))
         .await?
         .into_inner();
@@ -1904,7 +1907,7 @@ async fn flows_query(ctx: &Ctx, a: &Args<'_>) -> R {
     if let Some(next) = r.next_after_id {
         v["next_after_id"] = json!(next);
         v["more"] = json!(format!(
-            "more may match: call flows_query again with after_id={next}"
+            "more may match: call flows_query again with after_id={next} and everything else the same"
         ));
     }
     Ok(v)
