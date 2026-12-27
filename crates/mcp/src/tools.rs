@@ -349,9 +349,30 @@ fn base_tools() -> Vec<Tool> {
         ro(
             "replay_list",
             "List replay sessions",
-            "Replay sessions: id, name, collection, note, target, request size, number of sends.",
-            obj(json!({}), &[]),
+            "Replay sessions: id, name, collection, note, target, request size, number of sends. With closed=true: the deleted sessions that replay_reopen can open again, the last one first.",
+            obj(
+                json!({ "closed": { "type": "boolean", "description": "List the deleted ones instead." } }),
+                &[],
+            ),
         ),
+        Tool {
+            name: "replay_reopen",
+            title: "Open a closed replay session again",
+            description: "Open a deleted replay session again, with its id, request and sends (see replay_list closed=true). Nothing is sent. May need a person's approval (see wait_s).",
+            input_schema: obj(
+                merge(
+                    json!({
+                        "session": { "type": "string", "description": "Its name or id; left out: the one deleted last." }
+                    }),
+                    wait.clone(),
+                ),
+                &[],
+            ),
+            read_only: false,
+            destructive: false,
+            idempotent: false,
+            open_world: false,
+        },
         ro(
             "replay_get",
             "Read a replay session",
@@ -461,7 +482,8 @@ fn base_tools() -> Vec<Tool> {
                         json!({
                             "id": { "type": "integer" },
                             "update_content_length": { "type": "boolean", "description": "With request: set Content-Length to the edited body length." },
-                            "decoded": { "type": "boolean", "description": "With request: its body is decoded (as from intercept_get decoded=true); it is sent without Content-Encoding (and HTTP/1.x Transfer-Encoding) and with Content-Length set." }
+                            "decoded": { "type": "boolean", "description": "With request: its body is decoded (as from intercept_get decoded=true); it is sent without Content-Encoding (and HTTP/1.x Transfer-Encoding) and with Content-Length set." },
+                            "hold_response": { "type": "boolean", "description": "Hold the response to this request too, once, whatever the filter and the rules say about responses. Only for a held HTTP request." }
                         }),
                         request_props(),
                     ),
@@ -1405,7 +1427,8 @@ pub async fn call(ctx: &Ctx, name: &str, args: &Map<String, Value>) -> R {
         "sitemap" => sitemap(ctx, &a).await,
         "flow_diff" => flow_diff(ctx, &a).await,
         "replay_create" => replay_create(ctx, &a).await,
-        "replay_list" => replay_list(ctx).await,
+        "replay_list" => replay_list(ctx, &a).await,
+        "replay_reopen" => replay_reopen(ctx, &a).await,
         "replay_get" => replay_get(ctx, &a).await,
         "replay_edit" => replay_edit(ctx, &a).await,
         "replay_send" => replay_send(ctx, &a).await,
@@ -2180,12 +2203,31 @@ async fn replay_create(ctx: &Ctx, a: &Args<'_>) -> R {
     }))
 }
 
-async fn replay_list(ctx: &Ctx) -> R {
+async fn replay_reopen(ctx: &Ctx, a: &Args<'_>) -> R {
     let r = ctx
         .client()
-        .list_replay_sessions(ctx.req(pb::ListReplaySessionsRequest {}))
-        .await?
-        .into_inner();
+        .reopen_replay_session(ctx.req(pb::ReopenReplaySessionRequest {
+            session: a.str("session")?.unwrap_or_default(),
+        }))
+        .await;
+    match r {
+        Ok(r) => {
+            let s = r.into_inner().session.unwrap_or_default();
+            Ok(json!({ "session": session_json(&s) }))
+        }
+        Err(s) => pending_or(ctx, a, s, DEFAULT_PART_BYTES).await,
+    }
+}
+
+async fn replay_list(ctx: &Ctx, a: &Args<'_>) -> R {
+    let mut c = ctx.client();
+    let req = ctx.req(pb::ListReplaySessionsRequest {});
+    let r = if a.bool("closed")?.unwrap_or(false) {
+        c.list_closed_replay_sessions(req).await?
+    } else {
+        c.list_replay_sessions(req).await?
+    }
+    .into_inner();
     Ok(json!({ "sessions": r.sessions.iter().map(session_json).collect::<Vec<_>>() }))
 }
 
@@ -2532,6 +2574,7 @@ async fn intercept_forward(ctx: &Ctx, a: &Args<'_>) -> R {
             raw,
             update_content_length: a.flag("update_content_length")?,
             decoded: a.flag("decoded")?,
+            hold_response: a.flag("hold_response")?,
         }))
         .await;
     match r {
@@ -3527,6 +3570,7 @@ mod tests {
         // Tools that can be held for approval say how long they wait.
         for n in [
             "replay_send",
+            "replay_reopen",
             "ws_send",
             "intercept_forward",
             "intercept_drop",

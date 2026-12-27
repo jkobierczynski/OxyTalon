@@ -5,6 +5,7 @@
 //! are tested without a window.
 
 pub mod app;
+pub mod body_encoding;
 pub mod bytes;
 pub mod client;
 pub mod config;

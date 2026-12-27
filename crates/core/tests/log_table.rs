@@ -258,3 +258,26 @@ fn the_table_exports_as_csv_and_json_lines() {
         json!({"Path": "/p4", "Status": 200, "resp:X-Build": "=1+1", "CSRF": "a,b"})
     );
 }
+
+#[test]
+fn a_saved_filter_stands_for_itself_wherever_flows_are_read() {
+    let dir = tempfile::tempdir().unwrap();
+    let e = engine(dir.path());
+    let bad = e.record_flow(flow("/a", 500, "x")).unwrap().0;
+    e.record_flow(flow("/b", 200, "y")).unwrap();
+    let ids = |q: &str| -> Vec<i64> {
+        let page = e.query_flows(q, 0, None, false).unwrap();
+        page.flows.iter().map(|f| f.id).collect()
+    };
+    assert_eq!(ids("#errors"), [bad]);
+    assert_eq!(ids("(#errors) AND path:/a"), [bad]);
+    // In quotes it is text; a name nobody saved is an error that says so.
+    assert!(ids("\"#errors\"").is_empty());
+    let err = e.query_flows("#nope", 0, None, false).unwrap_err();
+    assert!(err.message.contains("no saved view"), "{}", err.message);
+    let live = e.flow_query("#errors").unwrap();
+    assert!(e.flow_matches(&live, bad).unwrap());
+    // What is kept takes no names: a view changed later would change it.
+    let kept = oxytalon_core::parse_query("#errors").unwrap();
+    assert!(!e.flow_matches(&kept, bad).unwrap());
+}

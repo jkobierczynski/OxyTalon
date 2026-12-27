@@ -1,4 +1,4 @@
-//! The Command Palette (Ctrl+Shift+P unless changed, or 🔍 beside **Aa**): type a few
+//! The Command Palette (Ctrl+P unless changed, or 🔍 beside **Aa**): type a few
 //! letters to find a view, an action on the selected flow or held message,
 //! a Replay session, a job or a project, and Enter to run it. The search
 //! is `crate::palette`; every command does what a button, tab or menu item
@@ -46,10 +46,13 @@ enum Cmd {
     HideOutOfScope(bool),
     Intercept(bool),
     ForwardHeld(u64),
+    /// Forward the held request on view and hold its response.
+    ForwardHoldResponse,
     DropHeld(u64),
     /// Forward (or, when set, drop) the messages held when it was listed.
     ReleaseHeld(Vec<u64>, bool),
     PasteReplay,
+    ReopenReplay,
     StartProxy,
     StopProxy,
     PauseRecording(bool),
@@ -149,6 +152,20 @@ const FLOW_CMDS: &[(&str, &str, &str, &str, FlowCmd)] = &[
         "annotate notebook comment",
         "",
         FlowCmd::Message(MessageAction::Note),
+    ),
+    (
+        "browser-request",
+        "Open the request of flow # in a browser",
+        "replay live page",
+        "browser.open",
+        FlowCmd::Message(MessageAction::BrowserRequest),
+    ),
+    (
+        "browser-response",
+        "Open the response of flow # in a browser",
+        "show live page render",
+        "browser.open",
+        FlowCmd::Message(MessageAction::BrowserResponse),
     ),
     (
         "references",
@@ -707,6 +724,14 @@ impl App {
                 format!("Forward held message #{id}"),
                 "intercept",
             );
+            if self.held_item.as_ref().is_some_and(super::gets_response) {
+                l.add(
+                    Cmd::ForwardHoldResponse,
+                    "queue.forward-hold-response",
+                    "Forward the held request on view and hold its response",
+                    "intercept this response",
+                );
+            }
             l.add(
                 Cmd::DropHeld(id),
                 "held.drop",
@@ -739,6 +764,14 @@ impl App {
             "paste url curl import repeater",
         )
         .detail = "A URL, a curl command or a whole request".into();
+        if let Some(s) = self.replay_closed.first() {
+            l.add(
+                Cmd::ReopenReplay,
+                "replay.reopen",
+                format!("Open closed Replay session {} again", s.name),
+                "reopen undo delete repeater tab",
+            );
+        }
         if self.view == View::Replay && self.replay.is_some() && !self.replay_sending {
             l.add(
                 Cmd::SendReplay,
@@ -1060,9 +1093,11 @@ impl App {
             }
             Cmd::Intercept(on) => self.set_intercept(on),
             Cmd::ForwardHeld(id) => self.forward_held(id),
+            Cmd::ForwardHoldResponse => self.forward_and_hold_response(),
             Cmd::DropHeld(id) => self.backend.drop_held(id),
             Cmd::ReleaseHeld(ids, drop) => self.release_held(ids, drop),
             Cmd::PasteReplay => self.replay_paste(),
+            Cmd::ReopenReplay => self.replay_reopen_last(),
             Cmd::StartProxy => self
                 .backend
                 .start_proxy_as_saved(self.listen_input.trim().to_string()),
@@ -1131,6 +1166,9 @@ impl App {
             FlowCmd::Message(MessageAction::Note) => {
                 self.add_to_note(vec![crate::notebook::Ref::flow(id)], None);
             }
+            FlowCmd::Message(
+                a @ (MessageAction::BrowserRequest | MessageAction::BrowserResponse),
+            ) => self.open_flow_message(id, a),
             FlowCmd::Message(MessageAction::CopyCurl) => self
                 .backend
                 .flow_copy(vec![id], crate::client::CopyAs::Curl),
@@ -1308,9 +1346,11 @@ mod tests {
         for id in [
             "held.forward",
             "held.drop",
+            "queue.forward-hold-response",
             "queue.forward-all",
             "queue.drop-all",
             "replay.paste",
+            "replay.reopen",
             "replay.send",
             "nav.back",
             "nav.forward",
@@ -1339,7 +1379,7 @@ mod tests {
             seen += usize::from(source.matches(&format!("\"{id}\",")).count() > 1);
         }
         // nav.* are put together from two parts.
-        assert_eq!(seen, 26);
+        assert_eq!(seen, 28);
         for (id, title) in flow_actions() {
             assert!(keys.knows(&id));
             assert!(!title.contains('#'), "{title}");

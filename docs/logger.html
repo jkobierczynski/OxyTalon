@@ -155,7 +155,7 @@ oxytalon logger table 'host=shop.test' --column id --column path \
 oxytalon logger views save orders 'path~/api/orders' --column id --column identity --column status
 oxytalon logger table --view orders 'status=200'      <span class="c"># the view, narrowed further</span>
 oxytalon logger table '#orders AND NOT #errors'       <span class="c"># views as words of a filter</span></pre>
-<p>In a filter, <code>#name</code> stands for the filter of that view, also inside another view. It must be a word of its own; to search for the text, quote it: <code>"#orders"</code>. A view that others refer to cannot be deleted, and a view cannot refer to itself. Only people change views; each change is audited (<code>logger.views.set</code>).</p>
+<p>In a filter, <code>#name</code> stands for the filter of that view, also inside another view. It must be a word of its own; to search for the text, quote it: <code>"#orders"</code>. The names work in every flow filter: History (where <strong>Saved ▾</strong> is this same list), <code>flows query</code>, <code>tail</code> and <code>grep</code>, and the site map. A view that others refer to cannot be deleted, and a view cannot refer to itself. Only people change views; each change is audited (<code>logger.views.set</code>).</p>
 <h3>Export</h3>
 <pre>oxytalon logger export --view errors --out errors.csv
 oxytalon logger export '#auth' --format jsonl --out - | jq .</pre>

@@ -848,9 +848,45 @@ pub enum InterceptDecision {
     Drop,
 }
 
+/// How a held message is forwarded.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ForwardOptions {
+    /// These bytes (head and body) instead of the held ones.
+    pub edited: Option<Vec<u8>>,
+    /// See [`InterceptDecision::ForwardEdited`].
+    pub update_content_length: bool,
+    pub decoded: bool,
+    /// Hold the response to this request too, whatever the settings, the
+    /// filter and the rules say about responses.
+    pub hold_response: bool,
+}
+
+/// The note on a request whose response is to be held; the response stage
+/// reads it from there, so it goes with that one exchange.
+const HOLD_RESPONSE: &str = "its response is held next";
+
+/// Whether the request of response `msg` was forwarded with
+/// [`ForwardOptions::hold_response`].
+fn response_asked_for(msg: &Message) -> bool {
+    msg.direction == Direction::Response
+        && msg.request_hooks.iter().any(|h| {
+            h.stage == "intercept"
+                && h.detail
+                    .as_deref()
+                    .is_some_and(|d| d.ends_with(HOLD_RESPONSE))
+        })
+}
+
+/// What a person or agent decided about a held message.
+struct Decided {
+    decision: InterceptDecision,
+    actor: Origin,
+    hold_response: bool,
+}
+
 struct Entry {
     item: HeldItem,
-    tx: oneshot::Sender<(InterceptDecision, Origin)>,
+    tx: oneshot::Sender<Decided>,
 }
 
 #[derive(Default)]
@@ -896,6 +932,7 @@ impl Intercept {
         id: u64,
         decision: InterceptDecision,
         actor: &Origin,
+        hold_response: bool,
     ) -> Result<HeldItem, Error> {
         let entry = self.queue.remove(&id).ok_or_else(|| not_held(id))?;
         // A released WebSocket message is sent at once; no flow to wait for.
@@ -903,7 +940,11 @@ impl Intercept {
             self.in_flight += 1;
         }
         // The receiver is gone only if the client left; the item is gone either way.
-        let _ = entry.tx.send((decision, actor.clone()));
+        let _ = entry.tx.send(Decided {
+            decision,
+            actor: actor.clone(),
+            hold_response,
+        });
         Ok(entry.item)
     }
 
@@ -912,7 +953,10 @@ impl Intercept {
     }
 
     fn wants(&self, msg: &Message) -> bool {
-        self.settings.enabled && (msg.direction == Direction::Request || self.settings.responses)
+        self.settings.enabled
+            && (msg.direction == Direction::Request
+                || self.settings.responses
+                || response_asked_for(msg))
     }
 
     /// Whether WebSocket messages going `direction` on the connection whose
@@ -1010,7 +1054,10 @@ pub(crate) fn hold_ws(
     Box::pin(async move {
         // Owned by the future: dropping it before a decision abandons the item.
         let mut guard = guard;
-        let Ok((decision, actor)) = rx.await else {
+        let Ok(Decided {
+            decision, actor, ..
+        }) = rx.await
+        else {
             return WsVerdict::forward();
         };
         guard.armed = false;
@@ -1093,11 +1140,12 @@ impl Stage for InterceptStage {
         let held = {
             let mut state = engine.intercept();
             let matches = state.wants(msg)
-                && state.rules.holds(msg)
-                && state
-                    .filter
-                    .as_ref()
-                    .is_none_or(|q| q.matches_flow(None, &flow_view(msg)));
+                && (response_asked_for(msg)
+                    || state.rules.holds(msg)
+                        && state
+                            .filter
+                            .as_ref()
+                            .is_none_or(|q| q.matches_flow(None, &flow_view(msg))));
             matches.then(|| {
                 state.next_id += 1;
                 let id = state.next_id;
@@ -1158,7 +1206,12 @@ impl Stage for InterceptStage {
         let decided = async move {
             // Owned by the future: dropping it before a decision abandons the item.
             let mut guard = guard;
-            let Ok((decision, actor)) = rx.await else {
+            let Ok(Decided {
+                decision,
+                actor,
+                hold_response,
+            }) = rx.await
+            else {
                 return Verdict::pass();
             };
             guard.armed = false;
@@ -1176,7 +1229,7 @@ impl Stage for InterceptStage {
                     detail: detail.clone(),
                 })
             };
-            match decision {
+            let mut verdict = match decision {
                 InterceptDecision::Forward => Verdict {
                     outcome: Outcome::Pass,
                     event: event("forwarded"),
@@ -1229,7 +1282,14 @@ impl Stage for InterceptStage {
                     },
                     event: event("dropped"),
                 },
+            };
+            if hold_response && let Some(e) = verdict.event.as_mut() {
+                e.detail = Some(format!(
+                    "{}; {HOLD_RESPONSE}",
+                    e.detail.as_deref().unwrap_or_default()
+                ));
             }
+            verdict
         };
         Box::pin(std::future::ready(Verdict {
             outcome: Outcome::Hold(Box::pin(decided)),
@@ -1463,7 +1523,10 @@ impl Engine {
     /// The stages the proxy runs, in order.
     pub(crate) fn stages(self: &Arc<Self>) -> oxytalon_proxy::Pipeline {
         oxytalon_proxy::Pipeline::new(vec![
-            // First, so no other stage (and no queue) sees PwnFox's header.
+            // Before every other, so they see the stored message and not the
+            // page load it takes the place of.
+            Arc::new(crate::browser_open::OpenStage(Arc::downgrade(self))),
+            // So early that no other stage (and no queue) sees PwnFox's header.
             Arc::new(crate::pwnfox::PwnFoxStage(Arc::downgrade(self))),
             Arc::new(MatchReplaceStage(Arc::downgrade(self))),
             // After match-and-replace, before intercept: the tester sees and
@@ -1858,6 +1921,34 @@ impl Engine {
         update_content_length: bool,
         decoded: bool,
     ) -> Result<HeldItem, Error> {
+        self.forward_intercepted_with(
+            actor,
+            id,
+            ForwardOptions {
+                edited,
+                update_content_length,
+                decoded,
+                hold_response: false,
+            },
+        )
+    }
+
+    /// Release a held message as `opts` say.
+    pub fn forward_intercepted_with(
+        &self,
+        actor: &Origin,
+        id: u64,
+        opts: ForwardOptions,
+    ) -> Result<HeldItem, Error> {
+        let ForwardOptions {
+            edited,
+            update_content_length,
+            decoded,
+            hold_response,
+        } = opts;
+        if hold_response {
+            self.can_hold_response(id)?;
+        }
         if decoded && edited.is_none() {
             return Err(Error::invalid(
                 "forwarding decoded needs the edited message (head and decoded body)",
@@ -1876,12 +1967,23 @@ impl Engine {
             },
             None => InterceptDecision::Forward,
         };
-        self.decide(actor, id, decision)
+        self.decide(actor, id, decision, hold_response)
+    }
+
+    /// Refuses unless held message `id` is a request that gets a response.
+    pub(crate) fn can_hold_response(&self, id: u64) -> Result<(), Error> {
+        let item = self.intercept().item(id)?;
+        if item.websocket || item.direction != Direction::Request.as_str() {
+            return Err(Error::invalid(format!(
+                "message {id} is not an HTTP request, so it has no response to hold"
+            )));
+        }
+        Ok(())
     }
 
     /// Drop a held message: the proxy answers the client itself.
     pub fn drop_intercepted(&self, actor: &Origin, id: u64) -> Result<HeldItem, Error> {
-        self.decide(actor, id, InterceptDecision::Drop)
+        self.decide(actor, id, InterceptDecision::Drop, false)
     }
 
     /// Forward (unchanged) or drop several held messages, oldest first, each
@@ -1913,13 +2015,26 @@ impl Engine {
         actor: &Origin,
         id: u64,
         decision: InterceptDecision,
+        hold_response: bool,
     ) -> Result<HeldItem, Error> {
         let action = decision_action(&decision);
-        let mut item = self.intercept().decide(id, decision, actor)?;
+        let mut item = self
+            .intercept()
+            .decide(id, decision, actor, hold_response)?;
         item.raw = Vec::new();
         // An edited HTTP forward is audited with its flow, when the flow is
         // stored; a WebSocket message has no flow of its own.
         if action != "forwarded_edited" || item.websocket {
+            let mut args = serde_json::json!({
+                "item": id,
+                "direction": item.direction,
+                "host": item.host,
+                "target": item.target,
+                "websocket": item.websocket,
+            });
+            if hold_response {
+                args["hold_response"] = true.into();
+            }
             self.store().append_audit(
                 actor,
                 match action {
@@ -1927,13 +2042,7 @@ impl Engine {
                     "forwarded_edited" => "intercept.forward_edited",
                     _ => "intercept.forward",
                 },
-                &serde_json::json!({
-                    "item": id,
-                    "direction": item.direction,
-                    "host": item.host,
-                    "target": item.target,
-                    "websocket": item.websocket,
-                }),
+                &args,
                 "ok",
             )?;
         }

@@ -111,6 +111,9 @@ pub struct Config {
     /// response below the request).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub replay_columns: bool,
+    /// Replay does not mark where the request's values come back.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub replay_reflections_off: bool,
     /// The Inspector beside them is hidden.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub inspector_hidden: bool,

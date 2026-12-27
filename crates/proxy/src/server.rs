@@ -30,6 +30,7 @@ use tokio::net::{TcpListener, TcpStream};
 use crate::ca::{CaHandle, CertificateAuthority};
 use crate::ca_page;
 use crate::http2;
+use crate::open::{self, OPEN_PATH, OpenLinks};
 use crate::pipeline::{
     BODY_LIMIT, Buffered, Direction, Interest, Message, Pipeline, Ran, buffer_body, forward_rest,
     note,
@@ -92,6 +93,8 @@ pub(crate) struct Inner {
     /// unset, `config.capture_limit`.
     pub(crate) capture_limit: Option<Arc<AtomicUsize>>,
     pub(crate) pipeline: Pipeline,
+    /// Links that open a stored message (see [`crate::open`]).
+    pub(crate) open: Option<Arc<dyn OpenLinks>>,
     /// Offers only `http/1.1`: for HTTP/1.1 clients, and for extra
     /// connections once a target is known to speak only HTTP/1.1.
     pub(crate) upstream_tls: Arc<rustls::ClientConfig>,
@@ -166,6 +169,7 @@ impl Proxy {
                 config,
                 capture_limit: None,
                 pipeline,
+                open: None,
                 upstream_tls,
                 upstream_tls_h2,
             }),
@@ -177,6 +181,14 @@ impl Proxy {
     pub fn with_capture_limit(mut self, limit: Arc<AtomicUsize>) -> Self {
         if let Some(inner) = Arc::get_mut(&mut self.inner) {
             inner.capture_limit = Some(limit);
+        }
+        self
+    }
+
+    /// Answer links to stored messages (`http://oxytalon/open/ID`).
+    pub fn with_open_links(mut self, links: Arc<dyn OpenLinks>) -> Self {
+        if let Some(inner) = Arc::get_mut(&mut self.inner) {
+            inner.open = Some(links);
         }
         self
     }
@@ -525,11 +537,12 @@ impl Session {
             }
         };
         if let Some((local, peer)) = self.addrs
-            && inner.config.ca_page
+            && (inner.config.ca_page || inner.open.is_some())
             && dest.scheme == Scheme::Http
             && ca_page::is_for_proxy(&dest.host, dest.port, local)
         {
-            // The CA page: answered here, never sent on and never recorded.
+            // The proxy's own pages: answered here, never sent on and never
+            // recorded.
             let path = head.target().to_vec();
             let path = String::from_utf8_lossy(&path);
             let path = match path.find("://") {
@@ -539,14 +552,20 @@ impl Session {
                 }
                 None => path.to_string(),
             };
-            let page = ca_page::respond(
-                &method,
-                &path,
-                &inner.ca.get(),
-                ca_page::is_loopback(peer.ip()),
-            );
-            client.write_all(&page).await.map_err(io_err)?;
-            return Ok(Next::Close);
+            let loopback = ca_page::is_loopback(peer.ip());
+            let page = match &inner.open {
+                Some(links) if path.starts_with(OPEN_PATH) => {
+                    Some(open::respond(&method, &path, links.as_ref(), loopback))
+                }
+                _ if inner.config.ca_page => {
+                    Some(ca_page::respond(&method, &path, &inner.ca.get(), loopback))
+                }
+                _ => None,
+            };
+            if let Some(page) = page {
+                client.write_all(&page).await.map_err(io_err)?;
+                return Ok(Next::Close);
+            }
         }
         let mut f = flow(dest.scheme, &dest.host, dest.port);
         if !dest.stripped.is_empty() {
@@ -675,6 +694,22 @@ impl Session {
                         reason,
                     )
                     .await;
+                }
+                Ran::Respond { head, mut body } => {
+                    // Nothing goes to the target: the client gets this.
+                    f.request = captured(&original.head, original.body.unwrap_or_default(), false);
+                    f.status = parse_response(&head, inner.config.limits)
+                        .ok()
+                        .map(|h| h.status());
+                    client.write_all(&head).await.map_err(io_err)?;
+                    client.write_all(&body).await.map_err(io_err)?;
+                    f.duration_ms = Some(t0.elapsed().as_millis() as i64);
+                    let limit = inner.capture_limit();
+                    let cut = body.len() > limit;
+                    body.truncate(limit);
+                    f.response = Some(captured(&head, body, cut));
+                    inner.sink.record(f, label);
+                    return Ok(Next::Close);
                 }
                 Ran::Forward { changed } => {
                     let parsed = match parse_request(&msg.head, inner.config.limits) {
@@ -873,6 +908,7 @@ impl Session {
         if rinterest != Interest::None && rover.is_none() {
             let original = rmsg.clone();
             match inner.pipeline.run(&mut rmsg, &mut f.hooks).await {
+                Ran::Respond { .. } => unreachable!("only requests are answered"),
                 Ran::Dropped(reason) => {
                     self.upstream = None;
                     f.response = Some(captured(
@@ -1264,7 +1300,7 @@ fn parse_request(head: &[u8], limits: Limits) -> Result<RequestHead, String> {
     }
 }
 
-fn parse_response(head: &[u8], limits: Limits) -> Result<ResponseHead, String> {
+pub(crate) fn parse_response(head: &[u8], limits: Limits) -> Result<ResponseHead, String> {
     match ResponseHead::parse(head, limits) {
         Ok(Parsed::Complete(h, _)) => Ok(h),
         Ok(_) => Err("the head does not end with an empty line".into()),

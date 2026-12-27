@@ -996,7 +996,7 @@ impl OxyTalon for Service {
         let filter = req
             .into_inner()
             .flow_query
-            .map(|q| oxytalon_core::parse_query(&q))
+            .map(|q| self.engine.flow_query(&q))
             .transpose()
             .map_err(to_status)?
             .map(Arc::new);
@@ -1316,6 +1316,7 @@ impl OxyTalon for Service {
             raw: r.raw,
             update_content_length: r.update_content_length,
             decoded: r.decoded,
+            hold_response: r.hold_response,
         };
         match self.perform(&actor, action).await? {
             Outcome::Released(item) => Ok(Response::new(convert::held_item_to_pb(item))),
@@ -1657,6 +1658,59 @@ impl OxyTalon for Service {
             })),
             o => Err(unexpected(o)),
         }
+    }
+
+    async fn list_closed_replay_sessions(
+        &self,
+        _req: Request<pb::ListReplaySessionsRequest>,
+    ) -> Result<Response<pb::ListReplaySessionsReply>, Status> {
+        let closed = blocking(&self.engine, |e| e.closed_replay_sessions()).await?;
+        Ok(Response::new(pb::ListReplaySessionsReply {
+            sessions: closed
+                .into_iter()
+                .map(|c| pb::ReplaySession {
+                    closed_ms: Some(c.closed_ms),
+                    ..convert::replay_session_to_pb(c.session)
+                })
+                .collect(),
+        }))
+    }
+
+    async fn reopen_replay_session(
+        &self,
+        req: Request<pb::ReopenReplaySessionRequest>,
+    ) -> Result<Response<pb::ReplaySessionReply>, Status> {
+        let actor = self.actor(&req);
+        let r = req.into_inner();
+        let action = Action::ReplayReopen { session: r.session };
+        match self.perform(&actor, action).await? {
+            Outcome::ReplayReopened(session) => Ok(Response::new(pb::ReplaySessionReply {
+                session: Some(convert::replay_session_to_pb(session)),
+                ..Default::default()
+            })),
+            o => Err(unexpected(o)),
+        }
+    }
+
+    async fn forget_closed_replay_sessions(
+        &self,
+        req: Request<pb::ForgetClosedReplaySessionsRequest>,
+    ) -> Result<Response<pb::ForgetClosedReplaySessionsReply>, Status> {
+        let actor = self.actor(&req);
+        let r = req.into_inner();
+        if r.all == (r.id != 0) {
+            return Err(Status::invalid_argument(
+                "name one closed replay session, or all of them",
+            ));
+        }
+        let id = (!r.all).then_some(r.id);
+        let n = blocking(&self.engine, move |e| {
+            e.forget_closed_replay_sessions(&actor, id)
+        })
+        .await?;
+        Ok(Response::new(pb::ForgetClosedReplaySessionsReply {
+            forgotten: n as u32,
+        }))
     }
 
     async fn send_replay(
@@ -3964,6 +4018,16 @@ impl OxyTalon for Service {
         ))
     }
 
+    async fn open_in_browser(
+        &self,
+        req: Request<pb::DomJsonRequest>,
+    ) -> Result<Response<pb::OrganizerJsonReply>, Status> {
+        let actor = self.writer(&req)?;
+        let r = from_json(&req.into_inner().json, "open in browser request")?;
+        let v = self.engine.open_in_browser_json(&actor, r).await;
+        Ok(json_reply(&v.map_err(to_status)?))
+    }
+
     async fn get_page_state(
         &self,
         req: Request<pb::DomJsonRequest>,
@@ -4171,6 +4235,17 @@ impl OxyTalon for Service {
             from_json(&req.into_inner().json, "search")?;
         Ok(json_reply(
             &blocking(&self.engine, move |e| e.global_search_json(&actor, &r)).await?,
+        ))
+    }
+
+    async fn flow_reflections(
+        &self,
+        req: Request<pb::SearchJsonRequest>,
+    ) -> Result<Response<pb::OrganizerJsonReply>, Status> {
+        let r: oxytalon_core::reflections::ReflectionsReq =
+            from_json(&req.into_inner().json, "reflections request")?;
+        Ok(json_reply(
+            &blocking(&self.engine, move |e| e.flow_reflections(&r)).await?,
         ))
     }
 

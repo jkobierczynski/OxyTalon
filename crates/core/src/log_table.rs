@@ -641,6 +641,17 @@ impl Engine {
         Ok(self.stored_log_views()?.unwrap_or_else(defaults))
     }
 
+    /// A flow query as a person or an agent types it to read flows: `#name`
+    /// stands for the filter of that saved view. Queries that are kept
+    /// (rules, hooks, triggers) do not take names, so a changed view never
+    /// changes what they do.
+    pub fn flow_query(&self, query: &str) -> Result<oxytalon_store::Query, Error> {
+        if !query.contains('#') {
+            return crate::parse_query(query);
+        }
+        crate::parse_query(&expand(query, &self.log_views()?)?)
+    }
+
     /// The saved views, and the fields a column can show.
     pub fn logger_views(&self) -> Result<Value, Error> {
         let stored = self.stored_log_views()?;

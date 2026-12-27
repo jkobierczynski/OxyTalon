@@ -203,3 +203,33 @@ fn bad_requests_are_refused() {
         .contains("look-around")
     );
 }
+
+#[test]
+fn a_requests_values_are_found_in_its_decoded_response() {
+    let dir = tempfile::tempdir().unwrap();
+    let e = engine(dir.path());
+    let body = b"<p>You searched for <i>shoes&lt;</i> as abc</p>";
+    let gz = oxytalon_http::stored::gzip(body);
+    let id = e
+        .record_flow(flow("/find?q=shoes%3C", "Content-Encoding: gzip\r\n", gz))
+        .unwrap()
+        .0;
+    let r = e
+        .flow_reflections(&oxytalon_core::reflections::ReflectionsReq { flow: id })
+        .unwrap();
+    assert!(r.notes.is_empty(), "{r:?}");
+    let q = r
+        .reflections
+        .iter()
+        .find(|r| r.from == ["query:q"])
+        .unwrap();
+    let p = &q.places[0];
+    assert_eq!(&body[p.offset..p.offset + p.length], b"shoes&lt;");
+    assert_eq!((p.unescaped.as_str(), &p.escaped[..]), ("", &["html"][..]));
+    let c = r.reflections.iter().find(|r| r.value == "abc").unwrap();
+    assert_eq!(c.from, ["cookie:sid"]);
+    let missing = e
+        .flow_reflections(&oxytalon_core::reflections::ReflectionsReq { flow: 99 })
+        .unwrap_err();
+    assert_eq!(missing.code, ErrorCode::NotFound);
+}

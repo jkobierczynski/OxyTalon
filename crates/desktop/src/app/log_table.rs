@@ -169,6 +169,11 @@ fn describe(column: &Value, fields: &[(String, String, String)]) -> (String, Str
 }
 
 impl TableUi {
+    /// The saved views were changed elsewhere: read them again when shown.
+    pub(super) fn views_changed(&mut self) {
+        self.loaded = false;
+    }
+
     fn asking(&self, ask: Ask) -> bool {
         self.pending.iter().any(|(a, _)| *a == ask)
     }

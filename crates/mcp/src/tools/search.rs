@@ -39,6 +39,15 @@ const KINDS: [&str; 21] = [
 pub(super) fn tools() -> Vec<Tool> {
     vec![
         ro(
+            "flow_reflections",
+            "Where a request's input comes back",
+            "The values a stored flow's request carried (query, body and path parameters, cookies, headers) that come back in its response: from names where the request has the value, and each place gives the part, the offset in it (bodies decoded; read on with flow_get), the special characters that came back unescaped and how the others were escaped (html, url, js), with the text around it. What comes back with <, > or quotes unescaped is listed first. Values under 3 characters are not looked for. Nothing is sent.",
+            obj(
+                json!({ "flow": { "type": "integer", "description": "The flow id." } }),
+                &["flow"],
+            ),
+        ),
+        ro(
             "project_search",
             "Search everything in the project",
             "One search over the whole project: URLs and API operations, headers, parameters (decoded), cookies and tokens (JWTs decoded too), request and response bodies (decoded), WebSocket messages, JavaScript assets and what was found in them, secrets and extracted values, components and their CVEs, findings with their evidence, comments and notes, workflow definitions, jobs and their results, the Organizer and Replay. Named in kinds, it also reads comments in code, scripts and links out of responses. Without a text it lists everything of the kinds named (all parameters, all code comments, ...). Each result has its kind, a target to open (flow id, finding id, ...), how often it was seen and the first matches with context. Small tables are searched first, then traffic from the newest flow back. When done is false, call again with cursor = next; once done, pass marks as since to get only what was stored later. To read around a match in a flow, use flow_get or flows_grep.",
@@ -85,6 +94,7 @@ pub(super) fn tools() -> Vec<Tool> {
 pub(super) async fn call(ctx: &Ctx, name: &str, a: &Args<'_>) -> Option<R> {
     match name {
         "project_search" => Some(search(ctx, a).await),
+        "flow_reflections" => Some(reflections(ctx, a).await),
         "saved_searches_list" => Some(saved(ctx).await),
         "search_alerts_list" => Some(alerts(ctx, a).await),
         _ => None,
@@ -95,6 +105,31 @@ fn req(v: Value) -> pb::SearchJsonRequest {
     pb::SearchJsonRequest {
         json: v.to_string(),
     }
+}
+
+async fn reflections(ctx: &Ctx, a: &Args<'_>) -> R {
+    let r = json!({ "flow": a.req_int("flow")? });
+    let reply = ctx.client().flow_reflections(ctx.req(req(r))).await?;
+    let mut v = super::json_or_text(&reply.into_inner().json);
+    let mut used = 0;
+    let mut cut = 0;
+    for r in v["reflections"].as_array_mut().into_iter().flatten() {
+        let Some(places) = r["places"].as_array_mut() else {
+            continue;
+        };
+        let all = places.len();
+        places.truncate(PLACES);
+        places.retain(|p| {
+            used += p.to_string().len();
+            used <= BUDGET
+        });
+        cut += all - places.len();
+    }
+    if cut > 0 {
+        v["places_left_out"] = json!(cut);
+    }
+    v["note"] = json!(NOTE);
+    Ok(v)
 }
 
 async fn search(ctx: &Ctx, a: &Args<'_>) -> R {
