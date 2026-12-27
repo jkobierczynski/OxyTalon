@@ -111,6 +111,21 @@ const VULN_POSTMSG: &str = r##"<!doctype html><html><head><title>PostMsg</title>
   });
 </script></body></html>"##;
 
+// The same page on a slow machine: long after its last request ended it is
+// still at work, and only then listens. Its handler takes its time too.
+const SLOW_POSTMSG: &str = r##"<!doctype html><html><head><title>SlowMsg</title></head><body>
+<div id="view"></div>
+<script>
+  function work(ms) { var end = Date.now() + ms; while (Date.now() < end) {} }
+  document.addEventListener('DOMContentLoaded', function () { work(700); });
+  window.addEventListener('load', function () {
+    window.addEventListener('message', function (e) {
+      work(700);
+      document.getElementById('view').innerHTML = e.data;
+    });
+  });
+</script></body></html>"##;
+
 // The safe twin validates event.origin and uses textContent, so neither the
 // origin-check weakness nor a sink reach applies.
 const SAFE_POSTMSG: &str = r##"<!doctype html><html><head><title>SafePostMsg</title></head><body>
@@ -229,6 +244,8 @@ async fn origin() -> u16 {
                         SAFE_REDIR
                     } else if path.starts_with("/safe-postmsg") {
                         SAFE_POSTMSG
+                    } else if path.starts_with("/slow-postmsg") {
+                        SLOW_POSTMSG
                     } else if path.starts_with("/postmsg") {
                         VULN_POSTMSG
                     } else {
@@ -545,6 +562,31 @@ async fn a_message_to_inner_html_without_an_origin_check_is_confirmed() {
         .find(|f| f.check_id == "dom/postmessage-origin" && f.path == "/postmsg")
         .unwrap_or_else(|| panic!("no dom/postmessage-origin on /postmsg: {f:?}"));
     assert_eq!(pm.tier, Tier::Confirmed, "{pm:?}");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_message_reaches_a_page_that_is_slow_to_listen_and_to_answer() {
+    if !browser_or_skip() {
+        return;
+    }
+    let port = origin().await;
+    let dir = tempfile::tempdir().unwrap();
+    let e = engine(dir.path(), port);
+
+    let job = e
+        .start_dom_scan(&me(), spec(port, "/slow-postmsg"))
+        .unwrap();
+    let j = wait_done(&e, job.id).await;
+    assert_eq!(j.state, "done", "{j:?}");
+
+    let f = dom_findings(&e);
+    for check in ["dom/xss", "dom/postmessage-origin"] {
+        let found = f
+            .iter()
+            .find(|f| f.check_id == check && f.path == "/slow-postmsg")
+            .unwrap_or_else(|| panic!("no {check} on /slow-postmsg: {f:?}"));
+        assert_eq!(found.tier, Tier::Confirmed, "{found:?}");
+    }
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
