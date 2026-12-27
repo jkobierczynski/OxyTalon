@@ -330,6 +330,16 @@ async fn one_token_serves_concurrent_sends_and_its_request_is_masked() {
     // Single flight: one token request for twenty concurrent sends.
     assert_eq!(*lab.grants.lock().unwrap(), ["client_credentials"]);
 
+    // All of it belongs to the job, the token request too, so nothing is
+    // left for the list of what was sent outside jobs.
+    let sends = || e.sends(Default::default()).unwrap().runs;
+    assert_eq!(sends(), []);
+    raw_session(&e, port, "by-hand", "GET /api HTTP/1.1\r\nHost: x\r\n\r\n");
+    e.send_replay(&me(), "by-hand", opts("api")).await.unwrap();
+    let runs = sends();
+    assert_eq!(runs.len(), 1, "{runs:?}");
+    assert_eq!((runs[0].kind.as_str(), runs[0].requests), ("replay", 1));
+
     // The token request is recorded, linked, with the secret and the
     // issued tokens masked.
     let mut token_flows = Vec::new();

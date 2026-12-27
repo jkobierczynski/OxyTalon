@@ -193,6 +193,7 @@ impl Engine {
             &config,
         )?;
         let (live, rx) = self.register_job(job.id, actor);
+        crate::session::use_for_job(&session, job.id);
         self.publish_job(&job.actor, job.id, "sequencer", &progress_of(&job));
         // The job sends what was resolved, even if the flow changes later.
         spec.source = JobSource::Resolved {

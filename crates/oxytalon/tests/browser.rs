@@ -520,16 +520,7 @@ async fn detached_browser_does_not_hold_the_output_and_its_profile_is_swept() {
     );
 
     // Kill it, as a crash would: no clean exit. The next sweep removes it.
-    let status = if cfg!(windows) {
-        Command::new("taskkill")
-            .args(["/F", "/T", "/PID", &pid.to_string()])
-            .status()
-    } else {
-        Command::new("kill")
-            .args(["-KILL", &pid.to_string()])
-            .status()
-    };
-    assert!(status.unwrap().success());
+    stop(pid);
     let deadline = Instant::now() + Duration::from_secs(30);
     loop {
         let r = root.clone();
@@ -567,7 +558,18 @@ fn alive(pid: u32) -> bool {
     !stat.is_empty() && !stat.starts_with('Z')
 }
 
+#[cfg(windows)]
+fn alive(pid: u32) -> bool {
+    let out = Command::new("tasklist")
+        .args(["/NH", "/FO", "CSV", "/FI", &format!("PID eq {pid}")])
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{out:?}");
+    String::from_utf8_lossy(&out.stdout).contains(&format!("\"{pid}\""))
+}
+
 fn stop(pid: u32) {
+    assert!(alive(pid), "the browser {pid} had already gone");
     let status = if cfg!(windows) {
         Command::new("taskkill")
             .args(["/F", "/T", "/PID", &pid.to_string()])
@@ -577,7 +579,16 @@ fn stop(pid: u32) {
             .args(["-KILL", &pid.to_string()])
             .status()
     };
-    assert!(status.unwrap().success());
+    // taskkill also fails when one of the browser's own processes ended while
+    // it went through them; what counts is that the browser is gone.
+    let status = status.unwrap();
+    if !status.success() {
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while alive(pid) {
+            assert!(Instant::now() < deadline, "{pid} still runs: {status}");
+            std::thread::sleep(Duration::from_millis(100));
+        }
+    }
 }
 
 /// Why a profile may still be there: what is in it and which processes were
@@ -1283,7 +1294,7 @@ async fn a_linked_browser_pauses_before_a_request_is_signed() {
     let v = q(&["dom", "pause", "--request", "/api/orders"]).await;
     assert_eq!(v["added"], 1, "{v}");
     let v = until("stopped", &one_stop, &["dom", "pauses"]).await;
-    let (stop_1, before) = (&v["stops"][0], orders());
+    let stop_1 = &v["stops"][0];
     let asked = stop_1["request"].as_str().unwrap();
     assert!(asked.contains("/api/orders?n="), "{v}");
     assert_eq!(stop_1["calls"][0]["function"], "order", "{v}");
@@ -1295,8 +1306,17 @@ async fn a_linked_browser_pauses_before_a_request_is_signed() {
     // It stands still, and still answers.
     let state = q(&["dom", "page-state"]).await;
     assert_eq!(state["tabs"][0]["title"], "Orders", "{state}");
-    tokio::time::sleep(Duration::from_millis(900)).await;
-    assert_eq!(orders(), before, "the page went on");
+    // An order sent before the stop may still arrive; then none does, where a
+    // page that goes on sends one every 300 ms.
+    let deadline = Instant::now() + Duration::from_secs(20);
+    let before = loop {
+        let n = orders();
+        tokio::time::sleep(Duration::from_millis(900)).await;
+        if orders() == n {
+            break n;
+        }
+        assert!(Instant::now() < deadline, "the page went on");
+    };
     let v = q(&["dom", "continue"]).await;
     assert_eq!(stops(&v), 0, "{v}");
     let sends = |_: &serde_json::Value| orders() > before + 1;

@@ -943,6 +943,13 @@ service OxyTalon {
   // One change: {"save": VIEW}, {"delete": NAME} or "reset". Person-only,
   // audited; returns the views.
   rpc SetLoggerView(LoggerJsonRequest) returns (OrganizerJsonReply);
+  // What was sent outside jobs (Replay, access checks, extension commands,
+  // session macros...), grouped into runs by tool, sender and host, newest
+  // first. With ListJobs, everything OxyTalon sent to targets. The filter:
+  // {"origin", "kinds", "host", "since_ms", "until_ms", "before", "flows"},
+  // all optional; the reply {"runs", "next"}. Each run has a flow query
+  // that selects its requests. A read.
+  rpc ListSends(LoggerJsonRequest) returns (OrganizerJsonReply);
 
   // Workflows: small step graphs (extract, decode, transform, branch,
   // send, raise finding) stored as data; the format is oxytalon-workflow's

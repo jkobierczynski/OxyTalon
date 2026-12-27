@@ -1,17 +1,22 @@
-//! The Dashboard view: four summary cards and the jobs of every tool, with
-//! per-job actions. It is a read-only aggregation over data other views
-//! already load: the all-kinds job list the Fuzzer keeps live (shared), the
-//! agent approvals, and every finding (fetched apart from the Findings view
-//! so the two never disturb each other). Nothing here changes the engine; a
-//! job action reuses the existing control RPCs.
+//! The Dashboard view: four summary cards and everything that sends traffic,
+//! with filters: the jobs of every tool, with per-job actions, and what was
+//! sent outside a job ([`super::dash_sends`]). It is a read-only aggregation
+//! over data other views already load: the all-kinds job list the Fuzzer
+//! keeps live (shared), the agent approvals, and every finding (fetched apart
+//! from the Findings view so the two never disturb each other). Nothing here
+//! changes the engine; a job action reuses the existing control RPCs.
 
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use egui::{Color32, RichText};
 use oxytalon_api::pb;
 
+use crate::client::LoggerCall;
+
+use super::dash_sends::{self, Run, Sends};
 use super::fuzzer::is_live;
-use super::{AMBER, App, BLUE, GREEN, RED};
+use super::replay_closed::ago;
+use super::{AMBER, App, BLUE, GREEN, RED, View};
 
 /// How often the summary cards and lists refresh while the Dashboard is on
 /// screen (the running-jobs card and table also update live from job events).
@@ -22,12 +27,9 @@ pub struct DashboardUi {
     /// Every finding (default filter), kept apart from the Findings view, for
     /// the "new findings today" card.
     findings: Option<pb::ListFindingsReply>,
-    /// Kind filter: `None` = every kind, else a display label ([`kind_label`]).
-    kind: Option<String>,
-    /// State filter: an index into [`STATE_FILTERS`].
-    state: usize,
-    /// Started-by filter: an index into [`ACTOR_FILTERS`].
-    actor: usize,
+    /// What was sent outside a job.
+    sends: Sends,
+    filters: Filters,
     /// The "Remove finished" button is awaiting a confirming second click.
     confirm_remove_all: bool,
     /// When the summaries were last refreshed.
@@ -40,25 +42,160 @@ impl DashboardUi {
     }
 }
 
-/// A filter: its label and the predicate it applies to a job field.
-type Filter = (&'static str, fn(&str) -> bool);
+/// What the list shows. The default shows everything.
+#[derive(Debug, Clone, Default, PartialEq)]
+struct Filters {
+    /// An index into [`SHOW`].
+    show: usize,
+    /// `None` = every kind, else a display label ([`kind_label`]).
+    kind: Option<String>,
+    /// An index into [`STATES`].
+    state: usize,
+    actor: Who,
+    /// An index into [`PERIODS`].
+    period: usize,
+    /// Part of the name, the target or who started it.
+    text: String,
+}
 
-/// State filter: label and the predicate over a job state.
-const STATE_FILTERS: &[Filter] = &[
-    ("state: any", |_| true),
-    ("state: live", is_live),
-    ("state: finished", |s| !is_live(s)),
+#[derive(Debug, Clone, Default, PartialEq)]
+enum Who {
+    #[default]
+    Anyone,
+    People,
+    Agents,
+    System,
+    /// One person or agent, as recorded (`agent:NAME`).
+    One(String),
+}
+
+const SHOW: [&str; 3] = ["jobs and single sends", "jobs", "single sends"];
+const STATES: [&str; 3] = ["any state", "running now", "finished"];
+/// How long ago something was last active, and its label.
+const PERIODS: [(&str, i64); 4] = [
+    ("any time", i64::MAX),
+    ("last hour", 3_600_000),
+    ("last 24 hours", 86_400_000),
+    ("last 7 days", 7 * 86_400_000),
 ];
 
-/// Started-by filter: label and the predicate over a job actor.
-const ACTOR_FILTERS: &[Filter] = &[
-    ("started by: anyone", |_| true),
-    ("started by: people", |a| a.starts_with("user:")),
-    ("started by: agents", |a| a.starts_with("agent:")),
-    ("started by: system", |a| {
-        !a.starts_with("user:") && !a.starts_with("agent:")
-    }),
-];
+impl Who {
+    fn label(&self) -> String {
+        match self {
+            Who::Anyone => "anyone".into(),
+            Who::People => "people".into(),
+            Who::Agents => "agents".into(),
+            Who::System => "system".into(),
+            Who::One(actor) => started_by(actor),
+        }
+    }
+
+    fn holds(&self, actor: &str) -> bool {
+        let person = actor.starts_with("user:");
+        let agent = actor.starts_with("agent:");
+        match self {
+            Who::Anyone => true,
+            Who::People => person,
+            Who::Agents => agent,
+            Who::System => !person && !agent,
+            Who::One(one) => one == actor,
+        }
+    }
+}
+
+/// A line of the list.
+#[derive(Clone, Copy)]
+enum Line<'a> {
+    Job(&'a pb::Job),
+    Sent(&'a Run),
+}
+
+impl Line<'_> {
+    fn is_live(self, now_ms: i64) -> bool {
+        match self {
+            Line::Job(j) => is_live(&j.state),
+            Line::Sent(r) => r.is_live(now_ms),
+        }
+    }
+
+    /// When it was last active: now, for a job that is running.
+    fn last_ms(self, now_ms: i64) -> i64 {
+        match self {
+            Line::Job(j) if is_live(&j.state) => now_ms,
+            Line::Job(j) => j.finished_ms.or(j.started_ms).unwrap_or(j.created_ms),
+            Line::Sent(r) => r.last_ms,
+        }
+    }
+
+    fn started_ms(self) -> i64 {
+        match self {
+            Line::Job(j) => j.started_ms.unwrap_or(j.created_ms),
+            Line::Sent(r) => r.first_ms,
+        }
+    }
+
+    fn kind(self) -> String {
+        match self {
+            Line::Job(j) => kind_label(&j.kind),
+            Line::Sent(r) => dash_sends::kind_label(&r.kind),
+        }
+    }
+
+    fn actor(&self) -> &str {
+        match self {
+            Line::Job(j) => &j.actor,
+            Line::Sent(r) => &r.actor,
+        }
+    }
+
+    fn name(self) -> String {
+        match self {
+            Line::Job(j) => target_cell(j),
+            Line::Sent(r) => r.name(),
+        }
+    }
+}
+
+impl Filters {
+    fn matches(&self, line: Line<'_>, now_ms: i64) -> bool {
+        let shown = match line {
+            Line::Job(_) => self.show != 2,
+            Line::Sent(_) => self.show != 1,
+        };
+        let state = match self.state {
+            1 => line.is_live(now_ms),
+            2 => !line.is_live(now_ms),
+            _ => true,
+        };
+        let period = PERIODS.get(self.period).map_or(i64::MAX, |p| p.1);
+        let text = self.text.trim().to_lowercase();
+        shown
+            && state
+            && self.kind.as_ref().is_none_or(|k| line.kind() == *k)
+            && self.actor.holds(line.actor())
+            && now_ms - line.last_ms(now_ms) <= period
+            && (text.is_empty()
+                || line.name().to_lowercase().contains(&text)
+                || line.actor().to_lowercase().contains(&text))
+    }
+}
+
+/// Everything listed that the filters let through: what runs now first, then
+/// by when it was last active.
+fn lines<'a>(
+    jobs: impl Iterator<Item = &'a pb::Job>,
+    sends: &'a [Run],
+    filters: &Filters,
+    now_ms: i64,
+) -> Vec<Line<'a>> {
+    let mut out: Vec<Line<'a>> = jobs
+        .map(Line::Job)
+        .chain(sends.iter().map(Line::Sent))
+        .filter(|l| filters.matches(*l, now_ms))
+        .collect();
+    out.sort_by_key(|l| std::cmp::Reverse((l.last_ms(now_ms), l.started_ms())));
+    out
+}
 
 /// What a clicked job button asks for; applied after the row loop so the
 /// loop can borrow the job list immutably.
@@ -67,8 +204,11 @@ enum DashAct {
     Open(i64),
     /// Show the Findings view narrowed to the findings this job found.
     Findings(i64),
-    /// Load the page of jobs older than this id.
-    Older(i64),
+    /// Show the requests of a run in History: its flow query, and whether
+    /// some were refused.
+    History(String, bool),
+    /// Load older jobs and older sends.
+    Older,
     Control(i64, &'static str),
     Continue(i64),
     Remove(i64),
@@ -143,9 +283,36 @@ fn detail_from_config(config_json: Option<&str>) -> Option<String> {
     None
 }
 
+/// The host of a job. A scan of several targets has only their number as its
+/// target ("3 target(s)"); its config lists them.
+fn job_host(job: &pb::Job) -> String {
+    if !job.target.ends_with("target(s)") {
+        return pretty_host(&job.target);
+    }
+    let config: Option<serde_json::Value> = serde_json::from_str(&job.config_json).ok();
+    let mut hosts: Vec<String> = Vec::new();
+    for t in config
+        .as_ref()
+        .and_then(|v| v["targets"].as_array())
+        .into_iter()
+        .flatten()
+        .filter_map(|t| t.as_str())
+    {
+        let host = pretty_host(t);
+        if !hosts.contains(&host) {
+            hosts.push(host);
+        }
+    }
+    match hosts.as_slice() {
+        [] => job.target.clone(),
+        [one] => one.clone(),
+        [first, rest @ ..] => format!("{first} and {} more", rest.len()),
+    }
+}
+
 /// The "Name / target" cell: a config detail and the host, or the host alone.
 fn target_cell(job: &pb::Job) -> String {
-    let host = pretty_host(&job.target);
+    let host = job_host(job);
     let config = Some(job.config_json.as_str()).filter(|s| !s.is_empty());
     match detail_from_config(config) {
         Some(d) if !host.is_empty() => format!("{d} · {host}"),
@@ -188,10 +355,10 @@ fn findings_cell(job: &pb::Job) -> String {
 
 fn state_color(state: &str) -> Color32 {
     match state {
-        "running" | "queued" => GREEN,
+        "running" | "queued" | "sending" => GREEN,
         "paused" => AMBER,
-        "done" => BLUE,
-        "failed" | "interrupted" => RED,
+        "done" | "sent" => BLUE,
+        "failed" | "interrupted" | "refused" => RED,
         _ => Color32::GRAY,
     }
 }
@@ -298,20 +465,13 @@ fn requests_last_hour<'a>(jobs: impl IntoIterator<Item = &'a pb::Job>, now_ms: i
         .sum()
 }
 
-fn matches_filters(job: &pb::Job, kind: Option<&str>, state: usize, actor: usize) -> bool {
-    if let Some(k) = kind
-        && kind_label(&job.kind) != k
-    {
-        return false;
-    }
-    STATE_FILTERS
-        .get(state)
-        .map(|f| (f.1)(&job.state))
-        .unwrap_or(true)
-        && ACTOR_FILTERS
-            .get(actor)
-            .map(|f| (f.1)(&job.actor))
-            .unwrap_or(true)
+/// The same for what was sent outside a job.
+fn sent_last_hour(sends: &[Run], now_ms: i64) -> u64 {
+    sends
+        .iter()
+        .filter(|r| r.last_ms >= now_ms - 3_600_000)
+        .map(|r| r.requests.saturating_sub(r.refused()))
+        .sum()
 }
 
 impl App {
@@ -327,8 +487,14 @@ impl App {
             self.backend.dashboard_findings();
             self.backend.list_approvals();
             self.backend.resource_pools();
+            if self.dashboard.sends.idle() {
+                let req = self.dashboard.sends.request();
+                let answer = self.backend.logger_json(LoggerCall::Sends, req);
+                self.dashboard.sends.ask(answer);
+            }
             ui.ctx().request_repaint_after(REFRESH);
         }
+        self.dashboard.sends.poll();
 
         self.dashboard_cards(ui);
         ui.add_space(crate::panes::z(10.0));
@@ -336,7 +502,7 @@ impl App {
         ui.add_space(crate::panes::z(10.0));
         self.dashboard_pools(ui);
         ui.add_space(crate::panes::z(10.0));
-        self.dashboard_jobs(ui);
+        self.dashboard_traffic(ui);
     }
 
     /// The resource pools, read-only: each pool's configured budget and its
@@ -447,7 +613,8 @@ impl App {
     fn dashboard_cards(&mut self, ui: &mut egui::Ui) {
         let (now_ms, day_start) = now_and_day_start();
         let running = self.fuzzer.all_jobs().filter(|j| is_live(&j.state)).count();
-        let reqs = requests_last_hour(self.fuzzer.all_jobs(), now_ms);
+        let reqs = requests_last_hour(self.fuzzer.all_jobs(), now_ms)
+            + sent_last_hour(&self.dashboard.sends.runs, now_ms);
         let (new_findings, confirmed_high) = self
             .dashboard
             .findings
@@ -462,7 +629,10 @@ impl App {
                 &mut cols[1],
                 "Requests last hour",
                 &sep(reqs),
-                Some("Requests sent by jobs that ran at some point in the last hour"),
+                Some(
+                    "Requests of the jobs that ran at some point in the last hour, and of \
+                     what was sent outside a job in it",
+                ),
             );
             let sub = (confirmed_high > 0).then(|| format!("{confirmed_high} confirmed High"));
             card_with_sub(
@@ -480,166 +650,72 @@ impl App {
         });
     }
 
-    fn dashboard_jobs(&mut self, ui: &mut egui::Ui) {
-        // Toolbar: the three filters and Remove finished.
+    fn dashboard_traffic(&mut self, ui: &mut egui::Ui) {
+        let (now_ms, _) = now_and_day_start();
         let mut act: Option<DashAct> = None;
-        ui.horizontal_wrapped(|ui| {
-            ui.strong("Jobs");
-            if ui.small_button("Refresh").clicked() {
-                self.dashboard.last_load = None;
-            }
-
-            let kinds = present_kinds(self.fuzzer.all_jobs());
-            let current = self.dashboard.kind.clone().unwrap_or_default();
-            egui::ComboBox::from_id_salt("dash-kind")
-                .selected_text(if current.is_empty() {
-                    "all kinds".to_string()
-                } else {
-                    current.clone()
-                })
-                .show_ui(ui, |ui| {
-                    ui.selectable_value(&mut self.dashboard.kind, None, "all kinds");
-                    for k in &kinds {
-                        ui.selectable_value(&mut self.dashboard.kind, Some(k.clone()), k);
-                    }
-                });
-
-            egui::ComboBox::from_id_salt("dash-state")
-                .selected_text(STATE_FILTERS[self.dashboard.state].0)
-                .show_ui(ui, |ui| {
-                    for (i, (label, _)) in STATE_FILTERS.iter().enumerate() {
-                        ui.selectable_value(&mut self.dashboard.state, i, *label);
-                    }
-                });
-
-            egui::ComboBox::from_id_salt("dash-actor")
-                .selected_text(ACTOR_FILTERS[self.dashboard.actor].0)
-                .show_ui(ui, |ui| {
-                    for (i, (label, _)) in ACTOR_FILTERS.iter().enumerate() {
-                        ui.selectable_value(&mut self.dashboard.actor, i, *label);
-                    }
-                });
-
-            let finished = self
-                .fuzzer
-                .all_jobs()
-                .filter(|j| !is_live(&j.state))
-                .count();
-            if self.dashboard.confirm_remove_all {
-                if ui
-                    .small_button(RichText::new(format!("Remove {finished}?")).color(RED))
-                    .clicked()
-                {
-                    act = Some(DashAct::RemoveAll);
-                }
-                if ui.small_button("Keep").clicked() {
-                    self.dashboard.confirm_remove_all = false;
-                }
-            } else if ui
-                .add_enabled(finished > 0, egui::Button::new("Remove finished").small())
-                .on_hover_text(
-                    "Remove every finished job and its results (live jobs stay; the flows \
-                     they recorded stay in History)",
-                )
-                .clicked()
-            {
-                self.dashboard.confirm_remove_all = true;
-            }
-        });
-
+        ui.horizontal_wrapped(|ui| self.dashboard_toolbar(ui, &mut act));
         ui.separator();
+        if let Some(e) = &self.dashboard.sends.error {
+            ui.colored_label(RED, format!("What was sent outside a job: {e}"));
+        }
 
-        let kind_f = self.dashboard.kind.clone();
-        let state_f = self.dashboard.state;
-        let actor_f = self.dashboard.actor;
-        egui::ScrollArea::vertical()
-            .id_salt("dash-jobs-scroll")
+        egui::ScrollArea::both()
+            .id_salt("dash-traffic-scroll")
             .auto_shrink([false, false])
             .show(ui, |ui| {
-                let shown: Vec<&pb::Job> = self
-                    .fuzzer
-                    .all_jobs()
-                    .filter(|j| matches_filters(j, kind_f.as_deref(), state_f, actor_f))
-                    .collect();
+                let sends = &self.dashboard.sends;
+                let filters = &self.dashboard.filters;
+                let shown = lines(self.fuzzer.all_jobs(), &sends.runs, filters, now_ms);
                 if shown.is_empty() {
                     ui.add_space(crate::panes::z(6.0));
-                    ui.label(RichText::new("No jobs match.").weak());
-                }
-                let loaded = self.fuzzer.jobs.len() + self.fuzzer.older_jobs.len();
-                let more = !self.fuzzer.older_end;
-                let loading = self.fuzzer.older_loading;
-                let oldest = self.fuzzer.all_jobs().map(|j| j.id).min();
-                if !shown.is_empty() {
-                    egui::Grid::new("dash-jobs")
+                    let nothing = if *filters == Filters::default() {
+                        "Nothing sent yet."
+                    } else {
+                        "Nothing matches the filters."
+                    };
+                    ui.label(RichText::new(nothing).weak());
+                } else {
+                    egui::Grid::new("dash-traffic")
                         .striped(true)
-                        .num_columns(8)
+                        .num_columns(9)
                         .spacing([crate::panes::z(14.0), crate::panes::z(6.0)])
                         .show(ui, |ui| {
                             for h in [
-                                "#",
+                                "Job",
+                                "When",
                                 "Kind",
                                 "Name / target",
                                 "Started by",
                                 "State",
-                                "Progress",
+                                "Requests",
                                 "Findings",
                                 "",
                             ] {
                                 ui.label(RichText::new(h).weak());
                             }
                             ui.end_row();
-
-                            for j in shown {
-                                ui.monospace(j.id.to_string());
-                                ui.label(kind_label(&j.kind));
-                                ui.label(target_cell(j)).on_hover_text(&j.target);
-                                ui.label(started_by(&j.actor));
-
-                                let state = match &j.message {
-                                    Some(m) if !is_live(&j.state) && !m.is_empty() => {
-                                        format!("{}: {m}", j.state)
-                                    }
-                                    _ => j.state.clone(),
-                                };
-                                ui.label(RichText::new(state).color(state_color(&j.state)));
-
-                                ui.label(progress_text(j)).on_hover_text(if j.refused > 0 {
-                                    format!("{} refused by scope", j.refused)
-                                } else {
-                                    String::new()
-                                });
-                                ui.label(findings_cell(j));
-
-                                ui.horizontal(|ui| row_actions(ui, j, &mut act));
+                            for line in &shown {
+                                line_row(ui, *line, now_ms, &mut act);
                                 ui.end_row();
                             }
                         });
                 }
                 ui.add_space(crate::panes::z(6.0));
-                ui.horizontal(|ui| {
-                    ui.label(RichText::new(format!("{loaded} job(s) loaded")).weak());
-                    if let Some(before) = oldest.filter(|_| more) {
-                        if loading {
-                            ui.spinner();
-                        } else if ui
-                            .button("Load older jobs")
-                            .on_hover_text("List the next page of older jobs")
-                            .clicked()
-                        {
-                            act = Some(DashAct::Older(before));
-                        }
-                    } else if loaded > 0 {
-                        ui.label(RichText::new("· every job is listed").weak());
-                    }
-                });
+                ui.horizontal(|ui| self.dashboard_footer(ui, &mut act));
             });
 
         match act {
             Some(DashAct::Open(id)) => self.open_job(id),
             Some(DashAct::Findings(id)) => self.findings_of_job(id),
-            Some(DashAct::Older(before)) => {
-                self.fuzzer.older_loading = true;
-                self.backend.list_older_jobs(before);
+            Some(DashAct::History(query, refused)) => self.sends_in_history(query, refused),
+            Some(DashAct::Older) => {
+                let oldest = self.fuzzer.all_jobs().map(|j| j.id).min();
+                if let Some(before) = oldest.filter(|_| !self.fuzzer.older_end) {
+                    self.fuzzer.older_loading = true;
+                    self.backend.list_older_jobs(before);
+                }
+                self.dashboard.sends.load_older();
+                self.dashboard.last_load = None;
             }
             Some(DashAct::Control(id, op)) => self.backend.control_job(id, op),
             Some(DashAct::Continue(id)) => self.backend.continue_fuzz(id),
@@ -651,14 +727,219 @@ impl App {
             None => {}
         }
     }
+
+    /// The filters and Remove finished.
+    fn dashboard_toolbar(&mut self, ui: &mut egui::Ui, act: &mut Option<DashAct>) {
+        ui.strong("Everything that sends traffic").on_hover_text(
+            "Every job, and what a person or an agent sent outside one: Replay, WebSocket \
+             messages, access checks, session macros, extension commands. Requests of one \
+             tool to one host that follow each other are one line.\nWhat browsers send \
+             through the proxy is in History.",
+        );
+        if ui.small_button("Refresh").clicked() {
+            self.dashboard.last_load = None;
+        }
+
+        let (now_ms, _) = now_and_day_start();
+        let everything = lines(
+            self.fuzzer.all_jobs(),
+            &self.dashboard.sends.runs,
+            &Filters::default(),
+            now_ms,
+        );
+        let kinds = distinct(everything.iter().map(|l| l.kind()));
+        let actors = distinct(everything.iter().map(|l| l.actor().to_string()));
+        let f = &mut self.dashboard.filters;
+
+        egui::ComboBox::from_id_salt("dash-show")
+            .selected_text(SHOW[f.show])
+            .show_ui(ui, |ui| {
+                for (i, label) in SHOW.iter().enumerate() {
+                    ui.selectable_value(&mut f.show, i, *label);
+                }
+            });
+        egui::ComboBox::from_id_salt("dash-kind")
+            .selected_text(f.kind.clone().unwrap_or_else(|| "all kinds".into()))
+            .show_ui(ui, |ui| {
+                ui.selectable_value(&mut f.kind, None, "all kinds");
+                for k in kinds {
+                    ui.selectable_value(&mut f.kind, Some(k.clone()), k);
+                }
+            });
+        egui::ComboBox::from_id_salt("dash-state")
+            .selected_text(STATES[f.state])
+            .show_ui(ui, |ui| {
+                for (i, label) in STATES.iter().enumerate() {
+                    ui.selectable_value(&mut f.state, i, *label);
+                }
+            });
+        egui::ComboBox::from_id_salt("dash-actor")
+            .selected_text(format!("by {}", f.actor.label()))
+            .show_ui(ui, |ui| {
+                for who in [Who::Anyone, Who::People, Who::Agents, Who::System] {
+                    let label = who.label();
+                    ui.selectable_value(&mut f.actor, who, label);
+                }
+                ui.separator();
+                for one in actors.into_iter().filter(|a| a != "system") {
+                    let who = Who::One(one);
+                    let label = who.label();
+                    ui.selectable_value(&mut f.actor, who, label);
+                }
+            });
+        egui::ComboBox::from_id_salt("dash-period")
+            .selected_text(PERIODS[f.period].0)
+            .show_ui(ui, |ui| {
+                for (i, (label, _)) in PERIODS.iter().enumerate() {
+                    ui.selectable_value(&mut f.period, i, *label);
+                }
+            });
+        ui.add(
+            egui::TextEdit::singleline(&mut f.text)
+                .hint_text("name, host or agent")
+                .desired_width(crate::panes::z(150.0)),
+        );
+        if *f != Filters::default() && ui.small_button("Clear filters").clicked() {
+            *f = Filters::default();
+        }
+
+        let finished = self
+            .fuzzer
+            .all_jobs()
+            .filter(|j| !is_live(&j.state))
+            .count();
+        if self.dashboard.confirm_remove_all {
+            if ui
+                .small_button(RichText::new(format!("Remove {finished} jobs?")).color(RED))
+                .clicked()
+            {
+                *act = Some(DashAct::RemoveAll);
+            }
+            if ui.small_button("Keep").clicked() {
+                self.dashboard.confirm_remove_all = false;
+            }
+        } else if ui
+            .add_enabled(
+                finished > 0,
+                egui::Button::new("Remove finished jobs").small(),
+            )
+            .on_hover_text(
+                "Remove every finished job and its results, whatever the filters show (live \
+                 jobs stay; the flows they recorded stay in History)",
+            )
+            .clicked()
+        {
+            self.dashboard.confirm_remove_all = true;
+        }
+    }
+
+    fn dashboard_footer(&self, ui: &mut egui::Ui, act: &mut Option<DashAct>) {
+        let jobs = self.fuzzer.all_jobs().count();
+        let sends = &self.dashboard.sends;
+        let requests: u64 = sends.runs.iter().map(|r| r.requests).sum();
+        ui.label(
+            RichText::new(format!(
+                "{} job(s) and {} request(s) outside a job loaded",
+                sep(jobs as u64),
+                sep(requests)
+            ))
+            .weak(),
+        );
+        if self.fuzzer.older_loading {
+            ui.spinner();
+        } else if !self.fuzzer.older_end || sends.can_load_older() {
+            if ui
+                .button("Load older")
+                .on_hover_text("List older jobs, and older requests sent outside a job")
+                .clicked()
+            {
+                *act = Some(DashAct::Older);
+            }
+        } else if sends.full() {
+            ui.label(RichText::new("· older requests outside a job are in the Logger").weak());
+        } else if jobs > 0 || requests > 0 {
+            ui.label(RichText::new("· everything is listed").weak());
+        }
+    }
+
+    /// Show a run's requests in History.
+    fn sends_in_history(&mut self, query: String, refused: bool) {
+        self.filter_input = query;
+        if refused && self.config.hide_out_of_scope {
+            self.config.hide_out_of_scope = false;
+            self.save_config();
+            self.log.info(
+                "History shows out-of-scope requests again: some of the requests you opened \
+                 were refused by scope",
+            );
+        }
+        self.apply_filter();
+        self.view = View::History;
+    }
 }
 
-/// The distinct kind labels present in the job list, for the kind filter.
-fn present_kinds<'a>(jobs: impl IntoIterator<Item = &'a pb::Job>) -> Vec<String> {
-    let mut v: Vec<String> = jobs.into_iter().map(|j| kind_label(&j.kind)).collect();
-    v.sort();
-    v.dedup();
-    v
+/// The cells of one line.
+fn line_row(ui: &mut egui::Ui, line: Line<'_>, now_ms: i64, act: &mut Option<DashAct>) {
+    let clock = super::collaborator::clock;
+    match line {
+        Line::Job(j) => ui.monospace(j.id.to_string()),
+        Line::Sent(_) => ui.label(RichText::new("—").weak()),
+    };
+    let last = line.last_ms(now_ms);
+    let when = if line.is_live(now_ms) {
+        "now".to_string()
+    } else {
+        match ago(last, now_ms).as_str() {
+            "just now" => "just now".into(),
+            t => format!("{t} ago"),
+        }
+    };
+    ui.label(when).on_hover_text(format!(
+        "Started {}, last active {} (UTC)",
+        clock(line.started_ms()),
+        clock(last)
+    ));
+    ui.label(line.kind());
+    let name = ui.label(line.name());
+    match line {
+        Line::Job(j) => name.on_hover_text(&j.target),
+        Line::Sent(r) => name.on_hover_text(r.details()),
+    };
+    ui.label(started_by(line.actor()));
+    match line {
+        Line::Job(j) => {
+            let state = match &j.message {
+                Some(m) if !is_live(&j.state) && !m.is_empty() => format!("{}: {m}", j.state),
+                _ => j.state.clone(),
+            };
+            ui.label(RichText::new(state).color(state_color(&j.state)));
+            let sent = ui.label(progress_text(j));
+            if j.refused > 0 {
+                sent.on_hover_text(format!("{} refused by scope", j.refused));
+            }
+            ui.label(findings_cell(j));
+            ui.horizontal(|ui| row_actions(ui, j, act));
+        }
+        Line::Sent(r) => {
+            let state = r.state(now_ms);
+            ui.label(RichText::new(state).color(state_color(state)));
+            ui.label(sep(r.requests)).on_hover_text(r.results_line());
+            ui.label("—");
+            if ui
+                .button("Show in History")
+                .on_hover_text("Show these requests in History")
+                .clicked()
+            {
+                *act = Some(DashAct::History(r.query.clone(), r.refused() > 0));
+            }
+        }
+    }
+}
+
+/// The different values, sorted.
+fn distinct(values: impl Iterator<Item = String>) -> Vec<String> {
+    let set: std::collections::BTreeSet<String> = values.collect();
+    set.into_iter().collect()
 }
 
 /// The action buttons for one job row.
@@ -858,6 +1139,14 @@ mod tests {
         assert_eq!(target_cell(&j), "host:443");
         j.config_json = "not json".into();
         assert_eq!(target_cell(&j), "host:443");
+
+        // A scan of several targets names them, not only their number.
+        j.target = "3 target(s)".into();
+        assert_eq!(target_cell(&j), "3 target(s)");
+        j.config_json =
+            r#"{"targets":["http://a:80 HTTP/1.1","http://a:80 HTTP/2","http://b:80 HTTP/1.1"]}"#
+                .into();
+        assert_eq!(target_cell(&j), "a:80 and 1 more");
     }
 
     #[test]
@@ -969,13 +1258,77 @@ mod tests {
         assert_eq!(requests_last_hour(&jobs, now), 800);
     }
 
+    fn run(kind: &str, actor: &str, host: &str, last_ms: i64) -> Run {
+        Run {
+            kind: kind.into(),
+            actor: actor.into(),
+            scheme: "https".into(),
+            host: host.into(),
+            port: 443,
+            first_ms: last_ms - 1_000,
+            last_ms,
+            requests: 2,
+            ..Default::default()
+        }
+    }
+
     #[test]
-    fn filters_select_by_kind_state_and_actor() {
-        let j = job(1, "fuzz", "running", "agent:claude");
-        assert!(matches_filters(&j, None, 0, 0));
-        assert!(matches_filters(&j, Some("intruder"), 1, 2));
-        assert!(!matches_filters(&j, Some("active scan"), 0, 0));
-        assert!(!matches_filters(&j, None, 2, 0)); // finished only
-        assert!(!matches_filters(&j, None, 0, 1)); // people only
+    fn jobs_and_sends_are_one_list_by_last_activity() {
+        let now = 10_000_000;
+        let mut old = job(1, "active_scan", "done", "user:jurgen");
+        old.finished_ms = Some(now - 5_000_000);
+        let live = job(2, "fuzz", "running", "agent:claude");
+        let jobs = [old, live];
+        let sends = [
+            run("replay", "agent:claude", "a.test", now - 60_000),
+            run("access", "user:jurgen", "b.test", now - 6_000_000),
+        ];
+        let kinds = |f: &Filters| -> Vec<String> {
+            lines(jobs.iter(), &sends, f, now)
+                .iter()
+                .map(|l| l.kind())
+                .collect()
+        };
+        let mut f = Filters::default();
+        let all = ["intruder", "replay", "active scan", "access check"];
+        assert_eq!(kinds(&f), all);
+
+        f.show = 1;
+        assert_eq!(kinds(&f), ["intruder", "active scan"]);
+        f.show = 2;
+        assert_eq!(kinds(&f), ["replay", "access check"]);
+        f = Filters {
+            kind: Some("replay".into()),
+            ..Default::default()
+        };
+        assert_eq!(kinds(&f), ["replay"]);
+        f = Filters {
+            state: 1,
+            ..Default::default()
+        };
+        assert_eq!(kinds(&f), ["intruder"]);
+        f.state = 2;
+        assert_eq!(kinds(&f), all[1..]);
+        f = Filters {
+            period: 1,
+            ..Default::default()
+        };
+        assert_eq!(kinds(&f), all[..2]);
+        f = Filters {
+            text: " B.test ".into(),
+            ..Default::default()
+        };
+        assert_eq!(kinds(&f), ["access check"]);
+        assert_eq!(sent_last_hour(&sends, now), 2);
+    }
+
+    #[test]
+    fn who_started_it_is_a_group_or_one_of_them() {
+        assert!(Who::People.holds("user:jurgen") && !Who::People.holds("agent:claude"));
+        assert!(Who::Agents.holds("agent:claude") && !Who::Agents.holds("system"));
+        assert!(Who::System.holds("system") && !Who::System.holds("user:jurgen"));
+        let one = Who::One("agent:claude".into());
+        assert!(one.holds("agent:claude") && !one.holds("agent:claude@remote"));
+        assert_eq!(Who::default(), Who::Anyone);
     }
 }

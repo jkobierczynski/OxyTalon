@@ -3458,6 +3458,15 @@ impl OxyTalon for Service {
         Ok(json_reply(&table))
     }
 
+    async fn list_sends(
+        &self,
+        req: Request<pb::LoggerJsonRequest>,
+    ) -> Result<Response<pb::OrganizerJsonReply>, Status> {
+        let r = from_json(&req.into_inner().json, "sends request")?;
+        let page = blocking(&self.engine, move |e| e.sends(r)).await?;
+        Ok(json_reply(&page))
+    }
+
     async fn logger_export(
         &self,
         req: Request<pb::LoggerJsonRequest>,

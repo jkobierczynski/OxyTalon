@@ -1004,6 +1004,22 @@ impl Engine {
         self.record_flow_from(flow, None)
     }
 
+    /// [`record_flow`](Self::record_flow) for a request a job sent. The flow
+    /// names its job from the start, so that it is never taken for a request
+    /// sent outside one (see [`Engine::sends`]).
+    pub(crate) fn record_job_flow(
+        &self,
+        flow: oxytalon_model::NewFlow,
+        job: i64,
+    ) -> Result<i64, Error> {
+        let source = oxytalon_store::FlowSource {
+            component: self.store().component_of_job(job)?,
+            job_id: Some(job),
+            ..Default::default()
+        };
+        Ok(self.record_flow_from(flow, Some(&source))?.0)
+    }
+
     /// [`record_flow`](Self::record_flow) with the flow tagged with its
     /// source before the passive scanner sees it (so the scanner can tell
     /// the browser crawler's traffic from the tools' own probes).

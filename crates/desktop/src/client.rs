@@ -442,6 +442,8 @@ pub enum LoggerCall {
     Views,
     /// `SetLoggerView`.
     SetView,
+    /// `ListSends`.
+    Sends,
 }
 
 /// A call of the notebook and Replay's collections (polled by the caller).
@@ -2465,6 +2467,7 @@ impl Backend {
                 LoggerCall::Export => c.logger_export(r).await?,
                 LoggerCall::Views => c.get_logger_views(r).await?,
                 LoggerCall::SetView => c.set_logger_view(r).await?,
+                LoggerCall::Sends => c.list_sends(r).await?,
             }
             .into_inner();
             serde_json::from_str(&reply.json).map_err(|e| Status::internal(e.to_string()))

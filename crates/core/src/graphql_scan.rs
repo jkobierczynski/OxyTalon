@@ -413,6 +413,7 @@ impl Engine {
             &config,
         )?;
         let (live, rx) = self.register_job(job.id, actor);
+        crate::session::use_for_job(&session, job.id);
         self.publish_job(&job.actor, job.id, KIND, &progress_of(&job));
         let engine = self.clone();
         let id = job.id;
@@ -809,6 +810,7 @@ async fn run(
         for i in spec.identities().iter().filter(|i| *i != UNAUTHENTICATED) {
             match engine.session_use(&SessionSel::named(i.clone())) {
                 Ok(u) => {
+                    u.of_job(id);
                     identity_sessions.insert(i.clone(), u);
                 }
                 Err(e) => tracing::warn!(job = id, "graphql_scan: identity {i}: {}", e.message),

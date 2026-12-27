@@ -1253,6 +1253,7 @@ async fn run_probe(
     if let Some(err) = r["errorText"].as_str().filter(|e| !e.is_empty()) {
         return Err(format!("navigation failed: {err}"));
     }
+    caught_up(page, net, started, timeout).await;
     settle(net, started, quiet, timeout).await;
     // Web-message sources are posted after the page has loaded and registered
     // its listeners, then the page is given time to settle again so a handler's
@@ -1269,9 +1270,26 @@ async fn run_probe(
         for data in messages {
             post_message(page, data).await?;
         }
+        caught_up(page, net, posted, timeout).await;
         settle(net, posted, quiet, timeout).await;
     }
     Ok(())
+}
+
+/// Wait until the page has loaded and has done the work it had waiting, or
+/// `timeout` passed since `started`; the quiet time counts from then. A quiet
+/// network says nothing about a page still at work: on a busy machine its
+/// listeners come, and its handlers finish, well after its last request.
+async fn caught_up(page: &Page, net: &Mutex<Net>, started: Instant, timeout: Duration) {
+    const CAUGHT_UP_JS: &str = "new Promise(function (done) {
+        var rest = function () { setTimeout(done, 20); };
+        if (document.readyState === 'complete') rest();
+        else window.addEventListener('load', rest, { once: true });
+    })";
+    let left = timeout.saturating_sub(started.elapsed());
+    // An error is a page that left meanwhile: the network says when it is done.
+    let _ = tokio::time::timeout(left, page.evaluate(CAUGHT_UP_JS)).await;
+    net.lock().unwrap_or_else(|p| p.into_inner()).last = Some(Instant::now());
 }
 
 /// Post a web message to the page's own window — the driver's probe for a

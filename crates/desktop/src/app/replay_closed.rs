@@ -6,7 +6,7 @@ use egui::RichText;
 use super::{App, RED};
 
 /// How long ago, in one unit: `just now`, `5 min`, `3 h`, `2 d`.
-fn ago(then_ms: i64, now_ms: i64) -> String {
+pub(super) fn ago(then_ms: i64, now_ms: i64) -> String {
     let min = (now_ms - then_ms).max(0) / 60_000;
     match min {
         0 => "just now".into(),

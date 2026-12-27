@@ -437,6 +437,15 @@ pub(crate) struct SessionUse {
     live: Arc<Live>,
     pub(crate) name: String,
     compiled: Compiled,
+    /// The job it is in use by: what the profile sends names that job.
+    job: std::sync::OnceLock<i64>,
+}
+
+/// A job uses its session profile from here on.
+pub(crate) fn use_for_job(session: &Option<Arc<SessionUse>>, job: i64) {
+    if let Some(u) = session {
+        u.of_job(job);
+    }
 }
 
 /// What a profile can put into requests (see [`Engine::profile_values`]).
@@ -448,6 +457,22 @@ pub(crate) struct ProfileValues {
 }
 
 impl SessionUse {
+    /// See [`use_for_job`].
+    pub(crate) fn of_job(&self, job: i64) {
+        let _ = self.job.set(job);
+    }
+
+    /// The source of a flow the profile causes by itself (`component` empty
+    /// for a main request's first attempt: it gets the main request's).
+    fn source(&self, component: &str, test: Option<String>) -> oxytalon_store::FlowSource {
+        oxytalon_store::FlowSource {
+            component: component.into(),
+            job_id: self.job.get().copied(),
+            identity: Some(self.name.clone()),
+            test,
+        }
+    }
+
     /// The profile's definition, compiled.
     pub(crate) fn compiled(&self) -> &Compiled {
         &self.compiled
@@ -975,6 +1000,7 @@ impl Engine {
             live: self.live_of(&stored),
             name: stored.name,
             compiled: Compiled::new(config)?,
+            job: std::sync::OnceLock::new(),
         }))
     }
 
@@ -1312,7 +1338,8 @@ impl Engine {
                 note.push_str(&format!("; failed: {why}"));
             }
             flow.hooks.push(session_hook("token_request", note));
-            let fid = self.record_now(flow).await?;
+            let source = u.source("session-token", Some(format!("token ({grant})")));
+            let fid = self.record_now(flow, source).await?;
             flow_id = Some(fid);
             run.links.push(SessionFlowLink {
                 flow_id: fid,
@@ -1486,11 +1513,17 @@ impl Engine {
         notes
     }
 
-    async fn record_now(self: &Arc<Self>, flow: NewFlow) -> Result<i64, Error> {
+    async fn record_now(
+        self: &Arc<Self>,
+        flow: NewFlow,
+        source: oxytalon_store::FlowSource,
+    ) -> Result<i64, Error> {
         let engine = self.clone();
-        tokio::task::spawn_blocking(move || engine.record_flow(flow).map(|id| id.0))
-            .await
-            .map_err(|e| Error::internal(e.to_string()))?
+        tokio::task::spawn_blocking(move || {
+            engine.record_flow_from(flow, Some(&source)).map(|id| id.0)
+        })
+        .await
+        .map_err(|e| Error::internal(e.to_string()))?
     }
 
     /// Run one macro's steps in order.
@@ -1567,7 +1600,9 @@ impl Engine {
             result.status = sent.flow.status;
             result.error = sent.flow.error.clone();
             result.refused = refusal.is_some();
-            let id = self.record_now(sent.flow).await?;
+            let test = format!("{} step {}", m.name, k + 1);
+            let source = run.u.source("macro", Some(test));
+            let id = self.record_now(sent.flow, source).await?;
             result.flow_id = Some(id);
             // Now that the step has a flow id, say where the values came from.
             {
@@ -1700,7 +1735,8 @@ impl Engine {
         if prepared.bytes != step.request {
             sent.flow.original_request = Some(captured(&step.request, opts.capture_limit));
         }
-        let id = self.record_now(sent.flow).await?;
+        let source = run.u.source("session-check", Some("session check".into()));
+        let id = self.record_now(sent.flow, source).await?;
         out.flow_id = Some(id);
         run.links.push(SessionFlowLink {
             flow_id: id,
@@ -1874,7 +1910,7 @@ impl Engine {
                     run.notes.join("; ")
                 ),
             ));
-            let id = self.record_now(first.flow).await?;
+            let id = self.record_now(first.flow, run.u.source("", None)).await?;
             run.links.push(SessionFlowLink {
                 flow_id: id,
                 main_flow_id: None,
@@ -1922,7 +1958,7 @@ impl Engine {
                 run.notes.join("; ")
             ),
         ));
-        let id = self.record_now(first.flow).await?;
+        let id = self.record_now(first.flow, run.u.source("", None)).await?;
         run.links.push(SessionFlowLink {
             flow_id: id,
             main_flow_id: None,

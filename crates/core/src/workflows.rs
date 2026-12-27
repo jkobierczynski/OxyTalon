@@ -603,6 +603,7 @@ impl Engine {
             input_target,
             guard: crate::workflow_policy::Guard::new(&def.name, policy),
             tokens_approved: spec.tokens_approved,
+            job: None,
         };
         Ok((input, host))
     }
@@ -827,6 +828,8 @@ pub(crate) struct EngineHost {
     pub(crate) guard: crate::workflow_policy::Guard,
     /// See [`WorkflowRunSpec::tokens_approved`].
     pub(crate) tokens_approved: bool,
+    /// The job this run is, when it is one.
+    pub(crate) job: Option<i64>,
 }
 
 impl Host for EngineHost {
@@ -875,8 +878,10 @@ impl Host for EngineHost {
         if let Some(r) = &sent.refusal {
             return Err(HostError::OutOfScope(r.message.clone()));
         }
-        let source =
-            FlowSource::new(COMPONENT).test(Some(&format!("{} {}", self.workflow, req.step)));
+        let source = FlowSource {
+            job_id: self.job,
+            ..FlowSource::new(COMPONENT).test(Some(&format!("{} {}", self.workflow, req.step)))
+        };
         let flow_id = self.engine.store_flow_as(&sent.flow, source).ok();
         let response = match &sent.flow.response {
             Some(r) => {
@@ -924,11 +929,12 @@ impl Host for EngineHost {
             )));
         }
         let engine = self.engine.clone();
-        let actor = self.actor.clone();
-        let run = tokio::task::spawn_blocking(move || engine.run_extension_command(&actor, spec))
-            .await
-            .map_err(|e| HostError::Failed(format!("the command task failed: {e}")))?
-            .map_err(|e| HostError::Failed(e.message))?;
+        let (actor, job) = (self.actor.clone(), self.job);
+        let run =
+            tokio::task::spawn_blocking(move || engine.run_extension_command_in(&actor, spec, job))
+                .await
+                .map_err(|e| HostError::Failed(format!("the command task failed: {e}")))?
+                .map_err(|e| HostError::Failed(e.message))?;
         Ok(CommandDone {
             output: match run.error {
                 Some(e) => Err(e),

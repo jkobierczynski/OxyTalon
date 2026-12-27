@@ -12,10 +12,10 @@
 
 use oxytalon_model::{Error, NewFlow};
 pub use oxytalon_store::{
-    FLOW_COMPONENTS, FlowSource, FlowTrace, LOG_KINDS, LogEntry, MAX_LOG_PAGE, TimelineFilter,
-    TimelinePage, TraceStep,
+    FLOW_COMPONENTS, FlowSource, FlowTrace, LOG_KINDS, LogEntry, MAX_LOG_PAGE, SendFilter,
+    SendPage, SendRun, TimelineFilter, TimelinePage, TraceStep,
 };
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
 use crate::Engine;
 
@@ -29,7 +29,43 @@ pub struct FindingTrace {
     pub trace: Option<FlowTrace>,
 }
 
+/// What [`Engine::sends`] lists.
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct SendsReq {
+    /// `user`, `agent`, or one exactly (`agent:NAME`).
+    pub origin: Option<String>,
+    /// Only these tools (`replay`, `access`, `ext:<id>`, ...).
+    pub kinds: Vec<String>,
+    /// Part of the host name.
+    pub host: Option<String>,
+    pub since_ms: Option<i64>,
+    pub until_ms: Option<i64>,
+    /// Older ones: the `next` of the page before.
+    pub before: Option<i64>,
+    /// How many requests to read for the page (default 5000, at most
+    /// [`oxytalon_store::MAX_SEND_FLOWS`]).
+    pub flows: usize,
+}
+
 impl Engine {
+    /// Requests sent outside jobs (Replay, access checks, extension
+    /// commands, session macros...), grouped by tool, sender and host. With
+    /// the job list this is everything OxyTalon sent to targets. A read.
+    pub fn sends(&self, r: SendsReq) -> Result<SendPage, Error> {
+        // A connection of its own, so a large page holds nobody up.
+        let reader = self.store().flow_reader()?;
+        reader.sends(&SendFilter {
+            origin: r.origin,
+            kinds: r.kinds,
+            host: r.host,
+            since_ms: r.since_ms,
+            until_ms: r.until_ms,
+            before: r.before,
+            flows: r.flows,
+        })
+    }
+
     /// Store a flow sent by `source` (no passive scan, no event: for the
     /// exchanges a check records as evidence).
     pub(crate) fn store_flow_as(&self, flow: &NewFlow, source: FlowSource) -> Result<i64, Error> {

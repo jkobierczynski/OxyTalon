@@ -131,12 +131,12 @@ pub fn job_component(kind: &str) -> &str {
     }
 }
 
-/// Tag a flow with who sent it; values already set are kept. A main
-/// request's retried first attempt gets the same source.
+/// Tag a flow with who sent it; values already set are kept, and an empty
+/// component leaves it for a later tag. A main request's retried first attempt gets the same source.
 pub(crate) fn tag_flow(conn: &Connection, flow_id: i64, s: &FlowSource) -> Result<(), Error> {
     let test = s.test.as_deref().map(|t| clip(t, MAX_TEST_LABEL));
     conn.execute(
-        "UPDATE flows SET component = COALESCE(component, ?2), job_id = COALESCE(job_id, ?3),
+        "UPDATE flows SET component = COALESCE(component, NULLIF(?2, '')), job_id = COALESCE(job_id, ?3),
             identity = COALESCE(identity, ?4), test = COALESCE(test, ?5)
          WHERE id = ?1 OR id IN (SELECT flow_id FROM session_flows
                                  WHERE main_flow_id = ?1 AND role = 'attempt')",
@@ -294,26 +294,26 @@ pub fn request_result(status: Option<u16>, error: Option<&str>) -> String {
 }
 
 /// SQL conditions and parameters for one source.
-struct Q {
+pub(crate) struct Q {
     conds: Vec<String>,
-    params: Vec<SqlValue>,
+    pub(crate) params: Vec<SqlValue>,
 }
 
 impl Q {
-    fn new() -> Self {
+    pub(crate) fn new() -> Self {
         Self {
             conds: Vec::new(),
             params: Vec::new(),
         }
     }
-    fn p(&mut self, v: impl Into<SqlValue>) -> String {
+    pub(crate) fn p(&mut self, v: impl Into<SqlValue>) -> String {
         self.params.push(v.into());
         format!("?{}", self.params.len())
     }
-    fn and(&mut self, c: String) {
+    pub(crate) fn and(&mut self, c: String) {
         self.conds.push(c);
     }
-    fn where_sql(&self) -> String {
+    pub(crate) fn where_sql(&self) -> String {
         if self.conds.is_empty() {
             "1".into()
         } else {
@@ -323,7 +323,7 @@ impl Q {
 }
 
 /// `actor` matches the origin filter.
-fn origin_cond(q: &mut Q, col: &str, origin: &str) {
+pub(crate) fn origin_cond(q: &mut Q, col: &str, origin: &str) {
     let o = origin.trim().to_ascii_lowercase();
     match o.as_str() {
         "user" | "agent" => {
@@ -337,7 +337,7 @@ fn origin_cond(q: &mut Q, col: &str, origin: &str) {
     }
 }
 
-fn contains(q: &mut Q, expr: &str, needle: &str) {
+pub(crate) fn contains(q: &mut Q, expr: &str, needle: &str) {
     let p = q.p(needle.to_lowercase());
     q.and(format!("instr(lower(COALESCE({expr}, '')), {p}) > 0"));
 }
@@ -382,6 +382,16 @@ impl Store {
     /// Tag a flow with who sent it (values already set are kept).
     pub fn tag_flow(&self, flow_id: i64, source: &FlowSource) -> Result<(), Error> {
         tag_flow(&self.conn, flow_id, source)
+    }
+
+    /// The component of a job's requests.
+    pub fn component_of_job(&self, job: i64) -> Result<String, Error> {
+        let kind: Option<String> = self
+            .conn
+            .query_row("SELECT kind FROM jobs WHERE id = ?1", [job], |r| r.get(0))
+            .optional()
+            .map_err(db_err)?;
+        Ok(job_component(&kind.unwrap_or_default()).to_string())
     }
 
     /// The timeline: requests, findings, OAST callbacks, jobs and audited
