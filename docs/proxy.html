@@ -152,7 +152,7 @@ oxytalon network certs rm api.partner.test:443</pre>
 <li><strong>Request | Response</strong>, each in <strong>Pretty</strong> (decoded, JSON re-indented, minified JavaScript beautified), <strong>Raw</strong>, <strong>Hex</strong>, and for responses <strong>Render</strong>. Lay them out as columns, rows or tabs.</li>
 <li><strong>Render</strong> draws the page with a headless run of the managed browser's Chromium, at the pane's width. Nothing leaves by default: scripts are blocked and every load fails. <strong>Scripts</strong> lets inline scripts run; <strong>Load resources</strong> sends the page's loads through the project's proxy (scope applies, and they are recorded). <strong>Text</strong> is the plain view, used when no browser is found.</li>
 <li><strong>Find</strong> under each message (<kbd>Ctrl</kbd>+<kbd>F</kbd>): text or regex, case sensitive or not, ◀ ▶ through the hits, which stay on as you move through History. Searching across flows is the filter (<code>resp.body~~"…"</code>).</li>
-<li><strong>Inspector</strong> (right pane): request attributes, query, form, JSON and multipart parameters, cookies, headers, and the response's <code>Set-Cookie</code> cookies and headers, URL-decoded; click a value to copy it. Its first section lists the values the Highlighter extracted (<a href="intel.html#highlighter">chapter 31</a>).</li>
+<li><strong>Inspector</strong> (right pane): request attributes, query, form, JSON and multipart parameters, cookies, headers, and the response's <code>Set-Cookie</code> cookies and headers, URL-decoded; click a value to copy it. In a held message and in Replay's request a click <a href="#edit-values">changes the value</a> instead, and a right-click copies. Its first section lists the values the Highlighter extracted (<a href="intel.html#highlighter">chapter 31</a>).</li>
 <li><strong>Sent / Original</strong>: when a rule or an intercept edit changed the message, see both.</li>
 <li><strong>Decoded</strong>: the body with chunked framing and gzip/deflate/br/zstd undone. The stored bytes never change.</li>
 <li><strong>Copy text</strong>, <strong>Copy hex</strong>, <strong>→ Decoder</strong> on the selection.</li>
@@ -280,9 +280,22 @@ oxytalon intercept forward 7 --raw req.txt --update-content-length   <span class
 oxytalon intercept show 7 --raw --decoded &gt; resp.txt   <span class="c"># body with gzip/br/... undone</span>
 oxytalon intercept forward 7 --raw resp.txt --decoded  <span class="c"># sent without Content-Encoding, Content-Length set</span>
 oxytalon intercept drop 7                              <span class="c"># the proxy answers the client with a 403</span>
+oxytalon intercept forward 7 9 12                      <span class="c"># several, unchanged; --all for everything held; drop takes the same</span>
 oxytalon intercept off                                 <span class="c"># forwards everything held, unchanged</span></pre>
 <p>Stopping the daemon also forwards everything held. Edited forwards are audited as <code>intercept.forward_edited</code> (with actor and flow id); plain forwards and drops as <code>intercept.forward</code> and <code>intercept.drop</code>.</p>
 <p><strong>Desktop.</strong> The Proxy view (<kbd>Ctrl</kbd>+<kbd>2</kbd>, its Intercept tab; <kbd>Ctrl</kbd>+<kbd>I</kbd> toggles intercept from anywhere) shows the queue and the held message in an exact-bytes editor: a paste keeps <code>CR</code>, <kbd>Enter</kbd> types <code>CR LF</code>. Keys: <kbd>Ctrl</kbd>+<kbd>Enter</kbd> forwards (edited bytes if you changed them), <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>Enter</kbd> forwards unchanged, <kbd>Ctrl</kbd>+<kbd>D</kbd> drops, <kbd>Ctrl</kbd>+<kbd>R</kbd> sends the bytes in the editor to a new Replay session <em>while the request stays held</em>. The <strong>Decoded</strong> toggle edits a compressed body as text.</p>
+<p id="queue-many"><strong>Several at once.</strong> <strong>Forward all</strong> and <strong>Drop all</strong> release the messages listed. Mark some with <kbd>Ctrl</kbd>+click (<kbd>Shift</kbd>+click for a range) and the buttons act on those. The message you edited goes out with your edits, the others unchanged.</p>
+<p id="dont-intercept"><strong>Stop holding something.</strong> Right-click a held message and choose <strong>Don't intercept <em>host</em></strong> or <strong>Don't intercept <em>.pdf</em> files</strong>. From then on that host (exactly, not its subdomains) or file type passes; what is held already stays held. It is an ordinary row in the <a href="settings.html#intercept-rules">interception rules</a>, where you change or remove it.</p>
+<figure>
+<img src="screenshots/desktop/intercept-queue-marked.png" alt="Three marked messages in the Intercept queue and the right-click menu" style="max-width:100%;border:1px solid #2a3550;border-radius:8px">
+<figcaption>Three messages marked: the buttons and the right-click menu act on all three.</figcaption>
+</figure>
+<p id="edit-values"><strong>Change a value in the Inspector.</strong> In a held message and in Replay's request, click a parameter, cookie, header, the path or the method in the Inspector, type the new value as plain text and press <kbd>Enter</kbd>. It goes back into the message encoded for its place (URL, form, JSON or multipart). Every other byte stays, and a <code>Content-Length</code> that was right follows. <kbd>Esc</kbd> cancels; right-click a value to copy it.</p>
+<figure>
+<img src="screenshots/desktop/inspector-edit-value.png" alt="A cookie value being changed in the Inspector" style="max-width:100%;border:1px solid #2a3550;border-radius:8px">
+<figcaption>Changing the <code>role</code> cookie of a held request in the Inspector.</figcaption>
+</figure>
+<p id="editor-tricks"><strong>In the editor.</strong> The <strong>URL-encode</strong> switch encodes what you type (a space becomes <code>%20</code>, <code>&amp;</code> becomes <code>%26</code>). Right-click for <strong>Insert OAST payload</strong> (<a href="oast.html#desktop">§16.5</a>), and right-click selected text for <strong>Match and replace…</strong>, which opens a new rule filled in with it (<a href="#match-replace">§7.3</a>).</p>
 <figure>
 <img src="screenshots/intercept-edit.png" alt="Editing a held request" style="max-width:100%;border:1px solid #2a3550;border-radius:8px">
 <figcaption>Editing a held request before forwarding it.</figcaption>
@@ -293,7 +306,7 @@ oxytalon intercept off                                 <span class="c"># forward
 
 <p><strong>Which messages are held</strong> beyond the filter, whether intercept comes back on at start, and how edited messages are fixed up before they go out (<code>Content-Length</code>, the end of the head) are proxy settings: see <a href="settings.html#intercept-rules">§25.1</a>.</p>
 
-<h3>7.3 Match &amp; replace</h3>
+<h3 id="match-replace">7.3 Match &amp; replace</h3>
 <p>Rules are stored in the project and apply, in order, to every proxied message of their direction (default: request).</p>
 <pre><span class="c"># always test DVWA at security level "low", whatever the browser's cookie says</span>
 oxytalon rules add --name dvwa-low --part header --header Cookie --regex \

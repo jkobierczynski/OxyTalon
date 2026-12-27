@@ -367,6 +367,9 @@ impl App {
             "queue.forward" => self.forward_selected(self.held_editor.is_modified()),
             "queue.forward-as-received" => self.forward_selected(false),
             "queue.drop" => self.drop_selected(),
+            "queue.forward-all" => self.release_listed(false),
+            "queue.drop-all" => self.release_listed(true),
+            "replay.paste" => self.replay_paste(),
             "queue.to-replay" => {
                 let request = |i: &oxytalon_api::pb::InterceptedItem| i.direction == "request";
                 if !self.held_decoded && self.held_item.as_ref().is_some_and(request) {

@@ -573,6 +573,12 @@ async fn an_agent_works_under_supervision() {
         // --- Create (not gated), then send under ask: held, approved via the CLI.
         let c = m.ok("replay_create", json!({ "from_flow": 1, "name": "login" }));
         assert_eq!(c["session"]["name"], "login");
+        let c = m.ok("replay_create", json!({ "text": "curl http://127.0.0.1/p -H 'X-A: 1'", "name": "pasted" }));
+        assert_eq!(c["session"]["name"], "pasted", "{c}");
+        let e = m.err("intercept_skip", json!({}));
+        assert_eq!(e["code"], "invalid_argument", "{e}");
+        let e = m.err("intercept_release", json!({ "action": "drop" }));
+        assert_eq!(e["code"], "invalid_argument", "{e}");
         let id = m.request(
             "tools/call",
             json!({ "name": "replay_send", "arguments": { "session": "login", "wait_s": 30 }, "_meta": { "progressToken": "send-1" } }),

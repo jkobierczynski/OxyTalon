@@ -74,7 +74,7 @@ pub(super) fn tools() -> Vec<Tool> {
         Tool {
             name: "intercept_skip",
             title: "Stop intercepting a host or file type",
-            description: "Leave one host or one file extension out of what intercept holds: adds \"and not\" rows to both interception rule tables. Give host or file_extension. What is held already stays held. A change: audited, may need a person's approval (see wait_s). Sends nothing.",
+            description: "Leave one host or one file extension out of what intercept holds: adds \"and not\" rows to the interception rules that would hold it. Give host or file_extension. What is held already stays held. A change: audited, may need a person's approval (see wait_s). Sends nothing.",
             input_schema: obj(
                 json!({
                     "host": { "type": "string", "description": "An exact host name or address; its subdomains are still held." },

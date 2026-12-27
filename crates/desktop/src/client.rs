@@ -866,6 +866,11 @@ pub enum Reply {
     ReplaySessions(Vec<pb::ReplaySession>),
     ReplaySession(Box<pb::GetReplaySessionReply>),
     ReplayCreated(pb::ReplaySession),
+    /// A session made from pasted text, with what the paste could not carry.
+    ReplayPasted(pb::ReplaySession, Vec<String>),
+    /// Held messages released together: how many, how many were gone
+    /// already, and whether they were dropped.
+    ReleasedMany(usize, usize, bool),
     ReplaySaved(pb::ReplaySession),
     ReplayDeleted(i64),
     ReplaySent(Box<pb::SendReplayReply>),
@@ -2789,6 +2794,36 @@ impl Backend {
         });
     }
 
+    /// Forward (or drop) these held messages as they were received.
+    pub fn release_held(&self, ids: Vec<u64>, drop: bool) {
+        self.call("ReleaseIntercepted", move |mut c| async move {
+            let r = c
+                .release_intercepted(pb::ReleaseInterceptedRequest {
+                    ids,
+                    all: false,
+                    drop,
+                })
+                .await?
+                .into_inner();
+            Ok(Reply::ReleasedMany(r.released.len(), r.gone.len(), drop))
+        });
+    }
+
+    /// Add an interception rule that leaves a host or a file type alone.
+    pub fn skip_intercept(&self, what: pb::skip_intercept_request::What) {
+        self.call("SkipIntercept", move |mut c| async move {
+            let text = match &what {
+                pb::skip_intercept_request::What::Host(h) => h.clone(),
+                pb::skip_intercept_request::What::FileExtension(e) => format!(".{e} files"),
+            };
+            c.skip_intercept(pb::SkipInterceptRequest { what: Some(what) })
+                .await?;
+            Ok(Reply::Info(format!(
+                "{text}: no longer held (change it in Proxy > Settings, Interception rules)"
+            )))
+        });
+    }
+
     pub fn list_replay(&self) {
         self.call("ListReplaySessions", |mut c| async move {
             let r = c
@@ -2811,6 +2846,24 @@ impl Backend {
                 .session
                 .ok_or_else(|| ApiError::local("no session in reply"))?;
             Ok(Reply::ReplayCreated(s))
+        });
+    }
+
+    /// A replay session from pasted text: a URL, a curl command or a
+    /// whole request.
+    pub fn create_replay_text(&self, text: String) {
+        self.call("CreateReplaySession", move |mut c| async move {
+            let r = c
+                .create_replay_session(pb::CreateReplaySessionRequest {
+                    source: Some(pb::create_replay_session_request::Source::Text(text)),
+                    ..Default::default()
+                })
+                .await?
+                .into_inner();
+            let s = r
+                .session
+                .ok_or_else(|| ApiError::local("no session in reply"))?;
+            Ok(Reply::ReplayPasted(s, r.notes))
         });
     }
 
@@ -3810,6 +3863,17 @@ impl Backend {
                 .map_err(|e| ApiError::local(format!("payload: {e}")))?;
             Ok(Reply::OastMinted(Box::new(v)))
         });
+    }
+
+    /// A new callback payload for the message editor that asked for it.
+    pub fn oast_mint(
+        &self,
+        req: pb::OastNewPayloadRequest,
+    ) -> Receiver<Result<serde_json::Value, String>> {
+        self.polled(move |mut c| async move {
+            let r = c.oast_new_payload(req).await?.into_inner();
+            serde_json::from_str(&r.payload_json).map_err(|e| Status::internal(e.to_string()))
+        })
     }
 
     pub fn oast_payloads(&self, limit: u32) {

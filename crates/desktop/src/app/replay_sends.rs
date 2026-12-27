@@ -51,7 +51,8 @@ impl Default for Sends {
             view: ByteEditor::new("replay-sent", true)
                 .with_pane(crate::theme::MessagePane::Request)
                 .with_decoder_button()
-                .with_pipes(),
+                .with_pipes()
+                .with_rules(),
             past: None,
         }
     }

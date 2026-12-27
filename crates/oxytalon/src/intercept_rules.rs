@@ -76,7 +76,7 @@ pub(crate) enum RulesCmd {
         negate: Option<bool>,
     },
     /// Leave a host or a file type alone from now on: adds "and not" rows to
-    /// both tables, so it is no longer held. What is held already stays.
+    /// the tables that would hold it. What is held already stays.
     #[command(group(clap::ArgGroup::new("what").required(true)))]
     Skip {
         /// An exact host name or address.

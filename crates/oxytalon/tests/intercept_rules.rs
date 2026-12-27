@@ -141,6 +141,24 @@ async fn interception_rules_from_the_cli() {
     assert_eq!(code, 0, "{out}");
     assert_eq!(out["data"]["rules"]["update_content_length"], false);
 
+    // A host or a file type is left out of both tables, once.
+    for _ in 0..2 {
+        let (code, out) = run(&["intercept", "rules", "skip", "--host", "cdn.test"]).await;
+        assert_eq!(code, 0, "{out}");
+        // Responses are held only with their request, so need no row.
+        for (table, n) in [("request", 1), ("response", 0)] {
+            let rows = out["data"]["rules"][table].as_array().unwrap();
+            let hits = rows
+                .iter()
+                .filter(|r| r["condition"].as_str().is_some_and(|c| c.contains("cdn")));
+            assert_eq!(hits.count(), n, "{table}: {out}");
+        }
+    }
+    let (code, out) = run(&["intercept", "rules", "skip", "--ext", "pdf"]).await;
+    assert_eq!(code, 0, "{out}");
+    let (code, out) = run(&["intercept", "rules", "skip"]).await;
+    assert_ne!(code, 0, "{out}");
+
     // Every change is audited.
     let audit = engine.audit(100).unwrap();
     assert!(
