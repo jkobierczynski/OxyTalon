@@ -58,6 +58,7 @@ mod playbook;
 mod pools;
 mod proof;
 mod pwnfox;
+mod reflections;
 mod response_mods;
 mod retest;
 mod search;
@@ -1309,6 +1310,10 @@ enum FlowsCmd {
     /// script around one call of its stack, from the recorded traffic. The
     /// line of the call is marked `>`. Minified script is laid out in lines.
     Source(source::SourceArgs),
+    /// Where the values of a flow's request (parameters, cookies, path,
+    /// headers) come back in its response, and whether their special
+    /// characters were escaped. Nothing is sent.
+    Reflections { id: i64 },
     /// Highlight flows with a colour and/or put a comment on them. The
     /// desktop History list shows both; `highlight:red` and
     /// `comment~"csrf"` find them again. Audited.
@@ -2626,6 +2631,9 @@ waiting for the browser to exit..."
             });
         }
         Command::Flows(FlowsCmd::Source(a)) => source::source(a, &mut client().await?, out).await?,
+        Command::Flows(FlowsCmd::Reflections { id }) => {
+            reflections::reflections(id, &mut client().await?, out).await?
+        }
         Command::Flows(FlowsCmd::Grep(a)) => grep::grep(a, &mut client().await?, out).await?,
         Command::Flows(FlowsCmd::Reindex { batch }) => {
             let mut c = client().await?;

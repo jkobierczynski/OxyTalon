@@ -264,9 +264,34 @@ fn is_special(c: char) -> bool {
     "<>\"'`&\\/(){}[];=\r\n".contains(c)
 }
 
+/// A request with a rendered HTTP/2 head, written with a request line, which
+/// is what the insertion points are read from.
+fn with_request_line(request: &[u8]) -> Option<Vec<u8>> {
+    if !request.starts_with(b":") {
+        return None;
+    }
+    let (head, body) = oxytalon_active::raw::split_head_body(request);
+    let (mut method, mut path, mut rest) = (&b""[..], &b""[..], Vec::new());
+    for line in head.split_inclusive(|b| *b == b'\n') {
+        if let Some(v) = line.strip_prefix(b":method: ") {
+            method = v.trim_ascii();
+        } else if let Some(v) = line.strip_prefix(b":path: ") {
+            path = v.trim_ascii();
+        } else if !line.starts_with(b":") {
+            rest.extend_from_slice(line);
+        }
+    }
+    let mut out = [method, b" ", path, b" HTTP/2\r\n"].concat();
+    out.extend(rest);
+    out.extend_from_slice(body);
+    Some(out)
+}
+
 /// The values of a request (its body decoded) worth looking for, with the
 /// places they are in.
 fn values(request: &[u8]) -> Vec<(String, Vec<String>)> {
+    let h2 = with_request_line(request);
+    let request = h2.as_deref().unwrap_or(request);
     let (head, _) = oxytalon_active::raw::split_head_body(request);
     let head = String::from_utf8_lossy(head);
     let mut headers: Vec<String> = Vec::new();
@@ -523,6 +548,16 @@ mod tests {
         let c = r.reflections.iter().find(|r| r.value == "canary").unwrap();
         assert_eq!(c.places[0].part, "response.head");
         assert_eq!((c.places[1].part, c.places[1].offset), ("response.body", 0));
+    }
+
+    #[test]
+    fn http2_heads_are_read_too() {
+        let req = b":method: GET\r\n:scheme: https\r\n:authority: canary.test\r\n\
+            :path: /s?q=canary%3C\r\ncookie: a=token-9\r\n\r\n";
+        let r = find(req, b":status: 200\r\n\r\n", b"canary< token-9");
+        let from: Vec<_> = r.reflections.iter().map(|r| r.from.join(",")).collect();
+        assert_eq!(from, ["query:q", "cookie:a"]);
+        assert_eq!(r.reflections[0].places[0].unescaped, "<");
     }
 
     #[test]

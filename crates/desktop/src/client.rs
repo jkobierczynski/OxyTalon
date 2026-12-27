@@ -2160,6 +2160,19 @@ impl Backend {
         })
     }
 
+    /// Where a flow's request values come back in its response
+    /// (`FlowReflections`).
+    pub fn flow_reflections(&self, flow: i64) -> Receiver<Result<serde_json::Value, String>> {
+        self.polled(move |mut c| async move {
+            let r = pb::SearchJsonRequest {
+                json: serde_json::json!({ "flow": flow }).to_string(),
+            };
+            let reply = c.flow_reflections(r).await?.into_inner();
+            serde_json::from_str(&reply.json)
+                .map_err(|e| Status::internal(format!("reflections reply: {e}")))
+        })
+    }
+
     /// One attachment (`GetFindingAttachment`), a PNG decoded off the UI
     /// thread into a picture at most `max_side` pixels each way.
     pub fn finding_picture(&self, id: i64, max_side: usize) -> Receiver<Result<Rendered, String>> {

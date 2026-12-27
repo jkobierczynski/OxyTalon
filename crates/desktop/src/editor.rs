@@ -297,6 +297,8 @@ pub struct ByteEditor {
     hex_anchor: usize,
     /// Rows of 16 bytes the hex pane shows: what Page Up and Page Down move.
     hex_page: usize,
+    /// Ranges the owner marks (sorted), and the generation they are for.
+    marks: (u64, Vec<(Range<usize>, Color32)>),
     /// Scroll the hex pane to the cursor's row on the next frame.
     hex_follow: bool,
     /// Enter types CR LF (raw HTTP/1 heads want CRLF).
@@ -398,6 +400,7 @@ impl ByteEditor {
             low_nibble: false,
             hex_anchor: 0,
             hex_page: 16,
+            marks: (0, Vec::new()),
             hex_follow: false,
             enter_crlf: true,
             wrap: true,
@@ -604,6 +607,21 @@ impl ByteEditor {
     pub fn with_tags_button(mut self) -> Self {
         self.tags_button = true;
         self
+    }
+
+    /// Mark ranges of the bytes as they are now, sorted by start; other
+    /// bytes drop the marks.
+    pub fn set_marks(&mut self, marks: Vec<(Range<usize>, Color32)>) {
+        self.marks = (self.generation, marks);
+    }
+
+    /// The marks that touch `range`.
+    fn marks_in(&self, range: Range<usize>) -> &[(Range<usize>, Color32)] {
+        if self.marks.0 != self.generation {
+            return &[];
+        }
+        let m = &self.marks.1;
+        &m[..m.partition_point(|(r, _)| r.start < range.end)]
     }
 
     /// Select `range` (clamped to the bytes) and scroll to it.
@@ -1546,6 +1564,19 @@ impl ByteEditor {
                         }
                     }
                 }
+                let marks = self.marks_in(0..self.buf.len());
+                if !marks.is_empty() {
+                    let starts = row_starts(&out.galley);
+                    let clip = ui.clip_rect();
+                    for (m, fill) in marks {
+                        for r in range_rects(&out.galley, &starts, m.clone()) {
+                            let r = r.translate(out.galley_pos.to_vec2());
+                            if r.intersects(clip) {
+                                painter.rect_filled(r, 0.0, *fill);
+                            }
+                        }
+                    }
+                }
                 // Find: every hit in view, the current one outlined, and
                 // scroll to it when it was just chosen.
                 if !self.find.hits.is_empty() {
@@ -1793,6 +1824,11 @@ impl ByteEditor {
             let weak = ui.visuals().weak_text_color();
             let sel_bg = ui.visuals().selection.bg_fill;
             let data = self.buf.bytes();
+            let marks: Vec<_> = self
+                .marks_in(range.start * 16..range.end * 16)
+                .iter()
+                .filter(|(m, _)| m.end > range.start * 16)
+                .collect();
             for (k, row) in range.clone().enumerate() {
                 let y = rect.top() + k as f32 * hex_line_h();
                 painter.text(
@@ -1807,13 +1843,15 @@ impl ByteEditor {
                     let Some(&b) = data.get(i) else { break };
                     let hx = rect.left() + cw * (10.0 + 3.0 * j as f32);
                     let ax = rect.left() + cw * (60.0 + j as f32);
-                    if hit_at(&self.find.hits, i) {
+                    let mark = marks.iter().find(|(m, _)| m.contains(&i));
+                    let hit = hit_at(&self.find.hits, i).then_some(HIT);
+                    if let Some(fill) = hit.or(mark.map(|(_, c)| *c)) {
                         for x in [hx, ax] {
                             let w = if x == hx { cw * 2.0 } else { cw };
                             painter.rect_filled(
                                 Rect::from_min_size(egui::pos2(x, y), Vec2::new(w, hex_line_h())),
                                 0.0,
-                                HIT,
+                                fill,
                             );
                         }
                     }

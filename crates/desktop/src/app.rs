@@ -72,6 +72,7 @@ mod playbooks;
 mod pools;
 mod proxy_settings;
 mod quick;
+mod reflections;
 mod render_view;
 mod replay_options;
 mod replay_sends;
@@ -541,6 +542,8 @@ pub struct App {
     response_view: ByteEditor,
     response_title: String,
     response_shown: Option<i64>,
+    /// Where the request's values come back in it.
+    reflections: reflections::Shown,
     diff_a: String,
     diff_b: String,
     diff_request: bool,
@@ -757,6 +760,7 @@ impl App {
                 .with_rules(),
             response_title: String::new(),
             response_shown: None,
+            reflections: Default::default(),
             diff_a: String::new(),
             diff_b: String::new(),
             diff_request: false,
@@ -4958,6 +4962,7 @@ impl App {
                     self.replay_panes_update(ui.ctx());
                     pane_tab_row(ui, &mut self.replay_resp_tabs, &self.replay_panes, true);
                     if !self.replay_resp_tabs.show(ui, &self.replay_panes, true) {
+                        self.replay_reflections_ui(ui);
                         self.response_view.show(ui);
                     }
                 }

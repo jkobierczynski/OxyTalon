@@ -556,6 +556,11 @@ async fn an_agent_works_under_supervision() {
         let g = m.ok("flows_grep", json!({ "filter": "resp.body~\"secret token\"", "pattern": "line (\\w+)", "regex": true, "group": 1 }));
         assert_eq!(g["total_hits"], 2, "{g}");
         assert_eq!(g["flows_searched"], 2, "{g}");
+        let r = m.ok("flow_reflections", json!({ "flow": 2 }));
+        assert_eq!(r["flow"], 2, "{r}");
+        assert!(r["reflections"].is_array(), "{r}");
+        let e = m.err("flow_reflections", json!({}));
+        assert_eq!(e["code"], "invalid_argument");
         let e = m.err("flows_grep", json!({ "pattern": "x" }));
         assert_eq!(e["code"], "invalid_argument");
         let d = m.ok("flow_diff", json!({ "a": 2, "b": 3 }));
