@@ -46,6 +46,8 @@ enum Cmd {
     HideOutOfScope(bool),
     Intercept(bool),
     ForwardHeld(u64),
+    /// Forward the held request on view and hold its response.
+    ForwardHoldResponse,
     DropHeld(u64),
     /// Forward (or, when set, drop) the messages held when it was listed.
     ReleaseHeld(Vec<u64>, bool),
@@ -707,6 +709,14 @@ impl App {
                 format!("Forward held message #{id}"),
                 "intercept",
             );
+            if self.held_item.as_ref().is_some_and(super::gets_response) {
+                l.add(
+                    Cmd::ForwardHoldResponse,
+                    "queue.forward-hold-response",
+                    "Forward the held request on view and hold its response",
+                    "intercept this response",
+                );
+            }
             l.add(
                 Cmd::DropHeld(id),
                 "held.drop",
@@ -1060,6 +1070,7 @@ impl App {
             }
             Cmd::Intercept(on) => self.set_intercept(on),
             Cmd::ForwardHeld(id) => self.forward_held(id),
+            Cmd::ForwardHoldResponse => self.forward_and_hold_response(),
             Cmd::DropHeld(id) => self.backend.drop_held(id),
             Cmd::ReleaseHeld(ids, drop) => self.release_held(ids, drop),
             Cmd::PasteReplay => self.replay_paste(),
@@ -1308,6 +1319,7 @@ mod tests {
         for id in [
             "held.forward",
             "held.drop",
+            "queue.forward-hold-response",
             "queue.forward-all",
             "queue.drop-all",
             "replay.paste",

@@ -1019,6 +1019,10 @@ enum InterceptCmd {
         /// Content-Length set.
         #[arg(long, requires = "raw")]
         decoded: bool,
+        /// Hold the response to this one request too, whatever the filter,
+        /// the rules and `on --responses` say about responses.
+        #[arg(long, conflicts_with = "all")]
+        hold_response: bool,
     },
     /// Drop held messages; the proxy answers the client itself.
     Drop {
@@ -2811,9 +2815,20 @@ async fn intercept(cmd: InterceptCmd, c: &mut Client, out: &Output) -> Result<()
                 });
             }
         }
-        InterceptCmd::Forward { ids, all, raw, .. } if all || ids.len() > 1 => {
+        InterceptCmd::Forward {
+            ids,
+            all,
+            raw,
+            hold_response,
+            ..
+        } if all || ids.len() > 1 => {
             if raw.is_some() {
                 return Err(Error::invalid("--raw edits one message; give one id"));
+            }
+            if hold_response {
+                return Err(Error::invalid(
+                    "--hold-response is for one message; give one id",
+                ));
             }
             release_held(c, out, ids, all, false).await?;
         }
@@ -2826,6 +2841,7 @@ async fn intercept(cmd: InterceptCmd, c: &mut Client, out: &Output) -> Result<()
             raw,
             update_content_length,
             decoded,
+            hold_response,
         } => {
             let id = ids[0];
             let raw = match raw {
@@ -2850,16 +2866,22 @@ async fn intercept(cmd: InterceptCmd, c: &mut Client, out: &Output) -> Result<()
                     raw,
                     update_content_length,
                     decoded,
+                    hold_response,
                 })
                 .await
                 .map_err(st)?
                 .into_inner();
             out.ok(&item, || {
-                if edited {
-                    format!("{} {id} forwarded with your edits", item.direction)
-                } else {
-                    format!("{} {id} forwarded", item.direction)
-                }
+                format!(
+                    "{} {id} forwarded{}{}",
+                    item.direction,
+                    if edited { " with your edits" } else { "" },
+                    if hold_response {
+                        "; its response will be held"
+                    } else {
+                        ""
+                    }
+                )
             });
         }
         InterceptCmd::Drop { ids, .. } => {

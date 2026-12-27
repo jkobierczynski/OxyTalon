@@ -220,6 +220,8 @@ pub enum Action {
         /// `raw` holds a decoded body: it is sent without
         /// `Content-Encoding` and with `Content-Length` set.
         decoded: bool,
+        /// Hold the response to this request too.
+        hold_response: bool,
     },
     InterceptDrop {
         id: u64,
@@ -1728,7 +1730,11 @@ impl Engine {
                 raw,
                 update_content_length,
                 decoded,
+                hold_response,
             } => {
+                if *hold_response {
+                    self.can_hold_response(*id)?;
+                }
                 if *decoded && raw.is_none() {
                     return Err(Error::invalid(
                         "forwarding decoded needs the edited message (head and decoded body)",
@@ -1743,9 +1749,14 @@ impl Engine {
                     _ => "forward",
                 };
                 let s = format!(
-                    "{what} held {} #{id} to {}: {}",
+                    "{what} held {} #{id} to {}{}: {}",
                     held_kind(&item),
                     item.host,
+                    if *hold_response {
+                        " and hold its response"
+                    } else {
+                        ""
+                    },
                     first_line(&bytes)
                 );
                 request = Some(bytes);
@@ -1758,6 +1769,7 @@ impl Engine {
                         "edited": raw.is_some(),
                         "update_content_length": update_content_length,
                         "decoded": decoded,
+                        "hold_response": hold_response,
                     }),
                 )
             }
@@ -3178,9 +3190,16 @@ impl Engine {
                 raw,
                 update_content_length,
                 decoded,
+                hold_response,
             } => {
+                let opts = crate::hooks::ForwardOptions {
+                    edited: raw,
+                    update_content_length,
+                    decoded,
+                    hold_response,
+                };
                 blocking(Box::new(move |e| {
-                    e.forward_intercepted_as(&a, id, raw, update_content_length, decoded)
+                    e.forward_intercepted_with(&a, id, opts)
                         .map(Outcome::Released)
                 }))
                 .await

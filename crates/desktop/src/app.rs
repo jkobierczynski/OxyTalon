@@ -622,6 +622,11 @@ pub struct App {
     payload_library_asked: bool,
 }
 
+/// Whether a held message is a request that gets a response.
+fn gets_response(it: &pb::InterceptedItem) -> bool {
+    it.direction == "request" && !it.websocket
+}
+
 impl App {
     pub fn new(ctx: &egui::Context, open: Option<Open>, view: View) -> std::io::Result<Self> {
         let wake_ctx = ctx.clone();
@@ -1678,7 +1683,19 @@ impl App {
         );
     }
 
+    /// Forward the held request on view, with its edits, and hold the
+    /// response to it too.
+    fn forward_and_hold_response(&mut self) {
+        if self.held_item.as_ref().is_some_and(gets_response) {
+            self.forward_selected_with(self.held_editor.is_modified(), true);
+        }
+    }
+
     fn forward_selected(&mut self, edited: bool) {
+        self.forward_selected_with(edited, false);
+    }
+
+    fn forward_selected_with(&mut self, edited: bool, hold_response: bool) {
         let Some(id) = self.held_selected else { return };
         let Some(it) = &self.held_item else { return };
         // A WebSocket payload is held decompressed, with no framing to fix.
@@ -1687,7 +1704,13 @@ impl App {
             false => (self.held_update_cl, self.held_decoded),
         };
         let raw = edited.then(|| self.held_editor.bytes().to_vec());
-        self.backend.forward(id, raw, update_cl, decoded);
+        self.backend.forward_with(pb::ForwardInterceptedRequest {
+            id,
+            raw,
+            update_content_length: update_cl,
+            decoded,
+            hold_response,
+        });
     }
 
     fn drop_selected(&mut self) {
@@ -2152,12 +2175,15 @@ impl App {
         }
     }
 
+    /// Whether held message `id` is the one in the Intercept editor.
+    fn held_loaded(&self, id: u64) -> bool {
+        self.held_selected == Some(id) && self.held_item.as_ref().is_some_and(|it| it.id == id)
+    }
+
     /// Forward held message `id`, with the edits made to it when it is the
     /// one in the Intercept editor.
     fn forward_held(&mut self, id: u64) {
-        let loaded =
-            self.held_selected == Some(id) && self.held_item.as_ref().is_some_and(|it| it.id == id);
-        if loaded {
+        if self.held_loaded(id) {
             self.forward_selected(self.held_editor.is_modified());
         } else {
             self.backend.forward(id, None, false, false);
@@ -3984,6 +4010,18 @@ impl App {
                 .clicked()
             {
                 self.forward_selected(true);
+            }
+            if self.held_item.as_ref().is_some_and(gets_response)
+                && ui
+                    .button("Forward, hold response")
+                    .on_hover_text(self.keymap.tip(
+                        "Forward this request, with your edits if you made any, and hold the \
+                         response to it, whatever the filter and the rules say",
+                        "queue.forward-hold-response",
+                    ))
+                    .clicked()
+            {
+                self.forward_and_hold_response();
             }
             let websocket = self.held_item.as_ref().is_some_and(|i| i.websocket);
             if websocket {

@@ -1316,6 +1316,7 @@ impl OxyTalon for Service {
             raw: r.raw,
             update_content_length: r.update_content_length,
             decoded: r.decoded,
+            hold_response: r.hold_response,
         };
         match self.perform(&actor, action).await? {
             Outcome::Released(item) => Ok(Response::new(convert::held_item_to_pb(item))),

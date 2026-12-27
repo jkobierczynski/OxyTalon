@@ -291,6 +291,7 @@ const FIXED: &[Row] = &[
     ("proxy.settings", "Go to Proxy › Settings", "Proxy", ANY, ""),
     ("queue.forward", "Forward, with edits", "Proxy", &["proxy"], "Ctrl+Enter"),
     ("queue.forward-as-received", "Forward as received", "Proxy", &["proxy"], "Ctrl+Shift+Enter"),
+    ("queue.forward-hold-response", "Forward, and hold the response", "Proxy", &["proxy"], ""),
     ("queue.drop", "Drop", "Proxy", &["proxy"], "Ctrl+D"),
     ("queue.to-replay", "Send the held request to Replay", "Proxy", &["proxy"], "Ctrl+R"),
     ("queue.forward-all", "Forward every held message", "Proxy", &["proxy"], ""),

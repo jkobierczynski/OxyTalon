@@ -4294,6 +4294,10 @@ message ForwardInterceptedRequest {
   // Content-Encoding (and for HTTP/1.x Transfer-Encoding) is removed and
   // Content-Length set, as match-and-replace does for encoded bodies.
   bool decoded = 4;
+  // Hold the response to this request too, once, even when responses are not
+  // held or the filter and the rules leave it out. Only for a held HTTP
+  // request.
+  bool hold_response = 5;
 }
 message DropInterceptedRequest { uint64 id = 1; }
 message ReleaseInterceptedRequest {

@@ -461,7 +461,8 @@ fn base_tools() -> Vec<Tool> {
                         json!({
                             "id": { "type": "integer" },
                             "update_content_length": { "type": "boolean", "description": "With request: set Content-Length to the edited body length." },
-                            "decoded": { "type": "boolean", "description": "With request: its body is decoded (as from intercept_get decoded=true); it is sent without Content-Encoding (and HTTP/1.x Transfer-Encoding) and with Content-Length set." }
+                            "decoded": { "type": "boolean", "description": "With request: its body is decoded (as from intercept_get decoded=true); it is sent without Content-Encoding (and HTTP/1.x Transfer-Encoding) and with Content-Length set." },
+                            "hold_response": { "type": "boolean", "description": "Hold the response to this request too, once, whatever the filter and the rules say about responses. Only for a held HTTP request." }
                         }),
                         request_props(),
                     ),
@@ -2532,6 +2533,7 @@ async fn intercept_forward(ctx: &Ctx, a: &Args<'_>) -> R {
             raw,
             update_content_length: a.flag("update_content_length")?,
             decoded: a.flag("decoded")?,
+            hold_response: a.flag("hold_response")?,
         }))
         .await;
     match r {

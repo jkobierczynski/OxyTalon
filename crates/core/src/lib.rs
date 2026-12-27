@@ -123,7 +123,7 @@ pub mod workflow_triggers;
 pub mod workflows;
 pub mod ws;
 
-pub use hooks::{HeldItem, InterceptDecision, InterceptSettings, RuleTest};
+pub use hooks::{ForwardOptions, HeldItem, InterceptDecision, InterceptSettings, RuleTest};
 pub use oxytalon_http::DecodeInfo;
 pub use oxytalon_proxy::PAGE_LABEL;
 pub use oxytalon_scan::report::Format as ReportFormat;

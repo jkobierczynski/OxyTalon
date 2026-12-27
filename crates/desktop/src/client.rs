@@ -2764,16 +2764,22 @@ impl Backend {
         update_content_length: bool,
         decoded: bool,
     ) {
+        self.forward_with(pb::ForwardInterceptedRequest {
+            id,
+            raw,
+            update_content_length,
+            decoded,
+            hold_response: false,
+        });
+    }
+
+    /// As [`Backend::forward`], and hold the response to that request too
+    /// when `req` says so.
+    pub fn forward_with(&self, mut req: pb::ForwardInterceptedRequest) {
         self.call("ForwardIntercepted", move |mut c| async move {
-            let edited = raw.is_some();
-            let r = c
-                .forward_intercepted(pb::ForwardInterceptedRequest {
-                    id,
-                    raw,
-                    update_content_length,
-                    decoded: decoded && edited,
-                })
-                .await?;
+            let edited = req.raw.is_some();
+            req.decoded &= edited;
+            let r = c.forward_intercepted(req).await?;
             Ok(Reply::Released(
                 r.into_inner(),
                 if edited {

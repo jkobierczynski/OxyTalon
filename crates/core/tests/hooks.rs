@@ -842,6 +842,110 @@ async fn responses_can_be_held_and_a_stopping_daemon_forwards_held_messages() {
     assert!(!h.engine.intercept_settings().enabled);
 }
 
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn the_response_to_one_request_is_held_when_asked() {
+    use oxytalon_core::ForwardOptions;
+    let (origin, _) = plain_origin().await;
+    let (h2_origin, _) = tls_origin(b"h2").await;
+    let mut h = start().await;
+    let port = origin.port();
+    // Requests only, and a filter no response can match.
+    h.engine
+        .set_intercept(
+            &me(),
+            InterceptSettings {
+                enabled: true,
+                filter: Some("path:/one* AND method=GET".into()),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    let with = |edited: Option<Vec<u8>>| ForwardOptions {
+        edited,
+        hold_response: true,
+        ..Default::default()
+    };
+    let get_line = |path: &str| {
+        format!("GET http://localhost:{port}{path} HTTP/1.1\r\nHost: localhost:{port}\r\n\r\n")
+    };
+
+    let client = send_raw(h.proxy, get_line("/one"));
+    let id = held(&mut h).await;
+    let raw = text(&h.engine.intercepted_item(id).unwrap().raw);
+    let edited = raw.replace("\r\n\r\n", "\r\nX-Edited: 1\r\n\r\n");
+    h.engine
+        .forward_intercepted_with(&me(), id, with(Some(edited.into_bytes())))
+        .unwrap();
+    let id = held(&mut h).await;
+    let item = h.engine.intercepted_item(id).unwrap();
+    assert_eq!(item.direction, "response");
+    // A response has no response of its own, and stays held.
+    let err = h
+        .engine
+        .forward_intercepted_with(&me(), id, with(None))
+        .unwrap_err();
+    assert_eq!(err.code, oxytalon_model::ErrorCode::InvalidArgument);
+    let body = text(&item.raw).replace("secret", "changed");
+    h.engine
+        .forward_intercepted(&me(), id, Some(body.into_bytes()), true)
+        .unwrap();
+    assert_eq!(client.await.unwrap().2, "hello changed world /one");
+
+    // Only that one: the next response passes.
+    let client = send_raw(h.proxy, get_line("/one-more"));
+    let id = held(&mut h).await;
+    h.engine
+        .forward_intercepted(&me(), id, None, false)
+        .unwrap();
+    assert_eq!(client.await.unwrap().0, 200);
+    assert!(h.engine.intercepted().is_empty());
+
+    // Switched off meanwhile: nothing waits for a decision nobody will take.
+    let client = send_raw(h.proxy, get_line("/one-off"));
+    let id = held(&mut h).await;
+    h.engine
+        .set_intercept(&me(), InterceptSettings::default())
+        .unwrap();
+    assert!(
+        h.engine
+            .forward_intercepted_with(&me(), id, with(None))
+            .is_err()
+    );
+    assert_eq!(client.await.unwrap().0, 200);
+
+    // HTTP/2.
+    h.engine
+        .set_intercept(
+            &me(),
+            InterceptSettings {
+                enabled: true,
+                filter: None,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    let send = h2_client(&h, h2_origin.port()).await;
+    let uri = format!("https://localhost:{}/two", h2_origin.port());
+    let answer = tokio::spawn(async move { fetch(&send, get(&uri, "t")).await });
+    let id = held(&mut h).await;
+    h.engine
+        .forward_intercepted_with(&me(), id, with(None))
+        .unwrap();
+    let id = held(&mut h).await;
+    assert_eq!(h.engine.intercepted_item(id).unwrap().direction, "response");
+    h.engine
+        .forward_intercepted(&me(), id, None, false)
+        .unwrap();
+    assert_eq!(answer.await.unwrap().0, 200);
+
+    let audit = h.engine.audit(50).unwrap();
+    assert!(
+        audit.iter().any(
+            |a| a.action == "intercept.forward" && a.args.to_string().contains("hold_response")
+        )
+    );
+}
+
 /// Wait until something is held, or `quiet` passes with nothing held.
 async fn held_within(h: &mut Harness, quiet: Duration) -> Option<u64> {
     let deadline = tokio::time::Instant::now() + quiet;
