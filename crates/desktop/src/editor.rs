@@ -104,6 +104,10 @@ fn hex_line_h() -> f32 {
 }
 /// Text font size; also used by the hex pane.
 const FONT: f32 = 13.0;
+/// The line numbers are smaller than the text and fainter: the share of the
+/// text colour they get, the rest being the background.
+const NUMBER_FONT: f32 = 10.0;
+const NUMBER_SHARE: f32 = 0.55;
 
 /// Matches of a search in the editor's bytes.
 const HIT: Color32 = Color32::from_rgba_premultiplied(110, 92, 0, 110);
@@ -277,6 +281,41 @@ pub fn take_pipes_open(ctx: &egui::Context) -> bool {
     ctx.data_mut(|d| std::mem::take(d.get_temp_mut_or_default::<bool>(pipes_open_key())))
 }
 
+fn line_numbers_key() -> egui::Id {
+    egui::Id::unique("oxytalon-line-numbers")
+}
+
+/// Whether the text panes number their lines: one choice for every message
+/// editor, which the app keeps in its settings.
+pub fn line_numbers(ctx: &egui::Context) -> bool {
+    ctx.data(|d| d.get_temp(line_numbers_key()))
+        .unwrap_or_default()
+}
+
+pub fn set_line_numbers(ctx: &egui::Context, on: bool) {
+    ctx.data_mut(|d| d.insert_temp(line_numbers_key(), on));
+}
+
+/// The number of each real line in view and the height its middle is at. A
+/// wrapped line has its number on its first row only.
+fn numbered_rows(galley: &egui::Galley, top: f32, view: egui::Rangef) -> Vec<(f32, usize)> {
+    let mut out = Vec::new();
+    let mut line = 1;
+    let mut starts = true;
+    for row in &galley.rows {
+        let (a, b) = (top + row.min_y(), top + row.max_y());
+        if a > view.max {
+            break;
+        }
+        if starts && b >= view.min {
+            out.push(((a + b) / 2.0, line));
+        }
+        starts = row.ends_with_newline;
+        line += usize::from(starts);
+    }
+    out
+}
+
 pub struct ByteEditor {
     pub buf: ByteBuffer,
     /// The side of an exchange this editor shows: its background takes
@@ -306,6 +345,14 @@ pub struct ByteEditor {
     /// Enter types CR LF (raw HTTP/1 heads want CRLF).
     pub enter_crlf: bool,
     pub wrap: bool,
+    /// The bytes start in the middle of a message: their line numbers are
+    /// not known, so none are drawn.
+    pub mid_message: bool,
+    /// Home (false) or End (true) was pressed, until the owner takes it: a
+    /// message shown in parts goes to its first or last one.
+    edge: Option<bool>,
+    /// Scroll the text pane to its start or end on the next frame.
+    scroll_edge: Option<bool>,
     /// Draw each `§` (the UTF-8 bytes C2 A7, the fuzzer's insertion-point
     /// marker) as one highlighted `§` instead of its two byte symbols. Only
     /// the drawing changes: the bytes, the cursor (still one step per byte)
@@ -417,6 +464,9 @@ impl ByteEditor {
             hex_follow: false,
             enter_crlf: true,
             wrap: true,
+            mid_message: false,
+            edge: None,
+            scroll_edge: None,
             section_signs: false,
             script: false,
             decoder_button: false,
@@ -659,6 +709,18 @@ impl ByteEditor {
         self.hex_follow = true;
     }
 
+    /// Put the cursor at the start or the end of the bytes and show it.
+    pub fn go_to_edge(&mut self, end: bool) {
+        let at = if end { self.buf.len() } else { 0 };
+        self.select(at..at);
+        self.scroll_edge = Some(end);
+    }
+
+    /// Home (false) or End (true), when it was pressed in the panes.
+    pub fn take_edge(&mut self) -> Option<bool> {
+        self.edge.take()
+    }
+
     /// Wrap the selection in transform tag `t` (see [`crate::tags::parts`]).
     pub fn wrap_in_tag(&mut self, t: &oxytalon_transform::TagInfo) -> bool {
         let (before, after) = crate::tags::parts(t);
@@ -864,6 +926,14 @@ impl ByteEditor {
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 if self.panes != Panes::Hex {
                     ui.checkbox(&mut self.wrap, "Wrap");
+                    let mut on = line_numbers(ui.ctx());
+                    if ui
+                        .checkbox(&mut on, "Lines")
+                        .on_hover_text("Number the lines, in every request and response")
+                        .changed()
+                    {
+                        set_line_numbers(ui.ctx(), on);
+                    }
                 }
                 if !self.read_only {
                     if let Some(on) = &mut self.url_typing {
@@ -1626,220 +1696,308 @@ impl ByteEditor {
         };
         let mut changed = false;
         let read_only = self.read_only;
-        egui::ScrollArea::both()
-            .id_salt(("raw-scroll", self.salt))
-            .auto_shrink(false)
-            .show(ui, |ui| {
-                if !read_only && self.exact_paste(ui, id) {
-                    changed = true;
-                }
-                if !read_only {
-                    self.encode_typing(ui, id);
-                }
-                let mut edit_text = self.buf.text().to_string();
-                let mut view_text: &str = self.buf.text();
-                let widget = if read_only {
-                    egui::TextEdit::multiline(&mut view_text)
-                } else {
-                    egui::TextEdit::multiline(&mut edit_text)
-                };
-                let commands = ui.ctx().output(|o| o.commands.len());
-                let out = widget
-                    .id(id)
-                    .code_editor()
-                    .desired_width(if wrap {
-                        ui.available_width()
+        // The line numbers stand beside the text, not in it: they stay in
+        // view when it scrolls sideways, and are never selected or copied.
+        let number_font = crate::fonts::editor(NUMBER_FONT);
+        let gutter = if line_numbers(ui.ctx()) && !self.mid_message {
+            let lines = 1 + self.buf.bytes().iter().filter(|b| **b == b'\n').count();
+            let digits = lines.ilog10().max(1) + 1;
+            let digit = ui.fonts_mut(|f| f.glyph_width(&number_font, '0'));
+            digit * digits as f32 + crate::panes::z(8.0)
+        } else {
+            0.0
+        };
+        let mut numbers = Vec::new();
+        let area = ui.available_rect_before_wrap();
+        let text_area = area.with_min_x(area.left() + gutter);
+        ui.scope_builder(egui::UiBuilder::new().max_rect(text_area), |ui| {
+            egui::ScrollArea::both()
+                .id_salt(("raw-scroll", self.salt))
+                .auto_shrink(false)
+                .show(ui, |ui| {
+                    if !read_only && self.exact_paste(ui, id) {
+                        changed = true;
+                    }
+                    if !read_only {
+                        self.encode_typing(ui, id);
+                    }
+                    let mut edit_text = self.buf.text().to_string();
+                    let mut view_text: &str = self.buf.text();
+                    let widget = if read_only {
+                        egui::TextEdit::multiline(&mut view_text)
                     } else {
-                        f32::INFINITY
-                    })
-                    .desired_rows(12)
-                    .min_size(ui.available_size())
-                    .layouter(&mut layouter)
-                    .show(ui);
-                // It copies what it draws; what others get is the text.
-                ui.ctx().output_mut(|o| {
-                    for c in &mut o.commands[commands..] {
-                        use egui::OutputCommand::{CopyText, TextSelectionSettled};
-                        if let CopyText(t) | TextSelectionSettled(t) = c {
-                            *t = bytes::copied(&bytes::decode(t));
+                        egui::TextEdit::multiline(&mut edit_text)
+                    };
+                    let commands = ui.ctx().output(|o| o.commands.len());
+                    let out = widget
+                        .id(id)
+                        .code_editor()
+                        .desired_width(if wrap {
+                            ui.available_width()
+                        } else {
+                            f32::INFINITY
+                        })
+                        .desired_rows(12)
+                        .min_size(ui.available_size())
+                        .layouter(&mut layouter)
+                        .show(ui);
+                    // It copies what it draws; what others get is the text.
+                    ui.ctx().output_mut(|o| {
+                        for c in &mut o.commands[commands..] {
+                            use egui::OutputCommand::{CopyText, TextSelectionSettled};
+                            if let CopyText(t) | TextSelectionSettled(t) = c {
+                                *t = bytes::copied(&bytes::decode(t));
+                            }
                         }
+                    });
+                    let painter = ui.painter();
+                    // TextEdit draws its selection only while focused: paint the
+                    // shared selection ourselves otherwise (from the hex pane).
+                    if !out.response.has_focus() && !self.sel.is_empty() {
+                        let fill = ui.visuals().selection.bg_fill.gamma_multiply(0.6);
+                        let mut row_start = 0usize;
+                        for row in &out.galley.rows {
+                            let n = row.char_count_including_newline().0;
+                            let (a, b) = (
+                                self.sel.start.max(row_start),
+                                self.sel.end.min(row_start + n),
+                            );
+                            if a < b {
+                                let x0 = row.x_offset(CharIndex(a - row_start));
+                                let x1 = if b - row_start > row.glyphs.len() {
+                                    row.size.x + 6.0
+                                } else {
+                                    row.x_offset(CharIndex(b - row_start))
+                                };
+                                let r = Rect::from_min_max(
+                                    egui::pos2(row.pos.x + x0, row.min_y()),
+                                    egui::pos2(row.pos.x + x1.max(x0 + 2.0), row.max_y()),
+                                )
+                                .translate(out.galley_pos.to_vec2());
+                                painter.rect_filled(r, 0.0, fill);
+                            }
+                            row_start += n;
+                            if row_start >= self.sel.end {
+                                break;
+                            }
+                        }
+                    }
+                    let marks = self.marks_in(0..self.buf.len());
+                    if !marks.is_empty() {
+                        let starts = row_starts(&out.galley);
+                        let clip = ui.clip_rect();
+                        for (m, fill) in marks {
+                            for r in range_rects(&out.galley, &starts, m.clone()) {
+                                let r = r.translate(out.galley_pos.to_vec2());
+                                if r.intersects(clip) {
+                                    painter.rect_filled(r, 0.0, *fill);
+                                }
+                            }
+                        }
+                    }
+                    // Find: every hit in view, the current one outlined, and
+                    // scroll to it when it was just chosen.
+                    if !self.find.hits.is_empty() {
+                        let starts = row_starts(&out.galley);
+                        let clip = ui.clip_rect();
+                        let origin = out.galley_pos.to_vec2();
+                        for (k, h) in self.find.hits.iter().enumerate() {
+                            let current = self.find.current == Some(k);
+                            for r in range_rects(&out.galley, &starts, h.clone()) {
+                                let r = r.translate(origin);
+                                if current && self.find.scroll {
+                                    ui.scroll_to_rect(r, Some(egui::Align::Center));
+                                }
+                                if !r.intersects(clip) {
+                                    continue;
+                                }
+                                painter.rect_filled(r, 0.0, HIT);
+                                if current {
+                                    painter.rect_stroke(
+                                        r,
+                                        0.0,
+                                        Stroke::new(1.5, HIT_CURRENT),
+                                        egui::StrokeKind::Outside,
+                                    );
+                                }
+                            }
+                        }
+                    }
+                    if gutter > 0.0 {
+                        let view = ui.clip_rect().y_range();
+                        numbers = numbered_rows(&out.galley, out.galley_pos.y, view);
+                    }
+                    // Mark every LF so bare LF and CRLF are both visible.
+                    let lf = MARKER.gamma_multiply(0.6);
+                    for row in &out.galley.rows {
+                        if row.ends_with_newline {
+                            let p = out.galley_pos + row.rect().right_center().to_vec2();
+                            painter.text(
+                                p + Vec2::new(2.0, 0.0),
+                                Align2::LEFT_CENTER,
+                                "↵",
+                                crate::fonts::editor(11.0),
+                                lf,
+                            );
+                        }
+                    }
+                    self.focused |= out.response.has_focus();
+                    self.pane_focused |= out.response.has_focus();
+                    // A right-click must not move the cursor (TextEdit treats
+                    // any press as one): put the selection back, so the menu
+                    // acts on what was selected.
+                    let right = out.response.hovered() && secondary_press(ui);
+                    if right {
+                        let mut state =
+                            egui::text_edit::TextEditState::load(ui.ctx(), id).unwrap_or_default();
+                        state.cursor.set_char_range(Some(CCursorRange::two(
+                            CCursor::new(self.sel.start),
+                            CCursor::new(self.sel.end),
+                        )));
+                        state.store(ui.ctx(), id);
+                        self.text_range = Some(self.sel.clone());
+                    }
+                    out.response
+                        .context_menu(|ui| changed |= self.context_menu(ui));
+                    if right {
+                        // The selection stays as it was.
+                    } else if !read_only && out.response.changed() {
+                        let cursor = out.cursor_range.map_or(0, |r| r.primary.index.0);
+                        let at = self.buf.apply_edit(&edit_text, cursor, self.enter_crlf);
+                        if self.buf.text() != edit_text {
+                            // A typed character became other bytes, or Enter
+                            // became CR LF: put the cursor after them.
+                            self.sel = at..at;
+                            self.push_cursor = true;
+                            ui.ctx().request_repaint();
+                        } else {
+                            self.sel = at..at;
+                        }
+                        changed = true;
+                    } else if let Some(r) = out.cursor_range
+                        && !self.push_cursor
+                    {
+                        let [a, b] = r.sorted_cursors();
+                        let range = a.index.0..b.index.0;
+                        if out.response.has_focus() || self.text_range.as_ref() != Some(&range) {
+                            self.sel = range.clone();
+                        }
+                        self.text_range = Some(range);
+                    }
+                    // Home and End go to the ends of the message, not of the
+                    // line (TextEdit's own, which Alt keeps).
+                    if out.response.has_focus()
+                        && let Some(r) = out.cursor_range
+                        && let Some((end, shift)) = ui.input(|i| {
+                            i.events.iter().rev().find_map(|e| match e {
+                                egui::Event::Key {
+                                    key: key @ (Key::Home | Key::End),
+                                    pressed: true,
+                                    modifiers: m,
+                                    ..
+                                } => (!m.alt).then_some((*key == Key::End, m.shift)),
+                                _ => None,
+                            })
+                        })
+                    {
+                        let to = if end {
+                            out.galley.end()
+                        } else {
+                            out.galley.begin()
+                        };
+                        let mut range = CCursorRange::one(to);
+                        if shift {
+                            range.secondary = r.secondary;
+                        } else {
+                            self.edge = Some(end);
+                        }
+                        let mut state =
+                            egui::text_edit::TextEditState::load(ui.ctx(), id).unwrap_or_default();
+                        state.cursor.set_char_range(Some(range));
+                        state.store(ui.ctx(), id);
+                        let [a, b] = range.sorted_cursors();
+                        self.sel = a.index.0..b.index.0;
+                        self.text_range = Some(self.sel.clone());
+                        self.scroll_edge = Some(end);
+                    }
+                    if let Some(end) = self.scroll_edge.take() {
+                        let to = if end {
+                            out.galley.end()
+                        } else {
+                            out.galley.begin()
+                        };
+                        let mut r = out.galley.pos_from_cursor(to);
+                        r = r.translate(out.galley_pos.to_vec2());
+                        // With the margin around the text.
+                        if end {
+                            r.max.y = r.max.y.max(out.response.rect.bottom());
+                        } else {
+                            r.min = out.response.rect.min;
+                        }
+                        ui.scroll_to_rect(r, None);
+                        ui.ctx().request_repaint();
+                    }
+                    // Page Up and Page Down: the cursor and the view move by a
+                    // screen.
+                    if out.response.has_focus()
+                        && let Some(r) = out.cursor_range
+                        && let Some((down, shift)) = ui.input(|i| {
+                            let shift = i.modifiers.shift;
+                            if i.key_pressed(Key::PageDown) {
+                                Some((true, shift))
+                            } else if i.key_pressed(Key::PageUp) {
+                                Some((false, shift))
+                            } else {
+                                None
+                            }
+                        })
+                    {
+                        let galley = &out.galley;
+                        let row_h = galley.rows.first().map_or(16.0, |r| r.height());
+                        let rows = crate::nav::page_rows(ui.clip_rect().height(), row_h)
+                            .saturating_sub(1)
+                            .max(1);
+                        let (mut cur, mut h) = (r.primary, r.h_pos);
+                        for _ in 0..rows {
+                            (cur, h) = if down {
+                                galley.cursor_down_one_row(&cur, h)
+                            } else {
+                                galley.cursor_up_one_row(&cur, h)
+                            };
+                        }
+                        let mut range = CCursorRange::one(cur);
+                        if shift {
+                            range.secondary = r.secondary;
+                        }
+                        range.h_pos = h;
+                        let mut state =
+                            egui::text_edit::TextEditState::load(ui.ctx(), id).unwrap_or_default();
+                        state.cursor.set_char_range(Some(range));
+                        state.store(ui.ctx(), id);
+                        let [a, b] = range.sorted_cursors();
+                        self.sel = a.index.0..b.index.0;
+                        // Keep the cursor where it was on screen.
+                        let dy = galley.pos_from_cursor(cur).top()
+                            - galley.pos_from_cursor(r.primary).top();
+                        ui.scroll_with_delta(Vec2::new(0.0, -dy));
                     }
                 });
-                let painter = ui.painter();
-                // TextEdit draws its selection only while focused: paint the
-                // shared selection ourselves otherwise (from the hex pane).
-                if !out.response.has_focus() && !self.sel.is_empty() {
-                    let fill = ui.visuals().selection.bg_fill.gamma_multiply(0.6);
-                    let mut row_start = 0usize;
-                    for row in &out.galley.rows {
-                        let n = row.char_count_including_newline().0;
-                        let (a, b) = (
-                            self.sel.start.max(row_start),
-                            self.sel.end.min(row_start + n),
-                        );
-                        if a < b {
-                            let x0 = row.x_offset(CharIndex(a - row_start));
-                            let x1 = if b - row_start > row.glyphs.len() {
-                                row.size.x + 6.0
-                            } else {
-                                row.x_offset(CharIndex(b - row_start))
-                            };
-                            let r = Rect::from_min_max(
-                                egui::pos2(row.pos.x + x0, row.min_y()),
-                                egui::pos2(row.pos.x + x1.max(x0 + 2.0), row.max_y()),
-                            )
-                            .translate(out.galley_pos.to_vec2());
-                            painter.rect_filled(r, 0.0, fill);
-                        }
-                        row_start += n;
-                        if row_start >= self.sel.end {
-                            break;
-                        }
-                    }
-                }
-                let marks = self.marks_in(0..self.buf.len());
-                if !marks.is_empty() {
-                    let starts = row_starts(&out.galley);
-                    let clip = ui.clip_rect();
-                    for (m, fill) in marks {
-                        for r in range_rects(&out.galley, &starts, m.clone()) {
-                            let r = r.translate(out.galley_pos.to_vec2());
-                            if r.intersects(clip) {
-                                painter.rect_filled(r, 0.0, *fill);
-                            }
-                        }
-                    }
-                }
-                // Find: every hit in view, the current one outlined, and
-                // scroll to it when it was just chosen.
-                if !self.find.hits.is_empty() {
-                    let starts = row_starts(&out.galley);
-                    let clip = ui.clip_rect();
-                    let origin = out.galley_pos.to_vec2();
-                    for (k, h) in self.find.hits.iter().enumerate() {
-                        let current = self.find.current == Some(k);
-                        for r in range_rects(&out.galley, &starts, h.clone()) {
-                            let r = r.translate(origin);
-                            if current && self.find.scroll {
-                                ui.scroll_to_rect(r, Some(egui::Align::Center));
-                            }
-                            if !r.intersects(clip) {
-                                continue;
-                            }
-                            painter.rect_filled(r, 0.0, HIT);
-                            if current {
-                                painter.rect_stroke(
-                                    r,
-                                    0.0,
-                                    Stroke::new(1.5, HIT_CURRENT),
-                                    egui::StrokeKind::Outside,
-                                );
-                            }
-                        }
-                    }
-                }
-                // Mark every LF so bare LF and CRLF are both visible.
-                let lf = MARKER.gamma_multiply(0.6);
-                for row in &out.galley.rows {
-                    if row.ends_with_newline {
-                        let p = out.galley_pos + row.rect().right_center().to_vec2();
-                        painter.text(
-                            p + Vec2::new(2.0, 0.0),
-                            Align2::LEFT_CENTER,
-                            "↵",
-                            crate::fonts::editor(11.0),
-                            lf,
-                        );
-                    }
-                }
-                self.focused |= out.response.has_focus();
-                self.pane_focused |= out.response.has_focus();
-                // A right-click must not move the cursor (TextEdit treats
-                // any press as one): put the selection back, so the menu
-                // acts on what was selected.
-                let right = out.response.hovered() && secondary_press(ui);
-                if right {
-                    let mut state =
-                        egui::text_edit::TextEditState::load(ui.ctx(), id).unwrap_or_default();
-                    state.cursor.set_char_range(Some(CCursorRange::two(
-                        CCursor::new(self.sel.start),
-                        CCursor::new(self.sel.end),
-                    )));
-                    state.store(ui.ctx(), id);
-                    self.text_range = Some(self.sel.clone());
-                }
-                out.response
-                    .context_menu(|ui| changed |= self.context_menu(ui));
-                if right {
-                    // The selection stays as it was.
-                } else if !read_only && out.response.changed() {
-                    let cursor = out.cursor_range.map_or(0, |r| r.primary.index.0);
-                    let at = self.buf.apply_edit(&edit_text, cursor, self.enter_crlf);
-                    if self.buf.text() != edit_text {
-                        // A typed character became other bytes, or Enter
-                        // became CR LF: put the cursor after them.
-                        self.sel = at..at;
-                        self.push_cursor = true;
-                        ui.ctx().request_repaint();
-                    } else {
-                        self.sel = at..at;
-                    }
-                    changed = true;
-                } else if let Some(r) = out.cursor_range
-                    && !self.push_cursor
-                {
-                    let [a, b] = r.sorted_cursors();
-                    let range = a.index.0..b.index.0;
-                    if out.response.has_focus() || self.text_range.as_ref() != Some(&range) {
-                        self.sel = range.clone();
-                    }
-                    self.text_range = Some(range);
-                }
-                // Page Up and Page Down: the cursor and the view move by a
-                // screen (TextEdit has arrows, Home and End of its own).
-                if out.response.has_focus()
-                    && let Some(r) = out.cursor_range
-                    && let Some((down, shift)) = ui.input(|i| {
-                        let shift = i.modifiers.shift;
-                        if i.key_pressed(Key::PageDown) {
-                            Some((true, shift))
-                        } else if i.key_pressed(Key::PageUp) {
-                            Some((false, shift))
-                        } else {
-                            None
-                        }
-                    })
-                {
-                    let galley = &out.galley;
-                    let row_h = galley.rows.first().map_or(16.0, |r| r.height());
-                    let rows = crate::nav::page_rows(ui.clip_rect().height(), row_h)
-                        .saturating_sub(1)
-                        .max(1);
-                    let (mut cur, mut h) = (r.primary, r.h_pos);
-                    for _ in 0..rows {
-                        (cur, h) = if down {
-                            galley.cursor_down_one_row(&cur, h)
-                        } else {
-                            galley.cursor_up_one_row(&cur, h)
-                        };
-                    }
-                    let mut range = CCursorRange::one(cur);
-                    if shift {
-                        range.secondary = r.secondary;
-                    }
-                    range.h_pos = h;
-                    let mut state =
-                        egui::text_edit::TextEditState::load(ui.ctx(), id).unwrap_or_default();
-                    state.cursor.set_char_range(Some(range));
-                    state.store(ui.ctx(), id);
-                    let [a, b] = range.sorted_cursors();
-                    self.sel = a.index.0..b.index.0;
-                    // Keep the cursor where it was on screen.
-                    let dy =
-                        galley.pos_from_cursor(cur).top() - galley.pos_from_cursor(r.primary).top();
-                    ui.scroll_with_delta(Vec2::new(0.0, -dy));
-                }
-            });
+        });
+        if gutter > 0.0 {
+            let color =
+                crate::theme::mix(ui.visuals().text_edit_bg_color(), text_color, NUMBER_SHARE);
+            let painter = ui.painter_at(area.with_max_x(text_area.left()));
+            let x = text_area.left() - crate::panes::z(4.0);
+            for (y, n) in numbers {
+                painter.text(
+                    egui::pos2(x, y),
+                    Align2::RIGHT_CENTER,
+                    n,
+                    number_font.clone(),
+                    color,
+                );
+            }
+        }
         changed
     }
 
@@ -2099,10 +2257,13 @@ impl ByteEditor {
                     ..
                 } => {
                     let Some(to) =
-                        hex_move(key, modifiers.command, self.sel.start, last, self.hex_page)
+                        hex_move(key, modifiers.alt, self.sel.start, last, self.hex_page)
                     else {
                         continue;
                     };
+                    if matches!(key, Key::Home | Key::End) && !modifiers.alt {
+                        self.edge = Some(key == Key::End);
+                    }
                     self.sel = to..to;
                     self.low_nibble = false;
                     self.push_cursor = true;
@@ -2117,9 +2278,9 @@ impl ByteEditor {
 
 /// Where a key moves the hex pane's cursor from byte `i` (`last` is the
 /// last byte, `page` the rows of 16 in view): arrows by a byte or a row,
-/// Page Up and Page Down by a screen, Home and End to the row's ends, and
-/// with Ctrl (Cmd on macOS) Home and End to the first and last byte.
-fn hex_move(key: Key, command: bool, i: usize, last: usize, page: usize) -> Option<usize> {
+/// Page Up and Page Down by a screen, Home and End to the first and last
+/// byte, and with Alt to the row's ends.
+fn hex_move(key: Key, alt: bool, i: usize, last: usize, page: usize) -> Option<usize> {
     let i = i.min(last) as i64;
     let screen = 16 * page.saturating_sub(1).max(1) as i64;
     let row = i - i % 16;
@@ -2130,10 +2291,10 @@ fn hex_move(key: Key, command: bool, i: usize, last: usize, page: usize) -> Opti
         Key::ArrowDown => i + 16,
         Key::PageUp => i - screen,
         Key::PageDown => i + screen,
-        Key::Home if command => 0,
-        Key::End if command => last as i64,
-        Key::Home => row,
-        Key::End => row + 15,
+        Key::Home if alt => row,
+        Key::End if alt => row + 15,
+        Key::Home => 0,
+        Key::End => last as i64,
         _ => return None,
     };
     Some(to.clamp(0, last as i64) as usize)
@@ -2561,6 +2722,92 @@ mod tests {
         assert_eq!(e.bytes(), b"GET /2");
     }
 
+    fn key(key: egui::Key, modifiers: egui::Modifiers) -> egui::Event {
+        egui::Event::Key {
+            key,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers,
+        }
+    }
+
+    #[test]
+    fn lines_are_numbered_once_and_only_when_asked() {
+        let ctx = egui::Context::default();
+        let mut e = ByteEditor::new("m", true);
+        // The third line wraps over several rows.
+        let long = "word ".repeat(200);
+        e.set(format!("GET / HTTP/1.1\r\nHost: a\r\n{long}\r\nlast").into_bytes());
+        let numbers = |e: &mut ByteEditor, t: f64| -> Vec<(String, egui::Pos2)> {
+            text_frame(&ctx, e, t, vec![])
+                .into_iter()
+                .filter(|(t, _)| !t.is_empty() && t.bytes().all(|b| b.is_ascii_digit()))
+                .collect()
+        };
+        assert!(numbers(&mut e, 0.1).is_empty());
+        super::set_line_numbers(&ctx, true);
+        let shown = numbers(&mut e, 0.2);
+        let texts: Vec<&str> = shown.iter().map(|(t, _)| t.as_str()).collect();
+        assert_eq!(texts, ["1", "2", "3", "4"]);
+        // The line after the wrapped one is further down than one row.
+        let gap = |i: usize| shown[i + 1].1.y - shown[i].1.y;
+        assert!(gap(2) > 2.0 * gap(0), "{shown:?}");
+        // A later part of a large body: its line numbers are not known.
+        e.mid_message = true;
+        assert!(numbers(&mut e, 0.3).is_empty());
+    }
+
+    #[test]
+    fn home_and_end_go_to_the_ends_of_the_message() {
+        use egui::{Key, Modifiers};
+        for read_only in [true, false] {
+            let ctx = egui::Context::default();
+            ctx.all_styles_mut(crate::panes::steady_scrolling);
+            super::set_line_numbers(&ctx, true);
+            let mut e = ByteEditor::new("m", read_only);
+            let text = (1..=300).fold(String::new(), |s, i| format!("{s}line {i}\r\n"));
+            e.set(text.clone().into_bytes());
+            let len = text.len();
+            let at = egui::pos2(200.0, 100.0);
+            text_frame(&ctx, &mut e, 0.1, vec![egui::Event::PointerMoved(at)]);
+            let mut t = 0.2;
+            let mut events = |e: &mut ByteEditor, evs: Vec<egui::Event>| {
+                let mut last = Vec::new();
+                for evs in [evs, vec![], vec![]] {
+                    t += 0.05;
+                    last = text_frame(&ctx, e, t, evs);
+                }
+                last.into_iter().any(|(s, _)| s == "300")
+            };
+            let left = egui::PointerButton::Primary;
+            events(&mut e, vec![press(at, left, true)]);
+            assert!(!events(&mut e, vec![press(at, left, false)]));
+            let clicked = e.sel.start;
+            assert!(clicked > 0 && clicked < len);
+
+            // Alt keeps the ends of the line.
+            events(&mut e, vec![key(Key::Home, Modifiers::ALT)]);
+            assert!(e.sel.start > 0 && text[..e.sel.start].ends_with("\n"));
+            assert_eq!(e.take_edge(), None);
+            // Shift selects from where the cursor was.
+            let from = e.sel.start;
+            assert!(events(&mut e, vec![key(Key::End, Modifiers::SHIFT)]));
+            assert_eq!(e.sel, from..len);
+            assert_eq!(e.take_edge(), None);
+
+            // The number of the last line says the end is in view.
+            assert!(!events(&mut e, vec![key(Key::Home, Modifiers::NONE)]));
+            assert_eq!((e.sel.clone(), e.take_edge()), (0..0, Some(false)));
+            assert!(events(&mut e, vec![key(Key::End, Modifiers::NONE)]));
+            assert_eq!((e.sel.clone(), e.take_edge()), (len..len, Some(true)));
+
+            e.go_to_edge(false);
+            assert!(!events(&mut e, vec![]));
+            assert_eq!(e.sel, 0..0);
+        }
+    }
+
     #[test]
     fn typing_is_url_encoded_only_while_the_switch_is_on() {
         let ctx = egui::Context::default();
@@ -2645,11 +2892,11 @@ mod tests {
         assert_eq!(m(Key::PageDown, false, 3), Some(67));
         assert_eq!(m(Key::PageDown, false, 50), Some(99));
         assert_eq!(m(Key::PageUp, false, 70), Some(6));
-        assert_eq!(m(Key::Home, false, 37), Some(32));
-        assert_eq!(m(Key::End, false, 37), Some(47));
-        assert_eq!(m(Key::End, false, 97), Some(99));
-        assert_eq!(m(Key::Home, true, 37), Some(0));
-        assert_eq!(m(Key::End, true, 37), Some(99));
+        assert_eq!(m(Key::Home, false, 37), Some(0));
+        assert_eq!(m(Key::End, false, 37), Some(99));
+        assert_eq!(m(Key::Home, true, 37), Some(32));
+        assert_eq!(m(Key::End, true, 37), Some(47));
+        assert_eq!(m(Key::End, true, 97), Some(99));
         assert_eq!(m(Key::A, false, 37), None);
     }
 
