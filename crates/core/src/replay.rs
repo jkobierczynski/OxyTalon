@@ -224,6 +224,27 @@ impl Engine {
         self.update_replay_session(actor, &s.id.to_string(), edit)
     }
 
+    /// A session from a pasted URL or `curl` command, with notes on what the
+    /// command asked for that a request cannot carry. The text is only read:
+    /// nothing is run and no file it names is opened.
+    pub fn paste_replay_session(
+        &self,
+        actor: &Origin,
+        name: Option<&str>,
+        text: &str,
+        collection: &str,
+    ) -> Result<(ReplaySession, Vec<String>), Error> {
+        let pasted = oxytalon_http::paste::read(text).map_err(Error::invalid)?;
+        let source = ReplaySource::Raw {
+            url: pasted.url,
+            request: pasted.request,
+            sni: None,
+            http_version: pasted.http2.then_some(HttpVersion::Http2),
+        };
+        let session = self.create_replay_session_in(actor, name, source, collection)?;
+        Ok((session, pasted.notes))
+    }
+
     /// The target and request bytes of a source, the flow it came from and
     /// a default name.
     #[allow(clippy::type_complexity)]

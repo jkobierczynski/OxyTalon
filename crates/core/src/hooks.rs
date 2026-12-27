@@ -823,6 +823,14 @@ pub struct HeldItem {
     pub websocket: bool,
 }
 
+/// What became of several held messages released at once.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
+pub struct ReleasedMany {
+    pub released: Vec<u64>,
+    /// No longer held when their turn came.
+    pub gone: Vec<u64>,
+}
+
 /// What to do with a held message.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum InterceptDecision {
@@ -1874,6 +1882,30 @@ impl Engine {
     /// Drop a held message: the proxy answers the client itself.
     pub fn drop_intercepted(&self, actor: &Origin, id: u64) -> Result<HeldItem, Error> {
         self.decide(actor, id, InterceptDecision::Drop)
+    }
+
+    /// Forward (unchanged) or drop several held messages, oldest first, each
+    /// with an audit entry of its own. One that somebody else released
+    /// meanwhile is listed as gone; it stops nothing.
+    pub fn release_intercepted(
+        &self,
+        actor: &Origin,
+        ids: &[u64],
+        drop: bool,
+    ) -> Result<ReleasedMany, Error> {
+        let mut out = ReleasedMany::default();
+        for id in std::collections::BTreeSet::from_iter(ids) {
+            let r = match drop {
+                true => self.drop_intercepted(actor, *id),
+                false => self.forward_intercepted(actor, *id, None, false),
+            };
+            match r {
+                Ok(_) => out.released.push(*id),
+                Err(e) if e.code == ErrorCode::NotFound => out.gone.push(*id),
+                Err(e) => return Err(e),
+            }
+        }
+        Ok(out)
     }
 
     fn decide(

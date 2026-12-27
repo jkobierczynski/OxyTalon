@@ -71,6 +71,41 @@ pub(super) fn tools() -> Vec<Tool> {
             idempotent: true,
             open_world: false,
         },
+        Tool {
+            name: "intercept_skip",
+            title: "Stop intercepting a host or file type",
+            description: "Leave one host or one file extension out of what intercept holds: adds \"and not\" rows to both interception rule tables. Give host or file_extension. What is held already stays held. A change: audited, may need a person's approval (see wait_s). Sends nothing.",
+            input_schema: obj(
+                json!({
+                    "host": { "type": "string", "description": "An exact host name or address; its subdomains are still held." },
+                    "file_extension": { "type": "string", "description": "Such as png." },
+                    "wait_s": { "type": "integer", "minimum": 0, "description": WAIT_S }
+                }),
+                &[],
+            ),
+            read_only: false,
+            destructive: false,
+            idempotent: true,
+            open_world: false,
+        },
+        Tool {
+            name: "intercept_release",
+            title: "Forward or drop several held messages",
+            description: "Forward (unchanged) or drop several held messages at once: ids, or all=true for everything held now. `gone` lists ids no longer held. To edit one, use intercept_forward. May need a person's approval (see wait_s).",
+            input_schema: obj(
+                json!({
+                    "action": { "type": "string", "enum": ["forward", "drop"] },
+                    "ids": { "type": "array", "items": { "type": "integer" } },
+                    "all": { "type": "boolean" },
+                    "wait_s": { "type": "integer", "minimum": 0, "description": WAIT_S }
+                }),
+                &["action"],
+            ),
+            read_only: false,
+            destructive: true,
+            idempotent: false,
+            open_world: true,
+        },
     ]
 }
 
@@ -78,6 +113,8 @@ pub(super) async fn call(ctx: &Ctx, name: &str, a: &Args<'_>) -> Option<R> {
     Some(match name {
         "intercept_rules_list" => list(ctx).await,
         "intercept_rules_set" => set(ctx, a).await,
+        "intercept_skip" => skip(ctx, a).await,
+        "intercept_release" => release(ctx, a).await,
         _ => return None,
     })
 }
@@ -181,6 +218,47 @@ async fn set(ctx: &Ctx, a: &Args<'_>) -> R {
     let r = ctx.client().set_intercept_rules(ctx.req(rules)).await;
     match r {
         Ok(r) => Ok(rules_json(&r.into_inner().rules.unwrap_or_default())),
+        Err(s) => super::pending_or(ctx, a, s, super::DEFAULT_PART_BYTES).await,
+    }
+}
+
+async fn skip(ctx: &Ctx, a: &Args<'_>) -> R {
+    use pb::skip_intercept_request::What;
+    let what = match (a.str("host")?, a.str("file_extension")?) {
+        (Some(h), None) => What::Host(h),
+        (None, Some(e)) => What::FileExtension(e),
+        _ => return Err(ToolError::invalid("give host or file_extension")),
+    };
+    let req = pb::SkipInterceptRequest { what: Some(what) };
+    match ctx.client().skip_intercept(ctx.req(req)).await {
+        Ok(r) => Ok(rules_json(&r.into_inner().rules.unwrap_or_default())),
+        Err(s) => super::pending_or(ctx, a, s, super::DEFAULT_PART_BYTES).await,
+    }
+}
+
+async fn release(ctx: &Ctx, a: &Args<'_>) -> R {
+    let drop = match a.str("action")?.as_deref() {
+        Some("forward") => false,
+        Some("drop") => true,
+        _ => return Err(ToolError::invalid("action is forward or drop")),
+    };
+    let req = pb::ReleaseInterceptedRequest {
+        ids: super::access::ints_of(a, "ids")?
+            .into_iter()
+            .map(|i| i as u64)
+            .collect(),
+        all: a.flag("all")?,
+        drop,
+    };
+    match ctx.client().release_intercepted(ctx.req(req)).await {
+        Ok(r) => {
+            let r = r.into_inner();
+            Ok(json!({
+                "action": if drop { "dropped" } else { "forwarded" },
+                "released": r.released,
+                "gone": r.gone,
+            }))
+        }
         Err(s) => super::pending_or(ctx, a, s, super::DEFAULT_PART_BYTES).await,
     }
 }

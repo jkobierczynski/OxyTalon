@@ -29,6 +29,7 @@ pub mod failure;
 pub mod framing;
 pub mod head;
 pub mod io;
+pub mod paste;
 pub mod stored;
 pub mod ws;
 

@@ -166,7 +166,12 @@ pub fn command(r: &Request<'_>) -> String {
     if piped {
         args.push("--data-binary @-".into());
     } else if !r.body.is_empty() {
-        args.push(format!("--data-binary {}", sh_quote(r.body)));
+        // Curl takes data that starts with `@` for a file name, but not here.
+        let option = match r.body.starts_with(b"@") {
+            true => "--data-raw",
+            false => "--data-binary",
+        };
+        args.push(format!("{option} {}", sh_quote(r.body)));
     }
     args.push(sh_quote(r.url().as_bytes()));
     let cmd = args.join(" \\\n    ");

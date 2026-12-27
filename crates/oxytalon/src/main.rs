@@ -833,11 +833,21 @@ enum PolicyCmd {
 
 #[derive(Subcommand)]
 enum ReplayCmd {
-    /// Create a session from a flow (`--from-flow ID`), or from raw request
-    /// bytes and a target (`--target https://host[:port] --raw FILE|-`).
+    /// Create a session from a flow (`--from-flow ID`), from raw request
+    /// bytes and a target (`--target https://host[:port] --raw FILE|-`), or
+    /// from a URL or curl command (`--from-text FILE|-`).
     New {
-        #[arg(long, conflicts_with_all = ["target", "raw"], required_unless_present = "target")]
+        #[arg(
+            long,
+            conflicts_with_all = ["target", "raw", "from_text"],
+            required_unless_present_any = ["target", "from_text"]
+        )]
         from_flow: Option<i64>,
+        /// A file (`-` for stdin) with a URL or a curl command, such as a
+        /// browser's "Copy as cURL". It is only read: nothing is run and no
+        /// file it names is opened.
+        #[arg(long, value_name = "FILE", conflicts_with = "target")]
+        from_text: Option<PathBuf>,
         /// `http://host[:port]` or `https://host[:port]`.
         #[arg(long, requires = "raw")]
         target: Option<String>,
@@ -990,9 +1000,13 @@ enum InterceptCmd {
         #[arg(long)]
         decoded: bool,
     },
-    /// Forward a held message, unchanged or edited.
+    /// Forward held messages, unchanged, or one of them edited.
     Forward {
-        id: u64,
+        #[arg(required_unless_present = "all")]
+        ids: Vec<u64>,
+        /// Everything held now.
+        #[arg(long, conflicts_with_all = ["ids", "raw"])]
+        all: bool,
         /// Forward these bytes (head and body; for a WebSocket message, the
         /// payload) instead, from a file or `-` for stdin.
         #[arg(long, value_name = "FILE")]
@@ -1006,8 +1020,14 @@ enum InterceptCmd {
         #[arg(long, requires = "raw")]
         decoded: bool,
     },
-    /// Drop a held message; the proxy answers the client itself.
-    Drop { id: u64 },
+    /// Drop held messages; the proxy answers the client itself.
+    Drop {
+        #[arg(required_unless_present = "all")]
+        ids: Vec<u64>,
+        /// Everything held now.
+        #[arg(long, conflicts_with = "ids")]
+        all: bool,
+    },
     /// Interception rules: which requests and responses are held, and
     /// whether intercept comes back on at start.
     #[command(subcommand)]
@@ -2791,12 +2811,23 @@ async fn intercept(cmd: InterceptCmd, c: &mut Client, out: &Output) -> Result<()
                 });
             }
         }
+        InterceptCmd::Forward { ids, all, raw, .. } if all || ids.len() > 1 => {
+            if raw.is_some() {
+                return Err(Error::invalid("--raw edits one message; give one id"));
+            }
+            release_held(c, out, ids, all, false).await?;
+        }
+        InterceptCmd::Drop { ids, all } if all || ids.len() > 1 => {
+            release_held(c, out, ids, all, true).await?;
+        }
         InterceptCmd::Forward {
-            id,
+            ids,
+            all: _,
             raw,
             update_content_length,
             decoded,
         } => {
+            let id = ids[0];
             let raw = match raw {
                 None => None,
                 Some(p) if p.as_os_str() == "-" => {
@@ -2831,7 +2862,8 @@ async fn intercept(cmd: InterceptCmd, c: &mut Client, out: &Output) -> Result<()
                 }
             });
         }
-        InterceptCmd::Drop { id } => {
+        InterceptCmd::Drop { ids, .. } => {
+            let id = ids[0];
             let item = c
                 .drop_intercepted(pb::DropInterceptedRequest { id })
                 .await
@@ -4089,6 +4121,38 @@ fn human_rules(rules: &[pb::MatchReplaceRule]) -> String {
 }
 
 /// Read a raw request from a file, or stdin for `-`, exactly as stored.
+/// Forward or drop several held messages.
+async fn release_held(
+    c: &mut Client,
+    out: &Output,
+    ids: Vec<u64>,
+    all: bool,
+    drop: bool,
+) -> Result<(), Error> {
+    let r = c
+        .release_intercepted(pb::ReleaseInterceptedRequest { ids, all, drop })
+        .await
+        .map_err(st)?
+        .into_inner();
+    out.ok(&r, || {
+        let mut s = format!(
+            "{} {}",
+            r.released.len(),
+            if drop { "dropped" } else { "forwarded" }
+        );
+        if !r.gone.is_empty() {
+            s += &format!("; no longer held: {}", human_ids(&r.gone));
+        }
+        s
+    });
+    Ok(())
+}
+
+fn human_ids(ids: &[u64]) -> String {
+    let ids: Vec<String> = ids.iter().map(u64::to_string).collect();
+    ids.join(", ")
+}
+
 fn read_raw(path: &Path) -> Result<Vec<u8>, Error> {
     use std::io::Read;
     if path.as_os_str() == "-" {
@@ -4107,6 +4171,7 @@ async fn replay(cmd: ReplayCmd, c: &mut Client, out: &Output) -> Result<(), Erro
     match cmd {
         ReplayCmd::New {
             from_flow,
+            from_text,
             target,
             raw,
             name,
@@ -4115,6 +4180,13 @@ async fn replay(cmd: ReplayCmd, c: &mut Client, out: &Output) -> Result<(), Erro
             http_version,
         } => {
             let source = match (from_flow, target, raw) {
+                _ if from_text.is_some() => {
+                    let text = read_raw(&from_text.unwrap_or_default())?;
+                    Source::Text(
+                        String::from_utf8(text)
+                            .map_err(|_| Error::invalid("--from-text: this is not text"))?,
+                    )
+                }
                 (Some(id), _, _) => Source::FlowId(id),
                 (None, Some(url), Some(path)) => Source::Raw(pb::RawReplaySource {
                     url,
@@ -4124,11 +4196,11 @@ async fn replay(cmd: ReplayCmd, c: &mut Client, out: &Output) -> Result<(), Erro
                 }),
                 _ => {
                     return Err(Error::invalid(
-                        "give --from-flow ID, or --target URL and --raw FILE",
+                        "give --from-flow ID, --from-text FILE, or --target URL and --raw FILE",
                     ));
                 }
             };
-            let s = c
+            let r = c
                 .create_replay_session(pb::CreateReplaySessionRequest {
                     name: name.unwrap_or_default(),
                     source: Some(source),
@@ -4136,9 +4208,12 @@ async fn replay(cmd: ReplayCmd, c: &mut Client, out: &Output) -> Result<(), Erro
                 })
                 .await
                 .map_err(st)?
-                .into_inner()
-                .session
-                .unwrap_or_default();
+                .into_inner();
+            let notes = r.notes;
+            let s = r.session.unwrap_or_default();
+            for n in &notes {
+                eprintln!("note: {n}");
+            }
             out.ok(&s, || {
                 format!(
                     "created replay session {} ({})\n{}",
