@@ -170,6 +170,38 @@ async fn flows_end_to_end() {
         assert_eq!(v["data"]["next_after_id"], 3);
         let (_, v) = oxy(p, &["flows", "query", "--limit", "2", "--after", "3"]);
         assert_eq!(v["data"]["flows"][0]["id"], 2);
+        // In the order of a column: largest first, reversed, page by page.
+        let order = |args: &[&str]| -> Vec<(i64, i64)> {
+            let mut all = vec!["flows", "query", "--sort", "status"];
+            all.extend(args);
+            let (code, v) = oxy(p, &all);
+            assert_eq!(code, 0, "{v}");
+            let flows = v["data"]["flows"].as_array().unwrap();
+            flows
+                .iter()
+                .map(|f| {
+                    (
+                        f["status"].as_i64().unwrap_or(-1),
+                        f["id"].as_i64().unwrap(),
+                    )
+                })
+                .collect()
+        };
+        let down = order(&[]);
+        let mut want = down.clone();
+        want.sort_by_key(|x| std::cmp::Reverse(*x));
+        assert_eq!((down.len(), &down), (4, &want));
+        let mut up = order(&["--ascending"]);
+        assert_ne!(up, down);
+        up.reverse();
+        assert_eq!(up, down);
+        let first = order(&["--limit", "3"]);
+        let after = first[2].1.to_string();
+        let rest = order(&["--limit", "3", "--after", &after]);
+        assert_eq!([first, rest].concat(), down);
+        let (code, v) = oxy(p, &["flows", "query", "--sort", "colour"]);
+        assert_eq!(code, 2, "{v}");
+        assert_eq!(v["error"]["code"], "invalid_argument");
         // Several arguments are ANDed.
         let (_, v) = oxy(p, &["flows", "query", "host:*.acme.test", "status=201"]);
         assert_eq!(v["data"]["flows"][0]["id"], 2);

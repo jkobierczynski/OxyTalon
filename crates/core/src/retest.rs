@@ -247,6 +247,20 @@ fn safe_method(m: &str) -> bool {
         .any(|s| s.eq_ignore_ascii_case(m))
 }
 
+/// Why a finding recorded by hand cannot be retested: its evidence is not
+/// text a new response would have to show again.
+fn by_hand(f: &oxytalon_store::Finding) -> Option<&'static str> {
+    use oxytalon_model::Location::{ResponseBody, ResponseHead};
+    if f.source != oxytalon_store::SOURCE_MANUAL {
+        return None;
+    }
+    if !matches!(f.evidence.location, ResponseBody | ResponseHead) {
+        return Some("recorded by hand with evidence in the request: check it by hand");
+    }
+    (f.evidence.start.is_none())
+        .then_some("recorded by hand without text of the response as evidence: check it by hand")
+}
+
 /// The text to look for from a finding's evidence excerpt: up to a
 /// redaction marker (a redacted secret shows its prefix only). `None`
 /// when too little is left to tell anything.
@@ -397,6 +411,10 @@ impl Engine {
                 (Mode::Proof, n)
             } else if f.source == oxytalon_store::SOURCE_PASSIVE {
                 (Mode::Passive, spec.resends() as u64)
+            } else if let Some(why) = by_hand(&f) {
+                skip(&mut item, why.into());
+                items.push(item);
+                continue;
             } else if let Some(n) = needle(&f.evidence.excerpt) {
                 item.evidence = Some(n);
                 (Mode::Evidence, spec.resends() as u64)

@@ -677,6 +677,16 @@ service OxyTalon {
   // (raw text and a curl command), what to look for, the control, the
   // last verification and the stored proof. `redact` hides credentials.
   rpc GetFindingProof(FindingsJsonRequest) returns (OrganizerJsonReply);
+  // Record a finding by hand (source `manual`): `{"flow", "title",
+  // "severity", "description", "remediation", "cwe", "references", "param",
+  // "evidence", "evidence_in", "flows", "steps", "tier"}`; flow, title and
+  // severity are needed. Nothing is sent; audited `finding.create`.
+  // `conflict` when it stands already.
+  rpc RecordFinding(FindingsJsonRequest) returns (Finding);
+  // Change a finding recorded by hand: `{"id"}` and what to change
+  // (`flows` are added); audited `finding.update`. Scan findings are
+  // refused.
+  rpc EditFinding(FindingsJsonRequest) returns (Finding);
   // A finding's attachments (screenshots a workflow stored), without their
   // bytes: {"finding_id"}.
   rpc ListFindingAttachments(FindingsJsonRequest) returns (OrganizerJsonReply);
@@ -3803,6 +3813,17 @@ message QueryFlowsRequest {
   // resp:NAME for a response header, req:NAME for a request header. At
   // most 8.
   repeated string headers = 5;
+  // List in the order of this column instead of by id: method, host, path,
+  // status, length, mime, ext, params, title, comment, extracted, time, ms,
+  // ttfb, origin, component, sent_by, tab, identity, test, job, req_type,
+  // req_length, server, location, cookies, ip, tls, version, or a header as
+  // resp:NAME or req:NAME. Largest first, or smallest first with
+  // oldest_first; equal ones by id, and flows without a value count as the
+  // smallest. after_id goes on after that flow in this order.
+  string sort = 6;
+  // List by id all the same and only fill FlowSummary.sort_key: for a
+  // client that adds new flows to a sorted list.
+  bool by_id = 7;
 }
 message QueryFlowsReply {
   repeated FlowSummary flows = 1;
@@ -3867,6 +3888,9 @@ message FlowSummary {
   optional string sent_by = 35;
   optional string page = 36;
   optional uint32 tab = 37;
+  // Asked for with `sort`: rows of that order compare by this text, then by
+  // id.
+  optional string sort_key = 38;
 }
 
 message HighlightRule {

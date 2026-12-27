@@ -54,6 +54,7 @@ mod jsminer;
 mod lock;
 mod log_table;
 mod logger;
+mod manual_finding;
 mod marketplace;
 mod menu;
 mod mine;
@@ -562,6 +563,8 @@ pub struct App {
     // Findings.
     findings: findings::FindingsUi,
     verify: verification::VerifyUi,
+    /// The form for a finding written by hand.
+    manual: Option<manual_finding::Form>,
     /// Session profiles (the Sessions view, and the pickers).
     profiles: sessions::SessionsUi,
     /// The session profile Replay sends with (empty: none).
@@ -778,6 +781,7 @@ impl App {
             lock: lock::LockUi::default(),
             findings: findings::FindingsUi::default(),
             verify: verification::VerifyUi::default(),
+            manual: None,
             profiles: sessions::SessionsUi::default(),
             replay_profile: String::new(),
             fuzzer: fuzzer::FuzzerUi::default(),
@@ -3198,6 +3202,15 @@ impl App {
         let text_h = ui.fonts_mut(|f| f.row_height(&crate::fonts::code(12.5)));
         let rh = density.row_height(row_h(), text_h);
         let cols: Vec<ColRef> = self.hist.visible();
+        // An order whose column is no longer shown would be a riddle.
+        let shown = |c: &ColRef| {
+            let sort = self.hist.sort_of(*c);
+            sort.is_some_and(|(sort, _)| sort == self.history.sort)
+        };
+        if self.history.sorted() && !cols.iter().any(shown) {
+            self.history.sort.clear();
+            self.restart_history(false);
+        }
         let (header, head_resp) = ui.allocate_exact_size(
             Vec2::new(ui.available_width(), row_h() + 4.0),
             Sense::click(),
@@ -3211,9 +3224,10 @@ impl App {
                 egui::pos2(x, header.top()),
                 Vec2::new(crate::panes::z(self.hist.width(i)), header.height()),
             );
-            let sortable = matches!(i, ColRef::Builtin(b) if COLS[b].col == history::Col::Id);
+            let sort = self.hist.sort_of(i);
+            let sorted = sort.as_ref().is_some_and(|(s, _)| *s == self.history.sort);
             let r = ui.interact(cellr, ui.scope_id().with(("head", i)), Sense::click());
-            let title = if sortable {
+            let title = if sorted {
                 format!(
                     "{} {}",
                     self.hist.title(i),
@@ -3233,21 +3247,18 @@ impl App {
                 crate::fonts::body(13.0),
                 ui.visuals().strong_text_color(),
             );
-            let r = if sortable {
-                let r = r.on_hover_text(
-                    "Click: newest or oldest first (the API sorts by id only). \
-                     Right-click: choose columns",
-                );
-                if r.clicked() {
-                    self.restart_history(!self.history.oldest_first);
-                }
-                r
-            } else {
-                r.on_hover_text(format!(
-                    "{}. Right-click: choose columns",
-                    self.hist.help(i)
-                ))
+            let click = match &sort {
+                None => "An extension fills this column, so it can't be sorted",
+                Some((s, _)) if s.is_empty() => "Click: newest or oldest first",
+                Some(_) => "Click: sort by it, again: the other way round, again: newest first",
             };
+            let r = r.on_hover_text(format!(
+                "{}. {click}. Right-click: choose columns",
+                self.hist.help(i)
+            ));
+            if r.clicked() {
+                self.sort_history(i);
+            }
             history::columns_popup(&r).show(|ui| self.history_columns_menu(ui));
             let handle =
                 Rect::from_x_y_ranges(cellr.right() - 3.0..=cellr.right() + 3.0, cellr.y_range());
@@ -3334,7 +3345,10 @@ impl App {
         // Follow new flows only at the list's live end (the top when newest
         // first, the bottom when oldest first), like a terminal; elsewhere
         // the rows in view stay put and a button counts what arrived.
-        let oldest = self.history.oldest_first;
+        // In the order of a column new flows come in anywhere: the rows in
+        // view stay, except at the top, where the list starts.
+        let sorted = self.history.sorted();
+        let oldest = self.history.oldest_first && !sorted;
         let at_live_end = if oldest {
             self.history.at_end() && cur >= max - row_total / 2.0
         } else {
@@ -3358,6 +3372,14 @@ impl App {
             self.hist.unseen = 0;
             if oldest && added > 0 {
                 set = Some(total as f32 * row_total);
+            }
+        } else if sorted {
+            self.hist.unseen = 0;
+            if added > 0
+                && let Some((id, was)) = self.hist.top_row
+                && let Some(now) = self.history.rows.iter().position(|r| r.id == id)
+            {
+                set = Some(cur + (now as f32 - was as f32) * row_total);
             }
         } else if added > 0 {
             self.hist.unseen += added;
@@ -3643,6 +3665,14 @@ impl App {
                         self.add_to_note(vec![Ref::flow(id)], None);
                         ui.close();
                     }
+                    if ui
+                        .button(format!("Record finding from #{id}…"))
+                        .on_hover_text("Write down what it shows, for Findings and the report")
+                        .clicked()
+                    {
+                        self.record_finding_form(id, None);
+                        ui.close();
+                    }
                     self.workflow_run_submenu(ui, workflow_menu::Target::Flow(id));
                     ui.separator();
                     self.history_row_menu(ui, &row);
@@ -3661,6 +3691,8 @@ impl App {
             d.insert_temp(max_key, max_offset);
         });
         rows.shown(ui, out.state.clamped_offset().y);
+        let top = (out.state.clamped_offset().y / row_total) as usize;
+        self.hist.top_row = self.history.row(top).map(|r| (r.id, top));
         if self.hist.unseen > 0 {
             let n = self.hist.unseen;
             let text = if oldest {
@@ -3698,6 +3730,7 @@ impl App {
         out.extend([
             MessageAction::Organizer,
             MessageAction::Note,
+            MessageAction::Finding,
             MessageAction::CopyUrl,
             MessageAction::CopyCurl,
         ]);
@@ -3722,6 +3755,10 @@ impl App {
             MessageAction::Note => {
                 let quote = self.flow_view.selected().map(<[u8]>::to_vec);
                 self.add_to_note(vec![Ref::flow(id)], quote.as_deref());
+            }
+            MessageAction::Finding => {
+                let shown = self.flow_view.selected().map(<[u8]>::to_vec);
+                self.record_finding_form(id, shown.as_deref());
             }
             MessageAction::BrowserRequest | MessageAction::BrowserResponse => {
                 self.open_flow_message(id, a)
@@ -5654,6 +5691,7 @@ impl App {
         self.quick_update();
         self.verify_poll();
         self.verify_dialogs(&ctx);
+        self.manual_finding_dialog(&ctx);
         self.active_dialog(&ctx);
         self.smuggle_dialog(&ctx);
         self.upload_dialog(&ctx);

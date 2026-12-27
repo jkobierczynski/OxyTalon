@@ -68,6 +68,7 @@ mod lockwatch;
 pub mod log_table;
 pub mod logger;
 pub mod logging;
+pub mod manual_finding;
 pub mod mine;
 pub mod mine_auto;
 pub mod miner;
@@ -444,6 +445,24 @@ pub const MAX_FLOW_BYTES: usize = 512 << 10;
 /// Flows decoded per [`Engine::reindex_flows`] call by default, and the most.
 pub const DEFAULT_REINDEX_BATCH: usize = 500;
 pub const MAX_REINDEX_BATCH: usize = 5000;
+
+/// What [`Engine::list_flows`] lists.
+#[derive(Debug, Clone, Default)]
+pub struct FlowListing<'a> {
+    pub query: &'a str,
+    /// 0 means [`DEFAULT_FLOW_LIMIT`]; at most [`MAX_FLOW_LIMIT`].
+    pub limit: usize,
+    /// Go on after this flow of the listing.
+    pub after: Option<i64>,
+    /// Oldest first, or the smallest value first when sorted.
+    pub oldest_first: bool,
+    /// Headers whose values each row carries (`Server`, `req:Authorization`).
+    pub headers: &'a [String],
+    /// A column to order by (see `oxytalon_store::FlowSort`); empty for id.
+    pub sort: &'a str,
+    /// Order by id all the same and give each row its key in that order.
+    pub by_id: bool,
+}
 
 /// One page of a flow listing.
 #[derive(Debug, Clone, Serialize)]
@@ -1030,33 +1049,39 @@ impl Engine {
         after: Option<i64>,
         oldest_first: bool,
     ) -> Result<FlowPage, Error> {
-        self.query_flows_with_headers(query, limit, after, oldest_first, &[])
+        self.list_flows(&FlowListing {
+            query,
+            limit,
+            after,
+            oldest_first,
+            ..Default::default()
+        })
     }
 
-    /// [`query_flows`](Self::query_flows), each row with the values of the
-    /// headers `headers` names (`Server`, `req:Authorization`).
-    pub fn query_flows_with_headers(
-        &self,
-        query: &str,
-        limit: usize,
-        after: Option<i64>,
-        oldest_first: bool,
-        headers: &[String],
-    ) -> Result<FlowPage, Error> {
-        let q = self.flow_query(query)?;
-        let limit = match limit {
+    /// [`query_flows`](Self::query_flows) with header values and in the
+    /// order of a column.
+    pub fn list_flows(&self, l: &FlowListing<'_>) -> Result<FlowPage, Error> {
+        let q = self.flow_query(l.query)?;
+        let sort = oxytalon_store::FlowSort::parse(l.sort)?;
+        let limit = match l.limit {
             0 => DEFAULT_FLOW_LIMIT,
             n => n.min(MAX_FLOW_LIMIT),
         };
-        let flows = self.reader().query_with_headers(
-            &q,
-            oxytalon_store::Page {
-                after,
-                limit,
-                oldest_first,
-            },
-            headers,
-        )?;
+        let page = oxytalon_store::Page {
+            after: l.after,
+            limit,
+            oldest_first: l.oldest_first,
+        };
+        let reader = self.reader();
+        let mut flows = match &sort {
+            Some(s) if !l.by_id => reader.query_sorted(&q, page, s)?,
+            _ => reader.query(&q, page)?,
+        };
+        if let (Some(s), true) = (&sort, l.by_id) {
+            reader.fill_sort_keys(&mut flows, s)?;
+        }
+        reader.fill_headers(&mut flows, l.headers)?;
+        drop(reader);
         let next_after = (flows.len() == limit)
             .then(|| flows.last().map(|f| f.id))
             .flatten();

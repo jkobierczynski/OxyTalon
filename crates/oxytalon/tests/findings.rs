@@ -494,6 +494,60 @@ async fn findings_checks_rescan_and_reports_from_the_cli() {
         assert_eq!(code, 0, "{v}");
         assert!(v["data"]["rules"].as_array().unwrap().is_empty());
 
+        // Written by hand: recorded with its evidence found in the flow,
+        // changed in part, and in the report. A scanner's finding is not
+        // one to edit.
+        let (_, v) = oxy(p, &["findings", "show", &csp.to_string()]);
+        let flow = v["data"]["finding"]["first_flow_id"]
+            .as_i64()
+            .unwrap_or_else(|| panic!("{v}"))
+            .to_string();
+        let note = p.join("why.txt");
+        std::fs::write(&note, "Anyone can read it.").unwrap();
+        let from_file = format!("@{}", note.display());
+        let add = [
+            "findings",
+            "add",
+            "--flow",
+            &flow,
+            "--title",
+            "Page open to everyone",
+            "--severity",
+            "high",
+            "--description",
+            &from_file,
+            "--evidence",
+            "200 OK",
+            "--step",
+            "Open the page without logging in",
+        ];
+        let (code, v) = oxy(p, &add);
+        assert_eq!(code, 0, "{v}");
+        let own = v["data"]["id"].as_i64().unwrap().to_string();
+        assert_eq!(v["data"]["source"], "manual", "{v}");
+        assert_eq!(v["data"]["tier"], "confirmed", "{v}");
+        assert_eq!(v["data"]["description"], "Anyone can read it.", "{v}");
+        assert_eq!(v["data"]["evidence"]["location"], "response_head", "{v}");
+        let (code, v) = oxy(p, &add);
+        assert_eq!((code, v["error"]["code"].as_str()), (1, Some("conflict")));
+        let (code, v) = oxy(p, &["findings", "edit", &own, "--severity", "low"]);
+        assert_eq!(code, 0, "{v}");
+        assert_eq!(v["data"]["severity"], "low", "{v}");
+        assert_eq!(v["data"]["title"], "Page open to everyone", "{v}");
+        assert_ne!(
+            oxy(p, &["findings", "edit", &own]).0,
+            0,
+            "nothing to change"
+        );
+        let (code, _) = oxy(
+            p,
+            &["findings", "edit", &csp.to_string(), "--severity", "low"],
+        );
+        assert_ne!(code, 0, "a scanner's finding");
+        let (_, v) = oxy(p, &["findings", "list", "--source", "manual"]);
+        assert_eq!(v["data"]["findings"].as_array().unwrap().len(), 1, "{v}");
+        let total = total + 1;
+
         // Retest: needs ids, a filter or --all; a dry run plans the
         // passive check's re-sends and sends nothing.
         let (code, _) = oxy(p, &["findings", "retest"]);

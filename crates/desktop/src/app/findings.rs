@@ -687,6 +687,14 @@ impl App {
                     self.set_selected_status(status);
                 }
             }
+            if f.source == "manual"
+                && ui
+                    .button("Edit…")
+                    .on_hover_text("Change this finding: it was recorded by hand")
+                    .clicked()
+            {
+                self.edit_finding_form(&f);
+            }
             ui.add(
                 egui::TextEdit::singleline(&mut self.findings.note)
                     .id_salt("finding-note")

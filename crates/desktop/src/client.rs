@@ -2162,6 +2162,26 @@ impl Backend {
         })
     }
 
+    /// Write down a finding by hand (`RecordFinding`), or change one
+    /// (`EditFinding`).
+    pub fn save_finding(
+        &self,
+        edit: bool,
+        req: serde_json::Value,
+    ) -> Receiver<Result<pb::Finding, String>> {
+        self.polled(move |mut c| async move {
+            let r = pb::FindingsJsonRequest {
+                json: req.to_string(),
+            };
+            Ok(if edit {
+                c.edit_finding(r).await?
+            } else {
+                c.record_finding(r).await?
+            }
+            .into_inner())
+        })
+    }
+
     /// Where a flow's request values come back in its response
     /// (`FlowReflections`).
     pub fn flow_reflections(&self, flow: i64) -> Receiver<Result<serde_json::Value, String>> {
@@ -2409,9 +2429,7 @@ impl Backend {
                     .query_flows(pb::QueryFlowsRequest {
                         query: format!("id={id}"),
                         limit: 1,
-                        after_id: None,
-                        oldest_first: false,
-                        headers: Vec::new(),
+                        ..Default::default()
                     })
                     .await?
                     .into_inner()
@@ -2530,6 +2548,8 @@ impl Backend {
                     after_id: req.after_id,
                     oldest_first: req.oldest_first,
                     headers: req.headers.clone(),
+                    sort: req.sort.clone(),
+                    by_id: req.newer,
                 })
                 .await;
             Ok(match r {
@@ -3600,9 +3620,7 @@ impl Backend {
                 .query_flows(pb::QueryFlowsRequest {
                     query,
                     limit: 1,
-                    after_id: None,
-                    oldest_first: false,
-                    headers: Vec::new(),
+                    ..Default::default()
                 })
                 .await?
                 .into_inner()
@@ -5754,9 +5772,7 @@ impl Backend {
                 .query_flows(pb::QueryFlowsRequest {
                     query: crate::state::AGENT_FLOWS_QUERY.into(),
                     limit: 100,
-                    after_id: None,
-                    oldest_first: false,
-                    headers: Vec::new(),
+                    ..Default::default()
                 })
                 .await?
                 .into_inner()

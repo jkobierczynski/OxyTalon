@@ -105,6 +105,19 @@ oxytalon findings set-status 14 false_positive --note "static demo page"
 oxytalon findings set-status 12 fixed</pre>
 <p>Statuses are <code>open</code>, <code>confirmed</code>, <code>false_positive</code> and <code>fixed</code>. Every change is audited with its note. Filters (<code>--severity</code>, <code>--min-severity</code>, <code>--status</code>, <code>--tier</code>, <code>--hide-refuted</code>, <code>--host</code>, <code>--check</code>, <code>--source</code>) work the same for <code>list</code>, <code>diff</code>, <code>retest</code> and <code>report</code>. Refuted findings are listed by default, so you can see what verification threw out.</p>
 
+<h4 id="by-hand">Write one yourself</h4>
+<p>What you find by hand belongs in the same list and the same report. Point at the flow that shows it and quote the text that proves it:</p>
+<pre>oxytalon findings add --flow 812 --title "Invoices of other customers can be read" --severity high \
+  --param id --evidence '"customer":"Globex"' --cwe 639 \
+  --description @why.txt --step "Log in as alice" --step "Open /invoices/1043, which is bob's"
+oxytalon findings edit 57 --severity critical            <span class="c"># changes only what you name</span></pre>
+<p>In the desktop, select the text that proves it in a request or response, right-click and choose <strong>Record finding…</strong>: the selection becomes the evidence. The same entry is in History's row menu and the Command Palette, and <strong>Edit…</strong> in the Findings view changes it later.</p>
+<figure>
+<img src="screenshots/desktop/finding-by-hand.png" alt="The Record finding form over History" style="max-width:100%;border:1px solid #2a3550;border-radius:8px">
+<figcaption>Recording a finding from text selected in a response.</figcaption>
+</figure>
+<p>The evidence is looked for in the flow (line breaks and spaces may differ, so text copied from the Pretty view is fine); secrets in it are cut, like everywhere in findings. A finding you write is <strong>confirmed</strong> unless you say <code>--tier likely</code> or <code>tentative</code>. Its source is <code>manual</code> (<code>findings list --source manual</code>). Writing the same title for the same place and parameter twice is refused with the number of the first one. Only findings written by hand can be edited. Agents can write them too, with your approval, and at most as <strong>likely</strong>. Every write is audited, and nothing is sent.</p>
+
 <h3 id="suppress">21.4 Suppression rules</h3>
 <p>When a check keeps raising the same false positive (a tracking parameter, a static path, a known banner), write a rule instead of triaging each one. A rule matches on <code>*</code> globs over the check, host, path, parameter and source, and optionally a regex over the evidence. Its action is <code>hide</code> (the finding becomes refuted, still listed greyed out) or <code>downgrade</code> (at most tentative). The first enabled rule that matches wins; rules apply to stored findings when saved and to every new finding from any source.</p>
 <pre>oxytalon findings suppress similar 14                    <span class="c"># a rule from a finding: its check and host, its parameter on any path; shows what it matches</span>

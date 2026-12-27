@@ -382,6 +382,7 @@ pub fn flow_summary_to_pb(f: FlowSummary) -> pb::FlowSummary {
         sent_by: f.sent_by,
         page: f.page,
         tab: f.tab,
+        sort_key: f.sort_key,
     }
 }
 
@@ -1826,6 +1827,7 @@ pub const FINDING_SOURCES: &[&str] = &[
     "vuln",
     "everywhere",
     "upload",
+    "manual",
 ];
 
 pub fn finding_filter_from_pb(
@@ -4386,6 +4388,7 @@ mod tests {
             s::SOURCE_VULN,
             s::SOURCE_EVERYWHERE,
             s::SOURCE_UPLOAD,
+            s::SOURCE_MANUAL,
         ];
         assert_eq!(stored.len(), super::FINDING_SOURCES.len());
         for src in stored {
