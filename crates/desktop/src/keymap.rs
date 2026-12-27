@@ -12,6 +12,11 @@
 //! the Command Palette when it is there too. Moving through lists, Esc, and
 //! the text fields' own keys (copy, paste, undo) are not actions and stay as
 //! they are.
+//!
+//! The defaults are Burp Suite's where it has a key for the same thing. Not
+//! taken: its Command Palette key (Ctrl+Shift+K is the agents' kill switch
+//! here), Ctrl+Minus and Ctrl+= for the tab before and after (they zoom),
+//! and the keys a text field needs for itself.
 
 use std::collections::BTreeMap;
 
@@ -21,6 +26,10 @@ use egui::{Event, Key, Modifiers};
 pub const WORKFLOW: &str = "workflow.";
 /// The start of the id of an action that opens a view; the view's id follows.
 pub const VIEW: &str = "view.";
+/// The start of the id of an action that converts the selection of a message
+/// editor; an id of [`crate::selection::CONVERSIONS`] follows. The editor
+/// with the focus reads these keys itself ([`take_convert`]).
+pub const CONVERT: &str = "convert.";
 
 /// Most choices read from the settings file.
 const MAX_STORED: usize = 1000;
@@ -240,7 +249,8 @@ pub struct Action {
     pub id: String,
     pub title: String,
     pub group: &'static str,
-    /// The ids of the views it works in; empty: everywhere.
+    /// The ids of the views it works in; empty: everywhere; one id with a
+    /// `!` before it: everywhere but there.
     pub scope: &'static [&'static str],
     pub default: Option<Chord>,
 }
@@ -248,11 +258,41 @@ pub struct Action {
 pub const GROUP_GENERAL: &str = "General";
 pub const GROUP_VIEWS: &str = "Views";
 pub const GROUP_FLOW: &str = "Selected flow";
+pub const GROUP_CONVERT: &str = "Convert the selection in a message you can edit";
 pub const GROUP_WORKFLOWS: &str = "Run a workflow on what is selected";
 
 /// Where the selected flow is on screen.
 const FLOW_VIEWS: &[&str] = &["history", "sitemap"];
 const ANY: &[&str] = &[];
+
+/// The view an action works everywhere but in.
+fn all_but(scope: &[&'static str]) -> Option<&'static str> {
+    scope.first().and_then(|v| v.strip_prefix('!'))
+}
+
+/// Whether an action of this scope works in `view`.
+fn covers(scope: &[&'static str], view: &str) -> bool {
+    match all_but(scope) {
+        Some(not) => view != not,
+        None => scope.is_empty() || scope.contains(&view),
+    }
+}
+
+/// Whether some view is in both scopes.
+fn meet(a: &[&'static str], b: &[&'static str]) -> bool {
+    if a.is_empty() || b.is_empty() || (all_but(a).is_some() && all_but(b).is_some()) {
+        return true;
+    }
+    let (list, other) = if all_but(a).is_some() { (b, a) } else { (a, b) };
+    list.iter().any(|v| covers(other, v))
+}
+
+/// Cmd+Space is Spotlight's on a Mac.
+const SEND: &str = if cfg!(target_os = "macos") {
+    "Ctrl+Enter"
+} else {
+    "Ctrl+Space"
+};
 
 type Row = (
     &'static str,
@@ -265,8 +305,8 @@ type Row = (
 /// Id, title, group, scope and default key.
 #[rustfmt::skip]
 const FIXED: &[Row] = &[
-    ("palette", "Command Palette", GROUP_GENERAL, ANY, "Ctrl+Shift+P"),
-    ("find", "Find in the message, or go to the filter", GROUP_GENERAL, ANY, "Ctrl+F"),
+    ("palette", "Command Palette", GROUP_GENERAL, ANY, "Ctrl+P"),
+    ("find", "Find in the message, or go to the filter", GROUP_GENERAL, &["!proxy"], "Ctrl+F"),
     ("nav.back", "Back", GROUP_GENERAL, ANY, "Alt+Left"),
     ("nav.forward", "Forward", GROUP_GENERAL, ANY, "Alt+Right"),
     ("appearance", "Appearance", GROUP_GENERAL, ANY, "Ctrl+Comma"),
@@ -280,7 +320,7 @@ const FIXED: &[Row] = &[
     ("intruder.new", "New Intruder attack", GROUP_GENERAL, ANY, ""),
     ("notes.new", "New note", GROUP_GENERAL, ANY, ""),
     ("findings.suppress", "Suppression rules", GROUP_GENERAL, ANY, ""),
-    ("intercept", "Turn intercept on or off", "Proxy", ANY, "Ctrl+I"),
+    ("intercept", "Turn intercept on or off", "Proxy", ANY, "Ctrl+T"),
     ("held.forward", "Forward the held message, from any view", "Proxy", ANY, ""),
     ("held.drop", "Drop the held message, from any view", "Proxy", ANY, ""),
     ("proxy.toggle", "Start or stop the proxy", "Proxy", ANY, ""),
@@ -289,11 +329,13 @@ const FIXED: &[Row] = &[
     ("proxy.http-rules", "Go to Proxy › HTTP match and replace", "Proxy", ANY, ""),
     ("proxy.ws-rules", "Go to Proxy › WebSocket match and replace", "Proxy", ANY, ""),
     ("proxy.settings", "Go to Proxy › Settings", "Proxy", ANY, ""),
-    ("queue.forward", "Forward, with edits", "Proxy", &["proxy"], "Ctrl+Enter"),
+    ("queue.forward", "Forward, with edits", "Proxy", &["proxy"], "Ctrl+F"),
     ("queue.forward-as-received", "Forward as received", "Proxy", &["proxy"], "Ctrl+Shift+Enter"),
     ("queue.forward-hold-response", "Forward, and hold the response", "Proxy", &["proxy"], ""),
     ("queue.drop", "Drop", "Proxy", &["proxy"], "Ctrl+D"),
     ("queue.to-replay", "Send the held request to Replay", "Proxy", &["proxy"], "Ctrl+R"),
+    ("queue.to-intruder", "Send the held request to Intruder", "Proxy", &["proxy"], "Ctrl+I"),
+    ("queue.find", "Find in the held message, or go to the filter", "Proxy", &["proxy"], "Ctrl+S"),
     ("queue.forward-all", "Forward every held message", "Proxy", &["proxy"], ""),
     ("queue.drop-all", "Drop every held message", "Proxy", &["proxy"], ""),
     ("history.select-all", "Select every flow listed", "History", &["history"], "Ctrl+A"),
@@ -301,7 +343,8 @@ const FIXED: &[Row] = &[
     ("history.clear-filter", "Clear History's filter", "History", ANY, ""),
     ("history.scope", "Hide or show out-of-scope flows", "History", ANY, ""),
     ("sitemap.filter", "Site map filter settings", "History", ANY, ""),
-    ("replay.send", "Send", "Replay", &["replay"], "Ctrl+Enter"),
+    ("replay.send", "Send", "Replay", &["replay"], SEND),
+    ("replay.to-intruder", "Send the request shown to Intruder", "Replay", &["replay"], "Ctrl+I"),
     ("replay.save", "Save", "Replay", &["replay"], "Ctrl+S"),
     ("replay.paste", "New session from a pasted URL or curl command", "Replay", ANY, ""),
     ("replay.delete", "Delete the marked sessions", "Replay", &["replay"], "Delete"),
@@ -317,16 +360,29 @@ const FIXED: &[Row] = &[
 fn view_default(id: &str) -> &'static str {
     match id {
         "history" => "Ctrl+1",
-        "proxy" => "Ctrl+2",
-        "replay" => "Ctrl+3",
+        "proxy" => "Ctrl+Shift+P",
+        "replay" => "Ctrl+Shift+R",
         "project" => "Ctrl+4",
         "agent" => "Ctrl+5",
         "findings" => "Ctrl+6",
-        "fuzzer" => "Ctrl+7",
-        "sitemap" => "Ctrl+8",
+        "fuzzer" => "Ctrl+Shift+I",
+        "sitemap" => "Ctrl+Shift+T",
+        "dashboard" => "Ctrl+Shift+D",
         "decoder" => "Ctrl+9",
         "sessions" => "Ctrl+0",
         "search" => "Ctrl+Shift+F",
+        _ => "",
+    }
+}
+
+fn convert_default(id: &str) -> &'static str {
+    match id {
+        "url-encode" => "Ctrl+U",
+        "url-decode" => "Ctrl+Shift+U",
+        "html-encode" => "Ctrl+H",
+        "html-decode" => "Ctrl+Shift+H",
+        "base64-encode" => "Ctrl+B",
+        "base64-decode" => "Ctrl+Shift+B",
         _ => "",
     }
 }
@@ -352,8 +408,21 @@ fn catalogue() -> Vec<Action> {
         )
     });
     let flows = crate::app::flow_actions().map(|(id, title)| {
-        let key = if id == "flow.replay" { "Ctrl+R" } else { "" };
+        let key = match id.as_str() {
+            "flow.replay" => "Ctrl+R",
+            "flow.intruder" => "Ctrl+I",
+            _ => "",
+        };
         action(id, title, GROUP_FLOW, FLOW_VIEWS, key)
+    });
+    let conversions = crate::selection::CONVERSIONS.iter().map(|(id, label, _)| {
+        action(
+            format!("{CONVERT}{id}"),
+            (*label).to_string(),
+            GROUP_CONVERT,
+            ANY,
+            convert_default(id),
+        )
     });
     let mut all: Vec<Action> = FIXED
         .iter()
@@ -369,6 +438,8 @@ fn catalogue() -> Vec<Action> {
     all.splice(i..i, views);
     let i = at(&all, "History");
     all.splice(i..i, flows);
+    let i = at(&all, "Replay");
+    all.splice(i..i, conversions);
     all
 }
 
@@ -468,8 +539,7 @@ impl Keymap {
 
     /// Whether `id` works in the view `view`.
     pub fn works_in(&self, id: &str, view: &str) -> bool {
-        let scope = self.scope(id);
-        scope.is_empty() || scope.contains(&view)
+        covers(self.scope(id), view)
     }
 
     pub fn title(&self, id: &str) -> String {
@@ -511,12 +581,7 @@ impl Keymap {
         self.keys
             .iter()
             .filter(|(other, c)| {
-                let theirs = self.scope(other);
-                **c == chord
-                    && other.as_str() != id
-                    && (scope.is_empty()
-                        || theirs.is_empty()
-                        || scope.iter().any(|v| theirs.contains(v)))
+                **c == chord && other.as_str() != id && meet(scope, self.scope(other))
             })
             .map(|(other, _)| other.clone())
             .collect()
@@ -669,13 +734,64 @@ fn find_key() -> egui::Id {
     egui::Id::unique("keymap-find")
 }
 
-/// Keep the key of `find` where the message editors read it.
+/// The conversions with a key, by their place in `CONVERSIONS`.
+type ConvertKeys = std::sync::Arc<Vec<(usize, Chord)>>;
+
+fn convert_key() -> egui::Id {
+    egui::Id::unique("keymap-convert")
+}
+
+fn convert_keys(keys: &Keymap) -> ConvertKeys {
+    let all = crate::selection::CONVERSIONS.iter().enumerate();
+    std::sync::Arc::new(
+        all.filter_map(|(i, c)| Some((i, keys.chord(&format!("{CONVERT}{}", c.0))?)))
+            .collect(),
+    )
+}
+
+/// Keep the keys the message editors read themselves where they find them.
 pub fn set_active(ctx: &egui::Context, keys: &Keymap) {
-    let find = keys.chord("find");
+    let convert = convert_keys(keys);
+    ctx.data_mut(|d| d.insert_temp(convert_key(), convert));
+}
+
+/// Keep the key that finds in a message in the view shown.
+pub fn set_find(ctx: &egui::Context, keys: &Keymap, view: &str) {
+    let id = if keys.works_in("find", view) {
+        "find"
+    } else {
+        "queue.find"
+    };
+    let find = keys.chord(id);
     ctx.data_mut(|d| d.insert_temp(find_key(), find));
 }
 
-/// Whether the key of `find` was pressed, for the focused message editor;
+fn active_convert(ctx: &egui::Context) -> ConvertKeys {
+    ctx.data(|d| d.get_temp(convert_key())).unwrap_or_default()
+}
+
+/// The key of the conversion at `index` in `CONVERSIONS`, for its menu item.
+pub fn convert_label(ctx: &egui::Context, index: usize) -> String {
+    let keys = active_convert(ctx);
+    let key = keys.iter().find(|(i, _)| *i == index);
+    key.map(|(_, c)| c.label()).unwrap_or_default()
+}
+
+/// The conversions whose keys were pressed, as places in `CONVERSIONS`, for
+/// the message editor whose text or hex has the focus; the events are taken,
+/// also from the text field, which deletes with some of these keys.
+pub fn take_convert(ctx: &egui::Context) -> Vec<usize> {
+    let keys = active_convert(ctx);
+    let hit = |p| {
+        let find = |ok: &dyn Fn(Chord) -> bool| keys.iter().find(|(_, c)| !c.yields() && ok(*c));
+        find(&|c| c == p)
+            .or_else(|| find(&|c| c.loosely(p)))
+            .map(|(i, _)| *i)
+    };
+    ctx.input_mut(|i| pick(&mut i.events, hit))
+}
+
+/// Whether the key that finds ([`set_find`]) was pressed, for the focused message editor;
 /// the event is taken.
 pub fn take_find(ctx: &egui::Context) -> bool {
     let find: Option<Option<Chord>> = ctx.data(|d| d.get_temp(find_key()));
@@ -756,6 +872,7 @@ mod tests {
         for (id, _, _, scope, key) in FIXED {
             assert!(key.is_empty() || Chord::parse(key).is_some(), "{id}: {key}");
             for v in *scope {
+                let v = &v.trim_start_matches('!');
                 assert!(crate::modules::KNOWN_VIEWS.iter().any(|(k, _, _)| k == v));
             }
         }
@@ -766,20 +883,45 @@ mod tests {
             }
         }
         assert_eq!(k.chord("view.history"), Some(chord("Ctrl+1")));
-        assert_eq!(k.chord("flow.replay"), Some(chord("Ctrl+R")));
+        for (id, key) in [
+            ("flow.replay", "Ctrl+R"),
+            ("flow.intruder", "Ctrl+I"),
+            ("intercept", "Ctrl+T"),
+            ("view.sitemap", "Ctrl+Shift+T"),
+            ("view.proxy", "Ctrl+Shift+P"),
+            ("view.replay", "Ctrl+Shift+R"),
+            ("view.fuzzer", "Ctrl+Shift+I"),
+            ("view.dashboard", "Ctrl+Shift+D"),
+            ("palette", "Ctrl+P"),
+            ("agents.stop", "Ctrl+Shift+K"),
+        ] {
+            assert_eq!(k.chord(id), Some(chord(key)), "{id}");
+        }
         assert!(k.stored().is_empty());
     }
 
     #[test]
     fn one_key_does_what_the_view_says() {
         let k = Keymap::default();
-        assert_eq!(ran(&k, "replay", false, "Ctrl+Enter"), ["replay.send"]);
+        assert_eq!(ran(&k, "replay", false, SEND), ["replay.send"]);
+        assert_eq!(ran(&k, "proxy", false, "Ctrl+F"), ["queue.forward"]);
+        assert_eq!(ran(&k, "proxy", false, "Ctrl+S"), ["queue.find"]);
+        for view in ["history", "replay", "ext:jwt/editor"] {
+            assert_eq!(ran(&k, view, true, "Ctrl+F"), ["find"], "{view}");
+        }
+        for (view, does) in [
+            ("history", "flow.intruder"),
+            ("replay", "replay.to-intruder"),
+            ("proxy", "queue.to-intruder"),
+        ] {
+            assert_eq!(ran(&k, view, true, "Ctrl+I"), [does]);
+        }
         assert_eq!(ran(&k, "agent", false, "Ctrl+Enter"), ["agent.approve"]);
         assert!(ran(&k, "decoder", false, "Ctrl+Enter").is_empty());
         assert_eq!(ran(&k, "decoder", false, "Ctrl+1"), ["view.history"]);
         // Shift makes another key of a letter, not of a digit.
         assert_eq!(ran(&k, "decoder", false, "Ctrl+Shift+F"), ["view.search"]);
-        assert!(ran(&k, "decoder", false, "Ctrl+Shift+I").is_empty());
+        assert!(ran(&k, "decoder", false, "Ctrl+Shift+J").is_empty());
         assert_eq!(ran(&k, "decoder", false, "Ctrl+Shift+1"), ["view.history"]);
         assert!(ran(&k, "decoder", false, "Ctrl+Alt+1").is_empty());
         // Ctrl+Shift+Enter without a key does not fall back to Ctrl+Enter.
@@ -827,7 +969,7 @@ mod tests {
     #[test]
     fn a_choice_takes_the_key_from_the_default() {
         let mut k = Keymap::default();
-        let c = chord("Ctrl+I");
+        let c = chord("Ctrl+T");
         assert_eq!(k.users(c, "workflow.scan"), ["intercept"]);
         k.set("workflow.scan", Some(c));
         assert_eq!(k.chord("workflow.scan"), Some(c));
@@ -852,7 +994,7 @@ mod tests {
         assert!(k.users(chord("Ctrl+S"), "agent.approve").is_empty());
         assert_eq!(
             k.users(chord("Ctrl+S"), "log"),
-            ["notes.save", "replay.save"]
+            ["notes.save", "queue.find", "replay.save"]
         );
         assert_eq!(
             k.users(chord("Ctrl+D"), "log"),
@@ -870,7 +1012,7 @@ mod tests {
             ("workflow.b", "Ctrl+J"),
             ("view.ext:jwt/editor", "Ctrl+1"),
         ]);
-        assert_eq!(k.chord("intercept"), Some(chord("Ctrl+I")));
+        assert_eq!(k.chord("intercept"), Some(chord("Ctrl+T")));
         assert_eq!(k.chord("log"), None);
         assert_eq!(k.chord("from.the.future"), None);
         assert_eq!(k.chord("workflow.a"), Some(chord("Ctrl+J")));
@@ -976,6 +1118,61 @@ mod tests {
             Chord::pressed(Key::K, Modifiers::COMMAND).unwrap().store(),
             "Ctrl+K"
         );
+    }
+
+    #[test]
+    fn conversions_have_the_keys_asked_for() {
+        let k = Keymap::default();
+        for (id, key) in [
+            ("url-encode", "Ctrl+U"),
+            ("url-decode", "Ctrl+Shift+U"),
+            ("html-encode", "Ctrl+H"),
+            ("html-decode", "Ctrl+Shift+H"),
+            ("base64-encode", "Ctrl+B"),
+            ("base64-decode", "Ctrl+Shift+B"),
+        ] {
+            assert_eq!(k.chord(&format!("{CONVERT}{id}")), Some(chord(key)), "{id}");
+        }
+        // The others are there to be given one.
+        assert!(k.knows("convert.hex-encode"));
+        assert_eq!(k.chord("convert.hex-encode"), None);
+    }
+
+    /// Everywhere but in Proxy, where the same key forwards.
+    #[test]
+    fn a_scope_can_leave_one_view_out() {
+        let not = &["!proxy"][..];
+        assert!(meet(not, ANY) && meet(ANY, not) && meet(not, not));
+        assert!(!meet(not, &["proxy"]) && !meet(&["proxy"], not));
+        assert!(meet(not, FLOW_VIEWS) && meet(&["proxy", "replay"], not));
+        let k = Keymap::default();
+        assert_eq!(k.users(chord("Ctrl+F"), "replay.save"), ["find"]);
+        assert_eq!(k.users(chord("Ctrl+F"), "queue.drop"), ["queue.forward"]);
+        let both = ["find", "queue.forward"];
+        assert_eq!(k.users(chord("Ctrl+F"), "log"), both);
+    }
+
+    /// The focused message editor looks for the key of the view it is in.
+    #[test]
+    fn the_editors_find_key_follows_the_view() {
+        let k = Keymap::default();
+        for (view, key, found) in [
+            ("replay", "Ctrl+F", true),
+            ("replay", "Ctrl+S", false),
+            ("proxy", "Ctrl+F", false),
+            ("proxy", "Ctrl+S", true),
+        ] {
+            let ctx = egui::Context::default();
+            set_find(&ctx, &k, view);
+            let input = egui::RawInput {
+                events: vec![press(key)],
+                ..Default::default()
+            };
+            let mut got = false;
+            let mut out = ctx.run_ui(input, |u| got |= take_find(u.ctx()));
+            out.textures_delta.clear();
+            assert_eq!(got, found, "{view} {key}");
+        }
     }
 
     #[test]

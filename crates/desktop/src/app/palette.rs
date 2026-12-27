@@ -1,4 +1,4 @@
-//! The Command Palette (Ctrl+Shift+P unless changed, or 🔍 beside **Aa**): type a few
+//! The Command Palette (Ctrl+P unless changed, or 🔍 beside **Aa**): type a few
 //! letters to find a view, an action on the selected flow or held message,
 //! a Replay session, a job or a project, and Enter to run it. The search
 //! is `crate::palette`; every command does what a button, tab or menu item

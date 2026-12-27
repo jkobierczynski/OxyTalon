@@ -11,8 +11,8 @@
 use egui::RichText;
 
 use super::workflow_menu::{Pick, Target};
-use super::{AMBER, App, View, view_id};
-use crate::keymap::{Capture, Chord, GROUP_WORKFLOWS, Keymap, VIEW, WORKFLOW};
+use super::{AMBER, App, ProxyPane, View, view_id};
+use crate::keymap::{CONVERT, Capture, Chord, GROUP_WORKFLOWS, Keymap, VIEW, WORKFLOW};
 
 /// A key asked for that other actions have.
 struct Conflict {
@@ -318,6 +318,7 @@ impl App {
             return;
         }
         let view = view_id(self.view).unwrap_or_default();
+        crate::keymap::set_find(ctx, &self.keymap, view);
         let typing = ctx.egui_wants_keyboard_input();
         let palette = self.palette.is_open();
         let dialog = ctx.memory(|m| m.top_modal_layer().is_some());
@@ -327,7 +328,10 @@ impl App {
             // The kill switch works over everything.
             "agents.stop" => true,
             "palette" => palette || !dialog,
-            "find" => !editor && !palette && !dialog,
+            "find" | "queue.find" => !editor && !palette && !dialog,
+            // The editor with the focus converts; other text fields keep
+            // these keys. What is left is told where they work.
+            id if id.starts_with(CONVERT) => !editor && !typing && !palette && !dialog,
             _ => !palette && !dialog,
         };
         let keys = &self.keymap;
@@ -342,18 +346,31 @@ impl App {
         if let Some(name) = id.strip_prefix(WORKFLOW) {
             return self.run_workflow(name);
         }
+        if id.starts_with(CONVERT) {
+            let title = self.keymap.title(id);
+            return self.log.info(format!(
+                "{title}: select text in a message you can edit first (Replay, Intercept, Decoder)"
+            ));
+        }
         match id {
             "palette" => self.toggle_palette(ctx),
             "shortcuts" => self.open_shortcuts(),
             "menu.customise" => self.open_customise(),
             "appearance" => self.toggle_appearance(),
             "find" => {
-                if self.view == View::Proxy {
-                    self.focus_icpt_filter = true;
-                } else {
-                    self.view = View::History;
-                    self.focus_filter = true;
-                }
+                self.view = View::History;
+                self.focus_filter = true;
+            }
+            "queue.find" => {
+                self.proxy_pane = ProxyPane::Intercept;
+                self.focus_icpt_filter = true;
+            }
+            // Nothing is forwarded that is not on screen.
+            id if id.starts_with("queue.") && self.proxy_pane != ProxyPane::Intercept => {
+                self.log.info(format!(
+                    "{}: go to Proxy › Intercept first",
+                    self.keymap.title(id)
+                ));
             }
             "view.search" => self.search_open(),
             "nav.back" => self.nav_back(1),
@@ -371,12 +388,11 @@ impl App {
             "queue.forward-all" => self.release_listed(false),
             "queue.drop-all" => self.release_listed(true),
             "replay.paste" => self.replay_paste(),
-            "queue.to-replay" => {
-                let request = |i: &oxytalon_api::pb::InterceptedItem| i.direction == "request";
-                if !self.held_decoded && self.held_item.as_ref().is_some_and(request) {
-                    self.held_to_replay();
-                }
+            "queue.to-replay" if self.held_is_sendable() => self.held_to_replay(),
+            "queue.to-intruder" if self.held_is_sendable() && self.modules.shows("fuzzer") => {
+                self.held_to_intruder();
             }
+            "replay.to-intruder" if self.modules.shows("fuzzer") => self.replay_to_intruder(),
             "history.select-all" => {
                 self.hist.selection = self.history.rows.iter().map(|r| r.id).collect();
             }
@@ -500,13 +516,19 @@ impl App {
         };
         let mut rows: Vec<Row> = Vec::new();
         for a in self.keymap.actions() {
-            let places: Vec<&str> = a.scope.iter().map(|v| tab_title(v)).collect();
+            let places: Vec<&str> = a
+                .scope
+                .iter()
+                .map(|v| tab_title(v.trim_start_matches('!')))
+                .collect();
+            let not = a.scope.first().is_some_and(|v| v.starts_with('!'));
             rows.push(Row {
                 id: a.id.clone(),
                 title: a.title.clone(),
                 group: a.group,
                 place: match places.as_slice() {
                     [] => String::new(),
+                    p if not => format!("not in {}", p.join(" and ")),
                     p => format!("in {}", p.join(" and ")),
                 },
                 missing: false,
@@ -647,15 +669,15 @@ mod tests {
     fn a_key_in_use_is_asked_about_and_changes_nothing() {
         let mut keys = Keymap::default();
         let mut ui = waiting("workflow.scan");
-        assert_eq!(ui.pressed(&keys, Capture::Pressed(chord("Ctrl+I"))), None);
+        assert_eq!(ui.pressed(&keys, Capture::Pressed(chord("Ctrl+T"))), None);
         let c = ui.conflict.take().expect("asked");
         assert_eq!(
             (c.id.as_str(), c.with),
             ("workflow.scan", vec!["intercept".into()])
         );
-        assert_eq!(keys.chord("intercept"), Some(chord("Ctrl+I")));
+        assert_eq!(keys.chord("intercept"), Some(chord("Ctrl+T")));
         // Going back to a default another action has now asks too.
-        keys.set("workflow.scan", Some(chord("Ctrl+I")));
+        keys.set("workflow.scan", Some(chord("Ctrl+T")));
         let back = keys.default_of("intercept").unwrap();
         assert_eq!(ui.want(&keys, "intercept".into(), back), None);
         assert_eq!(ui.conflict.unwrap().with, ["workflow.scan"]);
@@ -686,7 +708,7 @@ mod tests {
         for (text, found) in [
             ("", true),
             ("REPLAY send", true),
-            ("enter", true),
+            ("ctrl+", !cfg!(target_os = "macos")),
             ("drop", false),
         ] {
             ui.filter = text.into();
@@ -706,7 +728,7 @@ mod tests {
         ui.problem = Some("no".into());
         ui.conflict = Some(Conflict {
             id: "log".into(),
-            chord: chord("Ctrl+I"),
+            chord: chord("Ctrl+T"),
             with: vec!["intercept".into()],
         });
         let rows: Vec<Row> = keys

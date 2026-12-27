@@ -1697,6 +1697,46 @@ impl App {
         );
     }
 
+    /// Whether what is held is a request whose exact bytes are in the editor.
+    fn held_is_sendable(&self) -> bool {
+        let request = |i: &pb::InterceptedItem| i.direction == "request";
+        !self.held_decoded && self.held_item.as_ref().is_some_and(request)
+    }
+
+    /// An Intruder attack on the held request, as it is in the editor.
+    fn held_to_intruder(&mut self) {
+        let Some(it) = &self.held_item else { return };
+        let base = crate::client::FuzzBase {
+            label: String::new(),
+            url: format!("{}://{}:{}", it.scheme, url_host(&it.host), it.port),
+            sni: None,
+            http_version: it.http_version.clone(),
+            request: self.held_editor.bytes().to_vec(),
+        };
+        self.fuzz_bytes(format!("held request #{}", it.id), base);
+    }
+
+    /// An Intruder attack on the request Replay shows, a past send or the
+    /// draft.
+    fn replay_to_intruder(&mut self) {
+        let Some(s) = self.replay.as_ref().and_then(|r| r.session.clone()) else {
+            return;
+        };
+        let t = s.target.unwrap_or_default();
+        let label = match self.replay_sends.flow() {
+            Some(flow) => format!("replay send #{flow} of {}", s.name),
+            None => format!("replay session {} (#{})", s.name, s.id),
+        };
+        let base = crate::client::FuzzBase {
+            label: String::new(),
+            url: format!("{}://{}:{}", t.scheme, t.host, t.port),
+            sni: t.sni,
+            http_version: t.http_version,
+            request: self.replay_request_shown().bytes().to_vec(),
+        };
+        self.fuzz_bytes(label, base);
+    }
+
     /// Forward the held request on view, with its edits, and hold the
     /// response to it too.
     fn forward_and_hold_response(&mut self) {
@@ -4101,6 +4141,21 @@ impl App {
             {
                 self.held_to_replay();
             }
+            if self.modules.shows("fuzzer")
+                && ui
+                    .add_enabled(
+                        ready && is_request && !self.held_decoded,
+                        egui::Button::new("Send to Intruder"),
+                    )
+                    .on_hover_text(self.keymap.tip(
+                        "Load the bytes in the editor into Intruder. The held request stays held.",
+                        "queue.to-intruder",
+                    ))
+                    .on_disabled_hover_text("Only for held requests, and with Decoded off")
+                    .clicked()
+            {
+                self.held_to_intruder();
+            }
             if modified {
                 ui.label(RichText::new("edited: plain Forward discards the edits").color(AMBER));
             }
@@ -4781,24 +4836,14 @@ impl App {
                     .save_replay(s.id, self.replay_editor.bytes().to_vec());
             }
             if ui
-                .button("Fuzz")
-                .on_hover_text("Load the request shown into Intruder")
+                .button("Send to Intruder")
+                .on_hover_text(
+                    self.keymap
+                        .tip("Load the request shown into Intruder", "replay.to-intruder"),
+                )
                 .clicked()
             {
-                let t = s.target.clone().unwrap_or_default();
-                self.fuzz_bytes(
-                    match past {
-                        Some(flow) => format!("replay send #{flow} of {}", s.name),
-                        None => format!("replay session {} (#{})", s.name, s.id),
-                    },
-                    crate::client::FuzzBase {
-                        label: String::new(),
-                        url: format!("{}://{}:{}", t.scheme, t.host, t.port),
-                        sni: t.sni,
-                        http_version: t.http_version,
-                        request: self.replay_request_shown().bytes().to_vec(),
-                    },
-                );
+                self.replay_to_intruder();
             }
             self.replay_browser_menu(ui, s.id);
             if ui
