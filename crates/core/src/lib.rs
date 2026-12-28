@@ -55,6 +55,7 @@ pub mod fuzz_run;
 pub mod graphql_scan;
 pub mod grpc;
 pub mod grpc_reflect;
+pub mod hide;
 pub mod highlight;
 mod hooks;
 pub mod import;
@@ -1204,6 +1205,17 @@ impl Engine {
         offset: u64,
         decoded: bool,
     ) -> Result<FlowDetail, Error> {
+        self.flow_view(id, max_bytes, offset, decoded, None)
+    }
+
+    fn flow_view(
+        &self,
+        id: i64,
+        max_bytes: usize,
+        offset: u64,
+        decoded: bool,
+        hide: Option<&hide::Hider>,
+    ) -> Result<FlowDetail, Error> {
         let max = match max_bytes {
             0 => DEFAULT_FLOW_BYTES,
             n => n.min(MAX_FLOW_BYTES),
@@ -1215,7 +1227,8 @@ impl Engine {
             let head = std::mem::take(&mut m.head);
             // Only read the blob if the requested range reaches into it, or
             // the decoded view needs it.
-            let body = if offset < m.body_len || (decoded && m.body_len > 0) {
+            let whole = decoded || hide.is_some();
+            let body = if offset < m.body_len || (whole && m.body_len > 0) {
                 reader.body(m.body_hash.as_deref())?
             } else {
                 Vec::new()
@@ -1228,7 +1241,7 @@ impl Engine {
             } else {
                 (None, None)
             };
-            Ok(MessageDetail {
+            let mut detail = MessageDetail {
                 head: Part::slice(&head, offset, max),
                 body: body_part,
                 content_type: m.content_type.clone(),
@@ -1237,7 +1250,11 @@ impl Engine {
                 decoded_body,
                 decoding,
                 trailers: std::mem::take(&mut m.trailers),
-            })
+            };
+            if let Some(h) = hide {
+                hide::hide_message(h, self, (&head, &body), &mut detail, offset, max);
+            }
+            Ok(detail)
         };
         let request = detail(&mut flow.request)?;
         let response = flow.response.as_mut().map(detail).transpose()?;

@@ -117,6 +117,7 @@ pub struct OrganizerUi {
     // Export.
     markdown: bool,
     no_exchanges: bool,
+    export_credentials: bool,
     export_path: String,
     save: Option<SaveForm>,
     error: Option<String>,
@@ -155,6 +156,7 @@ impl Default for OrganizerUi {
             confirm: None,
             markdown: true,
             no_exchanges: false,
+            export_credentials: false,
             export_path: crate::config::default_export_path("oxytalon-organizer.md")
                 .display()
                 .to_string(),
@@ -309,6 +311,7 @@ impl OrganizerUi {
             "filter": self.filter(),
             "format": if self.markdown { "markdown" } else { "json" },
             "no_exchanges": self.no_exchanges,
+            "include_credentials": self.export_credentials,
         })
     }
 }
@@ -756,10 +759,12 @@ impl App {
                 }
             }
             ui.checkbox(&mut o.no_exchanges, "without requests and responses")
-                .on_hover_text(
-                    "Metadata, links and notes only. Exchanges carry cookies and tokens as captured",
-                );
-            ui.add(egui::TextEdit::singleline(&mut o.export_path).desired_width(crate::panes::z(260.0)));
+                .on_hover_text("Metadata, links and notes only");
+            super::hidden::switch(ui, &mut o.export_credentials);
+            ui.add(
+                egui::TextEdit::singleline(&mut o.export_path)
+                    .desired_width(crate::panes::z(260.0)),
+            );
             if ui
                 .add_enabled(
                     !o.export_path.trim().is_empty(),
@@ -771,6 +776,7 @@ impl App {
                 .clicked()
             {
                 let (spec, path) = (o.export_spec(), PathBuf::from(o.export_path.trim()));
+                o.export_credentials = false;
                 act = Some(Box::new(move |a| a.backend.organizer_export(spec, path)));
             }
         });

@@ -454,6 +454,7 @@ struct SaveForm {
     has_response: bool,
     part: SavePart,
     path: String,
+    credentials: bool,
 }
 
 struct CommentForm {
@@ -543,6 +544,8 @@ fn path_clause(f: &pb::FlowSummary) -> String {
 }
 
 pub(super) struct HistoryUi {
+    /// Copied requests and responses keep their credentials.
+    pub copy_credentials: bool,
     pub widths: Vec<f32>,
     pub shown: Vec<bool>,
     pub resize_from: f32,
@@ -604,6 +607,7 @@ impl HistoryUi {
             .take(MAX_EXT_COLUMNS)
             .collect();
         HistoryUi {
+            copy_credentials: false,
             widths: COLS.iter().map(|c| c.width).collect(),
             shown: shown_from(columns),
             resize_from: 0.0,
@@ -1152,7 +1156,8 @@ impl App {
             .on_disabled_hover_text(format!("Copy at most {MAX_COPY_FLOWS} flows at a time"))
             .clicked()
         {
-            self.backend.flow_copy(ids.to_vec(), CopyAs::Curl);
+            self.backend
+                .flow_copy(ids.to_vec(), CopyAs::Curl, self.hist.copy_credentials);
             ui.close();
         }
         ui.add_enabled_ui(!too_many, |ui| {
@@ -1166,10 +1171,13 @@ impl App {
                     let ok =
                         how != CopyAs::Response || many || row.is_some_and(|r| r.status.is_some());
                     if ui.add_enabled(ok, egui::Button::new(label)).clicked() {
-                        self.backend.flow_copy(ids.to_vec(), how);
+                        self.backend
+                            .flow_copy(ids.to_vec(), how, self.hist.copy_credentials);
                         ui.close();
                     }
                 }
+                ui.separator();
+                super::hidden::switch(ui, &mut self.hist.copy_credentials);
             });
         });
     }
@@ -1237,7 +1245,7 @@ impl App {
         self.history_copy_items(ui, &[id], Some(row));
         if ui
             .button("Save raw to file…")
-            .on_hover_text("The bytes as captured: request, response or both")
+            .on_hover_text("The request, the response or both")
             .clicked()
         {
             let part = SavePart::Request;
@@ -1246,6 +1254,7 @@ impl App {
                 has_response: row.status.is_some(),
                 part,
                 path: save_path(id, part),
+                credentials: false,
             });
             ui.close();
         }
@@ -1388,6 +1397,9 @@ impl App {
                             .desired_width(crate::panes::z(360.0)),
                     );
                 });
+                super::hidden::switch(ui, &mut form.credentials).on_hover_text(
+                    "On: exactly the bytes as captured. Off: a compressed body is written decoded",
+                );
                 ui.label(RichText::new("On this machine; an existing file is replaced.").weak());
                 ui.horizontal(|ui| {
                     let ok = !form.path.trim().is_empty();
@@ -1403,13 +1415,20 @@ impl App {
                 done.get_or_insert(false);
             }
             if let Some(save) = done {
-                let SaveForm { id, part, path, .. } = self.hist.save.take().expect("open");
+                let SaveForm {
+                    id,
+                    part,
+                    path,
+                    credentials,
+                    ..
+                } = self.hist.save.take().expect("open");
                 if save {
                     self.backend.flow_save(
                         id,
                         PathBuf::from(path.trim()),
                         part != SavePart::Response,
                         part != SavePart::Request,
+                        credentials,
                     );
                 }
             }
@@ -1542,6 +1561,7 @@ mod tests {
         let page = |h: &mut state::History, ids: &[i64], next: Option<i64>| {
             let req = h.poll().expect("a page request");
             let reply = pb::QueryFlowsReply {
+                hidden: None,
                 flows: ids
                     .iter()
                     .map(|&id| pb::FlowSummary {
@@ -1565,6 +1585,7 @@ mod tests {
         h.on_page(
             &req,
             pb::QueryFlowsReply {
+                hidden: None,
                 flows: vec![pb::FlowSummary {
                     id: 7,
                     ..Default::default()

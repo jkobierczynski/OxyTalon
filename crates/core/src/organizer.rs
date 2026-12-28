@@ -20,6 +20,7 @@ pub use oxytalon_store::{
 use serde::{Deserialize, Serialize};
 
 use crate::compare::{CompareOptions, CompareReport};
+use crate::hide::{Hidden, Hider};
 use crate::{Engine, EventKind};
 
 /// Default bytes of each request and response body in an export.
@@ -101,6 +102,9 @@ pub struct ExportSpec {
     /// Leave out requests and responses (metadata, links and notes only).
     #[serde(default)]
     pub no_exchanges: bool,
+    /// Write credentials as they are instead of hiding them.
+    #[serde(default)]
+    pub include_credentials: bool,
     /// Bytes of each body; 0 means [`DEFAULT_EXPORT_BODY`].
     #[serde(default)]
     pub max_body: usize,
@@ -124,6 +128,9 @@ pub struct OrganizerExport {
     pub exported_ms: i64,
     pub collection: Option<OrganizerCollection>,
     pub filter: OrganizerFilter,
+    /// Absent when they were asked for.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub hidden: Option<Hidden>,
     pub items: Vec<ExportedItem>,
 }
 
@@ -265,9 +272,10 @@ impl Engine {
     }
 
     /// The items a filter selects, with their notes and (unless left out)
-    /// their requests and responses as text.
+    /// their requests and responses as text. Credentials are hidden unless
+    /// they are asked for.
     pub fn organizer_export_data(&self, spec: &ExportSpec) -> Result<OrganizerExport, Error> {
-        let collection = spec
+        let mut collection = spec
             .filter
             .collection
             .as_deref()
@@ -285,10 +293,15 @@ impl Engine {
         // A document reads in the order evidence was saved.
         items.sort_by_key(|i| i.id);
         let mut out = Vec::with_capacity(items.len());
-        for item in items {
-            let note_log = self.organizer_item(item.id)?.notes;
+        let hider = (!spec.include_credentials).then(|| self.hider());
+        for mut item in items {
+            let mut note_log = self.organizer_item(item.id)?.notes;
+            if let Some(h) = &hider {
+                h.value_of(&mut item)?;
+                h.value_of(&mut note_log)?;
+            }
             let (request, response) = match (spec.no_exchanges, item.flow_id) {
-                (false, Some(f)) => self.exchange_text(f, max)?,
+                (false, Some(f)) => self.exchange_text(f, max, hider.as_ref())?,
                 _ => (None, None),
             };
             out.push(ExportedItem {
@@ -298,16 +311,31 @@ impl Engine {
                 response,
             });
         }
+        let mut shown = spec.filter.clone();
+        if let Some(h) = &hider {
+            h.value_of(&mut shown)?;
+        }
+        if let (Some(h), Some(c)) = (&hider, &mut collection) {
+            h.string(&mut c.name);
+            if let Some(s) = &mut c.description {
+                h.string(s);
+            }
+        }
         Ok(OrganizerExport {
             exported_ms: now_ms(),
             collection,
-            filter: spec.filter.clone(),
+            filter: shown,
+            hidden: hider.map(|h| h.said()),
             items: out,
         })
     }
 
-    /// [`Self::organizer_export_data`], formatted, with the number of items.
-    pub fn organizer_export(&self, spec: &ExportSpec) -> Result<(String, usize), Error> {
+    /// [`Self::organizer_export_data`], formatted, with the number of items
+    /// and what was hidden.
+    pub fn organizer_export(
+        &self,
+        spec: &ExportSpec,
+    ) -> Result<(String, usize, Option<Hidden>), Error> {
         let data = self.organizer_export_data(spec)?;
         let out = match spec.format {
             ExportFormat::Json => {
@@ -322,15 +350,16 @@ impl Engine {
                 MAX_EXPORT_BYTES >> 20
             )));
         }
-        Ok((out, data.items.len()))
+        Ok((out, data.items.len(), data.hidden))
     }
 
     fn exchange_text(
         &self,
         flow: i64,
         max: usize,
+        hide: Option<&Hider>,
     ) -> Result<(Option<String>, Option<String>), Error> {
-        let d = match self.get_flow_view(flow, max, 0, true) {
+        let d = match self.flow_view(flow, max, 0, true, hide) {
             Ok(d) => d,
             // A flow deleted since (a closed engagement): export the rest.
             Err(e) if e.code == oxytalon_model::ErrorCode::NotFound => return Ok((None, None)),

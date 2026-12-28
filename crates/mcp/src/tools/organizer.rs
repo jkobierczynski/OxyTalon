@@ -176,12 +176,13 @@ pub(super) fn tools() -> Vec<Tool> {
         ro(
             "organizer_export",
             "Export Organizer items",
-            "Export a collection (or the items the filters select) as Markdown (default) or JSON: each item's metadata, links, tags, note log and, unless no_exchanges, its request and response as text. Cut at 16 KiB here (narrow with the filters, no_exchanges or max_body); a person exports everything with `oxytalon organizer export`.",
+            "Export a collection (or the items the filters select) as Markdown (default) or JSON: each item's metadata, links, tags, note log and, unless no_exchanges, its request and response as text. Credentials are hidden unless include_credentials asks for them. Cut at 16 KiB here (narrow with the filters, no_exchanges or max_body); a person exports everything with `oxytalon organizer export`.",
             obj(
                 merge(
                     json!({
                         "format": { "type": "string", "enum": ["markdown", "json"] },
                         "no_exchanges": { "type": "boolean" },
+                        "include_credentials": { "type": "boolean", "description": "Give cookies, tokens and passwords as they are. Default false." },
                         "max_body": { "type": "integer", "minimum": 1, "maximum": 524288, "description": "Bytes of each body (default 1024 here)." }
                     }),
                     filter_props(),
@@ -407,6 +408,7 @@ async fn export(ctx: &Ctx, a: &Args<'_>) -> R {
         "filter": filter(a, 0)?,
         "format": a.str("format")?.unwrap_or_else(|| "markdown".into()),
         "no_exchanges": a.flag("no_exchanges")?,
+        "include_credentials": a.flag("include_credentials")?,
         "max_body": a.uint("max_body")?.unwrap_or(1024),
     });
     let r = ctx
@@ -422,6 +424,7 @@ async fn export(ctx: &Ctx, a: &Args<'_>) -> R {
         "bytes": r.content.len(),
         "cut": cut,
         "content": clip(&r.content, MAX_EXPORT),
+        "credentials_hidden": r.hidden.map(|h| h.credentials),
         "note": NOTE,
     }))
 }

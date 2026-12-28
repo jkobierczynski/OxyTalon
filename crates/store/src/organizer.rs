@@ -106,7 +106,7 @@ pub struct OrganizerLink {
 }
 
 /// A note in an item's log.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct OrganizerNote {
     pub id: i64,
     pub created_ms: i64,
@@ -115,7 +115,7 @@ pub struct OrganizerNote {
 }
 
 /// A saved item, as listed.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct OrganizerItem {
     pub id: i64,
     pub created_ms: i64,

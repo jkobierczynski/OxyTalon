@@ -82,6 +82,7 @@ pub(super) async fn call(ctx: &Ctx, _name: &str, a: &Args<'_>) -> R {
     let r = ctx
         .client()
         .search_flow_bodies(ctx.req(pb::SearchFlowBodiesRequest {
+            hide_credentials: false,
             ids,
             filter,
             max_flows: u32_of("max_flows", 200)?,

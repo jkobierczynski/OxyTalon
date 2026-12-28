@@ -10,6 +10,7 @@ use oxytalon_api::{Client, pb};
 use oxytalon_model::Error;
 use serde_json::{Map, Value, json};
 
+use super::hidden::Credentials;
 use super::{Output, st};
 
 /// How often a search that watches looks for what came in.
@@ -114,6 +115,8 @@ pub(crate) enum SearchCmd {
         /// Add the whole request and response of each result, in Base64.
         #[arg(long)]
         messages: bool,
+        #[command(flatten)]
+        credentials: Credentials,
     },
     /// Run a saved search again.
     Run {
@@ -212,11 +215,13 @@ pub(crate) async fn search(cmd: SearchCmd, c: &mut Client, out: &Output) -> Resu
             out: file,
             per_kind,
             messages,
+            credentials,
         } => {
             let r = json!({
                 "search": what.json(),
                 "per_kind": per_kind,
                 "messages": messages,
+                "include_credentials": credentials.include,
             });
             let v = read(c.export_search(req(&r)).await.map_err(st)?)?;
             write_export(&v, &file, out)
@@ -316,6 +321,7 @@ async fn save(
 fn write_export(v: &Value, file: &std::path::Path, out: &Output) -> Result<(), Error> {
     let content = text(&v["content"]);
     let complete = v["complete"] == true;
+    super::hidden::told_json(v);
     for n in v["notes"].as_array().into_iter().flatten() {
         eprintln!("{}", text(n));
     }

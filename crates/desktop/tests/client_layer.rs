@@ -12,7 +12,7 @@ use std::time::{Duration, Instant};
 use oxytalon_api::pb;
 use oxytalon_core::SystemScopeSource;
 use oxytalon_desktop::bytes::ByteBuffer;
-use oxytalon_desktop::client::{Backend, ConnState, DomKind, FlowPurpose, Msg, Reply};
+use oxytalon_desktop::client::{Backend, ConnState, CopyAs, DomKind, FlowPurpose, Msg, Reply};
 use oxytalon_desktop::state::{History, InterceptQueue};
 use oxytalon_model::scope::SystemScope;
 
@@ -3825,18 +3825,31 @@ fn finding_verification_through_the_client_layer() {
         matches!(m, Msg::Conn(ConnState::Connected)).then_some(())
     });
 
-    // How to reproduce: the request that showed it, credentials hidden on
-    // request.
-    let p = answer(h.backend.findings_json(
-        FindingsCall::Proof,
-        serde_json::json!({ "finding_id": id, "redact": true }),
-    ));
+    // How to reproduce: the request that showed it, credentials hidden
+    // unless they are asked for.
+    let p = answer(
+        h.backend
+            .findings_json(FindingsCall::Proof, serde_json::json!({ "finding_id": id })),
+    );
     assert_eq!(p["kind"], "evidence", "{p}");
     assert_eq!(p["request"]["method"], "GET");
     let raw = p["request"]["raw"].as_str().unwrap();
     assert!(raw.starts_with("GET /page?q=1"), "{raw}");
     assert!(!raw.contains("secret"), "{raw}");
     assert!(p["request"]["curl"].as_str().unwrap().contains("curl"));
+
+    // So with a copied command: it says so, and has them when asked.
+    let flow = p["request"]["flow_id"].as_i64().unwrap();
+    for include in [false, true] {
+        h.backend.flow_copy(vec![flow], CopyAs::Curl, include);
+        let (text, what) = h.reply("copied", |r| match r {
+            Reply::Copy(text, what) => Some((text.clone(), what.clone())),
+            _ => None,
+        });
+        assert!(text.starts_with("curl"), "{text}");
+        assert_eq!(text.contains("secret"), include, "{text}");
+        assert_eq!(what.contains("hidden"), !include, "{what}");
+    }
 
     // Suppress similar: a rule for the check on the host, nothing saved.
     let s = answer(h.backend.findings_json(

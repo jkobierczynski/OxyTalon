@@ -1950,6 +1950,7 @@ async fn flows_query(ctx: &Ctx, a: &Args<'_>) -> R {
     let r = ctx
         .client()
         .query_flows(ctx.req(pb::QueryFlowsRequest {
+            hide_credentials: false,
             query: a.str("query")?.unwrap_or_default(),
             limit,
             after_id: a.int("after_id")?,
@@ -2083,6 +2084,7 @@ async fn flow_get(ctx: &Ctx, a: &Args<'_>) -> R {
     let f = ctx
         .client()
         .get_flow(ctx.req(pb::GetFlowRequest {
+            hide_credentials: false,
             id,
             max_bytes,
             offset,
@@ -2511,6 +2513,7 @@ async fn decided_result(ctx: &Ctx, ap: &pb::Approval, max_bytes: u32) -> R {
         let f = ctx
             .client()
             .get_flow(ctx.req(pb::GetFlowRequest {
+                hide_credentials: false,
                 id: flow_id,
                 max_bytes,
                 offset: 0,

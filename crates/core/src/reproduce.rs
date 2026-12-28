@@ -9,7 +9,7 @@ use base64::Engine as _;
 use oxytalon_active::verify::Proof;
 use oxytalon_http::{DecodeLimits, curl, decode_message};
 use oxytalon_model::Error;
-use oxytalon_scan::redact::{redact_request_head, redact_secrets};
+use oxytalon_scan::redact::redact_secrets;
 use oxytalon_scan::report::{
     MAX_CURL_REQUEST, MAX_REPRO_REQUEST, ReproAttachment, ReproRequest, ReproVerification,
     Reproduction,
@@ -18,15 +18,16 @@ use oxytalon_store::{Attachment, Finding, FlowReader, Store, Verification};
 use serde::Deserialize;
 
 use crate::Engine;
+use crate::hide::{Hidden, Hider};
 
 /// A `GetFindingProof` request (JSON).
 #[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct FindingProofReq {
     pub finding_id: i64,
-    /// Hide credentials (cookies, Authorization, recognised secrets).
+    /// Show credentials as they are instead of hiding them.
     #[serde(default)]
-    pub redact: bool,
+    pub include_credentials: bool,
 }
 
 /// A `ListFindingAttachments` request (JSON).
@@ -41,6 +42,9 @@ pub struct FindingAttachmentsReq {
 #[serde(deny_unknown_fields)]
 pub struct FindingAttachmentReq {
     pub id: i64,
+    /// Give a text with its credentials instead of hiding them.
+    #[serde(default)]
+    pub include_credentials: bool,
 }
 
 impl Engine {
@@ -55,20 +59,45 @@ impl Engine {
         Ok(serde_json::json!({ "finding_id": req.finding_id, "attachments": list }))
     }
 
-    /// One attachment with its bytes (base64). A read.
+    /// One attachment with its bytes (base64), credentials hidden unless
+    /// they are asked for. In a picture none can be found: `note` says so.
+    /// A read.
     pub fn finding_attachment_json(
         &self,
         req: &FindingAttachmentReq,
     ) -> Result<serde_json::Value, Error> {
-        let (a, bytes) = self.store().finding_attachment(req.id)?;
+        let (a, mut bytes) = self.store().finding_attachment(req.id)?;
+        let mut notes = Vec::new();
+        if !req.include_credentials {
+            if std::str::from_utf8(&bytes).is_ok() {
+                let h = self.hider();
+                bytes = h.bytes(&bytes);
+                notes = h.said().notes;
+            } else {
+                notes.push(format!(
+                    "this is {}: credentials it shows cannot be hidden, so look at it before you share it",
+                    a.media_type
+                ));
+            }
+        }
         Ok(serde_json::json!({
             "attachment": a,
             "data": base64::engine::general_purpose::STANDARD.encode(bytes),
+            "notes": notes,
         }))
     }
 
     /// How to reproduce finding `id`. A read: nothing is sent or stored.
-    pub fn reproduction(&self, id: i64, redact: bool) -> Result<Reproduction, Error> {
+    pub fn reproduction(&self, id: i64, credentials: bool) -> Result<Reproduction, Error> {
+        Ok(self.reproduce(id, credentials)?.0)
+    }
+
+    fn reproduce(
+        &self,
+        id: i64,
+        credentials: bool,
+    ) -> Result<(Reproduction, Option<Hidden>), Error> {
+        let hider = (!credentials).then(|| self.hider());
         let (finding, proof, last, extra) = {
             let store = self.store();
             let detail = store.finding(id)?;
@@ -82,15 +111,28 @@ impl Engine {
             )
         };
         let reader = self.reader();
-        let mut r = reproduction_of(&reader, &finding, proof.as_deref(), last.as_ref(), redact);
+        let mut r = reproduction_of(
+            &reader,
+            &finding,
+            proof.as_deref(),
+            last.as_ref(),
+            hider.as_ref(),
+        );
         (r.steps, r.attachments) = extra;
-        Ok(r)
+        if let Some(h) = &hider {
+            h.value_of(&mut r)?;
+        }
+        Ok((r, hider.map(|h| h.said())))
     }
 
     /// [`Engine::reproduction`] as JSON, for the API.
     pub fn finding_proof_json(&self, req: &FindingProofReq) -> Result<serde_json::Value, Error> {
-        let r = self.reproduction(req.finding_id, req.redact)?;
-        serde_json::to_value(r).map_err(|e| Error::internal(e.to_string()))
+        let (r, hidden) = self.reproduce(req.finding_id, req.include_credentials)?;
+        let mut v = serde_json::to_value(r).map_err(|e| Error::internal(e.to_string()))?;
+        if let Some(h) = hidden {
+            v["hidden"] = serde_json::json!(h);
+        }
+        Ok(v)
     }
 
     /// Reproductions of `findings` for a report (credentials redacted).
@@ -108,12 +150,14 @@ impl Engine {
                 stored.push((proof, last, extra));
             }
         }
+        let hider = self.hider();
         let reader = self.reader();
         Ok(findings
             .iter()
             .zip(stored)
             .map(|(f, (proof, last, extra))| {
-                let mut r = reproduction_of(&reader, f, proof.as_deref(), last.as_ref(), true);
+                let mut r =
+                    reproduction_of(&reader, f, proof.as_deref(), last.as_ref(), Some(&hider));
                 (r.steps, r.attachments) = extra;
                 (f.id, r)
             })
@@ -165,7 +209,7 @@ fn reproduction_of(
     f: &Finding,
     proof_json: Option<&str>,
     last: Option<&Verification>,
-    redact: bool,
+    hide: Option<&Hider>,
 ) -> Reproduction {
     let proof = proof_json.and_then(|j| serde_json::from_str::<Proof>(j).ok());
     let request = f
@@ -173,7 +217,7 @@ fn reproduction_of(
         .flow_id
         .or(f.last_flow_id)
         .or(f.first_flow_id)
-        .and_then(|id| request_of(reader, id, redact));
+        .and_then(|id| request_of(reader, id, hide));
     let last_verification = last.map(|v| ReproVerification {
         ts_ms: v.ts_ms,
         trigger: v.trigger.as_str().to_string(),
@@ -224,7 +268,7 @@ fn evidence_look_for(f: &Finding) -> String {
 }
 
 /// The stored request of flow `id`, as text and curl.
-fn request_of(reader: &FlowReader, id: i64, redact: bool) -> Option<ReproRequest> {
+fn request_of(reader: &FlowReader, id: i64, hide: Option<&Hider>) -> Option<ReproRequest> {
     let flow = reader.flow(id).ok()?;
     let mut body = reader.body(flow.request.body_hash.as_deref()).ok()?;
     let head = flow.request.head.clone();
@@ -241,16 +285,11 @@ fn request_of(reader: &FlowReader, id: i64, redact: bool) -> Option<ReproRequest
             dechunked = true;
         }
     }
-    let (head, body) = if redact {
-        (
-            redact_request_head(&String::from_utf8_lossy(&head)).into_bytes(),
-            redact_secrets(&String::from_utf8_lossy(&body))
-                .into_owned()
-                .into_bytes(),
-        )
-    } else {
-        (head, body)
-    };
+    let (mut head, mut target) = (head, flow.target.clone());
+    if let Some(h) = hide {
+        (head, body) = (h.bytes(&head), h.bytes(&body));
+        h.string(&mut target);
+    }
     let http_version = flow.http_version.as_str();
     let r = curl::Request {
         scheme: flow.scheme.as_str(),
@@ -258,7 +297,7 @@ fn request_of(reader: &FlowReader, id: i64, redact: bool) -> Option<ReproRequest
         port: u32::from(flow.port),
         http_version,
         method: &flow.method,
-        target: &flow.target,
+        target: &target,
         head: &head,
         body: &body,
         dechunked,
@@ -282,6 +321,6 @@ fn request_of(reader: &FlowReader, id: i64, redact: bool) -> Option<ReproRequest
         raw,
         truncated,
         curl,
-        redacted: redact,
+        redacted: hide.is_some(),
     })
 }

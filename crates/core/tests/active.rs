@@ -1292,7 +1292,7 @@ async fn findings_are_verified_before_they_are_recorded() {
 
     // How to reproduce it: the attack request, what to look for, the
     // control and the verification. A read: nothing is sent.
-    let rep = engine.reproduction(f[0].id, false).unwrap();
+    let rep = engine.reproduction(f[0].id, true).unwrap();
     assert_eq!(rep.kind, "error", "{rep:?}");
     let q = rep.request.as_ref().expect("the attack request");
     assert!(q.raw.starts_with("GET /vuln/item?id="), "{q:?}");
@@ -1311,7 +1311,7 @@ async fn findings_are_verified_before_they_are_recorded() {
     let json = engine
         .finding_proof_json(&oxytalon_core::reproduce::FindingProofReq {
             finding_id: f[0].id,
-            redact: true,
+            include_credentials: false,
         })
         .unwrap();
     assert_eq!(json["request"]["redacted"], true, "{json}");

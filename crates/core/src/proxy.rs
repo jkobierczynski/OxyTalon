@@ -118,8 +118,18 @@ impl Engine {
     /// The CA certificate and its private key (PKCS#8 PEM), to reuse the CA
     /// elsewhere. Person-only; audited `ca.export_key` with the
     /// certificate's SHA-256, never the key.
-    pub fn export_ca_key(&self, actor: &Origin) -> Result<(String, String), Error> {
+    pub fn export_ca_key(
+        &self,
+        actor: &Origin,
+        confirmed: bool,
+    ) -> Result<(String, String), Error> {
         crate::agent::human_only(actor, "export the CA private key")?;
+        if !confirmed {
+            return Err(Error::invalid(
+                "who has the CA's private key can read and change the traffic of every browser \
+                 that trusts it: confirm the export",
+            ));
+        }
         let ca = self.ca()?;
         self.store().append_audit(
             actor,

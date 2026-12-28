@@ -12,6 +12,7 @@ use oxytalon_model::Error;
 use serde_json::{Value, json};
 
 use super::compare::{OptionArgs, human_report, report_from};
+use super::hidden::Credentials;
 use super::session::when;
 use super::{Output, clip, st};
 
@@ -225,6 +226,8 @@ pub(crate) enum OrganizerCmd {
         max_body: usize,
         #[command(flatten)]
         filter: FilterArgs,
+        #[command(flatten)]
+        credentials: Credentials,
     },
 }
 
@@ -596,6 +599,7 @@ pub(crate) async fn organizer(
             no_exchanges,
             max_body,
             mut filter,
+            credentials,
         } => {
             if name.is_some() {
                 filter.collection = name;
@@ -605,6 +609,7 @@ pub(crate) async fn organizer(
                 "format": if format == "json" { "json" } else { "markdown" },
                 "no_exchanges": no_exchanges,
                 "max_body": max_body,
+                "include_credentials": credentials.include,
             });
             let r = c
                 .organizer_export(pb::OrganizerExportRequest {
@@ -613,6 +618,7 @@ pub(crate) async fn organizer(
                 .await
                 .map_err(st)?
                 .into_inner();
+            super::hidden::told(r.hidden.as_ref());
             match (file.as_os_str() != "-").then_some(file) {
                 Some(path) => {
                     std::fs::write(&path, &r.content).map_err(|e| {

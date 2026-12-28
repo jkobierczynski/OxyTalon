@@ -238,6 +238,7 @@ fn the_table_exports_as_csv_and_json_lines() {
             format,
             max,
             oldest_first: true,
+            include_credentials: true,
             ..ExportReq::default()
         })
         .unwrap()

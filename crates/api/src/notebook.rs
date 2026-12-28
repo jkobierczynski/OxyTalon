@@ -70,6 +70,9 @@ pub async fn export(c: &mut Client, mut filter: Value, file: &Path) -> Result<Va
     wrote(file, std::fs::write(file, content))?;
     let mut out =
         json!({ "file": file, "notes": v["notes"], "bytes": content.len(), "pictures": 0 });
+    if !v["hidden"].is_null() {
+        out["hidden"] = v["hidden"].clone();
+    }
     let pictures: Vec<i64> = v["pictures"]
         .as_array()
         .into_iter()

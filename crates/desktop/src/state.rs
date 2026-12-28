@@ -655,6 +655,7 @@ mod tests {
 
     fn page(ids: &[i64], next: Option<i64>) -> pb::QueryFlowsReply {
         pb::QueryFlowsReply {
+            hidden: None,
             flows: ids.iter().map(|&i| summary(i)).collect(),
             next_after_id: next,
         }
@@ -804,6 +805,7 @@ mod tests {
     #[test]
     fn new_flows_find_their_place_in_a_sorted_list() {
         let keyed = |rows: &[(i64, &str)], next| pb::QueryFlowsReply {
+            hidden: None,
             flows: rows
                 .iter()
                 .map(|&(id, key)| pb::FlowSummary {

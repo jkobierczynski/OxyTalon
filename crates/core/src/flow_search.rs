@@ -14,6 +14,7 @@ use oxytalon_store::{FlowRecord, StoredMessage};
 use regex::bytes::{Regex, RegexBuilder};
 
 use crate::Engine;
+use crate::hide::{Hidden, Hider};
 
 /// Flows searched per call by default when a filter selects them.
 pub const DEFAULT_FLOWS: usize = 20;
@@ -110,6 +111,9 @@ pub struct SearchSpec {
     pub parts: Vec<SearchPart>,
     /// Search bodies as captured instead of decoded.
     pub raw: bool,
+    /// Hide credentials in what is given back. They are searched all the
+    /// same, and offsets are those of the bytes as they are.
+    pub hide_credentials: bool,
     /// Context bytes on each side (0: [`DEFAULT_CONTEXT`], or
     /// [`DEFAULT_LINE_CONTEXT`] with `context_lines`).
     pub context_bytes: usize,
@@ -175,6 +179,8 @@ pub struct SearchResult {
     pub flows: Vec<FlowHits>,
     /// The filter selected more flows than `max_flows`.
     pub flows_limited: bool,
+    /// When credentials were to be hidden.
+    pub hidden: Option<Hidden>,
 }
 
 /// The compiled pattern and the bounds of one call.
@@ -186,6 +192,7 @@ pub struct Searcher {
     skip: usize,
     max_match: usize,
     group: usize,
+    hide: Option<Hider>,
 }
 
 impl Searcher {
@@ -244,6 +251,7 @@ impl Searcher {
                 n => n.min(MAX_MATCH_BYTES),
             },
             group: spec.group,
+            hide: None,
         })
     }
 
@@ -289,6 +297,10 @@ impl Searcher {
             scanned = m.start();
             let (start, end) = self.window(hay, m.start(), m.end());
             let cut = m.len().min(self.max_match);
+            let shown = |from: usize, to: usize| match &self.hide {
+                Some(h) => h.part(hay, from, to),
+                None => hay[from..to].to_vec(),
+            };
             out.matches.push(BodyMatch {
                 flow_id,
                 part: part.name(),
@@ -296,14 +308,14 @@ impl Searcher {
                 length: m.len() as u64,
                 line,
                 column: (m.start() - line_start + 1) as u64,
-                matched: hay[m.start()..m.start() + cut].to_vec(),
+                matched: shown(m.start(), m.start() + cut),
                 matched_truncated: cut < m.len(),
-                before: hay[start..m.start()].to_vec(),
-                after: hay[m.end()..end].to_vec(),
+                before: shown(start, m.start()),
+                after: shown(m.end(), end),
                 group: (self.group > 0)
                     .then(|| caps.get(self.group))
                     .flatten()
-                    .map(|g| g.as_bytes()[..g.len().min(self.max_match)].to_vec()),
+                    .map(|g| shown(g.start(), g.start() + g.len().min(self.max_match))),
             });
         }
         counted
@@ -378,7 +390,8 @@ impl Engine {
     /// Search the heads and bodies of stored flows and return each match
     /// with context. A read: nothing is sent, stored or audited.
     pub fn search_flows(&self, spec: &SearchSpec) -> Result<SearchResult, Error> {
-        let searcher = Searcher::new(spec)?;
+        let mut searcher = Searcher::new(spec)?;
+        searcher.hide = spec.hide_credentials.then(|| self.hider());
         let parts: Vec<SearchPart> = if spec.parts.is_empty() {
             SearchPart::ALL.to_vec()
         } else {
@@ -438,7 +451,10 @@ impl Engine {
             let mut hits = FlowHits {
                 flow_id: id,
                 method: flow.method.clone(),
-                url: url_of(&flow),
+                url: match &searcher.hide {
+                    Some(h) => h.text(&url_of(&flow)),
+                    None => url_of(&flow),
+                },
                 status: flow.status,
                 hits: 0,
                 notes: unreadable,
@@ -487,6 +503,7 @@ impl Engine {
                 break;
             }
         }
+        out.hidden = searcher.hide.map(|h| h.said());
         Ok(out)
     }
 }
