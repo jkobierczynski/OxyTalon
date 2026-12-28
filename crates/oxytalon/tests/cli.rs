@@ -246,6 +246,8 @@ fn spine_end_to_end() {
     );
 
     assert_eq!(oxy(&p, &["stop"]).1["data"]["stopped"], true);
+    // It is gone when `stop` returns: the next command cannot reach it.
+    assert_eq!(oxy(&p, &["stop"]).1["data"]["stopped"], false);
 
     // One-shot runs the same API in-process, with no daemon left behind.
     let (code, v) = oxy(&p, &["--oneshot", "scope", "check", "93.184.216.34"]);
