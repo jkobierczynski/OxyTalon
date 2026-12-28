@@ -208,6 +208,7 @@ mod tests {
             "browser/src/holder.rs",
             "cdp/src/isolate/linux.rs",
             "cdp/src/profile.rs",
+            "core/src/keychain/macos.rs",
             "oxytalon/src/lock.rs",
             "oxytalon/src/main.rs",
             // Its Windows part is a test, with a console of its own.
