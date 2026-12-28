@@ -21,7 +21,7 @@ use std::pin::Pin;
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::task::{Context, Poll};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use oxytalon_core::Engine;
 use oxytalon_core::accounts::{Account, Role, own_id};
@@ -49,6 +49,9 @@ const MAX_TUNNELS: u32 = 128;
 const MAX_ARRIVING: u32 = 64;
 /// How long a connection may take to say what it is.
 const FIRST_BYTE: Duration = Duration::from_secs(10);
+/// How long an entrance tries to open where the one before it still closes.
+/// Shorter than [`Doors::settled`] waits.
+const REPLACED: Duration = Duration::from_secs(2);
 
 /// A connection of an agent's account.
 pub struct AgentConnection {
@@ -180,7 +183,7 @@ impl Doors {
 
     /// Wait until the entrance of `a` is open, or was found not to open.
     pub(crate) async fn settled(&self, a: &Account) {
-        for _ in 0..100 {
+        for _ in 0..200 {
             {
                 let open = self.open.lock().unwrap_or_else(PoisonError::into_inner);
                 let Some(open) = open.as_ref() else { return };
@@ -233,10 +236,18 @@ async fn keep(
 ) {
     let mut live = JoinSet::new();
     let arriving = Arc::default();
+    // The entrance that this one replaces, after a change of its role say,
+    // may be about to close: on Windows its pipe is gone only once every
+    // connection to it is.
+    let began = Instant::now();
     loop {
         let bound = own_id().and_then(|o| transport::account::bind(&project, &o, &a));
         let mut listener = match bound {
             Ok(l) => l,
+            Err(_) if began.elapsed() < REPLACED => {
+                tokio::time::sleep(Duration::from_millis(20)).await;
+                continue;
+            }
             Err(e) => {
                 tracing::warn!(account = %a.account, error = %e.message, "no entrance");
                 door.set(Err(e.message));
