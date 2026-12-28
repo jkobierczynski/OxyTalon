@@ -249,6 +249,7 @@ async fn release(ctx: &Ctx, a: &Args<'_>) -> R {
             .collect(),
         all: a.flag("all")?,
         drop,
+        person: None,
     };
     match ctx.client().release_intercepted(ctx.req(req)).await {
         Ok(r) => {

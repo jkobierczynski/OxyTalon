@@ -139,6 +139,35 @@ async fn proxy_listeners_from_the_cli() {
     assert_eq!(out["data"]["listeners"][2]["person"], "ann", "{out}");
     let (code, out) = run(&["proxy", "listeners", "start", "anns"]).await;
     assert_eq!(code, 0, "{out}");
+    // Their Intercept, apart from the shared one.
+    let (code, out) = run(&["intercept", "on", "--person", "ann"]).await;
+    assert_eq!(code, 0, "{out}");
+    assert_eq!(out["data"]["person"], "ann", "{out}");
+    let (_, out) = run(&["intercept", "status", "--person", "ann"]).await;
+    assert_eq!(out["data"]["settings"]["enabled"], true, "{out}");
+    for own in [
+        &["intercept", "status"][..],
+        &["intercept", "status", "--shared"],
+    ] {
+        let (code, out) = run(own).await;
+        assert_eq!(
+            (code, &out["data"]["settings"]["enabled"]),
+            (0, &false.into()),
+            "{out}"
+        );
+    }
+    let (code, out) = run(&["intercept", "list", "--person", "ann"]).await;
+    assert_eq!(code, 0, "{out}");
+    let (code, out) = run(&["intercept", "drop", "--all", "--person", "ann"]).await;
+    assert_eq!(code, 0, "{out}");
+    // A message named by its id is whose it is.
+    let (code, _) = run(&["intercept", "drop", "1", "--person", "ann"]).await;
+    assert_eq!(code, 2);
+    let (code, _) = run(&["intercept", "on", "--person", "eve"]).await;
+    assert_ne!(code, 0);
+    let (code, out) = run(&["intercept", "off", "--person", "ann"]).await;
+    assert_eq!(code, 0, "{out}");
+
     let (code, out) = run(&["proxy", "stop", "--person", "ann"]).await;
     assert_eq!(code, 0, "{out}");
     let (_, out) = run(&["proxy", "listeners", "list"]).await;

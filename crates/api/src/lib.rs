@@ -15,7 +15,7 @@ use oxytalon_core::lock;
 use oxytalon_core::notes;
 use oxytalon_core::replay::{DiffSide, ReplayEdit, ReplaySendOptions, ReplaySource};
 use oxytalon_core::session::SessionChange;
-use oxytalon_core::{Engine, EventKind, ListenersOf, SystemScopeSource};
+use oxytalon_core::{Engine, EventKind, SystemScopeSource, Whose};
 use oxytalon_model::{Error, ErrorCode, Origin};
 use tokio::sync::Notify;
 use tokio_stream::Stream;
@@ -631,11 +631,7 @@ impl OxyTalon for Service {
         req: Request<pb::StopProxyRequest>,
     ) -> Result<Response<pb::ProxyStatusReply>, Status> {
         let actor = self.actor(&req);
-        let of = match req.get_ref().person.as_deref() {
-            None => ListenersOf::Caller,
-            Some("") => ListenersOf::Shared,
-            Some(p) => ListenersOf::Person(p),
-        };
+        let of = whose(&req.get_ref().person);
         self.engine
             .stop_proxy_of(&actor, of)
             .await
@@ -1305,10 +1301,13 @@ impl OxyTalon for Service {
 
     async fn get_intercept(
         &self,
-        _req: Request<pb::GetInterceptRequest>,
+        req: Request<pb::GetInterceptRequest>,
     ) -> Result<Response<pb::InterceptSettings>, Status> {
+        let actor = self.actor(&req);
+        let of = whose(&req.get_ref().person);
+        let r = self.engine.intercept_settings_of(&actor, of);
         Ok(Response::new(convert::intercept_settings_to_pb(
-            self.engine.intercept_settings(),
+            r.map_err(to_status)?,
         )))
     }
 
@@ -1317,24 +1316,36 @@ impl OxyTalon for Service {
         req: Request<pb::InterceptSettings>,
     ) -> Result<Response<pb::InterceptSettings>, Status> {
         let actor = self.actor(&req);
+        // Agents have the shared one, by whichever name, and ask first.
+        let shared = req.get_ref().person.as_deref().is_none_or(str::is_empty);
+        if !(shared && matches!(actor, Origin::Agent(_))) {
+            let actor = self.writer(&req)?;
+            let mut s = req.into_inner();
+            let person = s.person.take();
+            let r = blocking(&self.engine, move |e| {
+                let settings = convert::intercept_settings_from_pb(s);
+                e.set_intercept_of(&actor, whose(&person), settings)
+            });
+            return Ok(Response::new(convert::intercept_settings_to_pb(r.await?)));
+        }
         let settings = convert::intercept_settings_from_pb(req.into_inner());
         match self.perform(&actor, Action::InterceptSet(settings)).await? {
-            Outcome::Intercept(s) => Ok(Response::new(convert::intercept_settings_to_pb(s))),
+            Outcome::Intercept(s) => {
+                Ok(Response::new(convert::intercept_settings_to_pb((None, s))))
+            }
             o => Err(unexpected(o)),
         }
     }
 
     async fn list_intercepted(
         &self,
-        _req: Request<pb::ListInterceptedRequest>,
+        req: Request<pb::ListInterceptedRequest>,
     ) -> Result<Response<pb::ListInterceptedReply>, Status> {
+        let actor = self.actor(&req);
+        let of = whose(&req.get_ref().person);
+        let items = self.engine.intercepted_of(&actor, of).map_err(to_status)?;
         Ok(Response::new(pb::ListInterceptedReply {
-            items: self
-                .engine
-                .intercepted()
-                .into_iter()
-                .map(convert::held_item_to_pb)
-                .collect(),
+            items: items.into_iter().map(convert::held_item_to_pb).collect(),
         }))
     }
 
@@ -1387,14 +1398,17 @@ impl OxyTalon for Service {
     ) -> Result<Response<pb::ReleaseInterceptedReply>, Status> {
         let actor = self.actor(&req);
         let r = req.into_inner();
-        if r.all != r.ids.is_empty() {
+        if r.all != r.ids.is_empty() || (r.person.is_some() && !r.all) {
             return Err(to_status(Error::invalid(
-                "name the held messages, or ask for all of them",
+                "name the held messages, or ask for all of them (of one person)",
             )));
         }
         // Fixed here, so an approval covers what was held when it was asked.
         let ids = match r.all {
-            true => self.engine.intercepted().iter().map(|i| i.id).collect(),
+            true => {
+                let held = self.engine.intercepted_of(&actor, whose(&r.person));
+                held.map_err(to_status)?.iter().map(|i| i.id).collect()
+            }
             false => r.ids,
         };
         if ids.is_empty() {
@@ -5575,6 +5589,16 @@ pub async fn serve_with(
     // socket file left behind by a crash is safe to remove.
     let engine = Engine::open(&project, system, Resolver::System, "daemon")?;
     serve_engine_with(engine, agents).await
+}
+
+/// Whose proxy or Intercept a request means: a name, the shared one when it
+/// is empty, the caller's own when there is none.
+fn whose(person: &Option<String>) -> Whose<'_> {
+    match person.as_deref() {
+        None => Whose::Caller,
+        Some("") => Whose::Shared,
+        Some(p) => Whose::Person(p),
+    }
 }
 
 /// The listeners of `actor`.

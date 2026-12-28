@@ -148,7 +148,7 @@ pub use oxytalon_store::{
 pub use oxytalon_store::{MatchKind, MatchReplaceRule, RuleDirection, RulePart, RuleSpec};
 pub use oxytalon_store::{SiteMapPage, SiteNode, StatusCounts};
 pub use oxytalon_store::{WsMatchReplaceRule, WsRuleDirection, WsRuleSpec};
-pub use proxy::{BrowserLaunch, ListenersOf, Listening};
+pub use proxy::{BrowserLaunch, Listening, Whose};
 pub use scan::{CheckView, PassiveStatus, Report, RescanProgress};
 
 /// The administrator-owned system scope file. Deliberately not configurable by
@@ -229,12 +229,15 @@ pub enum EventKind {
         port: u16,
         target: String,
         http_version: String,
+        /// Whose Intercept holds it; `None` for the shared one.
+        person: Option<String>,
     },
     /// A held message left the queue: `forwarded`, `forwarded_edited`,
     /// `dropped`, or `abandoned` (its client went away).
     InterceptReleased {
         id: u64,
         action: String,
+        person: Option<String>,
     },
     /// Intercept was turned on or off, or its filter changed.
     InterceptChanged {
@@ -242,6 +245,8 @@ pub enum EventKind {
         filter: Option<String>,
         responses: bool,
         websockets: bool,
+        /// Whose: `None` for the shared one.
+        person: Option<String>,
     },
     /// Match-and-replace rules were added, changed, moved or deleted.
     MatchReplaceChanged,
@@ -899,12 +904,13 @@ impl Engine {
         engine.load_workflow_hooks()?;
         engine.load_workflow_triggers()?;
         engine.load_highlight_rules()?;
+        // Before what asks who is on the list.
+        engine.load_accounts()?;
         engine.load_intercept_rules()?;
         engine.load_logging()?;
         engine.load_response_mods()?;
         engine.load_connection()?;
         engine.load_pwnfox()?;
-        engine.load_accounts()?;
         engine.load_collab_everywhere()?;
         engine.sync_extensions();
         scan::start(&engine)?;
@@ -1080,15 +1086,11 @@ impl Engine {
         flow: oxytalon_model::NewFlow,
         source: Option<&oxytalon_store::FlowSource>,
     ) -> Result<oxytalon_model::FlowId, Error> {
-        let id = self.store().insert_flow(&flow)?;
-        if let Some(source) = source
-            && let Err(e) = self.store().tag_flow(id.0, source)
-        {
-            tracing::warn!(flow = id.0, error = %e.message, "flow not tagged");
-        }
+        let id = self.store().insert_flow_from(&flow, source)?;
         self.pwnfox_highlight(id.0, &flow.hooks);
         self.collab_everywhere_link(id.0, &flow.hooks);
-        self.after_hooks(Some(id.0), &flow);
+        let person = source.and_then(|s| s.person.as_deref());
+        self.after_hooks(Some(id.0), &flow, person);
         self.track_session_cookies(&flow);
         // After storage, off this thread: never slows the producer.
         self.passive.submit(id.0);
@@ -1330,7 +1332,7 @@ impl Engine {
 
     pub fn shutting_down(&self, actor: &Origin) {
         // Normally drained already (see `drain_intercept`); never leave anything held.
-        self.release_held(actor, "the daemon is stopping");
+        self.release_all_held("the daemon is stopping");
         self.reject_all_pending(actor, "the daemon stopped before a person decided");
         self.interrupt_jobs();
         let _ = self.stop_listeners(actor, |_| true);

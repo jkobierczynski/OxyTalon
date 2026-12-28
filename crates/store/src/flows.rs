@@ -19,7 +19,7 @@ use oxytalon_http::decode::{DecodeLimits, Decoded, decode_message};
 use crate::blob::BlobStore;
 use crate::flow_sort::{self, FlowSort};
 use crate::query::{self, Atom, Bytes, Compiled, Query, ReEngine, ReSource, Side};
-use crate::{DB_FILE, Store, db_err};
+use crate::{DB_FILE, FlowSource, Store, db_err};
 
 /// Bodies larger than this (decoded) are not put in the full-text index.
 pub const FTS_BODY_MAX: usize = 1 << 20;
@@ -240,6 +240,8 @@ pub struct FlowRecord {
     pub original_response: Option<StoredMessage>,
     /// What the hook pipeline did, in order.
     pub hooks: Vec<HookEvent>,
+    /// Who sent it, or whose listener it came through.
+    pub person: Option<String>,
 }
 
 /// Which page of results to return.
@@ -400,6 +402,17 @@ impl Store {
     /// Store a flow: bodies into the blob store first, then metadata, heads and
     /// index entries in one transaction.
     pub fn insert_flow(&mut self, f: &NewFlow) -> Result<FlowId, Error> {
+        self.insert_flow_from(f, None)
+    }
+
+    /// [`insert_flow`](Self::insert_flow) for a flow of `source`. Both are
+    /// stored in one step, so nobody sees the flow without its source, such
+    /// as whose proxy listener it came through.
+    pub fn insert_flow_from(
+        &mut self,
+        f: &NewFlow,
+        source: Option<&FlowSource>,
+    ) -> Result<FlowId, Error> {
         let blobs = BlobStore::new(&self.dir);
         let limits = self.decode_limits;
         let req = prepare(&blobs, &f.request, &limits)?;
@@ -524,6 +537,9 @@ impl Store {
             ],
         )
         .map_err(db_err)?;
+        if let Some(source) = source {
+            crate::logger::tag_flow(&tx, id, source)?;
+        }
         tx.commit().map_err(db_err)?;
         Ok(FlowId(id))
     }
@@ -962,21 +978,25 @@ impl FlowReader {
     pub fn flow(&self, id: i64) -> Result<FlowRecord, Error> {
         self.conn
             .query_row(
-                "SELECT id, origin, scheme, host, port, ip, http_version, method, target, path,
+                concat!(
+                    "SELECT id, origin, scheme, host, port, ip, http_version, method, target, path,
                     status, started_ms, ttfb_ms, duration_ms, tls, tls_sni, tls_version, tls_cipher,
                     tls_alpn, error, req_head, req_content_type, req_body_len, req_body_hash,
                     req_body_truncated, has_response, resp_head, resp_content_type, resp_body_len,
                     resp_body_hash, resp_body_truncated, orig_req_head, orig_req_body_len,
                     orig_req_body_hash, orig_req_body_truncated, orig_resp_head,
                     orig_resp_body_len, orig_resp_body_hash, orig_resp_body_truncated, hooks_json,
-                    req_trailers, resp_trailers
-                 FROM flows WHERE id = ?1",
+                    req_trailers, resp_trailers, ",
+                    crate::people::person_sql!(),
+                    " FROM flows WHERE id = ?1"
+                ),
                 [id],
                 |r| {
                     let scheme: String = r.get(2)?;
                     let ip: Option<String> = r.get(5)?;
                     let version: String = r.get(6)?;
                     Ok(FlowRecord {
+                        person: r.get(42)?,
                         id: FlowId(r.get(0)?),
                         origin: parse_origin(&r.get::<_, String>(1)?),
                         scheme: match scheme.as_str() {
@@ -1444,6 +1464,30 @@ mod tests {
                 return out;
             }
         }
+    }
+
+    #[test]
+    fn a_flow_is_never_stored_without_its_source() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut s = Store::create(dir.path()).unwrap();
+        let f = flow("a.test", "/", Some(200), None);
+        let toms = FlowSource::new("").person(Some("tom"));
+        let id = s.insert_flow_from(&f, Some(&toms)).unwrap().0;
+        let person = |s: &Store| -> Vec<(i64, Option<String>)> {
+            let mut q = s.conn.prepare("SELECT id, person FROM flows").unwrap();
+            let rows = q.query_map([], |r| Ok((r.get(0)?, r.get(1)?))).unwrap();
+            rows.map(Result::unwrap).collect()
+        };
+        assert_eq!(person(&s), [(id, Some("tom".to_string()))]);
+        // Where the source cannot be stored, neither is the flow.
+        s.conn
+            .execute_batch(
+                "CREATE TEMP TRIGGER no BEFORE UPDATE OF person ON flows
+                 BEGIN SELECT RAISE(ABORT, 'no'); END",
+            )
+            .unwrap();
+        assert!(s.insert_flow_from(&f, Some(&toms)).is_err());
+        assert_eq!(person(&s).len(), 1);
     }
 
     #[test]

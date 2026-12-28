@@ -8,7 +8,7 @@ use std::time::Duration;
 
 use oxytalon_core::accounts::Role as Listed;
 use oxytalon_core::listeners::ListenerSpec;
-use oxytalon_core::{Engine, ListenersOf, SystemScopeSource};
+use oxytalon_core::{Engine, SystemScopeSource, Whose};
 use oxytalon_model::scope::SystemScope;
 use oxytalon_model::{ErrorCode, Origin, Role, Scope};
 use oxytalon_net::Resolver;
@@ -17,25 +17,25 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
 
 /// Two accounts every machine has, which are not the one running the tests.
-const ACCOUNTS: [&str; 2] = if cfg!(windows) {
+pub(crate) const ACCOUNTS: [&str; 2] = if cfg!(windows) {
     ["Guest", "DefaultAccount"]
 } else {
     ["nobody", "daemon"]
 };
-const LOCAL: &str = "127.0.0.1:0";
+pub(crate) const LOCAL: &str = "127.0.0.1:0";
 
-fn owner() -> Origin {
+pub(crate) fn owner() -> Origin {
     Origin::User("local".into())
 }
 
-fn member(name: &str, role: Role) -> Origin {
+pub(crate) fn member(name: &str, role: Role) -> Origin {
     Origin::Member {
         name: name.into(),
         role,
     }
 }
 
-fn open(project: &Path) -> Arc<Engine> {
+pub(crate) fn open(project: &Path) -> Arc<Engine> {
     Engine::open(
         project,
         SystemScopeSource::Fixed(SystemScope::Absent),
@@ -46,7 +46,7 @@ fn open(project: &Path) -> Arc<Engine> {
 }
 
 /// A project with the testers tom and bob.
-fn team(project: &Path) -> Arc<Engine> {
+pub(crate) fn team(project: &Path) -> Arc<Engine> {
     drop(Store::create(project).unwrap());
     let e = open(project);
     let scope: Scope = serde_json::from_str(r#"{"allow":[{"cidr":"127.0.0.1/32"}]}"#).unwrap();
@@ -71,7 +71,7 @@ fn row(name: &str, person: Option<&str>) -> ListenerSpec {
 }
 
 /// An origin that answers every request, and a WebSocket handshake with 101.
-async fn origin() -> SocketAddr {
+pub(crate) async fn origin() -> SocketAddr {
     let l = TcpListener::bind(LOCAL).await.unwrap();
     let at = l.local_addr().unwrap();
     tokio::spawn(async move {
@@ -128,7 +128,7 @@ async fn get(proxy: SocketAddr, origin: SocketAddr, path: &str, more: &str) -> T
 }
 
 /// The paths of the flows `query` selects, once there are `n` flows in all.
-async fn paths(e: &Engine, n: usize, query: &str) -> Vec<String> {
+pub(crate) async fn paths(e: &Engine, n: usize, query: &str) -> Vec<String> {
     let all = |q: &str| e.query_flows(q, 100, None, false).unwrap().flows;
     for _ in 0..200 {
         if all("").len() >= n {
@@ -220,7 +220,7 @@ async fn nobody_below_the_lead_touches_a_listener_of_others() {
         assert_eq!(no.code, denied, "{name}");
     }
     e.start_listener(&tom, "toms").await.unwrap();
-    for of in [ListenersOf::Shared, ListenersOf::Person("bob")] {
+    for of in [Whose::Shared, Whose::Person("bob")] {
         let no = e.stop_proxy_of(&tom, of).await.unwrap_err();
         assert_eq!(no.code, denied, "{of:?}");
     }
@@ -228,11 +228,7 @@ async fn nobody_below_the_lead_touches_a_listener_of_others() {
     assert!(e.stop_proxy(&tom).await.unwrap());
     let left: Vec<_> = e.proxy_listening().into_iter().map(|l| l.person).collect();
     assert_eq!(left, [None, Some("bob".to_string())]);
-    assert!(
-        e.stop_proxy_of(&lead, ListenersOf::Person("bob"))
-            .await
-            .unwrap()
-    );
+    assert!(e.stop_proxy_of(&lead, Whose::Person("bob")).await.unwrap());
 
     // A row cannot be for somebody who may have none.
     for who in ["eve", "", "local"] {
@@ -294,7 +290,7 @@ async fn a_listener_ends_with_the_right_to_have_it() {
     }
 
     // A saved row of somebody who left does not start with the daemon.
-    e.stop_proxy_of(&owner(), ListenersOf::Person("bob"))
+    e.stop_proxy_of(&owner(), Whose::Person("bob"))
         .await
         .unwrap();
     e.remove_account(&owner(), ACCOUNTS[1]).unwrap();

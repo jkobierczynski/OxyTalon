@@ -24,10 +24,18 @@ use crate::rule_transform::{
     CompiledTransform, Decoded, Piece, RestoreStage, Transforms, form_encode, outside_tags,
     percent_decode,
 };
+use oxytalon_model::Role;
+
+use crate::proxy::{Whose, own_person};
 use crate::{Engine, EventKind};
 
 /// Compiled patterns are capped so one rule cannot use unbounded memory.
 const REGEX_SIZE_LIMIT: usize = 1 << 20;
+
+/// Whether filter `q` selects a message on its way.
+pub(crate) fn in_flight(q: &Query, msg: &Message) -> bool {
+    q.matches_flow_of(None, &flow_view(msg), msg.person.as_deref())
+}
 
 /// The flow a message belongs to, as far as it is known, for evaluating
 /// flow-query filters in memory.
@@ -581,7 +589,7 @@ fn apply_rules(
             r.direction == msg.direction
                 && r.filter
                     .as_ref()
-                    .is_none_or(|q| q.matches_flow(None, &view))
+                    .is_none_or(|q| q.matches_flow_of(None, &view, msg.person.as_deref()))
         })
         .collect();
     let mut head = msg.head.clone();
@@ -821,6 +829,10 @@ pub struct HeldItem {
     /// its opcode, `target` the handshake path and `http_version`
     /// `WebSocket`.
     pub websocket: bool,
+    /// Whose queue it is in: the person whose listener it came through;
+    /// `None` for the shared one.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub person: Option<String>,
 }
 
 /// What became of several held messages released at once.
@@ -889,26 +901,84 @@ struct Entry {
     tx: oneshot::Sender<Decided>,
 }
 
+/// One Intercept switch. Everybody on the project's list has their own; the
+/// daemon's owner and agents use the one of the shared listeners.
 #[derive(Default)]
-pub(crate) struct Intercept {
+struct Desk {
     settings: InterceptSettings,
     filter: Option<Query>,
+    /// Released with "forward" whose flows are not recorded yet.
+    in_flight: usize,
+}
+
+#[derive(Default)]
+pub(crate) struct Intercept {
+    shared: Desk,
+    /// By name. Nobody without a listener has one.
+    people: BTreeMap<String, Desk>,
     /// The interception rule tables (see `crate::intercept_rules`).
     rules: crate::intercept_rules::CompiledRules,
+    /// Everybody's; [`HeldItem::person`] says whose.
     queue: BTreeMap<u64, Entry>,
     next_id: u64,
-    /// Released with "forward" whose flows are not recorded yet.
-    pub(crate) in_flight: usize,
 }
 
 impl Intercept {
-    pub(crate) fn settings(&self) -> InterceptSettings {
-        self.settings.clone()
+    fn desk(&self, person: Option<&str>) -> Option<&Desk> {
+        match person {
+            None => Some(&self.shared),
+            Some(p) => self.people.get(p),
+        }
     }
 
-    pub(crate) fn set(&mut self, settings: InterceptSettings, filter: Option<Query>) {
-        self.settings = settings;
-        self.filter = filter;
+    fn desk_mut(&mut self, person: Option<&str>) -> Option<&mut Desk> {
+        match person {
+            None => Some(&mut self.shared),
+            Some(p) => self.people.get_mut(p),
+        }
+    }
+
+    pub(crate) fn settings(&self, person: Option<&str>) -> InterceptSettings {
+        self.desk(person)
+            .map(|d| d.settings.clone())
+            .unwrap_or_default()
+    }
+
+    pub(crate) fn set(
+        &mut self,
+        person: Option<&str>,
+        settings: InterceptSettings,
+        filter: Option<Query>,
+    ) {
+        let desk = match person {
+            None => &mut self.shared,
+            Some(p) => self.people.entry(p.to_string()).or_default(),
+        };
+        desk.settings = settings;
+        desk.filter = filter;
+    }
+
+    /// Whose switch is on.
+    fn switched_on(&self) -> Vec<Option<String>> {
+        let people = self.people.iter().map(|(p, d)| (Some(p.clone()), d));
+        std::iter::once((None, &self.shared))
+            .chain(people)
+            .filter(|(_, d)| d.settings.enabled)
+            .map(|(p, _)| p)
+            .collect()
+    }
+
+    /// Released messages of `people` on their way still.
+    pub(crate) fn on_their_way(&self, people: &[Option<String>]) -> usize {
+        people
+            .iter()
+            .filter_map(|p| self.desk(p.as_deref()))
+            .map(|d| d.in_flight)
+            .sum()
+    }
+
+    fn all_on_their_way(&self) -> usize {
+        self.shared.in_flight + self.people.values().map(|d| d.in_flight).sum::<usize>()
     }
 
     pub(crate) fn set_rules(&mut self, rules: crate::intercept_rules::CompiledRules) {
@@ -936,8 +1006,11 @@ impl Intercept {
     ) -> Result<HeldItem, Error> {
         let entry = self.queue.remove(&id).ok_or_else(|| not_held(id))?;
         // A released WebSocket message is sent at once; no flow to wait for.
-        if decision != InterceptDecision::Drop && !entry.item.websocket {
-            self.in_flight += 1;
+        if decision != InterceptDecision::Drop
+            && !entry.item.websocket
+            && let Some(d) = self.desk_mut(entry.item.person.as_deref())
+        {
+            d.in_flight += 1;
         }
         // The receiver is gone only if the client left; the item is gone either way.
         let _ = entry.tx.send(Decided {
@@ -948,35 +1021,53 @@ impl Intercept {
         Ok(entry.item)
     }
 
-    pub(crate) fn ids(&self) -> Vec<u64> {
+    fn ids(&self) -> Vec<u64> {
         self.queue.keys().copied().collect()
     }
 
-    fn wants(&self, msg: &Message) -> bool {
-        self.settings.enabled
-            && (msg.direction == Direction::Request
-                || self.settings.responses
-                || response_asked_for(msg))
+    /// The switch that holds `msg`, if one may.
+    fn wants(&self, msg: &Message) -> Option<&Desk> {
+        self.desk(msg.person.as_deref()).filter(|d| {
+            d.settings.enabled
+                && (msg.direction == Direction::Request
+                    || d.settings.responses
+                    || response_asked_for(msg))
+        })
+    }
+
+    /// Whether `msg` is held.
+    fn holds(&self, msg: &Message) -> bool {
+        self.wants(msg).is_some_and(|d| {
+            response_asked_for(msg)
+                || self.rules.holds(msg) && d.filter.as_ref().is_none_or(|q| in_flight(q, msg))
+        })
     }
 
     /// Whether WebSocket messages going `direction` on the connection whose
-    /// handshake is `flow` are held.
-    pub(crate) fn holds_ws(&self, direction: WsDirection, flow: &NewFlow) -> bool {
-        self.settings.enabled
-            && self.settings.websockets
-            && (direction == WsDirection::ToServer || self.settings.responses)
-            && self
-                .filter
-                .as_ref()
-                .is_none_or(|q| q.matches_flow(None, flow))
+    /// handshake is `flow`, through a listener of `person`, are held.
+    pub(crate) fn holds_ws(
+        &self,
+        direction: WsDirection,
+        flow: &NewFlow,
+        person: Option<&str>,
+    ) -> bool {
+        self.desk(person).is_some_and(|d| {
+            d.settings.enabled
+                && d.settings.websockets
+                && (direction == WsDirection::ToServer || d.settings.responses)
+                && d.filter
+                    .as_ref()
+                    .is_none_or(|q| q.matches_flow_of(None, flow, person))
+        })
     }
 }
 
 /// Hold a WebSocket message of the connection whose handshake is `flow`,
-/// if intercept holds it; the future resolves with the decision.
+/// through a listener of `person`, if intercept holds it; the future resolves with the decision.
 pub(crate) fn hold_ws(
     weak: &Weak<Engine>,
     flow: &NewFlow,
+    person: Option<&str>,
     m: &NewWsMessage,
 ) -> BoxFuture<'static, WsVerdict> {
     let forward =
@@ -986,7 +1077,7 @@ pub(crate) fn hold_ws(
     };
     let held = {
         let mut state = engine.intercept();
-        state.holds_ws(m.direction, flow).then(|| {
+        state.holds_ws(m.direction, flow, person).then(|| {
             state.next_id += 1;
             let id = state.next_id;
             let item = HeldItem {
@@ -1005,6 +1096,7 @@ pub(crate) fn hold_ws(
                 decoded_raw: None,
                 decoding: None,
                 websocket: true,
+                person: person.map(str::to_string),
             };
             let (tx, rx) = oneshot::channel();
             state.queue.insert(
@@ -1023,7 +1115,7 @@ pub(crate) fn hold_ws(
         if rules.is_empty() {
             return forward();
         }
-        let (payload, names) = apply_ws_rules(&rules, flow, m.direction, &m.payload);
+        let (payload, names) = apply_ws_rules(&rules, flow, person, m.direction, &m.payload);
         if names.is_empty() {
             return forward();
         }
@@ -1043,6 +1135,7 @@ pub(crate) fn hold_ws(
             port: item.port,
             target: item.target.clone(),
             http_version: item.http_version.clone(),
+            person: item.person.clone(),
         },
     );
     let guard = Abandon {
@@ -1107,13 +1200,14 @@ impl Drop for Abandon {
             return;
         }
         if let Some(engine) = self.engine.upgrade() {
-            let removed = engine.intercept().queue.remove(&self.id).is_some();
-            if removed {
+            let removed = engine.intercept().queue.remove(&self.id);
+            if let Some(entry) = removed {
                 engine.publish(
                     &Origin::Proxy,
                     EventKind::InterceptReleased {
                         id: self.id,
                         action: "abandoned".into(),
+                        person: entry.item.person,
                     },
                 );
             }
@@ -1128,7 +1222,7 @@ impl Stage for InterceptStage {
 
     fn interest(&self, msg: &Message) -> Interest {
         match self.0.upgrade() {
-            Some(e) if e.intercept().wants(msg) => Interest::Body,
+            Some(e) if e.intercept().wants(msg).is_some() => Interest::Body,
             _ => Interest::None,
         }
     }
@@ -1139,14 +1233,7 @@ impl Stage for InterceptStage {
         };
         let held = {
             let mut state = engine.intercept();
-            let matches = state.wants(msg)
-                && (response_asked_for(msg)
-                    || state.rules.holds(msg)
-                        && state
-                            .filter
-                            .as_ref()
-                            .is_none_or(|q| q.matches_flow(None, &flow_view(msg))));
-            matches.then(|| {
+            state.holds(msg).then(|| {
                 state.next_id += 1;
                 let id = state.next_id;
                 let raw = msg.raw();
@@ -1166,6 +1253,7 @@ impl Stage for InterceptStage {
                     decoded_raw: None,
                     decoding: None,
                     websocket: false,
+                    person: msg.person.as_deref().map(str::to_string),
                 };
                 let (tx, rx) = oneshot::channel();
                 state.queue.insert(
@@ -1191,6 +1279,7 @@ impl Stage for InterceptStage {
                 port: item.port,
                 target: item.target.clone(),
                 http_version: item.http_version.clone(),
+                person: item.person.clone(),
             },
         );
         let direction = msg.direction;
@@ -1466,6 +1555,7 @@ impl CompiledWsRule {
 fn apply_ws_rules(
     rules: &[CompiledWsRule],
     flow: &NewFlow,
+    person: Option<&str>,
     direction: WsDirection,
     payload: &[u8],
 ) -> (Vec<u8>, Vec<String>) {
@@ -1477,7 +1567,7 @@ fn apply_ws_rules(
         }
         if r.filter
             .as_ref()
-            .is_some_and(|q| !q.matches_flow(None, flow))
+            .is_some_and(|q| !q.matches_flow_of(None, flow, person))
         {
             continue;
         }
@@ -1520,8 +1610,8 @@ impl Engine {
         self.intercept.lock().unwrap_or_else(|p| p.into_inner())
     }
 
-    /// The stages the proxy runs, in order.
-    pub(crate) fn stages(self: &Arc<Self>) -> oxytalon_proxy::Pipeline {
+    /// The stages the proxy runs, in order, for a listener of `person`.
+    pub(crate) fn stages(self: &Arc<Self>, person: Option<&str>) -> oxytalon_proxy::Pipeline {
         oxytalon_proxy::Pipeline::new(vec![
             // Before every other, so they see the stored message and not the
             // page load it takes the place of.
@@ -1544,6 +1634,7 @@ impl Engine {
             // After every edit, so a re-signed request's signature holds.
             Arc::new(crate::resign::ResignStage(Arc::downgrade(self))),
         ])
+        .of(person)
     }
 
     fn reload_rules(&self) -> Result<(), Error> {
@@ -1632,10 +1723,7 @@ impl Engine {
         self.check_rule_here(spec)?;
         let rule = compile_spec(spec)?;
         let (msg, cut) = self.stored_message(rule.direction, flow_id)?;
-        let selected = rule
-            .filter
-            .as_ref()
-            .is_none_or(|q| q.matches_flow(None, &flow_view(&msg)));
+        let selected = rule.filter.as_ref().is_none_or(|q| in_flight(q, &msg));
         let mut run = self.transforms(true);
         let applied = apply_rules(
             std::slice::from_ref(&rule),
@@ -1722,6 +1810,7 @@ impl Engine {
                 host: flow.host.clone(),
                 port: flow.port,
                 ip: flow.ip,
+                person: flow.person.as_deref().map(Arc::from),
                 method: flow.method.clone(),
                 target: flow.target.clone(),
                 request,
@@ -1810,51 +1899,128 @@ impl Engine {
         Ok(())
     }
 
+    /// The Intercept switch of the shared listeners.
     pub fn intercept_settings(&self) -> InterceptSettings {
-        self.intercept().settings()
+        self.intercept().settings(None)
     }
 
-    /// Change intercept settings. Turning intercept off forwards everything
-    /// held, unchanged.
+    /// Whose Intercept `of` means when `actor` says it: a name on the
+    /// project's list, or `None` for the shared one.
+    fn whose_intercept(&self, actor: &Origin, of: Whose<'_>) -> Result<Option<String>, Error> {
+        match of {
+            Whose::Caller => Ok(own_person(actor).map(str::to_string)),
+            Whose::Shared => Ok(None),
+            Whose::Person(p) => self.may_have_listener(p).map(Some),
+        }
+    }
+
+    /// Whether `actor` may switch the Intercept of `person` and decide what
+    /// becomes of the messages it holds: it is their own, or they are a lead.
+    /// Agents have the shared one.
+    pub(crate) fn may_intercept(actor: &Origin, person: Option<&str>) -> Result<(), Error> {
+        let what = "change what Intercept holds";
+        if matches!(actor, Origin::Member { .. }) {
+            crate::agent::person_only(actor, Role::Tester, what)?;
+        }
+        if own_person(actor) != person {
+            crate::agent::human_only(actor, &format!("{what} for others"))?;
+        }
+        Ok(())
+    }
+
+    /// Somebody's Intercept switch, and whose it is. Everybody may look.
+    pub fn intercept_settings_of(
+        &self,
+        actor: &Origin,
+        of: Whose<'_>,
+    ) -> Result<(Option<String>, InterceptSettings), Error> {
+        let person = self.whose_intercept(actor, of)?;
+        let settings = self.intercept().settings(person.as_deref());
+        Ok((person, settings))
+    }
+
+    /// Change the caller's intercept settings. Turning intercept off forwards
+    /// everything it holds, unchanged.
     pub fn set_intercept(
         &self,
         actor: &Origin,
-        mut settings: InterceptSettings,
+        settings: InterceptSettings,
     ) -> Result<InterceptSettings, Error> {
+        self.set_intercept_of(actor, Whose::Caller, settings)
+            .map(|(_, s)| s)
+    }
+
+    /// [`set_intercept`](Self::set_intercept) for one person or the shared
+    /// listeners; that of others is for a lead.
+    pub fn set_intercept_of(
+        &self,
+        actor: &Origin,
+        of: Whose<'_>,
+        mut settings: InterceptSettings,
+    ) -> Result<(Option<String>, InterceptSettings), Error> {
+        let person = self.whose_intercept(actor, of)?;
+        Self::may_intercept(actor, person.as_deref())?;
         let filter = hold_filter(&settings)?;
         if filter.is_none() {
             settings.filter = None;
         }
-        self.intercept().set(settings.clone(), filter);
-        // Kept for `on_start: restore`; written with its audit entry.
-        let last = serde_json::to_value(&settings).map_err(|e| Error::internal(e.to_string()))?;
-        self.store().set_setting(
-            actor,
-            crate::intercept_rules::LAST,
-            &last,
-            "intercept.set",
-            &serde_json::json!({ "settings": settings }),
-        )?;
+        {
+            let mut i = self.intercept();
+            // Under this lock, as somebody taken off the list loses their
+            // switch under it afterwards.
+            if let Some(p) = &person {
+                self.may_have_listener(p)?;
+            }
+            i.set(person.as_deref(), settings.clone(), filter);
+        }
+        self.keep_last_intercept(actor, person.as_deref(), &settings)?;
+        self.intercept_changed(actor, person.clone(), &settings);
+        if !settings.enabled {
+            self.release_held(actor, person.as_deref(), "intercept was turned off");
+        }
+        Ok((person, settings))
+    }
+
+    fn intercept_changed(&self, actor: &Origin, person: Option<String>, s: &InterceptSettings) {
         self.publish(
             actor,
             EventKind::InterceptChanged {
-                enabled: settings.enabled,
-                filter: settings.filter.clone(),
-                responses: settings.responses,
-                websockets: settings.websockets,
+                enabled: s.enabled,
+                filter: s.filter.clone(),
+                responses: s.responses,
+                websockets: s.websockets,
+                person,
             },
         );
-        if !settings.enabled {
-            self.release_held(actor, "intercept was turned off");
-        }
-        Ok(settings)
     }
 
-    /// Forward everything held, unchanged. Returns how many were held.
-    pub(crate) fn release_held(&self, actor: &Origin, why: &str) -> usize {
-        let ids = self.intercept().ids();
-        let mut n = 0;
+    /// Whoever may not have a listener any more loses their Intercept too.
+    /// What it holds is dropped: nothing they were about to send goes out.
+    pub(crate) fn drop_intercept_of_gone(&self, actor: &Origin) {
+        let gone = |p: &str| self.may_have_listener(p).is_err();
+        let ids: Vec<u64> = {
+            let mut i = self.intercept();
+            i.people.retain(|p, _| !gone(p));
+            i.queue
+                .values()
+                .filter(|e| e.item.person.as_deref().is_some_and(gone))
+                .map(|e| e.item.id)
+                .collect()
+        };
         for id in ids {
+            // Not held any more when its client left meanwhile.
+            let _ = self.drop_intercepted(actor, id);
+        }
+        if let Err(e) = self.forget_last_intercept(actor, gone) {
+            tracing::warn!(error = %e, "the last intercept settings of somebody gone are kept");
+        }
+    }
+
+    /// Forward everything one Intercept holds, unchanged. Returns how many
+    /// were held.
+    pub(crate) fn release_held(&self, actor: &Origin, person: Option<&str>, why: &str) -> usize {
+        let mut n = 0;
+        for id in self.held_ids(person) {
             if self.forward_intercepted(actor, id, None, false).is_ok() {
                 n += 1;
             }
@@ -1865,7 +2031,38 @@ impl Engine {
         n
     }
 
-    /// Messages held now, oldest first (without their bytes; see [`Self::intercepted_item`]).
+    fn held_ids(&self, person: Option<&str>) -> Vec<u64> {
+        self.intercept()
+            .queue
+            .values()
+            .filter(|e| e.item.person.as_deref() == person)
+            .map(|e| e.item.id)
+            .collect()
+    }
+
+    /// Messages one Intercept holds now, oldest first, without their bytes.
+    /// Everybody may look.
+    pub fn intercepted_of(&self, actor: &Origin, of: Whose<'_>) -> Result<Vec<HeldItem>, Error> {
+        let person = self.whose_intercept(actor, of)?;
+        let mut items = self.intercepted();
+        items.retain(|i| i.person == person);
+        Ok(items)
+    }
+
+    /// A held message an agent asks to decide on. What a person's own
+    /// Intercept holds is not for agents, so there is nothing to approve.
+    pub(crate) fn shared_item(&self, id: u64) -> Result<HeldItem, Error> {
+        let item = self.intercepted_item(id)?;
+        match &item.person {
+            None => Ok(item),
+            Some(p) => Err(Error::permission_denied(format!(
+                "message {id} is held in the Intercept of {p}; an agent decides on the shared one only"
+            ))),
+        }
+    }
+
+    /// Messages held now for anybody, oldest first (without their bytes; see
+    /// [`Self::intercepted_item`]).
     pub fn intercepted(&self) -> Vec<HeldItem> {
         let mut items = self.intercept().items();
         for i in &mut items {
@@ -1995,6 +2192,17 @@ impl Engine {
         ids: &[u64],
         drop: bool,
     ) -> Result<ReleasedMany, Error> {
+        // One that is not theirs refuses all, before any is decided.
+        for id in ids {
+            let whose = self
+                .intercept()
+                .queue
+                .get(id)
+                .map(|e| e.item.person.clone());
+            if let Some(person) = whose {
+                Self::may_intercept(actor, person.as_deref())?;
+            }
+        }
         let mut out = ReleasedMany::default();
         for id in std::collections::BTreeSet::from_iter(ids) {
             let r = match drop {
@@ -2018,6 +2226,8 @@ impl Engine {
         hold_response: bool,
     ) -> Result<HeldItem, Error> {
         let action = decision_action(&decision);
+        let whose = self.intercept().item(id)?.person;
+        Self::may_intercept(actor, whose.as_deref())?;
         let mut item = self
             .intercept()
             .decide(id, decision, actor, hold_response)?;
@@ -2035,6 +2245,9 @@ impl Engine {
             if hold_response {
                 args["hold_response"] = true.into();
             }
+            if let Some(p) = &item.person {
+                args["person"] = p.as_str().into();
+            }
             self.store().append_audit(
                 actor,
                 match action {
@@ -2051,39 +2264,58 @@ impl Engine {
             EventKind::InterceptReleased {
                 id,
                 action: action.into(),
+                person: item.person.clone(),
             },
         );
         Ok(item)
     }
 
-    /// Turn intercept off, forward everything held unchanged, and wait (at
-    /// most [`DRAIN_TIMEOUT`]) for those exchanges to complete. Called when
-    /// the daemon stops, before the proxy closes its connections.
+    /// Turn every Intercept off, forward everything held unchanged, and wait
+    /// (at most [`DRAIN_TIMEOUT`]) for those exchanges to complete. Called
+    /// when the daemon stops, before the proxy closes its connections. What
+    /// `on_start: restore` brings back stays as people set it.
     pub async fn drain_intercept(&self, actor: &Origin) {
-        let held = self.intercept().ids().len();
-        if self.intercept_settings().enabled {
-            let _ = self.set_intercept(actor, InterceptSettings::default());
-        } else if held > 0 {
-            self.release_held(actor, "the daemon is stopping");
+        let off = InterceptSettings::default();
+        let on = self.intercept().switched_on();
+        for person in on {
+            self.intercept().set(person.as_deref(), off.clone(), None);
+            self.intercept_changed(actor, person, &off);
         }
+        self.release_all_held("the daemon is stopping");
         let deadline = tokio::time::Instant::now() + DRAIN_TIMEOUT;
-        while self.intercept().in_flight > 0 && tokio::time::Instant::now() < deadline {
+        while self.intercept().all_on_their_way() > 0 && tokio::time::Instant::now() < deadline {
             tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+    }
+
+    /// Forward everything held for anybody, unchanged, as the daemon stops.
+    pub(crate) fn release_all_held(&self, why: &str) {
+        let ids = self.intercept().ids();
+        let mut n = 0;
+        for id in ids {
+            n += usize::from(
+                self.forward_intercepted(&Origin::System, id, None, false)
+                    .is_ok(),
+            );
+        }
+        if n > 0 {
+            tracing::info!(n, why, "held messages forwarded unchanged");
         }
     }
 
     /// Bookkeeping when a flow is stored (or, with history logging, not
     /// stored: `flow` is `None`): audit edited forwards with the flow id, and
-    /// count released messages as done.
-    pub(crate) fn after_hooks(&self, flow: Option<i64>, f: &NewFlow) {
+    /// count released messages of `person`'s Intercept as done.
+    pub(crate) fn after_hooks(&self, flow: Option<i64>, f: &NewFlow, person: Option<&str>) {
         let forwards = f
             .hooks
             .iter()
             .filter(|h| h.stage == "intercept" && h.action.starts_with("forwarded"))
             .count();
-        if forwards > 0 {
-            let mut i = self.intercept();
-            i.in_flight = i.in_flight.saturating_sub(forwards);
+        if forwards > 0
+            && let Some(d) = self.intercept().desk_mut(person)
+        {
+            d.in_flight = d.in_flight.saturating_sub(forwards);
         }
         for h in &f.hooks {
             if h.stage == "intercept" && h.action == "forwarded_edited" {
@@ -2477,6 +2709,7 @@ mod tests {
             host: "api.acme.test".into(),
             port: 443,
             ip: None,
+            person: None,
             method: "GET".into(),
             target: "/x".into(),
             request: Some(CapturedMessage {

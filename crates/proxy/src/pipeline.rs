@@ -79,6 +79,9 @@ pub struct Message {
     pub port: u16,
     /// The address connected to.
     pub ip: Option<IpAddr>,
+    /// Whose listener it comes through (see [`Pipeline::of`]); `None` for a
+    /// shared one. It does not say who used that listener.
+    pub person: Option<Arc<str>>,
     /// The request's method and target (for responses too).
     pub method: String,
     pub target: String,
@@ -204,6 +207,7 @@ pub trait Stage: Send + Sync + 'static {
 #[derive(Clone, Default)]
 pub struct Pipeline {
     stages: Vec<Arc<dyn Stage>>,
+    person: Option<Arc<str>>,
 }
 
 /// The result of running the pipeline over a message.
@@ -219,7 +223,20 @@ pub(crate) enum Ran {
 
 impl Pipeline {
     pub fn new(stages: Vec<Arc<dyn Stage>>) -> Self {
-        Self { stages }
+        Self {
+            stages,
+            person: None,
+        }
+    }
+
+    /// The same stages for the listener of `person`: every message says so.
+    pub fn of(mut self, person: Option<&str>) -> Self {
+        self.person = person.map(Arc::from);
+        self
+    }
+
+    pub(crate) fn person(&self) -> Option<Arc<str>> {
+        self.person.clone()
     }
 
     pub fn is_empty(&self) -> bool {
@@ -561,6 +578,7 @@ mod tests {
             host: "a".into(),
             port: 80,
             ip: None,
+            person: None,
             method: "GET".into(),
             target: "/".into(),
             request: None,

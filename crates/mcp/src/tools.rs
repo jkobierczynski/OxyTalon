@@ -458,8 +458,13 @@ fn base_tools() -> Vec<Tool> {
         ro(
             "intercept_list",
             "Intercept queue",
-            "The intercept settings (on/off, filter, responses, websockets) and the messages held now, oldest first. A held message waits until forwarded or dropped. WebSocket messages (websocket=true) go to_server or to_client; method is their opcode.",
-            obj(json!({}), &[]),
+            "The intercept settings (on/off, filter, responses, websockets) and the messages held now, oldest first. A held message waits until forwarded or dropped. WebSocket messages (websocket=true) go to_server or to_client; method is their opcode. In a team, each person has an Intercept of their own; you get the shared one, the only one you can change, unless you name a person.",
+            obj(
+                json!({
+                    "person": { "type": "string", "description": "Look at the Intercept of this person of the team." }
+                }),
+                &[],
+            ),
         ),
         ro(
             "intercept_get",
@@ -1486,7 +1491,7 @@ pub async fn call(ctx: &Ctx, name: &str, args: &Map<String, Value>) -> R {
         "replay_edit" => replay_edit(ctx, &a).await,
         "replay_send" => replay_send(ctx, &a).await,
         "replay_settings" => replay_settings(ctx, &a).await,
-        "intercept_list" => intercept_list(ctx).await,
+        "intercept_list" => intercept_list(ctx, &a).await,
         "intercept_get" => intercept_get(ctx, &a).await,
         "intercept_forward" => intercept_forward(ctx, &a).await,
         "intercept_drop" => intercept_drop(ctx, &a).await,
@@ -2562,14 +2567,17 @@ async fn decided_result(ctx: &Ctx, ap: &pb::Approval, max_bytes: u32) -> R {
     Ok(v)
 }
 
-async fn intercept_list(ctx: &Ctx) -> R {
+async fn intercept_list(ctx: &Ctx, a: &Args<'_>) -> R {
+    let person = a.str("person")?;
     let mut c = ctx.client();
     let s = c
-        .get_intercept(ctx.req(pb::GetInterceptRequest {}))
+        .get_intercept(ctx.req(pb::GetInterceptRequest {
+            person: person.clone(),
+        }))
         .await?
         .into_inner();
     let items = c
-        .list_intercepted(ctx.req(pb::ListInterceptedRequest {}))
+        .list_intercepted(ctx.req(pb::ListInterceptedRequest { person }))
         .await?
         .into_inner()
         .items;

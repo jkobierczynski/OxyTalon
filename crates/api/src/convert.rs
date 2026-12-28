@@ -127,6 +127,7 @@ pub fn event_to_pb(e: Event) -> pb::Event {
             port,
             target,
             http_version,
+            person,
         } => Kind::InterceptHeld(pb::InterceptHeld {
             id,
             direction,
@@ -135,20 +136,23 @@ pub fn event_to_pb(e: Event) -> pb::Event {
             port: port.into(),
             target,
             http_version,
+            person,
         }),
-        EventKind::InterceptReleased { id, action } => {
-            Kind::InterceptReleased(pb::InterceptReleased { id, action })
+        EventKind::InterceptReleased { id, action, person } => {
+            Kind::InterceptReleased(pb::InterceptReleased { id, action, person })
         }
         EventKind::InterceptChanged {
             enabled,
             filter,
             responses,
             websockets,
+            person,
         } => Kind::InterceptChanged(pb::InterceptChanged {
             enabled,
             filter,
             responses,
             websockets,
+            person,
         }),
         EventKind::MatchReplaceChanged => Kind::MatchReplaceChanged(pb::MatchReplaceChanged {}),
         EventKind::WsMatchReplaceChanged => {
@@ -791,12 +795,15 @@ pub fn flow_detail_to_pb(d: FlowDetail) -> pb::Flow {
     }
 }
 
-pub fn intercept_settings_to_pb(s: InterceptSettings) -> pb::InterceptSettings {
+pub fn intercept_settings_to_pb(
+    (person, s): (Option<String>, InterceptSettings),
+) -> pb::InterceptSettings {
     pb::InterceptSettings {
         enabled: s.enabled,
         filter: s.filter,
         responses: s.responses,
         websockets: s.websockets,
+        person,
     }
 }
 
@@ -832,6 +839,7 @@ pub fn held_item_to_pb(i: HeldItem) -> pb::InterceptedItem {
         decoded_raw: i.decoded_raw.unwrap_or_default(),
         decoding: i.decoding.map(decoding_to_pb),
         websocket: i.websocket,
+        person: i.person,
     }
 }
 

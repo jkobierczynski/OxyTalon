@@ -1261,10 +1261,19 @@ impl Query {
     /// full-text rules for bare words. Bodies are decoded as the store
     /// decodes them for search (chunked framing and content codings undone).
     pub fn matches_flow(&self, id: Option<i64>, flow: &NewFlow) -> bool {
+        self.matches_flow_of(id, flow, None)
+    }
+
+    /// [`matches_flow`](Self::matches_flow) for browser traffic, whose
+    /// `person` is whose listener it comes through.
+    pub fn matches_flow_of(&self, id: Option<i64>, flow: &NewFlow, person: Option<&str>) -> bool {
         let Some(e) = &self.expr else {
             return true;
         };
-        let view = View::new(id, flow);
+        let mut view = View::new(id, flow);
+        if let Some(p) = person {
+            view.person = Some(p.to_string());
+        }
         eval(e, &view)
     }
 }
@@ -1276,8 +1285,8 @@ struct View<'a> {
     f: &'a NewFlow,
     path: &'a str,
     origin: String,
-    /// Whose listener browser traffic comes through is not known before it
-    /// is stored.
+    /// The sender's name; for browser traffic, whose listener it comes
+    /// through, which only the caller knows.
     person: Option<String>,
     ip: Option<String>,
     content_type: Option<String>,

@@ -358,6 +358,62 @@ mod tests {
         assert_eq!(lab.engine.proxy_listen(), Some(shared));
     }
 
+    /// So is their Intercept: what they are told of, switch and release.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn the_intercept_of_a_person_is_their_own() {
+        let lab = Lab::new();
+        let owner = Origin::User("local".into());
+        let account = if cfg!(windows) { "Guest" } else { "nobody" };
+        let listed = oxytalon_core::accounts::Role::Tester;
+        let allow = lab.engine.allow_account(&owner, account, listed, "tom");
+        allow.unwrap();
+        let mut tom = lab.open("tom", Role::Tester).await.client;
+        let mut vera = lab.open("vera", Role::Viewer).await.client;
+        let mut lea = lab.open("lea", Role::Lead).await.client;
+        let who = |p: Option<&str>| p.map(str::to_string);
+        let on = |p: Option<&str>| pb::InterceptSettings {
+            enabled: true,
+            person: who(p),
+            ..Default::default()
+        };
+        let get = |p: Option<&str>| pb::GetInterceptRequest { person: who(p) };
+
+        let s = tom.set_intercept(on(None)).await.unwrap().into_inner();
+        assert_eq!((s.enabled, s.person.as_deref()), (true, Some("tom")));
+        assert!(!lab.engine.intercept_settings().enabled);
+        // The shared one, by an empty text, is not theirs to switch.
+        let r = tom.set_intercept(on(Some(""))).await;
+        assert_eq!(code(r), Some(ErrorCode::PermissionDenied));
+        let r = vera.set_intercept(on(Some("tom"))).await;
+        assert_eq!(code(r), Some(ErrorCode::PermissionDenied));
+        assert!(!lab.engine.intercept_settings().enabled);
+        // Everybody may look, and is told whose it is.
+        let s = vera.get_intercept(get(Some("tom"))).await.unwrap();
+        assert!(s.into_inner().enabled);
+        let s = tom.get_intercept(get(Some(""))).await.unwrap().into_inner();
+        assert_eq!((s.enabled, s.person), (false, None));
+        let s = tom.get_intercept(get(None)).await.unwrap().into_inner();
+        assert_eq!((s.enabled, s.person.as_deref()), (true, Some("tom")));
+
+        // "Everything" needs somebody whose it is.
+        let all = |all, p| pb::ReleaseInterceptedRequest {
+            all,
+            ids: if all { vec![] } else { vec![1] },
+            person: who(p),
+            ..Default::default()
+        };
+        tom.release_intercepted(all(true, None)).await.unwrap();
+        let r = tom.release_intercepted(all(false, Some("tom"))).await;
+        assert_eq!(code(r), Some(ErrorCode::InvalidArgument));
+        let off = pb::InterceptSettings {
+            person: who(Some("tom")),
+            ..Default::default()
+        };
+        lea.set_intercept(off).await.unwrap();
+        let s = tom.get_intercept(get(None)).await.unwrap().into_inner();
+        assert!(!s.enabled);
+    }
+
     /// Taking somebody off the list ends what they have open.
     #[tokio::test(flavor = "multi_thread")]
     async fn a_connection_that_is_dropped_makes_no_more_calls() {

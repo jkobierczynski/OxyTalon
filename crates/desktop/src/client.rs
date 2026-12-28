@@ -2927,7 +2927,7 @@ impl Backend {
     pub fn get_intercept(&self) {
         self.call("GetIntercept", |mut c| async move {
             Ok(Reply::Intercept(
-                c.get_intercept(pb::GetInterceptRequest {})
+                c.get_intercept(pb::GetInterceptRequest::default())
                     .await?
                     .into_inner(),
             ))
@@ -2942,7 +2942,9 @@ impl Backend {
 
     pub fn list_intercepted(&self) {
         self.call("ListIntercepted", |mut c| async move {
-            let r = c.list_intercepted(pb::ListInterceptedRequest {}).await?;
+            let r = c
+                .list_intercepted(pb::ListInterceptedRequest::default())
+                .await?;
             Ok(Reply::InterceptList(r.into_inner().items))
         });
     }
@@ -3011,6 +3013,7 @@ impl Backend {
                     ids,
                     all: false,
                     drop,
+                    person: None,
                 })
                 .await?
                 .into_inner();

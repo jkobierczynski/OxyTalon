@@ -274,7 +274,7 @@ impl Stage for ExtHookStage {
                     let mut current = msg.clone();
                     current.head = head.clone();
                     current.body = body.clone();
-                    if !q.matches_flow(None, &crate::hooks::flow_view(&current)) {
+                    if !crate::hooks::in_flight(q, &current) {
                         continue;
                     }
                 }

@@ -314,10 +314,13 @@ impl History {
 /// The intercept queue, from `ListIntercepted` plus `InterceptHeld` and
 /// `InterceptReleased` events. Events and the listing can arrive in either
 /// order: released ids are remembered so a listing taken before a release
-/// cannot bring an item back.
+/// cannot bring an item back. It is the queue of whoever uses the app: what
+/// the Intercept of others holds is left out.
 #[derive(Debug, Default)]
 pub struct InterceptQueue {
     pub settings: pb::InterceptSettings,
+    /// The settings came from the daemon, so whose they are is known.
+    asked: bool,
     pub items: Vec<pb::InterceptedItem>,
     released: HashSet<u64>,
 }
@@ -326,6 +329,20 @@ impl InterceptQueue {
     pub fn clear(&mut self) {
         self.items.clear();
         self.released.clear();
+        self.asked = false;
+    }
+
+    /// The settings of whoever uses the app, which also say who that is.
+    pub fn on_settings(&mut self, s: pb::InterceptSettings) {
+        self.items.retain(|i| i.person == s.person);
+        self.settings = s;
+        self.asked = true;
+    }
+
+    /// Whether an event about this person's Intercept is about ours. Until
+    /// that is known everything may be; `on_settings` sorts it out.
+    pub fn is_ours(&self, person: &Option<String>) -> bool {
+        !self.asked || *person == self.settings.person
     }
 
     pub fn on_list(&mut self, items: Vec<pb::InterceptedItem>) {
@@ -338,7 +355,7 @@ impl InterceptQueue {
     }
 
     pub fn on_held(&mut self, h: &pb::InterceptHeld) {
-        if self.released.contains(&h.id) {
+        if self.released.contains(&h.id) || !self.is_ours(&h.person) {
             return;
         }
         self.insert(pb::InterceptedItem {
@@ -350,6 +367,7 @@ impl InterceptQueue {
             target: h.target.clone(),
             http_version: h.http_version.clone(),
             websocket: h.http_version == "WebSocket",
+            person: h.person.clone(),
             ..Default::default()
         });
     }
@@ -881,6 +899,36 @@ mod tests {
             method: "GET".into(),
             ..Default::default()
         }
+    }
+
+    #[test]
+    fn the_intercept_queue_is_that_of_who_uses_the_app() {
+        let of = |id, person: &str| pb::InterceptHeld {
+            person: Some(person.to_string()).filter(|p| !p.is_empty()),
+            ..held(id)
+        };
+        let ids = |q: &InterceptQueue| q.items.iter().map(|i| i.id).collect::<Vec<_>>();
+        let mut q = InterceptQueue::default();
+        // Before the daemon said who this is, everything is kept.
+        q.on_held(&of(1, "tom"));
+        q.on_held(&of(2, "bob"));
+        q.on_held(&of(3, ""));
+        assert_eq!(ids(&q), [1, 2, 3]);
+        q.on_settings(pb::InterceptSettings {
+            person: Some("tom".into()),
+            ..Default::default()
+        });
+        assert_eq!(ids(&q), [1]);
+        q.on_held(&of(4, "bob"));
+        q.on_held(&of(5, ""));
+        q.on_held(&of(6, "tom"));
+        assert_eq!(ids(&q), [1, 6]);
+        // Another project, where the shared one is ours.
+        q.clear();
+        q.on_settings(pb::InterceptSettings::default());
+        q.on_held(&of(1, "tom"));
+        q.on_held(&of(2, ""));
+        assert_eq!(ids(&q), [2]);
     }
 
     #[test]

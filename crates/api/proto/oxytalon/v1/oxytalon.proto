@@ -3464,11 +3464,13 @@ message InterceptHeld {
   uint32 port = 5;
   string target = 6;
   string http_version = 7;
+  // Whose Intercept holds it; unset for the shared one.
+  optional string person = 8;
 }
 // action: "forwarded", "forwarded_edited", "dropped", or "abandoned" (the
 // client went away first). The event's actor is who decided.
-message InterceptReleased { uint64 id = 1; string action = 2; }
-message InterceptChanged { bool enabled = 1; optional string filter = 2; bool responses = 3; bool websockets = 4; }
+message InterceptReleased { uint64 id = 1; string action = 2; optional string person = 3; }
+message InterceptChanged { bool enabled = 1; optional string filter = 2; bool responses = 3; bool websockets = 4; optional string person = 5; }
 message MatchReplaceChanged {}
 message WsMatchReplaceChanged {}
 message EngagementOpened { int64 id = 1; string name = 2; }
@@ -4356,7 +4358,12 @@ message Part {
   bool truncated = 4;
 }
 
-message GetInterceptRequest {}
+message GetInterceptRequest {
+  // Whose Intercept: a name on the project's list, or empty for the shared
+  // one. Unset: the caller's own (the shared one for the daemon's owner and
+  // for agents).
+  optional string person = 1;
+}
 message GetInterceptRulesRequest {}
 // One row of an interception rule table.
 message InterceptRule {
@@ -4415,8 +4422,14 @@ message InterceptSettings {
   // and server-to-client ones when `responses` is set. The filter matches
   // the connection's handshake flow.
   bool websockets = 4;
+  // Whose Intercept this is, as in `GetInterceptRequest`. A reply leaves it
+  // unset for the shared one. Setting that of others is for a lead.
+  optional string person = 5;
 }
-message ListInterceptedRequest {}
+message ListInterceptedRequest {
+  // As in `GetInterceptRequest`.
+  optional string person = 1;
+}
 message ListInterceptedReply { repeated InterceptedItem items = 1; }
 message GetInterceptedRequest {
   uint64 id = 1;
@@ -4454,6 +4467,8 @@ message InterceptedItem {
   // The target's file extension, lower case, without the dot; empty when it
   // has none (`SkipInterceptRequest.file_extension`).
   string file_extension = 16;
+  // Whose Intercept holds it; unset for the shared one.
+  optional string person = 17;
 }
 message ForwardInterceptedRequest {
   uint64 id = 1;
@@ -4478,6 +4493,8 @@ message ReleaseInterceptedRequest {
   bool all = 2;
   // Drop them instead of forwarding them.
   bool drop = 3;
+  // With `all`: whose, as in `GetInterceptRequest`.
+  optional string person = 4;
 }
 message ReleaseInterceptedReply {
   repeated uint64 released = 1;

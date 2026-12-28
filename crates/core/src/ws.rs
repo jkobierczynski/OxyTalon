@@ -39,6 +39,8 @@ pub(crate) struct WsQueue {
     engine: Weak<Engine>,
     /// The handshake, for intercept filters.
     flow: NewFlow,
+    /// Whose listener the connection came through.
+    person: Option<String>,
 }
 
 impl WsSink for WsQueue {
@@ -50,7 +52,7 @@ impl WsSink for WsQueue {
 
     fn holds(&self, direction: WsDirection) -> bool {
         self.engine.upgrade().is_some_and(|e| {
-            e.intercept().holds_ws(direction, &self.flow)
+            e.intercept().holds_ws(direction, &self.flow, self.person.as_deref())
                 // WebSocket match-and-replace rules decide messages the same
                 // way intercept does, so the relay must ask about them too.
                 || !e.compiled_ws_rules().is_empty()
@@ -58,7 +60,7 @@ impl WsSink for WsQueue {
     }
 
     fn hold(&self, message: &NewWsMessage) -> BoxFuture<'static, WsVerdict> {
-        crate::hooks::hold_ws(&self.engine, &self.flow, message)
+        crate::hooks::hold_ws(&self.engine, &self.flow, self.person.as_deref(), message)
     }
 }
 
@@ -84,6 +86,7 @@ pub(crate) fn capture(
 ) -> Box<dyn WsSink> {
     let (tx, mut rx) = mpsc::channel::<NewWsMessage>(WS_QUEUE);
     let handshake = flow.clone();
+    let person = from.as_ref().and_then(|f| f.person.clone());
     let weak = engine.clone();
     tokio::spawn(async move {
         let Some(e) = engine.upgrade() else {
@@ -125,6 +128,7 @@ pub(crate) fn capture(
         dropped: AtomicU64::new(0),
         engine: weak,
         flow: handshake,
+        person,
     })
 }
 
