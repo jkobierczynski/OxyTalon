@@ -310,8 +310,9 @@ impl Engine {
         self.workflow_shell_gate(actor, def, "save")?;
         let widens = compiled.policy.widens();
         if !widens.is_empty() {
-            crate::agent::human_only(
+            crate::agent::person_only(
                 actor,
+                oxytalon_model::Role::Tester,
                 &format!("save a workflow whose policy allows {}", widens.join(", ")),
             )?;
         }
@@ -695,9 +696,9 @@ impl Engine {
             crate::lock::writer(actor)?;
         }
         if !pipes.is_empty() {
-            if matches!(actor, Origin::Agent(_)) {
+            if actor.is_restricted() {
                 return Err(Error::permission_denied(format!(
-                    "workflow {:?} has pipe steps: agents cannot {what} workflows that run external tools",
+                    "workflow {:?} has pipe steps: agents and people below the lead cannot {what} workflows that run external tools",
                     def.name
                 )));
             }
@@ -713,9 +714,9 @@ impl Engine {
         if !def.shells() {
             return Ok(());
         }
-        if matches!(actor, Origin::Agent(_)) {
+        if actor.is_restricted() {
             return Err(Error::permission_denied(format!(
-                "workflow {:?} has shell steps: agents cannot {what} workflows that run shell commands",
+                "workflow {:?} has shell steps: agents and people below the lead cannot {what} workflows that run shell commands",
                 def.name
             )));
         }
@@ -1055,9 +1056,9 @@ impl Host for PassiveHost<'_> {
 
 /// Whether `actor` may run a shell step now.
 fn shell_allowed(engine: &Engine, actor: &Origin) -> Result<(), HostError> {
-    if matches!(actor, Origin::Agent(_)) {
+    if actor.is_restricted() {
         return Err(HostError::Failed(
-            "shell steps are never run for agents".into(),
+            "shell steps are never run for agents or people below the lead".into(),
         ));
     }
     match engine.workflow_shell() {

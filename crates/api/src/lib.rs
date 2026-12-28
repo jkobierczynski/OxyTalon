@@ -26,7 +26,9 @@ pub mod doors;
 mod gate;
 mod keys;
 pub mod notebook;
+mod people;
 pub mod remote;
+mod roles;
 mod signal;
 mod transport;
 
@@ -231,6 +233,9 @@ struct Service {
     shutdown: Arc<Notify>,
     /// Entrances of other accounts.
     doors: Arc<doors::Doors>,
+    /// Who makes every call here, at a person's entrance (`people`). Nothing
+    /// a call says about itself counts there.
+    caller: Option<Origin>,
 }
 
 impl Service {
@@ -243,6 +248,9 @@ impl Service {
     /// its calls are recorded as `user:NAME@remote` (`agent:NAME@remote`).
     /// Self-declared, like the agent name: attribution, not a boundary.
     fn actor<T>(&self, req: &Request<T>) -> Origin {
+        if let Some(caller) = &self.caller {
+            return caller.clone();
+        }
         let suffix = if is_remote(req.metadata()) {
             "@remote"
         } else {
@@ -270,6 +278,9 @@ impl Service {
     /// Who is calling, for the calls that give the passphrase themselves: a
     /// declared agent, else the user, whether or not the lock is on.
     fn owner<T>(&self, req: &Request<T>) -> Origin {
+        if let Some(caller) = &self.caller {
+            return caller.clone();
+        }
         let suffix = if is_remote(req.metadata()) {
             "@remote"
         } else {
@@ -278,9 +289,7 @@ impl Service {
         if let Ok(Some(Origin::Agent(name))) = declared_actor(req.metadata()) {
             return Origin::Agent(format!("{name}{suffix}"));
         }
-        let user = std::env::var("USER")
-            .or_else(|_| std::env::var("USERNAME"))
-            .unwrap_or_else(|_| "local".into());
+        let user = oxytalon_core::accounts::owner_name();
         Origin::User(format!("{user}{suffix}"))
     }
 }
@@ -5594,11 +5603,17 @@ pub async fn serve_engine_with(
         engine: engine.clone(),
         shutdown: shutdown.clone(),
         doors: Arc::default(),
+        caller: None,
     };
     let mut entrances = tokio::task::JoinSet::new();
     if let Some(agents) = agents {
         let doors = service.doors.clone();
-        entrances.spawn(doors.run(engine.clone(), project.clone(), agents));
+        let people = people::People {
+            engine: Arc::downgrade(&engine),
+            shutdown: shutdown.clone(),
+            doors: Arc::downgrade(&doors),
+        };
+        entrances.spawn(doors.run(engine.clone(), project.clone(), agents, people));
     }
     tracing::info!(endpoint = %transport::describe(&project), "daemon listening");
 
@@ -5657,6 +5672,7 @@ pub async fn in_process_with(
         engine: engine.clone(),
         shutdown: Arc::new(Notify::new()),
         doors: Arc::default(),
+        caller: None,
     };
     let server = tokio::spawn(
         tonic::transport::Server::builder()
@@ -5748,6 +5764,28 @@ pub async fn connect_with(project: &Path, keys: Keys) -> Result<Client, Error> {
             )
         })?;
     Ok(keys.client(channel))
+}
+
+/// Connect through the entrance at `address`, which the project's lead gives
+/// to a person of the team. It works for that person's account only, and the
+/// daemon takes who is calling from there.
+pub async fn connect_entrance(address: &str) -> Result<Client, Error> {
+    // Tried by itself first: what refuses it is not to be read as "no daemon".
+    drop(transport::account::dial(address).await?);
+    let address = address.to_string();
+    let channel = tonic::transport::Endpoint::from_static("http://oxytalon.local")
+        .connect_with_connector(tower::service_fn(move |_| {
+            let address = address.clone();
+            async move {
+                let stream = transport::account::dial(&address)
+                    .await
+                    .map_err(|e| std::io::Error::other(e.message))?;
+                Ok::<_, std::io::Error>(hyper_util::rt::TokioIo::new(stream))
+            }
+        }))
+        .await
+        .map_err(|e| Error::new(ErrorCode::NotFound, format!("the entrance closed ({e})")))?;
+    Ok(Keys::default().client(channel))
 }
 
 /// Resolves on Ctrl-C or SIGTERM (Ctrl-C, Ctrl-Break or console close on

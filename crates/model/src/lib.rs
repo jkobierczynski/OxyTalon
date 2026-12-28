@@ -31,10 +31,16 @@ pub use ws::{NewWsMessage, WsDirection, WsOpcode};
 
 /// Who caused an action. Recorded on every audit entry and, from phase 1, on every flow.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
-#[serde(tag = "kind", content = "name", rename_all = "snake_case")]
+#[serde(from = "OriginText", into = "OriginText")]
 pub enum Origin {
-    /// A person on the local socket or a token holder.
+    /// The owner of the daemon, or a person as a record names them.
     User(String),
+    /// Another person of the project, whom the operating system vouched for,
+    /// with what they may do. The role goes with the call, so it is never
+    /// looked up by a name that may be gone from the list. A record has only
+    /// the name and reads back as `User`: **rights are never taken from a
+    /// record.**
+    Member { name: String, role: Role },
     /// A named agent session.
     Agent(String),
     /// The daemon itself (startup, migrations).
@@ -43,13 +49,118 @@ pub enum Origin {
     Proxy,
 }
 
+impl Origin {
+    /// What a person may do; `None` for agents, the daemon and the proxy.
+    pub fn role(&self) -> Option<Role> {
+        match self {
+            Origin::User(_) => Some(Role::Owner),
+            Origin::Member { role, .. } => Some(*role),
+            Origin::Agent(_) | Origin::System | Origin::Proxy => None,
+        }
+    }
+
+    /// Whether this caller may not have the daemon run programs or read files
+    /// of its computer: an agent, or a person below the lead.
+    pub fn is_restricted(&self) -> bool {
+        match self {
+            Origin::Agent(_) => true,
+            Origin::Member { role, .. } => *role < Role::Lead,
+            Origin::User(_) | Origin::System | Origin::Proxy => false,
+        }
+    }
+}
+
+/// What a person may do in a project. Each may do what the ones before may.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum Role {
+    /// Reads.
+    Viewer,
+    /// Sends requests, runs scans, edits findings and notes.
+    Tester,
+    /// Decides about scope, people, the network, secrets and extensions.
+    Lead,
+    /// The account the daemon runs as. It is nobody's to give.
+    Owner,
+}
+
+impl Role {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Role::Viewer => "viewer",
+            Role::Tester => "tester",
+            Role::Lead => "lead",
+            Role::Owner => "owner",
+        }
+    }
+}
+
+impl std::fmt::Display for Role {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
+/// How an [`Origin`] is written down.
+#[derive(serde::Serialize, serde::Deserialize)]
+#[serde(tag = "kind", content = "name", rename_all = "snake_case")]
+enum OriginText {
+    User(String),
+    Agent(String),
+    System,
+    Proxy,
+}
+
+impl From<OriginText> for Origin {
+    fn from(t: OriginText) -> Self {
+        match t {
+            OriginText::User(n) => Origin::User(n),
+            OriginText::Agent(n) => Origin::Agent(n),
+            OriginText::System => Origin::System,
+            OriginText::Proxy => Origin::Proxy,
+        }
+    }
+}
+
+impl From<Origin> for OriginText {
+    fn from(o: Origin) -> Self {
+        match o {
+            Origin::User(name) | Origin::Member { name, .. } => OriginText::User(name),
+            Origin::Agent(n) => OriginText::Agent(n),
+            Origin::System => OriginText::System,
+            Origin::Proxy => OriginText::Proxy,
+        }
+    }
+}
+
 impl std::fmt::Display for Origin {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            Origin::User(n) => write!(f, "user:{n}"),
+            Origin::User(n) | Origin::Member { name: n, .. } => write!(f, "user:{n}"),
             Origin::Agent(n) => write!(f, "agent:{n}"),
             Origin::System => f.write_str("system"),
             Origin::Proxy => f.write_str("proxy"),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Records keep who somebody was and never what they might do.
+    #[test]
+    fn a_record_names_a_person_and_gives_no_rights() {
+        let bob = Origin::Member {
+            name: "bob".into(),
+            role: Role::Viewer,
+        };
+        let text = serde_json::to_string(&bob).unwrap();
+        assert_eq!(text, r#"{"kind":"user","name":"bob"}"#);
+        assert_eq!(
+            serde_json::from_str::<Origin>(&text).unwrap(),
+            Origin::User("bob".into())
+        );
+        assert_eq!(bob.to_string(), "user:bob");
+        assert!(serde_json::from_str::<Origin>(r#"{"kind":"member","name":"bob"}"#).is_err());
     }
 }

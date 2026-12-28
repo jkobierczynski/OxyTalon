@@ -1,5 +1,5 @@
 //! `oxytalon accounts`: other accounts of the machine that may use a
-//! project. Today that means an AI agent in an account of its own.
+//! project: an AI agent in an account of its own, or a person of the team.
 
 use std::io::{IsTerminal, Read, Write};
 use std::path::Path;
@@ -78,16 +78,22 @@ pub(crate) enum AccountsCmd {
     },
     /// The accounts that may use this project, and where each connects.
     List,
-    /// Let an account of this machine use the project over MCP, as an agent,
-    /// and show the MCP configuration for it. It cannot use the project in
-    /// any other way: not as you, and not under another name.
+    /// Let an account of this machine use the project: as an AI agent over
+    /// MCP, or with --role as a person of the team. It cannot use the
+    /// project in any other way: not as you, and not under another name.
     Allow {
         /// The account's name, as the operating system knows it.
         account: String,
-        /// The agent's name in flows, approvals and the audit log
-        /// (`agent:NAME`). Default: the account's name.
+        /// The name in flows, approvals and the audit log (`agent:NAME`, or
+        /// `user:NAME` for a person). Default: the account's name.
         #[arg(long)]
         name: Option<String>,
+        /// What it may do. `viewer` reads everything, the logins in recorded
+        /// traffic included; `tester` also sends, scans and edits; `lead`
+        /// also decides on scope, people, settings, stored logins and
+        /// agents. Run this again to change it.
+        #[arg(long, default_value = "agent", value_parser = ["agent", "viewer", "tester", "lead"])]
+        role: String,
     },
     /// Shut an account out again. Its connections end at once.
     Rm {
@@ -161,6 +167,14 @@ fn how_to_start(a: &pb::Account) -> String {
         "Start the agent as that account, never as your own, with its program in the place of \
          PROGRAM:\n{}",
         start_command(Os::here(), &a.account, &agent_program(), &a.address)
+    )
+}
+
+/// Said to a person's lead after the account got its entrance.
+fn how_to_open(a: &pb::Account) -> String {
+    format!(
+        "{} opens the project from that account with:\n  oxytalon --entrance {} status",
+        a.name, a.address
     )
 }
 
@@ -555,17 +569,27 @@ pub(crate) async fn accounts(
                 l.join("\n")
             });
         }
-        AccountsCmd::Allow { account, name } => {
+        AccountsCmd::Allow {
+            account,
+            name,
+            role,
+        } => {
             let a = client()
                 .await?
                 .allow_account(pb::AllowAccountRequest {
                     account,
-                    role: "agent".into(),
+                    role,
                     name: name.unwrap_or_default(),
                 })
                 .await
                 .map_err(st)?
                 .into_inner();
+            if a.role != "agent" {
+                out.ok(&to_json(&a), || {
+                    format!("{}\n\n{}", line(&a), how_to_open(&a))
+                });
+                return Ok(ExitCode::SUCCESS);
+            }
             let config = mcp_config(&agent_program(), &a.address);
             let mut v = to_json(&a);
             v["mcp_config"] = config.clone();

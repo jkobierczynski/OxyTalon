@@ -5,10 +5,10 @@
 //! system says who is on the other side of it: nothing the caller declares
 //! about itself counts.
 //!
-//! An entry has a **role**. Today there is one, [`Role::Agent`]: MCP only, as
-//! `agent:NAME`, under every rule that holds for agents. Other people of the
-//! project can later be roles of their own in the same list; an unknown role
-//! gets no entrance.
+//! An entry has a **role**. [`Role::Agent`] gets MCP only, as `agent:NAME`,
+//! under every rule that holds for agents. The others are people: they get the
+//! whole API as far as their role goes, as `user:NAME` ([`Role::person`]). A
+//! list with a role this build does not know lets nobody in.
 
 use std::sync::{Mutex, PoisonError};
 
@@ -37,12 +37,31 @@ pub enum Role {
     /// An AI agent: MCP only, policy and approvals apply.
     #[default]
     Agent,
+    /// A person who reads.
+    Viewer,
+    /// A person who tests.
+    Tester,
+    /// A person who also decides about scope, people and secrets.
+    Lead,
 }
 
 impl Role {
     pub fn as_str(self) -> &'static str {
         match self {
             Role::Agent => "agent",
+            Role::Viewer => "viewer",
+            Role::Tester => "tester",
+            Role::Lead => "lead",
+        }
+    }
+
+    /// What a person with this role may do; `None` for an agent.
+    pub fn person(self) -> Option<oxytalon_model::Role> {
+        match self {
+            Role::Agent => None,
+            Role::Viewer => Some(oxytalon_model::Role::Viewer),
+            Role::Tester => Some(oxytalon_model::Role::Tester),
+            Role::Lead => Some(oxytalon_model::Role::Lead),
         }
     }
 
@@ -50,8 +69,11 @@ impl Role {
     pub fn parse(s: &str) -> Result<Self, Error> {
         match s {
             "" | "agent" => Ok(Role::Agent),
+            "viewer" => Ok(Role::Viewer),
+            "tester" => Ok(Role::Tester),
+            "lead" => Ok(Role::Lead),
             _ => Err(Error::invalid(format!(
-                "unknown role {s:?}: the only role is agent"
+                "unknown role {s:?}: use agent, viewer, tester or lead"
             ))),
         }
     }
@@ -67,7 +89,8 @@ pub struct Account {
     /// id on Unix, a SID on Windows.
     pub id: String,
     pub role: Role,
-    /// Its name in this project: flows and the audit log say `agent:NAME`.
+    /// Its name in this project: flows and the audit log say `agent:NAME`,
+    /// or `user:NAME` for a person.
     pub name: String,
     /// The hosts its programs may reach through the daemon, each as
     /// `HOST:PORT` or `*.SUFFIX:PORT`. Nothing else: empty is none.
@@ -76,9 +99,23 @@ pub struct Account {
 }
 
 impl Account {
+    /// Who a call through this account's entrance is made by.
+    pub fn caller(&self) -> Origin {
+        match self.role.person() {
+            None => Origin::Agent(self.name.clone()),
+            Some(role) => Origin::Member {
+                name: self.name.clone(),
+                role,
+            },
+        }
+    }
+
     /// Whether the list has `host`, as a program asked for it, and `port`.
     /// An address counts only where the list has that address itself.
     pub fn may_reach(&self, host: &str, port: u16) -> bool {
+        if self.role != Role::Agent {
+            return false;
+        }
         let host = oxytalon_model::scope::normalize_host(host);
         let address = host.parse::<std::net::IpAddr>().is_ok();
         self.hosts
@@ -160,7 +197,10 @@ impl Engine {
             .unwrap_or_else(PoisonError::into_inner);
         let mut list = self.accounts();
         if let Some(at) = list.iter().position(|a| a.id == new.id) {
-            new.hosts = list.remove(at).hosts;
+            let old = list.remove(at);
+            if role == Role::Agent {
+                new.hosts = old.hosts;
+            }
         }
         if let Some(a) = list.iter().find(|a| a.name.eq_ignore_ascii_case(name)) {
             return Err(Error::new(
@@ -221,6 +261,11 @@ impl Engine {
             .unwrap_or_else(PoisonError::into_inner);
         let mut list = self.accounts();
         let at = position(&list, account)?;
+        if list[at].role != Role::Agent {
+            return Err(Error::invalid(format!(
+                "{account} is a person's account: the hosts of a list are for agents only"
+            )));
+        }
         let hosts = &mut list[at].hosts;
         for h in &remove {
             let at = hosts.iter().position(|o| o == h).ok_or_else(|| {
@@ -297,7 +342,20 @@ fn check_name(name: &str) -> Result<(), Error> {
             "the name {name} is taken: it stands for calls without the owner's passphrase"
         )));
     }
+    if name.eq_ignore_ascii_case(&owner_name()) {
+        return Err(Error::invalid(format!(
+            "the name {name} is that of the daemon's owner: records could not tell the two \
+             apart. Give another one with --name"
+        )));
+    }
     Ok(())
+}
+
+/// The name records have for the owner of the daemon.
+pub fn owner_name() -> String {
+    std::env::var("USER")
+        .or_else(|_| std::env::var("USERNAME"))
+        .unwrap_or_else(|_| "local".into())
 }
 
 /// Look `account` up on this machine: its id and full name. Refuses the
@@ -307,7 +365,7 @@ fn find(account: &str) -> Result<(String, String), Error> {
     if id == own_id()? {
         return Err(Error::invalid(format!(
             "{account} is the account the daemon runs as: a program in it can already do \
-             everything you can. Give the agent an account of its own"
+             everything you can. Agents and other people need an account of their own"
         )));
     }
     if id == ADMIN_ID {
@@ -329,7 +387,11 @@ mod tests {
         }
         assert!(check_name("ai-1.x_y").is_ok());
         assert_eq!(Role::parse("").unwrap(), Role::Agent);
+        for role in [Role::Agent, Role::Viewer, Role::Tester, Role::Lead] {
+            assert_eq!(Role::parse(role.as_str()).unwrap(), role);
+        }
         assert!(Role::parse("owner").is_err());
+        assert!(check_name(&owner_name()).is_err());
         let unknown = json!([{"account": "x", "id": "7", "role": "owner", "name": "x"}]);
         assert!(serde_json::from_value::<Vec<Account>>(unknown).is_err());
     }

@@ -46,7 +46,6 @@ use regex::bytes::{Regex, RegexBuilder};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
-use crate::agent::human_only;
 use crate::code_parts::{PartKind, head_links, parts};
 use crate::hide::Hider;
 use crate::log_table::csv_line;
@@ -2262,7 +2261,11 @@ impl Engine {
 
     /// Forget past searches (`ids` empty: all). People only, audited.
     pub fn clear_search_history(&self, actor: &Origin, ids: &[i64]) -> Result<Value, Error> {
-        human_only(actor, "clear the search history")?;
+        crate::agent::person_only(
+            actor,
+            oxytalon_model::Role::Tester,
+            "clear the search history",
+        )?;
         let n = self.store().clear_search_history(actor, ids)?;
         Ok(json!({"cleared": n}))
     }
@@ -2274,7 +2277,7 @@ impl Engine {
     /// Create or change a saved search. With `alert`, matches in what is
     /// stored from now on are raised as alerts. People only, audited.
     pub fn save_search(&self, actor: &Origin, req: &SaveSearchReq) -> Result<SavedSearch, Error> {
-        human_only(actor, "save searches")?;
+        crate::agent::person_only(actor, oxytalon_model::Role::Tester, "save searches")?;
         let reader = self.store().flow_reader()?;
         // Refuses what could not be searched for.
         Scan::new(&reader, &req.search, 1, Duration::ZERO)?;
@@ -2289,7 +2292,7 @@ impl Engine {
 
     /// Delete a saved search with its alerts. People only, audited.
     pub fn delete_saved_search(&self, actor: &Origin, id: i64) -> Result<(), Error> {
-        human_only(actor, "delete saved searches")?;
+        crate::agent::person_only(actor, oxytalon_model::Role::Tester, "delete saved searches")?;
         self.store().delete_saved_search(actor, id)?;
         self.publish(actor, EventKind::SavedSearchesChanged);
         Ok(())
@@ -2319,7 +2322,11 @@ impl Engine {
         which: &AlertSelection,
         delete: bool,
     ) -> Result<Value, Error> {
-        human_only(actor, "mark or clear search alerts")?;
+        crate::agent::person_only(
+            actor,
+            oxytalon_model::Role::Tester,
+            "mark or clear search alerts",
+        )?;
         let n = if delete {
             self.store().clear_search_alerts(actor, which)?
         } else {

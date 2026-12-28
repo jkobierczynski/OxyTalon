@@ -128,7 +128,7 @@ impl Engine {
         actor: &Origin,
         name: &str,
     ) -> Result<mpsc::Receiver<Asked>, Error> {
-        crate::agent::human_only(actor, "link a browser")?;
+        crate::agent::person_only(actor, oxytalon_model::Role::Tester, "link a browser")?;
         self.require_module("browser")?;
         let mut b = self.browsers();
         b.linked.retain(|l| !l.asks.is_closed());
@@ -151,7 +151,7 @@ impl Engine {
 
     /// The answer to question `id`. One nobody waits for any more is dropped.
     pub fn answer_browser(&self, actor: &Origin, id: u64, answer: PageAnswer) -> Result<(), Error> {
-        crate::agent::human_only(actor, "say what a page holds")?;
+        crate::agent::person_only(actor, oxytalon_model::Role::Tester, "say what a page holds")?;
         if let Some(tx) = self.browsers().waiting.remove(&id) {
             let _ = tx.send(answer.bounded());
         }
@@ -278,7 +278,11 @@ impl Engine {
     /// `GetPageValue`: one value, for a person who asked to see it. It may
     /// be a login, so agents get none here.
     pub async fn page_value_json(&self, actor: &Origin, r: PageValueReq) -> Result<Value, Error> {
-        crate::agent::human_only(actor, "read values from a page's storage and cookies")?;
+        crate::agent::person_only(
+            actor,
+            oxytalon_model::Role::Tester,
+            "read values from a page's storage and cookies",
+        )?;
         self.require_module("browser")?;
         let browsers = self.linked_browsers();
         let number = match r.browser {

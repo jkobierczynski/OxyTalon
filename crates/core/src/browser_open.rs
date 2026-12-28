@@ -474,7 +474,11 @@ impl Engine {
     /// browser when there is one (`opened`). Without one the client starts a
     /// browser with it, or a person pastes it into one that uses the proxy.
     pub async fn open_in_browser_json(&self, actor: &Origin, r: OpenReq) -> Result<Value, Error> {
-        crate::agent::human_only(actor, "open a message in a browser")?;
+        crate::agent::person_only(
+            actor,
+            oxytalon_model::Role::Tester,
+            "open a message in a browser",
+        )?;
         self.require_module("browser")?;
         let (link, mut notes) = self.open_link(&r)?;
         let (id, url) = (link.id.clone(), link.url.clone());

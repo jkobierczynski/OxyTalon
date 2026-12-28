@@ -86,7 +86,14 @@ mod sys {
     pub(crate) struct Listener {
         listener: UnixListener,
         path: PathBuf,
+        /// Which file it made there: another entrance may take the address.
+        file: (u64, u64),
         uid: u32,
+    }
+
+    fn file(path: &Path) -> std::io::Result<(u64, u64)> {
+        let m = std::fs::symlink_metadata(path)?;
+        Ok((m.dev(), m.ino()))
     }
 
     /// The owner's directory below `/tmp`, made if it is not there.
@@ -131,6 +138,7 @@ mod sys {
         std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o666)).map_err(fail)?;
         Ok(Listener {
             listener,
+            file: file(&path).map_err(fail)?,
             path,
             uid,
         })
@@ -151,13 +159,15 @@ mod sys {
 
         /// Whether it can still be reached: `/tmp` gets cleaned up.
         pub(crate) fn alive(&self) -> bool {
-            self.path.exists()
+            file(&self.path).is_ok_and(|f| f == self.file)
         }
     }
 
     impl Drop for Listener {
         fn drop(&mut self) {
-            let _ = std::fs::remove_file(&self.path);
+            if self.alive() {
+                let _ = std::fs::remove_file(&self.path);
+            }
         }
     }
 
@@ -259,6 +269,32 @@ mod tests {
             let e = dial(no).await.err().unwrap();
             assert_eq!(e.code, ErrorCode::InvalidArgument, "{no}");
         }
+    }
+
+    /// A changed role makes a new entrance at the address of the old one,
+    /// which may end later than the new one begins.
+    #[tokio::test]
+    async fn an_old_entrance_leaves_the_new_one_open() {
+        let own = oxytalon_core::accounts::own_id().unwrap();
+        let a = Account {
+            account: "x".into(),
+            id: own.clone(),
+            role: Default::default(),
+            name: "x".into(),
+            hosts: Vec::new(),
+        };
+        let dir = tempfile::tempdir().unwrap();
+        let old = bind(dir.path(), &own, &a).unwrap();
+        assert!(old.alive());
+        let mut new = bind(dir.path(), &own, &a).unwrap();
+        assert!(!old.alive());
+        drop(old);
+        assert!(new.alive());
+        let address = address(dir.path(), &own, &a);
+        let (there, here) = tokio::join!(dial(&address), new.accept());
+        assert!(there.is_ok() && here.is_ok());
+        drop(new);
+        assert!(!Path::new(&address).exists());
     }
 
     /// Somebody else made the directory first, or put a link there.

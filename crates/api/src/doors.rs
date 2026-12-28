@@ -2,12 +2,13 @@
 //!
 //! For every account on the project's list (`oxytalon_core::accounts`) the
 //! daemon keeps an endpoint that only that account can use. What is served
-//! there depends on the account's role: an agent gets MCP and nothing else,
-//! so it never speaks the API that people use. The name it acts under is the
-//! owner's choice, put on every call here ([`crate::Keys::agent`]), whatever
-//! it says about itself.
+//! there depends on the account's role. A person of the team gets the API,
+//! as far as the role goes (`crate::people`). An agent gets MCP and nothing
+//! else, so it never speaks the API that people use. The name either acts
+//! under is the owner's choice, whatever the caller says about itself; for an
+//! agent it is put on every call here ([`crate::Keys::agent`]).
 //!
-//! Its programs can also ask here for a tunnel to one of the hosts its owner
+//! An agent's programs can also ask here for a tunnel to one of the hosts its owner
 //! listed for it (`crate::gate`); the first byte of a connection says which
 //! of the two it is.
 //!
@@ -20,7 +21,7 @@ use std::pin::Pin;
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::task::{Context, Poll};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use oxytalon_core::Engine;
 use oxytalon_core::accounts::{Account, Role, own_id};
@@ -29,6 +30,7 @@ use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, ReadBuf};
 use tokio::sync::watch;
 use tokio::task::{AbortHandle, JoinSet};
 
+use crate::people::People;
 pub use crate::transport::account::Stream;
 use crate::{Client, Keys, pb, transport};
 
@@ -47,6 +49,9 @@ const MAX_TUNNELS: u32 = 128;
 const MAX_ARRIVING: u32 = 64;
 /// How long a connection may take to say what it is.
 const FIRST_BYTE: Duration = Duration::from_secs(10);
+/// How long an entrance tries to open where the one before it still closes.
+/// Shorter than [`Doors::settled`] waits.
+const REPLACED: Duration = Duration::from_secs(2);
 
 /// A connection of an agent's account.
 pub struct AgentConnection {
@@ -61,6 +66,13 @@ pub struct AgentConnection {
 /// with the future: dropping it is how an account is shut out.
 pub type ServeAgent =
     Arc<dyn Fn(AgentConnection) -> Pin<Box<dyn Future<Output = ()> + Send>> + Send + Sync>;
+
+/// What serves the connections, by the role of the account.
+#[derive(Clone)]
+struct Serve {
+    agents: ServeAgent,
+    people: People,
+}
 
 /// The state of one entrance, for people to see.
 #[derive(Clone, Default)]
@@ -94,8 +106,10 @@ impl Doors {
         self: Arc<Self>,
         engine: Arc<Engine>,
         project: PathBuf,
-        serve: ServeAgent,
+        agents: ServeAgent,
+        people: People,
     ) {
+        let serve = Serve { agents, people };
         let mut list = engine.watch_accounts();
         let live = list.clone();
         drop(engine);
@@ -115,7 +129,7 @@ impl Doors {
         want: &[Account],
         tasks: &mut JoinSet<()>,
         project: &std::path::Path,
-        serve: &ServeAgent,
+        serve: &Serve,
         live: &watch::Receiver<Vec<Account>>,
     ) {
         let mut open = self.open.lock().unwrap_or_else(PoisonError::into_inner);
@@ -169,7 +183,7 @@ impl Doors {
 
     /// Wait until the entrance of `a` is open, or was found not to open.
     pub(crate) async fn settled(&self, a: &Account) {
-        for _ in 0..100 {
+        for _ in 0..200 {
             {
                 let open = self.open.lock().unwrap_or_else(PoisonError::into_inner);
                 let Some(open) = open.as_ref() else { return };
@@ -217,15 +231,23 @@ async fn keep(
     project: PathBuf,
     a: Account,
     door: Door,
-    serve: ServeAgent,
+    serve: Serve,
     list: watch::Receiver<Vec<Account>>,
 ) {
     let mut live = JoinSet::new();
     let arriving = Arc::default();
+    // The entrance that this one replaces, after a change of its role say,
+    // may be about to close: on Windows its pipe is gone only once every
+    // connection to it is.
+    let began = Instant::now();
     loop {
         let bound = own_id().and_then(|o| transport::account::bind(&project, &o, &a));
         let mut listener = match bound {
             Ok(l) => l,
+            Err(_) if began.elapsed() < REPLACED => {
+                tokio::time::sleep(Duration::from_millis(20)).await;
+                continue;
+            }
             Err(e) => {
                 tracing::warn!(account = %a.account, error = %e.message, "no entrance");
                 door.set(Err(e.message));
@@ -271,12 +293,11 @@ async fn connection(
     project: PathBuf,
     a: Account,
     mut stream: Box<dyn Stream>,
-    serve: ServeAgent,
+    serve: Serve,
     door: Door,
     list: watch::Receiver<Vec<Account>>,
     new: Counted,
 ) {
-    let Role::Agent = a.role;
     if !is_still(&a).await {
         tracing::warn!(account = %a.account, id = %a.id, "refused: the account is another one now");
         return;
@@ -286,7 +307,8 @@ async fn connection(
     if !matches!(tokio::time::timeout(FIRST_BYTE, read).await, Ok(Ok(_))) {
         return;
     }
-    let tunnel = first[0] == GATE;
+    // Only agents have a gate: people have a network of their own.
+    let tunnel = first[0] == GATE && a.role == Role::Agent;
     let (count, max) = match tunnel {
         true => (&door.tunnels, MAX_TUNNELS),
         false => (&door.connections, MAX_CONNECTIONS),
@@ -301,9 +323,14 @@ async fn connection(
     }
     let stream = Box::new(Begun::new(first[0], stream));
     tracing::info!(account = %a.account, name = %a.name, "connected");
+    if a.role != Role::Agent {
+        serve.people.serve(a.caller(), stream).await;
+        tracing::info!(account = %a.account, "disconnected");
+        return;
+    }
     match client(&project, &a.name).await {
         Ok(client) => {
-            serve(AgentConnection {
+            (serve.agents)(AgentConnection {
                 client,
                 name: a.name,
                 stream,

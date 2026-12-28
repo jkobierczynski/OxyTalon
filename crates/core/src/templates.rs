@@ -369,8 +369,15 @@ fn template_severity(s: oxytalon_checks::Severity) -> Severity {
 /// They change the project's list with `Action::TemplateDirsSet`, which
 /// goes through the agent policy (and so the approval queue under `ask`).
 pub fn agent_dirs(actor: &Origin, dirs: &[PathBuf]) -> Result<(), Error> {
-    if matches!(actor, Origin::Agent(_)) && !dirs.is_empty() {
+    if actor.is_restricted() && !dirs.is_empty() {
         crate::lock::writer(actor)?;
+        if let Some(role) = actor.role() {
+            return Err(crate::agent::below(
+                role,
+                oxytalon_model::Role::Lead,
+                "name template directories of the daemon's computer",
+            ));
+        }
         return Err(Error::permission_denied(
             "agents use the project's template directories and <project>/checks/: set them first with templates_dirs_set (MCP) or `oxytalon templates dirs --set DIR` (under policy ask a person approves the paths), then run without naming directories",
         ));
