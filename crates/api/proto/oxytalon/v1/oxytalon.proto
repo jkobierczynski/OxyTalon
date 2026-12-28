@@ -548,12 +548,18 @@ service OxyTalon {
   rpc ForgetSecrets(SecretsJsonRequest) returns (OrganizerJsonReply);
   // {}: ask the keychain for the key of the stored secrets, and let it ask
   // the person, whose answer this waits for (at most two minutes). The
-  // question appears on the daemon's host. Person-only, audited.
+  // question appears on the daemon's host. {"passphrase"}: open a key that is
+  // kept under one (KeyStatus.needs_passphrase). Person-only, audited without
+  // the passphrase.
   rpc OpenSecretKey(SecretsJsonRequest) returns (OrganizerJsonReply);
-  // Keep that key somewhere else: {"holder": "keychain" | "key-file"}.
-  // Person-only, audited. Both reply with the key's status, as ListSecrets
-  // has it under "key".
+  // Keep that key somewhere else: {"holder": "keychain" | "key-file"}, or
+  // {"holder": "passphrase", "passphrase"}. The project gets a new key and
+  // every secret is encrypted again. Person-only, audited. Both reply with
+  // the key's status, as ListSecrets has it under "key".
   rpc MoveSecretKey(SecretsJsonRequest) returns (OrganizerJsonReply);
+  // {}: a new key where it is now, and every secret encrypted with it.
+  // Person-only, audited. Replies {"secrets": n, "damaged": [id], "key"}.
+  rpc RotateSecretKey(SecretsJsonRequest) returns (OrganizerJsonReply);
 
   // Pipes: saved external command-line tools a message or a selection is
   // run through, like Burp's Piper. {"allowed": bool, "tools": [...]}.
@@ -3185,7 +3191,7 @@ message KeyStatus {
   // `unused` (nothing is encrypted yet), `open` or `locked` (no stored secret
   // can be read or added).
   string state = 1;
-  // `keychain` or `key-file`; while `unused`, the one that is tried first.
+  // `keychain`, `key-file` or `passphrase`; while `unused`, the one that is tried first.
   string holder = 2;
   // Where the holder keeps its key, on the daemon's host; empty when unknown.
   string place = 3;
@@ -3193,6 +3199,8 @@ message KeyStatus {
   string problem = 4;
   // The keychain has a question for a person: OpenSecretKey lets it ask.
   bool can_ask = 5;
+  // The key waits for a passphrase: OpenSecretKey takes it.
+  bool needs_passphrase = 6;
 }
 
 message LockStatusRequest {

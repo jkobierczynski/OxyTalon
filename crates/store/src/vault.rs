@@ -119,6 +119,21 @@ pub struct SecretRow {
     pub used_ms: Option<i64>,
 }
 
+/// A secret as it is stored: encrypted.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SealedSecret {
+    pub kind: String,
+    pub owner: String,
+    pub name: String,
+    pub sealed: Vec<u8>,
+}
+
+impl SealedSecret {
+    pub fn id(&self) -> SecretId<'_> {
+        SecretId::new(&self.kind, &self.owner, &self.name)
+    }
+}
+
 /// A secret to store.
 pub struct NewSecret {
     pub kind: &'static str,
@@ -318,18 +333,51 @@ impl Store {
         Ok(self.secret_keys()?.is_empty())
     }
 
-    /// Keep the project's key with another holder, and with no other from now
-    /// on. `row` wraps the same key, so no secret changes.
-    pub fn move_key(&mut self, actor: &Origin, row: &KeyRow) -> Result<(), Error> {
+    /// Every secret as it is stored.
+    pub fn sealed_secrets(&self) -> Result<Vec<SealedSecret>, Error> {
+        self.conn
+            .prepare("SELECT kind, owner, name, sealed FROM secrets WHERE scope = ?1")
+            .map_err(db_err)?
+            .query_map([SCOPE], |r| {
+                Ok(SealedSecret {
+                    kind: r.get(0)?,
+                    owner: r.get(1)?,
+                    name: r.get(2)?,
+                    sealed: r.get(3)?,
+                })
+            })
+            .map_err(db_err)?
+            .collect::<Result<_, _>>()
+            .map_err(db_err)
+    }
+
+    /// The project has the key in `row` from now on and no other, and
+    /// `secrets`, which are all of [`Store::sealed_secrets`], are encrypted
+    /// with it. It does not ask the vault, whose state the caller holds.
+    pub fn replace_key(
+        &mut self,
+        actor: &Origin,
+        action: &str,
+        row: &KeyRow,
+        secrets: &[SealedSecret],
+    ) -> Result<(), Error> {
         let from: Vec<String> = self.secret_keys()?.into_iter().map(|r| r.holder).collect();
         let tx = self.conn.transaction().map_err(db_err)?;
         tx.execute("DELETE FROM secret_keys", []).map_err(db_err)?;
         insert_key(&tx, row)?;
+        for s in secrets {
+            tx.execute(
+                "UPDATE secrets SET sealed = ?5
+                 WHERE scope = ?1 AND kind = ?2 AND owner = ?3 AND name = ?4",
+                params![SCOPE, s.kind, s.owner, s.name, s.sealed],
+            )
+            .map_err(db_err)?;
+        }
         append_audit_tx(
             &tx,
             actor,
-            "secrets.key.move",
-            &serde_json::json!({ "from": from, "to": row.holder }),
+            action,
+            &serde_json::json!({ "from": from, "to": row.holder, "secrets": secrets.len() }),
             "ok",
         )?;
         tx.commit().map_err(db_err)?;
@@ -404,9 +452,21 @@ impl Store {
     }
 
     pub(crate) fn peek_sealed(&self, id: &SecretId<'_>) -> Result<Option<String>, Error> {
-        self.sealed(id)?
-            .map(|sealed| self.vault()?.open(id, &sealed))
-            .transpose()
+        let mut sealed = self.sealed(id)?;
+        while let Some(was) = sealed {
+            match self.vault()?.open(id, &was) {
+                Ok(value) => return Ok(Some(value)),
+                // The project may have got a new key after the read, through
+                // another connection: then the secret reads differently now.
+                Err(e) => {
+                    sealed = self.sealed(id)?;
+                    if sealed.as_ref() == Some(&was) {
+                        return Err(e);
+                    }
+                }
+            }
+        }
+        Ok(None)
     }
 
     /// A secret's value, to use: it counts as its last use.

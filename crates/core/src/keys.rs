@@ -17,13 +17,22 @@
 //!   that does not answer is no reason to use the key file, and the file is
 //!   chosen for a new project only where there is no keychain, not where one
 //!   is locked.
+//! - **What had the key once no longer opens anything stored after.** A move
+//!   to another holder, another passphrase and a rotation each make a new
+//!   project key and encrypt every secret again.
 //! - Every encrypted text is bound to its place, so moving one to another
 //!   owner or name makes it unreadable.
+//!
+//! The third holder is a **passphrase**, for a project that travels: its key
+//! is wrapped with one derived from the passphrase, so the project's files
+//! and the passphrase are all another computer needs. The daemon does not
+//! keep it, and starts with the secrets locked until a person gives it.
 //!
 //! It is no wall inside the account: any program of the same account can
 //! read the key file, and most keychains answer it too. It protects the project's files wherever they go.
 
 use std::io::Write;
+use std::num::NonZeroU32;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
@@ -40,6 +49,7 @@ use sha2::{Digest, Sha256};
 
 use crate::Engine;
 use crate::keychain::{self, Keychain, Refused};
+use crate::lock::{MAX_ROUNDS, ROUNDS, check_passphrase};
 
 /// Names another key file, and has new projects use it. Its value is a path,
 /// never a key.
@@ -50,6 +60,8 @@ pub const ENV_HOLDER: &str = "OXYTALON_KEY_HOLDER";
 pub const KEY_FILE: &str = "key-file";
 /// The operating system's keychain as a holder of project keys.
 pub const KEYCHAIN: &str = "keychain";
+/// A passphrase as the holder of one project's key.
+pub const PASSPHRASE: &str = "passphrase";
 
 const FILE_NAME: &str = "secret.key";
 const HEADER: &str = "oxytalon-key-v1 ";
@@ -67,6 +79,64 @@ const ASK_AGAIN: Duration = Duration::from_secs(10);
 const LOOK_AGAIN: Duration = Duration::from_secs(300);
 /// What helps when a key is gone for good.
 const FORGET: &str = "or forget them with `oxytalon secrets forget --all` and set them again";
+
+fn is_known(holder: &str) -> bool {
+    [KEY_FILE, KEYCHAIN, PASSPHRASE].contains(&holder)
+}
+
+/// How a passphrase becomes a key. It is what tells a passphrase row's key
+/// from another one, and it is no secret.
+struct Stretch {
+    rounds: NonZeroU32,
+    salt: [u8; 16],
+}
+
+impl Stretch {
+    const NAME: &str = "pbkdf2-sha256";
+
+    fn new() -> Result<Self, Error> {
+        Ok(Self {
+            rounds: NonZeroU32::new(ROUNDS).expect("not zero"),
+            salt: random()?,
+        })
+    }
+
+    /// `None`: not written by this version, or so many rounds that the
+    /// daemon would hang on a file somebody prepared.
+    fn parse(text: &str) -> Option<Self> {
+        let mut parts = text.split(':');
+        if parts.next()? != Self::NAME {
+            return None;
+        }
+        let rounds: NonZeroU32 = parts.next()?.parse().ok()?;
+        let salt = hex::decode(parts.next()?).ok()?.try_into().ok()?;
+        (rounds.get() <= MAX_ROUNDS && parts.next().is_none()).then_some(Self { rounds, salt })
+    }
+
+    fn key(&self, passphrase: &str) -> [u8; KEY_LEN] {
+        let mut key = [0; KEY_LEN];
+        ring::pbkdf2::derive(
+            ring::pbkdf2::PBKDF2_HMAC_SHA256,
+            self.rounds,
+            &self.salt,
+            passphrase.as_bytes(),
+            &mut key,
+        );
+        key
+    }
+}
+
+impl std::fmt::Display for Stretch {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "{}:{}:{}",
+            Self::NAME,
+            self.rounds,
+            hex::encode(self.salt)
+        )
+    }
+}
 
 /// Where the key file is, or would be.
 pub fn default_file() -> Option<PathBuf> {
@@ -407,7 +477,7 @@ impl KeyState {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct KeyStatus {
     pub state: KeyState,
-    /// [`KEYCHAIN`] or [`KEY_FILE`]. While the state is `unused`, the one
+    /// [`KEYCHAIN`], [`KEY_FILE`] or [`PASSPHRASE`]. While the state is `unused`, the one
     /// that is tried first.
     pub holder: String,
     /// Where the holder keeps its key, on the daemon's host.
@@ -417,13 +487,37 @@ pub struct KeyStatus {
     /// The keychain has a question for a person: [`Engine::open_secret_key`]
     /// lets it ask.
     pub can_ask: bool,
+    /// The key waits for the passphrase, which [`Engine::open_secret_key`]
+    /// takes.
+    pub needs_passphrase: bool,
 }
 
-/// Where the key is to be kept: [`KEYCHAIN`] or [`KEY_FILE`].
-#[derive(Debug, serde::Deserialize)]
+/// Where the key is to be kept: [`KEYCHAIN`], [`KEY_FILE`], or under the
+/// [`PASSPHRASE`] given. It has no `Debug`, so that no log shows one.
+#[derive(serde::Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct MoveKeyReq {
     pub holder: String,
+    #[serde(default)]
+    pub passphrase: Option<String>,
+}
+
+/// The passphrase, for a key that needs one.
+#[derive(Default, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct OpenKeyReq {
+    #[serde(default)]
+    pub passphrase: Option<String>,
+}
+
+/// What a new project key did.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct Rotated {
+    /// Secrets encrypted with the new key.
+    pub secrets: usize,
+    /// Damaged ones, which the old key did not open either.
+    pub damaged: Vec<String>,
+    pub key: KeyStatus,
 }
 
 /// Where a project without a key puts its own.
@@ -459,6 +553,8 @@ struct Held {
     key: [u8; KEY_LEN],
     holder: String,
     key_ref: String,
+    /// The holder's key, which `key` is wrapped with.
+    with: [u8; KEY_LEN],
 }
 
 struct State {
@@ -488,11 +584,14 @@ struct State {
 /// The project's key while the engine runs, shared by all its stores.
 pub(crate) struct ProjectVault {
     state: Mutex<State>,
+    /// Passphrases are tried one at a time.
+    trying: Mutex<()>,
 }
 
 impl ProjectVault {
     pub fn new() -> Arc<Self> {
         Arc::new(Self {
+            trying: Mutex::new(()),
             state: Mutex::new(State {
                 file: default_file(),
                 chain: keychain::system(keychain::ENTRY),
@@ -571,10 +670,7 @@ impl ProjectVault {
 
     /// The project's key out of `rows`, or why not. Without the store.
     fn find(&self, rows: &[KeyRow], ask: bool) -> Result<Held, Trouble> {
-        let Some(row) = rows
-            .iter()
-            .find(|r| r.holder == KEY_FILE || r.holder == KEYCHAIN)
-        else {
+        let Some(row) = rows.iter().find(|r| is_known(&r.holder)) else {
             let holders: Vec<&str> = rows.iter().map(|r| r.holder.as_str()).collect();
             return Err(format!(
                 "their key is held by {}, which this version of OxyTalon cannot ask",
@@ -582,6 +678,19 @@ impl ProjectVault {
             )
             .into());
         };
+        if row.holder == PASSPHRASE {
+            // The daemon has it from when it was given, or not at all.
+            let s = self.state();
+            let held = s.open.as_ref().map(|(_, h)| h);
+            return held
+                .filter(|h| h.key_ref == row.key_ref)
+                .and_then(|h| Held::unwrap(h.with, row))
+                .ok_or_else(|| {
+                    "their key is kept under a passphrase; give it with `oxytalon secrets unlock`"
+                        .to_string()
+                        .into()
+                });
+        }
         let (place, key) = if row.holder == KEY_FILE {
             let file = self.state().file.clone().ok_or_else(no_place)?;
             (
@@ -611,13 +720,72 @@ impl ProjectVault {
             )
             .into());
         }
-        unwrap(&key, row)
-            .map(|key| Held {
-                key,
-                holder: row.holder.clone(),
-                key_ref: row.key_ref.clone(),
-            })
+        Held::unwrap(key, row)
             .ok_or_else(|| format!("the project's own key is damaged; {FORGET}").into())
+    }
+
+    /// The project's key out of a row that a passphrase wraps. Slow, which is
+    /// the point of it: without the store or the state locked.
+    fn try_passphrase(&self, row: &KeyRow, passphrase: &str) -> Result<Held, Error> {
+        let _one = self.trying.lock().unwrap_or_else(|p| p.into_inner());
+        let how = Stretch::parse(&row.key_ref).ok_or_else(|| {
+            locked("their key is kept in a way this version of OxyTalon does not know")
+        })?;
+        Held::unwrap(how.key(passphrase), row).ok_or_else(|| {
+            Error::new(
+                ErrorCode::PermissionDenied,
+                "that is not the passphrase of this project's stored secrets",
+            )
+        })
+    }
+
+    /// Give the project a new key, wrapped with `with`, and encrypt every
+    /// secret with it. All or none; a damaged secret stays as it is.
+    fn rekey(
+        &self,
+        store: &mut Store,
+        actor: &Origin,
+        action: &str,
+        holder: &str,
+        key_ref: String,
+        with: [u8; KEY_LEN],
+    ) -> Result<(usize, Vec<String>), Error> {
+        let key = random()?;
+        let new = cipher(&key);
+        let row = KeyRow {
+            holder: holder.into(),
+            key_ref,
+            wrapped: encrypt(&cipher(&with), &wrapped_place(holder), &key)?,
+        };
+        let mut secrets = store.sealed_secrets()?;
+        // Held until the new key is in use: who reads a secret meanwhile,
+        // through another connection, waits here and then has the right key.
+        let mut s = self.state();
+        let mut damaged = Vec::new();
+        if !secrets.is_empty() {
+            let (old, _) = s.open.as_ref().ok_or_else(|| s.away())?;
+            for x in &mut secrets {
+                let place = x.id().context();
+                match decrypt(old, &place, &x.sealed) {
+                    Some(text) => x.sealed = encrypt(&new, &place, &text)?,
+                    None => damaged.push(format!("{}/{}/{}", x.kind, x.owner, x.name)),
+                }
+            }
+        }
+        store.replace_key(actor, action, &row, &secrets)?;
+        s.hold(Held {
+            key,
+            holder: row.holder,
+            key_ref: row.key_ref,
+            with,
+        });
+        if !damaged.is_empty() {
+            tracing::error!(
+                "damaged secrets were left as they are: {}",
+                damaged.join(", ")
+            );
+        }
+        Ok((secrets.len() - damaged.len(), damaged))
     }
 
     /// Use what [`Self::find`] found for `rows`. Whether secrets can be read
@@ -631,7 +799,9 @@ impl ProjectVault {
         if store.secret_keys()? != rows {
             return Ok(self.state().open.is_some());
         }
-        let none = rows.is_empty() || (found.is_err() && store.drop_unused_key()?);
+        // A passphrase that was not given yet is no key that is gone.
+        let waits = rows.iter().any(|r| r.holder == PASSPHRASE);
+        let none = rows.is_empty() || (found.is_err() && !waits && store.drop_unused_key()?);
         let mut s = self.state();
         if none {
             s.open = None;
@@ -641,15 +811,12 @@ impl ProjectVault {
         }
         s.holder = rows
             .iter()
-            .find(|r| r.holder == KEYCHAIN || r.holder == KEY_FILE)
+            .find(|r| is_known(&r.holder))
             .or(rows.first())
             .map(|r| r.holder.clone());
         match found {
             Ok(held) => {
-                s.open = Some((cipher(&held.key), held));
-                s.locked = None;
-                s.gone = None;
-                s.looked = Some(Instant::now());
+                s.hold(held);
                 Ok(true)
             }
             Err(t) => {
@@ -672,6 +839,20 @@ impl ProjectVault {
 
     pub fn is_locked(&self) -> bool {
         self.state().locked.is_some()
+    }
+
+    fn needs_passphrase(&self) -> bool {
+        self.state().needs_passphrase()
+    }
+
+    /// After secrets were forgotten: a key under a passphrase that nobody
+    /// gave goes with the last of them, or a forgotten passphrase would keep
+    /// the project from ever storing one again.
+    pub fn forgotten(&self, store: &mut Store) -> Result<(), Error> {
+        if self.needs_passphrase() {
+            store.drop_unused_key()?;
+        }
+        Ok(())
     }
 
     /// Whether to ask a keychain again that gave no key.
@@ -750,15 +931,16 @@ impl ProjectVault {
                 }
                 .into()
             });
-            let place = if holder == KEYCHAIN {
-                Some(s.chain.place())
-            } else {
-                s.file.as_ref().map(|f| f.display().to_string())
+            let place = match &*holder {
+                KEYCHAIN => Some(s.chain.place()),
+                KEY_FILE => s.file.as_ref().map(|f| f.display().to_string()),
+                _ => None,
             };
             let problem = s.locked.clone().or(plain).or(s.gone.clone());
             let status = KeyStatus {
                 state,
                 can_ask: s.can_ask && problem.is_some(),
+                needs_passphrase: s.needs_passphrase(),
                 holder,
                 place,
                 problem,
@@ -787,18 +969,16 @@ impl ProjectVault {
     }
 }
 
-fn wrap(holder: &str, account: &[u8; KEY_LEN], key: &[u8; KEY_LEN]) -> Result<KeyRow, Error> {
-    Ok(KeyRow {
-        holder: holder.into(),
-        key_ref: key_ref(account),
-        wrapped: encrypt(&cipher(account), &wrapped_place(holder), key)?,
-    })
-}
-
-fn unwrap(account: &[u8; KEY_LEN], row: &KeyRow) -> Option<[u8; KEY_LEN]> {
-    decrypt(&cipher(account), &wrapped_place(&row.holder), &row.wrapped)?
-        .try_into()
-        .ok()
+impl Held {
+    fn unwrap(with: [u8; KEY_LEN], row: &KeyRow) -> Option<Self> {
+        let key = decrypt(&cipher(&with), &wrapped_place(&row.holder), &row.wrapped)?;
+        Some(Self {
+            key: key.try_into().ok()?,
+            holder: row.holder.clone(),
+            key_ref: row.key_ref.clone(),
+            with,
+        })
+    }
 }
 
 impl Vault for ProjectVault {
@@ -811,8 +991,17 @@ impl Vault for ProjectVault {
                 .map_err(|t| Error::new(ErrorCode::Conflict, t.why))?,
         };
         let key = random::<KEY_LEN>()?;
-        let row = wrap(holder, &account, &key)?;
-        self.state().hold(key, &row);
+        let row = KeyRow {
+            holder: holder.into(),
+            key_ref: key_ref(&account),
+            wrapped: encrypt(&cipher(&account), &wrapped_place(holder), &key)?,
+        };
+        self.state().hold(Held {
+            key,
+            holder: row.holder.clone(),
+            key_ref: row.key_ref.clone(),
+            with: account,
+        });
         Ok(row)
     }
 
@@ -844,19 +1033,16 @@ impl State {
         locked(self.locked.as_deref().unwrap_or("the key is not loaded"))
     }
 
-    fn hold(&mut self, key: [u8; KEY_LEN], row: &KeyRow) {
-        self.open = Some((
-            cipher(&key),
-            Held {
-                key,
-                holder: row.holder.clone(),
-                key_ref: row.key_ref.clone(),
-            },
-        ));
-        self.holder = Some(row.holder.clone());
+    fn hold(&mut self, held: Held) {
+        self.holder = Some(held.holder.clone());
+        self.open = Some((cipher(&held.key), held));
         self.locked = None;
         self.gone = None;
         self.looked = Some(Instant::now());
+    }
+
+    fn needs_passphrase(&self) -> bool {
+        self.locked.is_some() && self.holder.as_deref() == Some(PASSPHRASE)
     }
 }
 
@@ -949,20 +1135,16 @@ impl Engine {
         }
     }
 
-    /// Ask the keychain for the key and let it ask the person, who is there
-    /// to answer (person-only). Waits for the answer.
-    pub fn open_secret_key(&self, actor: &Origin) -> Result<KeyStatus, Error> {
+    /// Get the key with the help of a person (person-only): the keychain may
+    /// ask them, which this waits for, and a key under a passphrase takes the
+    /// one given.
+    pub fn open_secret_key(
+        &self,
+        actor: &Origin,
+        passphrase: Option<&str>,
+    ) -> Result<KeyStatus, Error> {
         crate::agent::human_only(actor, "unlock the stored secrets")?;
-        let unused = self.key_status().state == KeyState::Unused;
-        let mut got = self.try_key(true);
-        if matches!(got, Ok(true)) && unused && self.keys.state().choice != Choice::File {
-            // So that the first secret finds it open.
-            got = self
-                .keys
-                .choose(true)
-                .map(|_| true)
-                .map_err(|t| Error::new(ErrorCode::Conflict, t.why));
-        }
+        let got = self.open_key(passphrase);
         let result = if matches!(got, Ok(true)) {
             "ok"
         } else {
@@ -979,41 +1161,114 @@ impl Engine {
         }
     }
 
-    /// Keep the project's key with another holder (person-only). No secret is
-    /// encrypted anew, and the holder it was with keeps its own key, which
-    /// other projects may need.
-    pub fn move_secret_key(&self, actor: &Origin, holder: &str) -> Result<KeyStatus, Error> {
+    fn open_key(&self, passphrase: Option<&str>) -> Result<bool, Error> {
+        if self.keys.needs_passphrase()
+            && let Some(passphrase) = passphrase
+        {
+            let rows = self.store().secret_keys()?;
+            if let Some(row) = rows.iter().find(|r| r.holder == PASSPHRASE) {
+                let held = self.keys.try_passphrase(row, passphrase)?;
+                self.keys.settle(&mut self.store(), &rows, Ok(held))?;
+            }
+        }
+        let status = self.key_status();
+        let got = self.try_key(true)?;
+        if status.state == KeyState::Unused && self.keys.state().choice != Choice::File {
+            // So that the first secret finds it open.
+            self.keys
+                .choose(true)
+                .map_err(|t| Error::new(ErrorCode::Conflict, t.why))?;
+        }
+        Ok(got)
+    }
+
+    /// Keep the project's key with another holder, or under another
+    /// passphrase (person-only). The project gets a new key, so what the old
+    /// holder had opens nothing any more. The old holder keeps its own key,
+    /// which other projects may need.
+    pub fn move_secret_key(&self, actor: &Origin, req: &MoveKeyReq) -> Result<KeyStatus, Error> {
         crate::agent::human_only(actor, "choose where the key of the stored secrets is kept")?;
-        if holder != KEY_FILE && holder != KEYCHAIN {
+        let holder = &*req.holder;
+        if !is_known(holder) {
             return Err(Error::invalid(format!(
-                "the key is kept in the {KEYCHAIN} or in the {KEY_FILE}, not in {holder:?}"
+                "the key is kept in the {KEYCHAIN}, in the {KEY_FILE} or under a {PASSPHRASE}, not in {holder:?}"
             )));
         }
+        let passphrase = match (&req.passphrase, holder == PASSPHRASE) {
+            (Some(p), true) => {
+                check_passphrase(p)?;
+                Some(p)
+            }
+            (None, true) => return Err(Error::invalid("which passphrase? None was given")),
+            (Some(_), false) => {
+                return Err(Error::invalid(format!("the {holder} takes no passphrase")));
+            }
+            (None, false) => None,
+        };
         let there = |s: &State| s.open.is_some() && s.holder.as_deref() == Some(holder);
         let problem = self.key_status().problem;
-        if problem.is_none() && there(&self.keys.state()) {
+        if passphrase.is_none() && problem.is_none() && there(&self.keys.state()) {
             return Ok(self.key_status());
         }
         if self.keys.is_locked() {
             return Err(self.keys.state().away());
         }
-        let conflict = |t: Trouble| Error::new(ErrorCode::Conflict, t.why);
-        let account = self.keys.account_key(holder, true).map_err(conflict)?;
-        {
-            let mut store = self.store();
-            // Everything that uses or makes the key has the store too.
-            let held = self.keys.state().open.as_ref().map(|(_, h)| h.key);
-            let key = match held {
-                Some(k) => k,
-                None if store.secret_keys()?.is_empty() => random()?,
-                None => return Err(self.keys.state().away()),
-            };
-            let row = wrap(holder, &account, &key)?;
-            store.move_key(actor, &row)?;
-            self.keys.state().hold(key, &row);
-        }
+        let (key_ref, with) = match passphrase {
+            Some(p) => {
+                let how = Stretch::new()?;
+                (how.to_string(), how.key(p))
+            }
+            None => {
+                let k = self
+                    .keys
+                    .account_key(holder, true)
+                    .map_err(|t| Error::new(ErrorCode::Conflict, t.why))?;
+                (key_ref(&k), k)
+            }
+        };
+        self.keys.rekey(
+            &mut self.store(),
+            actor,
+            "secrets.key.move",
+            holder,
+            key_ref,
+            with,
+        )?;
         self.unlock_secrets()?;
         Ok(self.key_status())
+    }
+
+    /// Give the project a new key and encrypt every secret with it, with the
+    /// same holder (person-only).
+    pub fn rotate_secret_key(&self, actor: &Origin) -> Result<Rotated, Error> {
+        crate::agent::human_only(actor, "change the key of the stored secrets")?;
+        // With a holder that lost its key, a new one would be lost as well.
+        if let Some(why) = self.key_status().problem {
+            return Err(Error::new(ErrorCode::Conflict, why));
+        }
+        let (secrets, damaged) = {
+            let mut store = self.store();
+            let held = self.keys.state().open.as_ref().map(|(_, h)| h.clone());
+            let Some(h) = held else {
+                return Err(Error::new(
+                    ErrorCode::Conflict,
+                    "nothing is encrypted yet: the first stored secret makes the project's key",
+                ));
+            };
+            self.keys.rekey(
+                &mut store,
+                actor,
+                "secrets.key.rotate",
+                &h.holder,
+                h.key_ref,
+                h.with,
+            )?
+        };
+        Ok(Rotated {
+            secrets,
+            damaged,
+            key: self.key_status(),
+        })
     }
 
     /// For tests: another key file, so that none touches the one of whoever
@@ -1040,5 +1295,60 @@ impl Engine {
             s.choice = Choice::Any;
         }
         self.unlock_secrets()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
+
+    /// The extensions read their secrets through a connection of their own,
+    /// which nothing keeps from reading in the middle of a change of key.
+    #[test]
+    fn another_connection_never_meets_half_a_change_of_key() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut store = Store::create(dir.path()).unwrap();
+        let vault = ProjectVault::new();
+        {
+            let mut s = vault.state();
+            s.file = Some(dir.path().join("secret.key"));
+            s.choice = Choice::File;
+        }
+        open(&vault, &mut store).unwrap();
+        let mut other = Store::open(dir.path()).unwrap();
+        other.set_vault(vault.clone());
+        let me = Origin::User("tester".into());
+        let none = serde_json::json!({});
+        let keep = oxytalon_store::vault::KeepSecret {
+            owner: "x".into(),
+            name: "token",
+            value: Some("planted".into()),
+        };
+        let kind = oxytalon_store::vault::OAST;
+        store
+            .set_setting_with_secrets(&me, "test", &none, "test", &none, kind, &[keep])
+            .unwrap();
+        let id = SecretId::new(kind, "x", "token");
+        let done = AtomicBool::new(false);
+        std::thread::scope(|s| {
+            let (done, id) = (&done, &id);
+            let reader = s.spawn(move || {
+                let mut n = 0;
+                while !done.load(Relaxed) {
+                    assert_eq!(other.peek_secret(id).unwrap().as_deref(), Some("planted"));
+                    n += 1;
+                }
+                n
+            });
+            for _ in 0..200 {
+                let h = vault.state().open.as_ref().map(|(_, h)| h.clone()).unwrap();
+                vault
+                    .rekey(&mut store, &me, "test", &h.holder, h.key_ref, h.with)
+                    .unwrap();
+            }
+            done.store(true, Relaxed);
+            assert!(reader.join().unwrap() > 0);
+        });
     }
 }

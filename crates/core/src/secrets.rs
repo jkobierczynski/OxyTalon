@@ -591,6 +591,7 @@ impl Engine {
             // Once nothing needs a key that is away, the project gets a new
             // one with its next secret.
             if self.keys.is_locked() {
+                self.keys.forgotten(&mut self.store())?;
                 self.unlock_secrets()?;
             }
             let store = self.store();

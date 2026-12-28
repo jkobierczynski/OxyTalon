@@ -79,7 +79,7 @@ The keychain is the one of the remote host, never yours: your computer sends no 
 | Set | Audited by name. The old value is overwritten in the database file |
 | Use | The time of last use is kept |
 | Age | The list shows when each was set and last used. Tokens show their expiry |
-| Rotate | A new value replaces the old one; `rotate-keys` makes new keys and encrypts everything again |
+| Rotate | A new value replaces the old one; `rotate-key` makes new keys and encrypts everything again |
 | Forget | One secret, one kind, or all of a project's, for the end of an engagement |
 
 ## Deletion and backups
@@ -87,7 +87,7 @@ The keychain is the one of the remote host, never yours: your computer sends no 
 - SQLite's `secure_delete` is switched on, so deleted values are overwritten with zeros. In the write-ahead log mode OxyTalon uses, [the old text can stay in the log file](https://antonz.org/sqlite-secure-delete/) until it is cut, so OxyTalon cuts it after each change of a secret.
 - When a project is moved to encrypted storage, the file is rebuilt once so that no old text is left in it.
 - On an SSD, and in backups and snapshots made earlier, old copies can survive. OxyTalon can't reach those. The advice after the move is to change passwords that were in a backup.
-- A backup restored on the same account works. On another computer the secrets have to be typed again. `secrets export --passphrase` is the deliberate way to take them along.
+- A backup restored on the same account works. To take a project to another computer with its secrets, put it under a passphrase first (`secrets key passphrase`), copy it, and unlock it there. Without that, the secrets have to be typed again.
 
 ## Accidental exports
 

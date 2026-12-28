@@ -740,31 +740,37 @@ The list covers proxy passwords, client certificate keys, session credentials, t
 
 A secret that is replaced or forgotten is overwritten in the project's files. That does not reach copies made earlier: backups, snapshots of the disk, and what an SSD keeps of old blocks. Change the password or token at its source when a copy may have it. Traffic in History that carried a secret stays as it was recorded.
 
-**Encryption.** Proxy passwords, client certificate keys, the CA's keys, session credentials and issued tokens, session profiles with their cookies, variables and login macros, the OAST token and extension secrets are encrypted (AES-256-GCM) with a key of the project's own. That key is itself encrypted with a key of your account, which is never in the project. It is kept in one of two places, on the computer where the daemon runs:
+**Encryption.** Proxy passwords, client certificate keys, the CA's keys, session credentials and issued tokens, session profiles with their cookies, variables and login macros, the OAST token and extension secrets are encrypted (AES-256-GCM) with a key of the project's own. That key is itself encrypted with a key of your account, which is never in the project. It is kept in one of two places on the computer where the daemon runs, or comes from a passphrase that is kept nowhere:
 
 | Place | Used for |
 | --- | --- |
 | **The keychain**: Windows Credential Manager, the macOS login keychain, or the keyring of a Linux desktop (GNOME Keyring, KWallet) | New projects, wherever the system has one |
 | **The key file**: `secret.key` in `~/.config/oxytalon` (Linux), `~/Library/Application Support/oxytalon` (macOS) or `%APPDATA%\oxytalon` (Windows), readable by your account only | New projects on systems without a keychain, such as most servers and containers, and projects that already use it |
+| **A passphrase** of at least 12 characters that you type | Only projects that you put under one: to take one to another computer, or because nothing on this one should open it |
 
 ```
 oxytalon secrets key                # where this project's key is, and whether it can be used
 oxytalon secrets key keychain       # keep it in the keychain from now on
 oxytalon secrets key key-file       # or in the key file
-oxytalon secrets unlock             # let the system ask for your password
+oxytalon secrets key passphrase     # or under a passphrase, or another one
+oxytalon secrets unlock             # give the passphrase, or let the system ask for your password
+oxytalon secrets rotate-key         # a new key for this project; everything is encrypted again
 ```
 
-`oxytalon status` and the Project view say the same, and the Project view has buttons for both changes. A project stays with its place until you change it. `OXYTALON_KEY_HOLDER=keychain` or `key-file`, set for the daemon, decides it for new projects, and `OXYTALON_KEY_FILE` names another key file.
+`oxytalon status` and the Project view say the same, and the Project view has buttons for these changes. A project stays with its place until you change it. `OXYTALON_KEY_HOLDER=keychain` or `key-file`, set for the daemon, decides it for new projects, and `OXYTALON_KEY_FILE` names another key file.
 
 - **A copy of a project no longer gives these secrets away**, unless the key file goes with it.
-- **Back up what opens them.** Keep a copy of the key file apart from your projects. A key in the keychain is no file that you can copy: before you move a project to another computer or set this one up anew, run `oxytalon secrets key key-file` and take `secret.key` along.
+- **Back up what opens them.** Keep a copy of the key file apart from your projects. A key in the keychain is no file that you can copy: put a project under a passphrase before you back it up or set this computer up anew.
+- **To take a project with its secrets to another computer**, run `oxytalon secrets key passphrase`, stop the daemon (`oxytalon stop`) and copy the project's directory. There, run `oxytalon secrets unlock`, then `oxytalon secrets key keychain` or `key-file` to go on without the passphrase.
+- **A project under a passphrase starts locked.** Each time its daemon starts, somebody has to unlock it before anything that needs a secret works. The passphrase is asked for in the terminal or the desktop app, never taken from an argument or an environment variable; a script gives it on standard input with `--passphrase-stdin`. When the passphrase lock is on as well, that one's passphrase is the first line. **Nobody can bring back a forgotten passphrase.**
+- **Every change of place, and `secrets rotate-key`, makes a new key** and encrypts every secret again, so the old key no longer opens this project. Copies made before still open with what opened them then, so change the passwords and tokens themselves when somebody may have both.
 - **Without its key a project's secrets can't be read by anyone, you included.** The project still opens and the rest works, but what needs a secret is refused with the reason, and no new secret can be stored. OxyTalon never makes a new key for a project that has secrets, never stores one unencrypted instead, and never changes to the other place by itself. When the key is there again it works again; if it is gone for good, `oxytalon secrets forget --all --yes` removes the unreadable secrets and you can fill them in again.
 - **A locked keychain** makes the project wait in the same way. OxyTalon does not make the system ask for your password by itself: click **Unlock…** in the Project view or run `oxytalon secrets unlock`. The question appears on the screen of the computer where the daemon runs. macOS may ask again after an update of OxyTalon.
-- **Over ssh** the keychain is often out of reach, on Windows in particular. Use the key file for a project whose daemon is started that way.
+- **Over ssh** the keychain is often out of reach, on Windows in particular. Use the key file for a project whose daemon is started that way, or a passphrase: with `--remote` you type it on your own computer and it goes through the ssh connection.
 - **A session profile that can't be read is not used.** It stays in the list without its parts, and a send with it is refused instead of going out without its login.
 - **The CA is never replaced by itself.** While its keys can't be read, HTTPS interception does not start. `oxytalon ca regenerate --yes` makes a new one, which browsers and devices then have to trust again.
 - **Not encrypted:** recorded traffic, and what you copy into notes or Replay sessions. A copy of a project still gives away the credentials that its traffic carried.
-- **Not protected against programs of your own account**: they can read the key file or ask the keychain as you can. Give an AI agent with a shell an account of its own.
+- **Not protected against programs of your own account**: they can read the key file or ask the keychain as you can. A passphrase keeps the key from them only while the project is locked. Give an AI agent with a shell an account of its own.
 - **Projects from before** are moved when you first open them, and their database is rebuilt once so that no old text stays in it. An older OxyTalon can't open the project afterwards. The CA stays the same one: its key files in `ca/` are overwritten and removed. Backups you made before, and old blocks of an SSD, can still hold the secrets as they were.
 
 #### Session check and re-login

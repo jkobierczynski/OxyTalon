@@ -4100,13 +4100,27 @@ fn stored_secrets_through_the_client_layer() {
     assert_eq!(list["secrets"][0]["id"], id, "{list}");
     assert!(!list.to_string().contains("planted-session-token"));
     let keep = |holder: &str| {
-        let r = h.backend.move_secret_key(holder);
+        let r = h.backend.move_secret_key(holder, None);
         r.recv_timeout(wait).unwrap()
     };
     assert_eq!(keep("key-file").unwrap()["holder"], "key-file");
     assert!(keep("pocket").is_err());
-    let open = h.backend.open_secret_key().recv_timeout(wait).unwrap();
-    assert_eq!(open.unwrap()["state"], "open");
+    let open = |p: Option<&str>| {
+        let r = h.backend.open_secret_key(p.map(str::to_string));
+        r.recv_timeout(wait).unwrap()
+    };
+    assert_eq!(open(None).unwrap()["state"], "open");
+    let rotated = h.backend.rotate_secret_key().recv_timeout(wait).unwrap();
+    // The token and the profile itself.
+    assert_eq!(rotated.unwrap()["secrets"], 2);
+    let long = "a long enough passphrase";
+    let r = h.backend.move_secret_key("passphrase", Some(long.into()));
+    let r = r.recv_timeout(wait).unwrap().unwrap();
+    assert_eq!(
+        (&r["holder"], &r["state"]),
+        (&"passphrase".into(), &"open".into())
+    );
+    assert!(!r.to_string().contains(long));
     let forget = || {
         h.backend
             .forget_secrets(serde_json::json!({ "ids": [id] }))

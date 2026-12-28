@@ -42,14 +42,18 @@ pub(crate) enum SecretsCmd {
     /// Where the key is kept that stored secrets are encrypted with; with a
     /// holder, keep it there from now on.
     Key {
-        /// `keychain` (the operating system's, on the daemon's host) or
-        /// `key-file` (a file outside the project that only you can read).
-        #[arg(value_parser = ["keychain", "key-file"])]
+        /// `keychain` (the operating system's, on the daemon's host),
+        /// `key-file` (a file outside the project that only you can read) or
+        /// `passphrase` (asked for; again after every start of the daemon).
+        #[arg(value_parser = ["keychain", "key-file", "passphrase"])]
         holder: Option<String>,
     },
-    /// Ask the keychain for the key and answer its question. It appears on
-    /// the daemon's host.
+    /// Get the key: give the passphrase it is kept under, or let the keychain
+    /// ask its question, which appears on the daemon's host.
     Unlock,
+    /// A new key, kept where it is now, and every stored secret encrypted
+    /// with it. For when somebody may have had the old one.
+    RotateKey,
 }
 
 fn parse(json: &str) -> Result<Value, Error> {
@@ -62,8 +66,9 @@ fn text<'a>(v: &'a Value, key: &str) -> &'a str {
 
 fn key_place(holder: &str, place: &str) -> String {
     match holder {
-        "key-file" => format!("the file {place}"),
-        _ => place.to_string(),
+        "key-file" => format!("in the file {place}"),
+        "passphrase" => "under a passphrase".into(),
+        _ => format!("in {place}"),
     }
 }
 
@@ -75,15 +80,16 @@ fn key_of(v: &Value) -> pb::KeyStatus {
         place: text(v, "place").into(),
         problem: text(v, "problem").into(),
         can_ask: v["can_ask"] == true,
+        needs_passphrase: v["needs_passphrase"] == true,
     }
 }
 
 /// One line on the key that stored secrets are encrypted with.
 pub(crate) fn key_line(k: &pb::KeyStatus) -> String {
     let state = match k.state.as_str() {
-        "open" => format!("encrypted, key in {}", key_place(&k.holder, &k.place)),
+        "open" => format!("encrypted, key {}", key_place(&k.holder, &k.place)),
         "unused" => format!(
-            "none yet; the key would be in {}",
+            "none yet; the key would be {}",
             key_place(&k.holder, &k.place)
         ),
         "locked" => "LOCKED: they cannot be read".into(),
@@ -145,6 +151,13 @@ fn human_forgotten(v: &Value) -> String {
     lines.join("\n")
 }
 
+/// Answer the passphrase lock before asking for another passphrase, so that
+/// nobody types one for the other. On standard input the lock's is the first
+/// line, when there is a lock.
+async fn lock_first(c: &mut Client) -> Result<(), Error> {
+    crate::lock::state(c, true).await.map(|_| ())
+}
+
 pub(crate) async fn secrets(cmd: SecretsCmd, c: &mut Client, out: &Output) -> Result<(), Error> {
     match cmd {
         SecretsCmd::List { kind } => {
@@ -199,22 +212,68 @@ pub(crate) async fn secrets(cmd: SecretsCmd, c: &mut Client, out: &Output) -> Re
             out.ok(&v, || key_line(&key_of(&v)));
         }
         SecretsCmd::Key { holder: Some(h) } => {
+            let passphrase = if h == "passphrase" {
+                lock_first(c).await?;
+                Some(crate::lock::new_passphrase()?)
+            } else {
+                None
+            };
             let r = c
                 .move_secret_key(pb::SecretsJsonRequest {
-                    json: json!({ "holder": h }).to_string(),
+                    json: json!({ "holder": h, "passphrase": passphrase }).to_string(),
+                })
+                .await
+                .map_err(st)?;
+            let v = parse(&r.into_inner().json)?;
+            out.ok(&v, || {
+                let line = key_line(&key_of(&v));
+                if passphrase.is_none() {
+                    return line;
+                }
+                format!(
+                    "{line}\nafter every start of the daemon, give it with `oxytalon secrets unlock`\n\
+                     nothing brings a forgotten passphrase back: the secrets are lost with it"
+                )
+            });
+        }
+        SecretsCmd::Unlock => {
+            let s = c.status(pb::StatusRequest {}).await.map_err(st)?;
+            let passphrase = if s.into_inner().keys.is_some_and(|k| k.needs_passphrase) {
+                lock_first(c).await?;
+                Some(crate::lock::given(
+                    "Passphrase of this project's secrets: ",
+                )?)
+            } else {
+                None
+            };
+            let r = c
+                .open_secret_key(pb::SecretsJsonRequest {
+                    json: json!({ "passphrase": passphrase }).to_string(),
                 })
                 .await
                 .map_err(st)?;
             let v = parse(&r.into_inner().json)?;
             out.ok(&v, || key_line(&key_of(&v)));
         }
-        SecretsCmd::Unlock => {
+        SecretsCmd::RotateKey => {
             let r = c
-                .open_secret_key(pb::SecretsJsonRequest { json: "{}".into() })
+                .rotate_secret_key(pb::SecretsJsonRequest { json: "{}".into() })
                 .await
                 .map_err(st)?;
             let v = parse(&r.into_inner().json)?;
-            out.ok(&v, || key_line(&key_of(&v)));
+            out.ok(&v, || {
+                let mut lines = vec![
+                    format!("a new key; {} secret(s) encrypted with it", v["secrets"]),
+                    key_line(&key_of(&v["key"])),
+                ];
+                for id in v["damaged"].as_array().into_iter().flatten() {
+                    lines.push(format!(
+                        "{} is damaged and was left as it is: forget it and set it again",
+                        id.as_str().unwrap_or_default()
+                    ));
+                }
+                lines.join("\n")
+            });
         }
     }
     Ok(())
