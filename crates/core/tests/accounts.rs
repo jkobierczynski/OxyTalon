@@ -73,6 +73,49 @@ async fn only_a_person_changes_the_list_and_it_is_kept() {
 }
 
 #[tokio::test]
+async fn only_a_person_says_which_hosts_an_account_reaches() {
+    let dir = tempfile::tempdir().unwrap();
+    let p = dir.path().join("p");
+    drop(Store::create(&p).unwrap());
+    let e = open(&p);
+    let agent = Origin::Agent("a".into());
+    let one = |h: &str| vec![h.to_string()];
+    let change = |who: &Origin, add: &str| e.change_account_hosts(who, OTHER, &one(add), &[]);
+    // Not one that is not listed.
+    assert_eq!(
+        change(&me(), "a.test").unwrap_err().code,
+        ErrorCode::NotFound
+    );
+    e.allow_account(&me(), OTHER, Role::Agent, "").unwrap();
+    assert_eq!(
+        change(&agent, "a.test").unwrap_err().code,
+        ErrorCode::PermissionDenied
+    );
+    // Everything, and what is no host.
+    for bad in ["*", "*:443", "", "a.test:0", "a b", "http://a.test/"] {
+        assert!(change(&me(), bad).is_err(), "{bad:?}");
+    }
+    assert!(e.accounts()[0].hosts.is_empty());
+    let a = change(&me(), "A.test").unwrap();
+    assert!(a.may_reach("a.test", 443));
+    assert!(!a.may_reach("a.test", 22) && !a.may_reach("b.test", 443));
+
+    // Allowing it again under another name keeps them; shutting it out does
+    // not leave them for the next one.
+    let a = e.allow_account(&me(), OTHER, Role::Agent, "box").unwrap();
+    assert!(a.may_reach("a.test", 443));
+    let no = e.change_account_hosts(&me(), OTHER, &[], &one("b.test"));
+    assert_eq!(no.unwrap_err().code, ErrorCode::NotFound);
+    e.remove_account(&me(), OTHER).unwrap();
+    let a = e.allow_account(&me(), OTHER, Role::Agent, "").unwrap();
+    assert!(a.hosts.is_empty());
+
+    let log = Store::open(&p).unwrap().audit_entries(100).unwrap();
+    let said = log.iter().filter(|l| l.action == "access.account.hosts");
+    assert_eq!(said.count(), 1);
+}
+
+#[tokio::test]
 async fn a_list_that_cannot_be_read_lets_nobody_in() {
     let dir = tempfile::tempdir().unwrap();
     let p = dir.path().join("p");

@@ -5,6 +5,7 @@ use std::path::{Path, PathBuf};
 use oxytalon_model::Error;
 
 use crate::MARK;
+use crate::network::{self, Network};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Os {
@@ -48,7 +49,7 @@ pub struct Step {
 pub const RANDOM: &str = "<random>";
 
 impl Step {
-    fn program(what: impl Into<String>, admin: bool, argv: &[&str]) -> Self {
+    pub(crate) fn program(what: impl Into<String>, admin: bool, argv: &[&str]) -> Self {
         Step {
             what: what.into(),
             admin,
@@ -57,7 +58,7 @@ impl Step {
         }
     }
 
-    fn powershell(what: impl Into<String>, script: String) -> Self {
+    pub(crate) fn powershell(what: impl Into<String>, script: String) -> Self {
         Step {
             what: what.into(),
             admin: true,
@@ -143,6 +144,7 @@ pub struct Machine {
     pub copied: bool,
     /// The caller's home directory, when other accounts can look into it.
     pub open_home: Option<PathBuf>,
+    pub network: Network,
 }
 
 /// What is missing for `name` to be an account an agent can use. Empty when
@@ -164,6 +166,12 @@ pub fn setup(os: Os, name: &str, m: &Machine) -> Result<Vec<Step>, Error> {
                 true,
                 &[
                     "useradd",
+                    // No numbers for containers: what runs under those is
+                    // another account to the system.
+                    "-K",
+                    "SUB_UID_COUNT=0",
+                    "-K",
+                    "SUB_GID_COUNT=0",
                     "--create-home",
                     // Not in a group that the owner is in too.
                     "--user-group",
@@ -227,6 +235,13 @@ pub fn setup(os: Os, name: &str, m: &Machine) -> Result<Vec<Step>, Error> {
             )),
         }
     }
+    if m.network.open {
+        if m.network.limited {
+            steps.push(network::lift(os, name, &m.network));
+        }
+    } else if !m.network.current {
+        steps.extend(network::close(os, name, &m.network)?);
+    }
     if let (Some(home), Os::Linux | Os::Mac) = (&m.open_home, os) {
         // Every ordinary account of a Mac is in the group of the home
         // directories.
@@ -241,12 +256,12 @@ pub fn setup(os: Os, name: &str, m: &Machine) -> Result<Vec<Step>, Error> {
     Ok(steps)
 }
 
-/// Take the account `name` away: what it runs, and the account. Its home
-/// directory stays.
-pub fn delete(os: Os, name: &str) -> Vec<Step> {
+/// Take the account `name` away: what it runs, the account, and then the rule
+/// that closed its network. Its home directory stays.
+pub fn delete(os: Os, name: &str, n: &Network) -> Vec<Step> {
     let what = format!("Remove the account {name}; its home directory stays");
     let end = format!("End what {name} still runs");
-    match os {
+    let mut steps = match os {
         Os::Linux | Os::Mac => {
             let mut stop = Step::program(end, true, &["pkill", "-KILL", "-U", name]);
             stop.may_fail = true;
@@ -269,7 +284,11 @@ pub fn delete(os: Os, name: &str) -> Vec<Step> {
             ),
             Step::powershell(what, format!("Remove-LocalUser -Name {}", ps(name))),
         ],
+    };
+    if n.limited {
+        steps.push(network::lift(os, name, n));
     }
+    steps
 }
 
 #[cfg(test)]
@@ -283,6 +302,10 @@ mod tests {
             copy: program_path(Os::Linux, None),
             copied: false,
             open_home: Some("/home/jo".into()),
+            network: Network {
+                nft: Some("/usr/sbin/nft".into()),
+                ..Network::default()
+            },
         }
     }
 
@@ -296,9 +319,7 @@ mod tests {
     fn a_plan_says_what_it_does_on_every_system() {
         let linux = commands(Os::Linux, &fresh());
         assert!(
-            linux.contains(
-                "sudo useradd --create-home --user-group --comment 'OxyTalon agent' oxyagent"
-            ),
+            linux.contains("--create-home --user-group --comment 'OxyTalon agent' oxyagent"),
             "{linux}"
         );
         assert!(linux.contains(r"'/home/jo/it'\''s/oxytalon'"), "{linux}");
@@ -322,10 +343,35 @@ mod tests {
             exists: true,
             copied: true,
             open_home: None,
+            network: Network {
+                current: true,
+                ..Network::default()
+            },
             ..fresh()
         };
         for os in [Os::Linux, Os::Mac, Os::Windows] {
             assert_eq!(setup(os, "Some One", &m).unwrap(), []);
+        }
+    }
+
+    #[test]
+    fn the_network_is_closed_unless_it_is_to_stay_open() {
+        for os in [Os::Linux, Os::Mac, Os::Windows] {
+            let mut m = fresh();
+            let rules = |m: &Machine| {
+                let l = setup(os, "oxyagent", m).unwrap();
+                l.iter().filter(|s| s.what.contains("network")).count()
+            };
+            assert_eq!(rules(&m), 1, "{os:?}");
+            m.network.open = true;
+            assert_eq!(rules(&m), 0, "{os:?}");
+            // One that was closed before is opened.
+            m.network.limited = true;
+            assert!(commands(os, &m).contains(match os {
+                Os::Linux => "nft delete table",
+                Os::Mac => "-F rules",
+                Os::Windows => "Remove-NetFirewallRule",
+            }));
         }
     }
 
@@ -356,8 +402,13 @@ mod tests {
     #[test]
     fn removing_ends_its_programs_first_and_keeps_its_files() {
         for os in [Os::Linux, Os::Mac, Os::Windows] {
-            let steps = delete(os, "oxyagent");
-            assert_eq!(steps.len(), 2);
+            let mut n = Network::default();
+            assert_eq!(delete(os, "oxyagent", &n).len(), 2);
+            n.limited = true;
+            let steps = delete(os, "oxyagent", &n);
+            // The account goes before what holds it.
+            assert_eq!(steps.len(), 3);
+            assert!(steps[2].what.contains("firewall"));
             let all: String = steps.iter().map(Step::command).collect();
             assert!(
                 !all.contains("userdel -r") && !all.contains("--remove"),

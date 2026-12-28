@@ -23,6 +23,7 @@ use tonic::{Request, Response, Status};
 
 pub mod convert;
 pub mod doors;
+mod gate;
 mod keys;
 pub mod notebook;
 pub mod remote;
@@ -1878,6 +1879,22 @@ impl OxyTalon for Service {
             name: a.name,
             ..Default::default()
         }))
+    }
+
+    async fn change_account_hosts(
+        &self,
+        req: Request<pb::ChangeAccountHostsRequest>,
+    ) -> Result<Response<pb::Account>, Status> {
+        let actor = self.actor(&req);
+        let r = req.into_inner();
+        let project = self.engine.status().map_err(to_status)?.project;
+        let doors = self.doors.clone();
+        let p = blocking(&self.engine, move |e| {
+            let a = e.change_account_hosts(&actor, &r.account, &r.add, &r.remove)?;
+            Ok(doors.to_pb(&project, &a))
+        })
+        .await?;
+        Ok(Response::new(p))
     }
 
     async fn stop_agents(

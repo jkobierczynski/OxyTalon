@@ -10,6 +10,7 @@ use std::process::{Command, Stdio};
 
 use oxytalon_model::Error;
 
+use crate::network::{self, Network};
 use crate::plan::{self, Machine, Os, Step};
 use crate::probe::home;
 
@@ -42,7 +43,13 @@ pub fn look(name: &str) -> Result<Machine, Error> {
         program: plain(program),
         copy,
         open_home: open_home(),
+        network: look_network(name),
     })
+}
+
+/// How the network of `name` is now.
+pub fn look_network(name: &str) -> Network {
+    sys::look_network(name)
 }
 
 /// Without the `\\?\` that Windows puts before a full path.
@@ -156,6 +163,56 @@ mod sys {
             }
         }
         Ok(())
+    }
+
+    pub fn look_network(name: &str) -> Network {
+        let mut n = Network::default();
+        let mac = cfg!(target_os = "macos");
+        if !mac {
+            n.systemd = std::path::Path::new("/run/systemd/system").is_dir();
+            n.nft = ["/usr/sbin/nft", "/sbin/nft", "/usr/bin/nft"]
+                .iter()
+                .map(PathBuf::from)
+                .find(|p| p.exists());
+            let id = crate::lookup(name).map(|(id, _)| id).unwrap_or_default();
+            for l in std::fs::read_to_string("/etc/subuid")
+                .unwrap_or_default()
+                .lines()
+            {
+                let f: Vec<&str> = l.split(':').collect();
+                if let [who, first, count] = f[..]
+                    && (who == name || who == id)
+                    && let (Ok(first), Ok(count)) = (first.parse(), count.parse())
+                {
+                    n.more_ids.push((first, count));
+                }
+            }
+        }
+        let f = network::files(Os::here(), name, &n);
+        let same = |(path, text): &(PathBuf, String)| {
+            std::fs::read_to_string(path).is_ok_and(|t| t == *text)
+        };
+        n.limited = f.rules.0.exists();
+        // Whether it is in use is for administrators to see, but anybody can
+        // ask for the service that loaded it.
+        let loaded = || {
+            let mut c = if mac {
+                let mut c = Command::new("launchctl");
+                c.args(["print", &format!("system/{}", f.label)]);
+                c
+            } else {
+                let mut c = Command::new("systemctl");
+                c.args(["is-active", "--quiet", &f.label]);
+                c
+            };
+            c.stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .status()
+                .is_ok_and(|s| s.success())
+        };
+        n.current = (mac || n.systemd) && same(&f.rules) && same(&f.service) && loaded();
+        n
     }
 
     fn random() -> Result<String, Error> {
@@ -405,6 +462,23 @@ foreach ($t in $out, $err.Result) {
                 "cannot start a program as {name}: {}",
                 ran.err.trim()
             ))),
+        }
+    }
+
+    pub fn look_network(name: &str) -> Network {
+        // One that was changed by hand is found by trying, not by reading it.
+        let script = format!(
+            "if (Get-NetFirewallRule -Name {} -ErrorAction SilentlyContinue | Where-Object {{ \
+             $_.Enabled -eq 'True' -and $_.Action -eq 'Block' }}) {{ 'yes' }}",
+            ps(&network::rule_name(name))
+        );
+        let there = powershell(&script, "").is_ok_and(|r| r.out.trim() == "yes");
+        // A rule is for a number, and a new account has a new one.
+        let exists = crate::lookup(name).is_ok();
+        Network {
+            limited: there,
+            current: there && exists,
+            ..Network::default()
         }
     }
 

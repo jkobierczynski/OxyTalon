@@ -153,9 +153,22 @@ impl Drop for Lab {
     }
 }
 
-#[cfg(unix)]
 fn run_as(
     account: &str,
+    dir: &Path,
+    program: &Path,
+    args: &[&str],
+    input: &str,
+    answers: usize,
+) -> Ran {
+    let password = std::env::var("OXYTALON_AGENT_PASSWORD").unwrap_or_default();
+    run_with(account, &password, dir, program, args, input, answers)
+}
+
+#[cfg(unix)]
+fn run_with(
+    account: &str,
+    _password: &str,
     _dir: &Path,
     program: &Path,
     args: &[&str],
@@ -199,8 +212,9 @@ fn run_as(
 /// PowerShell starts the program under the other account's own logon, with
 /// its rights only, and does what the Unix version does.
 #[cfg(windows)]
-fn run_as(
+fn run_with(
     account: &str,
+    password: &str,
     dir: &Path,
     program: &Path,
     args: &[&str],
@@ -266,6 +280,7 @@ if ($hung) { [IO.File]::WriteAllText($env:RA_INPUT + '.hung', $out.ToString() + 
         .env("RA_PROGRAM", program)
         .env("RA_ARGS", line.join(" "))
         .env("RA_ACCOUNT", account)
+        .env("OXYTALON_AGENT_PASSWORD", password)
         .env("RA_INPUT", &file)
         .env("RA_ANSWERS", answers.min(1_000_000).to_string())
         .stdin(Stdio::null())
@@ -506,7 +521,19 @@ fn setup_makes_an_account_and_check_finds_what_is_wrong() {
         assert_eq!(check(), Vec::<Value>::new());
         // Nothing is left to do.
         let (_, v) = run(&["accounts", "setup", name, "--print"]);
-        assert_eq!(v["data"]["steps"], json!([]), "{v}");
+        let left = v["data"]["steps"].as_array().unwrap();
+        // Without systemd, whether the rule is loaded cannot be seen.
+        let unseen = |s: &Value| {
+            let what = s["what"].to_string();
+            !Path::new("/run/systemd/system").exists()
+                && (what.contains("firewall rule") || what.contains("no systemd"))
+        };
+        let left: Vec<&Value> = left
+            .iter()
+            .filter(|s| !(cfg!(target_os = "linux") && unseen(s)))
+            .collect();
+        assert!(left.is_empty(), "{left:?}");
+        network(&lab, name, &lab.accounts()[0]);
 
         // Each thing that is wrong is told, and only that.
         let only = |what: &str| {
@@ -552,6 +579,28 @@ fn setup_makes_an_account_and_check_finds_what_is_wrong() {
         only("not on this project's list");
         lab.ok(&["accounts", "allow", name]);
         assert_eq!(check(), Vec::<Value>::new());
+        // An open network is a problem unless it was asked for, and setup
+        // closes it again.
+        let again = |more: &[&str]| {
+            let mut args = vec!["accounts", "setup", name, "--yes", "--password-stdin"];
+            args.extend(more);
+            let (code, v) = run(&args);
+            assert_eq!(code, 0, "{v}");
+        };
+        again(&["--open-network"]);
+        let bad = check();
+        assert!(!bad.is_empty());
+        for b in &bad {
+            let what = b["what"].to_string();
+            assert!(
+                what.contains("network is open") || what.contains("listen on this"),
+                "{bad:?}"
+            );
+        }
+        let chosen = ["accounts", "check", name, "--open-network"];
+        assert_eq!(run(&[&chosen[..], &["--password-stdin"]].concat()).0, 0);
+        again(&[]);
+        assert_eq!(check(), Vec::<Value>::new());
     }));
     let (code, v) = run(&["accounts", "delete", name, "--yes"]);
     if let Err(e) = tried {
@@ -560,10 +609,123 @@ fn setup_makes_an_account_and_check_finds_what_is_wrong() {
     assert_eq!(code, 0, "{v}");
     assert!(!exists());
     assert_eq!(lab.accounts().len(), 0);
+    if let Ok(rules) = std::fs::read_dir("/etc/oxytalon") {
+        let mut left = rules.map(|f| f.unwrap().file_name());
+        assert!(!left.any(|f| f.to_string_lossy().contains(name)));
+    }
 
     // An account that somebody else made is not removed.
     assert_ne!(run(&["accounts", "delete", &lab.account, "--yes"]).0, 0);
     assert!(run(&["accounts", "setup", &lab.account, "--print"]).0 == 0);
+}
+
+/// A web server that says `body` to everybody, and counts whom it met.
+fn origin(body: &'static [u8]) -> (u16, std::sync::Arc<std::sync::atomic::AtomicU32>) {
+    use std::io::{Read, Write};
+    let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = l.local_addr().unwrap().port();
+    let met = std::sync::Arc::new(std::sync::atomic::AtomicU32::new(0));
+    let count = met.clone();
+    std::thread::spawn(move || {
+        for s in l.incoming() {
+            let Ok(mut s) = s else { continue };
+            count.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            let mut got = Vec::new();
+            let mut b = [0; 1024];
+            while !got.windows(4).any(|w| w == b"\r\n\r\n") {
+                match s.read(&mut b) {
+                    Ok(n) if n > 0 => got.extend_from_slice(&b[..n]),
+                    _ => break,
+                }
+            }
+            let head = format!(
+                "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                body.len()
+            );
+            let _ = s.write_all(head.as_bytes());
+            let _ = s.write_all(body);
+        }
+    });
+    (port, met)
+}
+
+/// The account `name` reaches what is on its list and nothing else, whatever
+/// program it takes.
+fn network(lab: &Lab, name: &str, a: &Value) {
+    use std::sync::atomic::Ordering;
+    const PASSWORD: &str = "Aa1!correct horse battery";
+    let address = a["address"].as_str().unwrap();
+    let curl = find(if cfg!(windows) { "curl.exe" } else { "curl" });
+    let other =
+        |program: &Path, args: &[&str]| run_with(name, PASSWORD, &lab.dir, program, args, "", 0);
+    // More than fits in any buffer on the way.
+    static BIG: [u8; 3 << 20] = [b'x'; 3 << 20];
+    let (open_port, met) = origin(&BIG);
+    let (shut_port, never) = origin(b"secret");
+    let url = |port: u16| format!("http://127.0.0.1:{port}/");
+
+    // Straight to a server of the owner: what a proxy or another service of
+    // this machine is. Windows filters nothing that stays on the machine.
+    if cfg!(unix) {
+        let direct = ["-sS", "-m", "10", &url(shut_port)];
+        let own = Command::new(&curl).args(direct).output().unwrap();
+        assert_eq!(own.stdout, b"secret");
+        never.store(0, Ordering::Relaxed);
+        let r = other(&curl, &direct);
+        assert_ne!(r.code, 0, "{}", r.out);
+        // Taking the ports that are left open for its own end does not help.
+        let mut from = vec!["--local-port", "17100-17115"];
+        from.extend(direct);
+        assert_ne!(other(&curl, &from).code, 0);
+        assert_eq!(never.load(Ordering::Relaxed), 0);
+
+        // UDP too, told by what arrives: a sender may hear of no error.
+        let udp = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
+        udp.set_read_timeout(Some(Duration::from_secs(3))).unwrap();
+        let to = udp.local_addr().unwrap().port();
+        let send = format!("echo hello > /dev/udp/127.0.0.1/{to}");
+        let bash = find("bash");
+        let mut b = [0; 16];
+        let own = Command::new(&bash).args(["-c", &send]).status().unwrap();
+        assert!(own.success());
+        assert_eq!(udp.recv(&mut b).unwrap(), 6);
+        other(&bash, &["-c", &send]);
+        assert!(udp.recv(&mut b).is_err(), "a UDP packet got out");
+    }
+
+    // Through agent-run: only once it is listed, and only that.
+    let through = |port: u16| {
+        let url = url(port);
+        let curl = curl.to_str().unwrap();
+        let args = [
+            "agent-run",
+            address,
+            "--",
+            curl,
+            "-sS",
+            "-m",
+            "30",
+            // With CONNECT, and here too for an address of this machine.
+            "-p",
+            "--noproxy",
+            "none.test",
+            &url,
+        ];
+        other(&lab.bin, &args)
+    };
+    let r = through(open_port);
+    assert_ne!(r.code, 0, "{}", r.out);
+    assert!(r.err.contains("403"), "{}", r.err);
+    assert_eq!(met.load(Ordering::Relaxed), 0);
+    let host = format!("127.0.0.1:{open_port}");
+    lab.ok(&["accounts", "hosts", name, "--add", &host]);
+    let r = through(open_port);
+    assert_eq!(r.code, 0, "{}", r.err);
+    assert_eq!(r.out.len(), BIG.len());
+    assert_ne!(through(shut_port).code, 0);
+    assert_eq!(never.load(Ordering::Relaxed), 0);
+    lab.ok(&["accounts", "hosts", name, "--remove", &host]);
+    assert_ne!(through(open_port).code, 0);
 }
 
 /// The full path of a program of the system.
