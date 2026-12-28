@@ -158,7 +158,11 @@ impl Engine {
         actor: &Origin,
         reports: Vec<SourceReport>,
     ) -> Result<usize, Error> {
-        crate::agent::human_only(actor, "say what sent a request")?;
+        crate::agent::person_only(
+            actor,
+            oxytalon_model::Role::Tester,
+            "say what sent a request",
+        )?;
         self.require_module("browser")?;
         if reports.len() > MAX_REPORTS {
             return Err(Error::invalid(format!(

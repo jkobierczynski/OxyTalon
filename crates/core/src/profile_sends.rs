@@ -141,7 +141,10 @@ impl Engine {
         host: &str,
     ) -> Vetted {
         let mut out = Vetted::default();
-        if !matches!(actor, Origin::Agent(_) | Origin::User(_)) {
+        if !matches!(
+            actor,
+            Origin::Agent(_) | Origin::User(_) | Origin::Member { .. }
+        ) {
             return out;
         }
         let to = site_of(host);

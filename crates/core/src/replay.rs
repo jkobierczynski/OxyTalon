@@ -393,7 +393,11 @@ impl Engine {
         actor: &Origin,
         id: Option<i64>,
     ) -> Result<usize, Error> {
-        crate::agent::human_only(actor, "delete closed replay sessions for good")?;
+        crate::agent::person_only(
+            actor,
+            oxytalon_model::Role::Tester,
+            "delete closed replay sessions for good",
+        )?;
         self.store().forget_closed_replay_sessions(actor, id)
     }
 

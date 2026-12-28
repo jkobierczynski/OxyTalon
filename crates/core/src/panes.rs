@@ -931,8 +931,8 @@ impl Engine {
 
     /// Whether `actor` may run shell steps now (`Err`: why not).
     fn shell_gate(&self, actor: &Origin) -> Result<Result<(), &'static str>, Error> {
-        Ok(if matches!(actor, Origin::Agent(_)) {
-            Err("shell steps are not run for agents")
+        Ok(if actor.is_restricted() {
+            Err("shell steps are not run for agents or people below the lead")
         } else if !self.pane_shell()?.enabled {
             Err("shell commands are switched off (oxytalon panes shell on)")
         } else {

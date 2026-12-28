@@ -403,6 +403,9 @@ fn not_an_agent(actor: &Origin) -> Result<(), Error> {
         Origin::Agent(_) => Err(Error::permission_denied(
             "agents cannot use the passphrase; ask the tester",
         )),
+        Origin::Member { .. } => Err(Error::permission_denied(
+            "the passphrase is the owner's, for calls from the owner's own account",
+        )),
         _ => Ok(()),
     }
 }

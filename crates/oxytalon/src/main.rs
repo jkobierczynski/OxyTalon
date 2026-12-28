@@ -132,6 +132,16 @@ struct Cli {
         value_parser = ["auto", "stdio-forward", "bridge"]
     )]
     ssh_mode: String,
+    /// A project of another account of this machine whose lead let you in:
+    /// the address that `oxytalon accounts list` shows there. It works for
+    /// your account only, with the role and the name the lead gave you.
+    #[arg(
+        long,
+        global = true,
+        value_name = "ADDRESS",
+        conflicts_with = "oneshot"
+    )]
+    entrance: Option<String>,
     /// Refuse to run unless the project's daemon has this engagement open
     /// (its name or id): a guard against a command reaching another
     /// project than the one under test.
@@ -1692,6 +1702,19 @@ fn parse_cli() -> Result<(Cli, ProjectFrom), clap::Error> {
     let mut cmd = Cli::command();
     let m = cmd.try_get_matches_from_mut(std::env::args_os())?;
     let mut cli = Cli::from_arg_matches(&m)?;
+    if cli.entrance.is_some() {
+        for other in ["project", "remote"] {
+            if m.value_source(other) == Some(ValueSource::CommandLine) {
+                return Err(cmd.error(
+                    clap::error::ErrorKind::ArgumentConflict,
+                    format!("--entrance names the project; --{other} cannot be used with it"),
+                ));
+            }
+        }
+        // On the command line it beats both environment variables.
+        cli.remote = None;
+        return Ok((cli, ProjectFrom::CommandLine));
+    }
     if cli.remote.is_some() {
         let project = m.value_source("project");
         let remote = m.value_source("remote");
@@ -1728,12 +1751,32 @@ fn parse_cli() -> Result<(Cli, ProjectFrom), clap::Error> {
 /// The project as replies name it: the ssh URL of a remote project, else
 /// the absolute path of the local one.
 fn project_label(cli: &Cli) -> String {
+    if let Some(address) = &cli.entrance {
+        return address.clone();
+    }
     match &cli.remote {
         Some(url) => url.to_string(),
         None => std::path::absolute(&cli.project)
             .unwrap_or_else(|_| cli.project.clone())
             .display()
             .to_string(),
+    }
+}
+
+/// Whether the command can work through an entrance (`--entrance`). The rest
+/// needs the project's files or the owner's own channel.
+fn works_at_entrance(cmd: &Command) -> bool {
+    match cmd {
+        Command::Init(_)
+        | Command::Daemon
+        | Command::Stop
+        | Command::Bridge
+        | Command::Mcp { .. }
+        | Command::Browser { .. }
+        | Command::Lock(_)
+        | Command::Proxy(ProxyCmd::Forward { .. }) => false,
+        Command::Accounts(c) => !c.is_for_this_machine(),
+        _ => true,
     }
 }
 
@@ -1982,6 +2025,12 @@ async fn run(cli: Cli, out: &Output) -> Result<ExitCode, Error> {
         }
         _ => cli,
     };
+    if cli.entrance.is_some() && !works_at_entrance(&cli.command) {
+        return Err(Error::invalid(
+            "init, daemon, stop, bridge, mcp, browser, lock, proxy forward and accounts \
+             setup|check|delete do not work with --entrance",
+        ));
+    }
     if cli.remote.is_some() && cli.oneshot {
         return Err(Error::invalid(
             "--oneshot runs the engine in this process; it cannot be used with --remote",
@@ -2071,7 +2120,15 @@ async fn dispatch(cli: Cli, out: &Output, oneshot: Option<Client>) -> Result<Exi
     let remote = remote_of(&cli)?;
     let expect = cli.expect_engagement.clone();
     let label = project_label(&cli);
+    let entrance = cli.entrance.clone();
     let client = async || {
+        if let Some(address) = &entrance {
+            let mut c = oxytalon_api::connect_entrance(address).await?;
+            if let Some(want) = &expect {
+                expect_engagement(&mut c, want, &label).await?;
+            }
+            return Ok(c);
+        }
         let mut c = match (oneshot, &remote) {
             (Some(c), _) => c,
             (None, Some(r)) => remote_client(r, start).await?,

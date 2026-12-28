@@ -172,13 +172,17 @@ impl App {
                     .num_columns(6)
                     .spacing([16.0, 4.0])
                     .show(ui, |ui| {
-                        for h in ["Account", "Agent", "State", "May reach", "Start", ""] {
+                        for h in ["Account", "Name", "State", "May reach", "Start", ""] {
                             ui.label(RichText::new(h).strong());
                         }
                         ui.end_row();
                         for a in list {
                             ui.label(&a.account).on_hover_text(&a.id);
-                            ui.label(format!("agent:{}", a.name));
+                            let agent = a.role == "agent";
+                            ui.label(match agent {
+                                true => format!("agent:{}", a.name),
+                                false => format!("{} ({})", a.name, a.role),
+                            });
                             let (text, color) = state(a);
                             ui.label(RichText::new(text).color(color));
                             let shown = s.open.as_ref() == Some(&a.id);
@@ -187,7 +191,11 @@ impl App {
                                 1 => a.hosts[0].clone(),
                                 n => format!("{n} hosts…"),
                             };
-                            if ui.add(egui::Button::new(hosts).selected(shown)).clicked() {
+                            // A person has a network of their own.
+                            let hosts = egui::Button::new(hosts).selected(shown);
+                            if !agent {
+                                ui.label("");
+                            } else if ui.add(hosts).clicked() {
                                 s.open = (!shown).then(|| a.id.clone());
                                 s.host.clear();
                             }
@@ -219,6 +227,16 @@ impl App {
 /// What to give the agent: how it is started and configured.
 fn copies(ui: &mut egui::Ui, a: &pb::Account, local: bool) {
     if a.address.is_empty() {
+        return;
+    }
+    if a.role != "agent" {
+        if ui
+            .button("Copy address")
+            .on_hover_text("For `oxytalon --entrance ADDRESS` in that account")
+            .clicked()
+        {
+            ui.ctx().copy_text(a.address.clone());
+        }
         return;
     }
     // Where `oxytalon` is on another machine is not known here.

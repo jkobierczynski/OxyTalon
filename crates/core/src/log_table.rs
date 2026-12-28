@@ -681,7 +681,11 @@ impl Engine {
     /// Save or delete a view, or go back to the ones a new project has.
     /// Person-only, audited `logger.views.set`.
     pub fn set_logger_view(&self, actor: &Origin, change: ViewChange) -> Result<Value, Error> {
-        agent::human_only(actor, "change the Logger's saved views")?;
+        agent::person_only(
+            actor,
+            oxytalon_model::Role::Tester,
+            "change the Logger's saved views",
+        )?;
         let mut views = self.log_views()?;
         let args = match change {
             ViewChange::Reset => {

@@ -41,7 +41,7 @@ pub struct DomLeadsReq {
 impl Engine {
     /// What a linked browser saw. Returns how many leads are new.
     pub fn report_dom_leads(&self, actor: &Origin, leads: Vec<DomLead>) -> Result<usize, Error> {
-        crate::agent::human_only(actor, "say what a page did")?;
+        crate::agent::person_only(actor, oxytalon_model::Role::Tester, "say what a page did")?;
         self.require_module("browser")?;
         if leads.len() > MAX_LEADS {
             return Err(Error::invalid(format!(
@@ -83,7 +83,11 @@ impl Engine {
 
     /// Forget every lead. People only, audited.
     pub fn clear_dom_leads(&self, actor: &Origin) -> Result<Value, Error> {
-        crate::agent::human_only(actor, "clear the live DOM leads")?;
+        crate::agent::person_only(
+            actor,
+            oxytalon_model::Role::Tester,
+            "clear the live DOM leads",
+        )?;
         self.require_module("browser")?;
         let n = self.store().clear_dom_leads(actor)?;
         self.publish(actor, EventKind::DomLeadsChanged { new: 0 });

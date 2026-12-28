@@ -126,7 +126,11 @@ impl Engine {
         actor: &Origin,
         r: SetPauseReq,
     ) -> Result<Value, Error> {
-        crate::agent::human_only(actor, "pause pages and let them go on")?;
+        crate::agent::person_only(
+            actor,
+            oxytalon_model::Role::Tester,
+            "pause pages and let them go on",
+        )?;
         self.require_module("browser")?;
         match r {
             SetPauseReq::Pause {
@@ -215,7 +219,11 @@ impl Engine {
         actor: &Origin,
         r: PausedValuesReq,
     ) -> Result<Value, Error> {
-        crate::agent::human_only(actor, "read the values of a paused page")?;
+        crate::agent::person_only(
+            actor,
+            oxytalon_model::Role::Tester,
+            "read the values of a paused page",
+        )?;
         self.require_module("browser")?;
         let (number, stop) = self.meant_stop(r.browser, r.stop).await?;
         let frame = r.frame;

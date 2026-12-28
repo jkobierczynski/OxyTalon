@@ -1612,6 +1612,32 @@ That account then gets one entrance to this project, which speaks MCP and nothin
 
 The steps for Linux, macOS and Windows, and what this does not stop, are in [the documentation](https://jkobierczynski.github.io/OxyTalon/agents.html#agent-account).
 
+### People of a team
+
+A small team can share one project on one computer. Each person has an account of their own there, and the project's lead lets that account in with a role:
+
+```sh
+oxytalon accounts allow bob --role tester         # prints the address for bob
+oxytalon accounts allow vera --role viewer --name "vera"
+oxytalon accounts list
+oxytalon accounts rm bob                          # ends bob's connections too
+
+oxytalon --entrance ADDRESS flows query           # what bob runs, from his own account
+```
+
+| Role | What it may do |
+| --- | --- |
+| `viewer` | Read everything in the project, the logins in recorded traffic and the cookies of session profiles included. |
+| `tester` | Also send requests, run scans, and edit findings, notes and Replay sessions. Stored passwords, keys and tokens can be used, not read. |
+| `lead` | Also decide on scope, people, network settings, the CA, stored secrets, extensions, agents and their approvals, and what runs on the computer itself. |
+
+The account that runs the daemon needs no entry and may do everything. The operating system says which account calls, so the role and the name in the audit log come from this list and not from what somebody's program says. Every call is checked against the role before it runs.
+
+- A changed role or a removed account ends the connections that were open.
+- `--entrance` is refused for what needs the project's own files or account: `init`, `daemon`, `stop`, `mcp`, `browser`, `lock`, `proxy forward` and `accounts setup|check|delete`.
+- Whoever controls the daemon's account, or is administrator of the computer, can read and change everything.
+- For now this works on the computer the daemon runs on, from the CLI. Opening a team project over SSH and from the desktop app, a proxy and an Intercept queue per person, and agents of a person's own come next. A person's traffic through the shared proxy is not recorded under their name yet.
+
 **A passphrase for what you do yourself** (`oxytalon lock set|status|change|remove|dismiss`, off by default). With it, every call that does not give it counts as an agent: a program on your account can read, and send or change under the agent policy, but not approve, change the scope or the policy, or stop the daemon (error `locked`). Commands ask in the terminal; scripts give it on standard input with `--passphrase-stdin`. Rejecting an approval and stopping all agents never ask. It holds for all projects of your account on that computer; the file keeps only a salted hash (PBKDF2-SHA-256, 600,000 rounds). In the desktop app the Agent view sets, changes and removes it; the app asks when you open a project and when something needs it, shows *locked* or *unlocked* beside the connection status (a click changes it), and locks itself after an hour without use. It is no boundary against a program that edits the project's files or replaces `oxytalon` itself: that needs an account of its own. [More](https://jkobierczynski.github.io/OxyTalon/agents.html#agent-lock).
 
 The server speaks MCP 2026-07-28 (stateless: each request names its protocol version in `_meta`; `server/discover`) and the earlier revisions back to 2024-11-05 (the `initialize` handshake), newline-delimited JSON-RPC 2.0. Requests run concurrently and `notifications/cancelled` stops one. Logs go to stderr.

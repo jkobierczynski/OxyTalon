@@ -20,7 +20,7 @@ use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::sync::Arc;
 
 use oxytalon_model::text::visible_line;
-use oxytalon_model::{Error, ErrorCode, Origin};
+use oxytalon_model::{Error, ErrorCode, Origin, Role};
 use oxytalon_store::{
     MatchReplaceRule, ReplaySession, RuleSpec, SessionRef, WsMatchReplaceRule, now_ms,
 };
@@ -185,16 +185,31 @@ fn stopped_message(p: &AgentPolicy) -> String {
     m
 }
 
-/// Refuse a call that only a person may make (scope, engagements, the
-/// proxy listener, the daemon, the agent policy, approval decisions).
+/// Refuse a call that decides for the whole project (scope, engagements, the
+/// proxy listener, the agent policy, approval decisions, what the daemon's
+/// computer runs): only its owner and a lead may make it.
 pub fn human_only(actor: &Origin, what: &str) -> Result<(), Error> {
+    person_only(actor, Role::Lead, what)
+}
+
+/// Refuse a call that only a person may make, and of the project's people
+/// only those with the role `needs` or a higher one.
+pub fn person_only(actor: &Origin, needs: Role, what: &str) -> Result<(), Error> {
     match actor {
         a if lock::is_locked(a) => Err(lock::needed(what)),
         Origin::Agent(_) => Err(Error::permission_denied(format!(
             "agents cannot {what}; ask the tester"
         ))),
+        Origin::Member { role, .. } if *role < needs => Err(below(*role, needs, what)),
         _ => Ok(()),
     }
+}
+
+/// Why somebody with `role` may not do what `needs` a higher one.
+pub fn below(role: Role, needs: Role, what: &str) -> Error {
+    Error::permission_denied(format!(
+        "a {role} cannot {what}: that needs the role {needs} in this project"
+    ))
 }
 
 /// A sending or state-changing call, as data, so it can wait for approval
@@ -1225,7 +1240,7 @@ impl Engine {
     pub fn stop_agents(&self, actor: &Origin, reason: &str) -> Result<PolicyView, Error> {
         let actor = &lock::plain(actor);
         if !lock::is_locked(actor) {
-            human_only(actor, "use the kill switch")?;
+            person_only(actor, Role::Tester, "use the kill switch")?;
         }
         let mut next = self.agents().policy.clone();
         next.stopped = true;
@@ -1266,6 +1281,11 @@ impl Engine {
     ) -> Result<Performed, Error> {
         if let Some(m) = action.module() {
             self.require_module(m)?;
+        }
+        if let Origin::Member { role, .. } = actor
+            && *role < Role::Tester
+        {
+            return Err(below(*role, Role::Tester, "send or change anything"));
         }
         let Origin::Agent(_) = actor else {
             return self.execute(actor, action).await.map(Performed::Done);
@@ -1600,8 +1620,9 @@ impl Engine {
                 self.workflow_shell_gate(actor, def, "save")?;
                 let widens = compiled.policy.widens();
                 if !widens.is_empty() {
-                    human_only(
+                    person_only(
                         actor,
+                        Role::Tester,
                         &format!("save a workflow whose policy allows {}", widens.join(", ")),
                     )?;
                 }
@@ -3824,6 +3845,18 @@ mod tests {
     fn agents_cannot_do_human_only_things() {
         assert!(human_only(&Origin::User("t".into()), "x").is_ok());
         assert!(human_only(&Origin::System, "x").is_ok());
+        let member = |role| Origin::Member {
+            name: "t".into(),
+            role,
+        };
+        assert!(human_only(&member(Role::Lead), "x").is_ok());
+        for role in [Role::Viewer, Role::Tester] {
+            let e = human_only(&member(role), "change scope").unwrap_err();
+            assert_eq!(e.code, ErrorCode::PermissionDenied);
+            assert!(e.message.contains("needs the role lead"), "{e}");
+        }
+        assert!(person_only(&member(Role::Tester), Role::Tester, "x").is_ok());
+        assert!(person_only(&member(Role::Viewer), Role::Tester, "x").is_err());
         let e = human_only(&Origin::Agent("a".into()), "approve actions").unwrap_err();
         assert_eq!(e.code, ErrorCode::PermissionDenied);
     }

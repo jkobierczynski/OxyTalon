@@ -481,6 +481,90 @@ fn open(dir: &Path, open: bool) {
     }
 }
 
+/// A person of the team in an account of their own: the role on the list
+/// decides, the audit log has their name, and nothing but the entrance opens.
+#[test]
+fn a_persons_account_gets_its_role_and_nothing_else() {
+    let Some(lab) = Lab::start("person") else {
+        return;
+    };
+    let p = lab.project.to_str().unwrap().to_string();
+    let allow = |role: &str| {
+        let a = lab.ok(&[
+            "accounts",
+            "allow",
+            &lab.account,
+            "--name",
+            "bob",
+            "--role",
+            role,
+        ]);
+        assert_eq!(a["problem"], Value::Null, "{a}");
+        assert_eq!(a["role"], role, "{a}");
+        a["address"].as_str().unwrap().to_string()
+    };
+    let bob = |address: &str, args: &[&str]| {
+        let mut all = vec!["--entrance", address];
+        all.extend_from_slice(args);
+        lab.other(&lab.bin, &all, &[], 0)
+    };
+    let refused = |r: &Ran, why: &str| {
+        assert_ne!(r.code, 0, "{} {}", r.out, r.err);
+        assert!(r.out.contains(why), "{} {}", r.out, r.err);
+    };
+    let add = ["notes", "add", "found", "--text", "by hand"];
+    let policy = ["agent", "policy", "set", "--mode", "auto"];
+
+    // A viewer reads.
+    let address = allow("viewer");
+    let r = bob(&address, &["status"]);
+    assert_eq!(r.code, 0, "{} {}", r.out, r.err);
+    refused(&bob(&address, &add), "a viewer cannot do this");
+    refused(&bob(&address, &policy), "a viewer cannot do this");
+    // MCP is for agents, and an agent's endpoint speaks nothing else.
+    let r = lab.agent(&address, &[Lab::call(1, "status", json!({}))], 2);
+    assert!(!r.out.contains("serverInfo"), "{}", r.out);
+
+    // A tester works, under the name on the list, whatever it calls itself.
+    let address = allow("tester");
+    let r = bob(&address, &add);
+    assert_eq!(r.code, 0, "{} {}", r.out, r.err);
+    let log = lab.ok(&["audit"]);
+    let made: Vec<&Value> = log["entries"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|e| e["action"] == "note.create")
+        .map(|e| &e["actor"])
+        .collect();
+    assert_eq!(made, ["user:bob"], "{log}");
+    refused(&bob(&address, &policy), "a tester cannot do this");
+    let again = ["accounts", "allow", &lab.account, "--role", "lead"];
+    refused(&bob(&address, &again), "a tester cannot do this");
+    let r = bob(&address, &["stop"]);
+    assert_ne!(r.code, 0, "{} {}", r.out, r.err);
+
+    // Not past the entrance either.
+    for args in [
+        vec!["--project", &p, "--no-start", "status"],
+        vec!["--project", &p, "--oneshot", "status"],
+        vec!["--project", &p, "--entrance", &address, "status"],
+    ] {
+        let r = lab.other(&lab.bin, &args, &[], 0);
+        assert_ne!(r.code, 0, "{args:?}: {} {}", r.out, r.err);
+    }
+
+    // A lead decides on agents. The daemon stays the owner's.
+    let address = allow("lead");
+    let r = bob(&address, &policy);
+    assert_eq!(r.code, 0, "{} {}", r.out, r.err);
+
+    // Off the list, nothing is left.
+    lab.ok(&["accounts", "rm", &lab.account]);
+    let r = bob(&address, &["status"]);
+    assert_ne!(r.code, 0, "{} {}", r.out, r.err);
+}
+
 #[test]
 fn setup_makes_an_account_and_check_finds_what_is_wrong() {
     let Ok(name) = std::env::var("OXYTALON_SETUP_ACCOUNT") else {

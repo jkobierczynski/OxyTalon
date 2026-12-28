@@ -2,12 +2,13 @@
 //!
 //! For every account on the project's list (`oxytalon_core::accounts`) the
 //! daemon keeps an endpoint that only that account can use. What is served
-//! there depends on the account's role: an agent gets MCP and nothing else,
-//! so it never speaks the API that people use. The name it acts under is the
-//! owner's choice, put on every call here ([`crate::Keys::agent`]), whatever
-//! it says about itself.
+//! there depends on the account's role. A person of the team gets the API,
+//! as far as the role goes (`crate::people`). An agent gets MCP and nothing
+//! else, so it never speaks the API that people use. The name either acts
+//! under is the owner's choice, whatever the caller says about itself; for an
+//! agent it is put on every call here ([`crate::Keys::agent`]).
 //!
-//! Its programs can also ask here for a tunnel to one of the hosts its owner
+//! An agent's programs can also ask here for a tunnel to one of the hosts its owner
 //! listed for it (`crate::gate`); the first byte of a connection says which
 //! of the two it is.
 //!
@@ -29,6 +30,7 @@ use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, ReadBuf};
 use tokio::sync::watch;
 use tokio::task::{AbortHandle, JoinSet};
 
+use crate::people::People;
 pub use crate::transport::account::Stream;
 use crate::{Client, Keys, pb, transport};
 
@@ -62,6 +64,13 @@ pub struct AgentConnection {
 pub type ServeAgent =
     Arc<dyn Fn(AgentConnection) -> Pin<Box<dyn Future<Output = ()> + Send>> + Send + Sync>;
 
+/// What serves the connections, by the role of the account.
+#[derive(Clone)]
+struct Serve {
+    agents: ServeAgent,
+    people: People,
+}
+
 /// The state of one entrance, for people to see.
 #[derive(Clone, Default)]
 struct Door {
@@ -94,8 +103,10 @@ impl Doors {
         self: Arc<Self>,
         engine: Arc<Engine>,
         project: PathBuf,
-        serve: ServeAgent,
+        agents: ServeAgent,
+        people: People,
     ) {
+        let serve = Serve { agents, people };
         let mut list = engine.watch_accounts();
         let live = list.clone();
         drop(engine);
@@ -115,7 +126,7 @@ impl Doors {
         want: &[Account],
         tasks: &mut JoinSet<()>,
         project: &std::path::Path,
-        serve: &ServeAgent,
+        serve: &Serve,
         live: &watch::Receiver<Vec<Account>>,
     ) {
         let mut open = self.open.lock().unwrap_or_else(PoisonError::into_inner);
@@ -217,7 +228,7 @@ async fn keep(
     project: PathBuf,
     a: Account,
     door: Door,
-    serve: ServeAgent,
+    serve: Serve,
     list: watch::Receiver<Vec<Account>>,
 ) {
     let mut live = JoinSet::new();
@@ -271,12 +282,11 @@ async fn connection(
     project: PathBuf,
     a: Account,
     mut stream: Box<dyn Stream>,
-    serve: ServeAgent,
+    serve: Serve,
     door: Door,
     list: watch::Receiver<Vec<Account>>,
     new: Counted,
 ) {
-    let Role::Agent = a.role;
     if !is_still(&a).await {
         tracing::warn!(account = %a.account, id = %a.id, "refused: the account is another one now");
         return;
@@ -286,7 +296,8 @@ async fn connection(
     if !matches!(tokio::time::timeout(FIRST_BYTE, read).await, Ok(Ok(_))) {
         return;
     }
-    let tunnel = first[0] == GATE;
+    // Only agents have a gate: people have a network of their own.
+    let tunnel = first[0] == GATE && a.role == Role::Agent;
     let (count, max) = match tunnel {
         true => (&door.tunnels, MAX_TUNNELS),
         false => (&door.connections, MAX_CONNECTIONS),
@@ -301,9 +312,14 @@ async fn connection(
     }
     let stream = Box::new(Begun::new(first[0], stream));
     tracing::info!(account = %a.account, name = %a.name, "connected");
+    if a.role != Role::Agent {
+        serve.people.serve(a.caller(), stream).await;
+        tracing::info!(account = %a.account, "disconnected");
+        return;
+    }
     match client(&project, &a.name).await {
         Ok(client) => {
-            serve(AgentConnection {
+            (serve.agents)(AgentConnection {
                 client,
                 name: a.name,
                 stream,

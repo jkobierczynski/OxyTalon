@@ -157,3 +157,47 @@ async fn other_accounts_cannot_enter_a_project() {
     oxytalon_core::create_project(&shared).unwrap();
     assert_eq!(mode(&shared), 0o1777);
 }
+
+/// People of the team: the lead decides who is in, below that nobody does,
+/// also when the engine is called past the check of the API.
+#[tokio::test]
+async fn only_the_lead_decides_who_is_in_the_team() {
+    let dir = tempfile::tempdir().unwrap();
+    let p = dir.path().join("p");
+    drop(Store::create(&p).unwrap());
+    let e = open(&p);
+    let member = |role| Origin::Member {
+        name: "bob".into(),
+        role,
+    };
+    use oxytalon_model::Role as May;
+    for low in [May::Viewer, May::Tester] {
+        for role in [Role::Agent, Role::Viewer, Role::Lead] {
+            let no = e.allow_account(&member(low), OTHER, role, "x").unwrap_err();
+            assert_eq!(no.code, ErrorCode::PermissionDenied);
+        }
+    }
+    let lead = member(May::Lead);
+    let a = e.allow_account(&lead, OTHER, Role::Viewer, "vera").unwrap();
+    assert_eq!(a.caller().role(), Some(May::Viewer));
+    // The network of an agent is nothing a person has.
+    let host = ["a.test".to_string()];
+    assert!(e.change_account_hosts(&lead, OTHER, &host, &[]).is_err());
+    // Another role is a change of the same entry.
+    e.allow_account(&lead, OTHER, Role::Tester, "vera").unwrap();
+    assert_eq!(e.accounts().len(), 1);
+    assert_eq!(e.accounts()[0].role, Role::Tester);
+    // An agent that becomes a person takes no hosts along, nor back.
+    e.allow_account(&lead, OTHER, Role::Agent, "box").unwrap();
+    e.change_account_hosts(&lead, OTHER, &host, &[]).unwrap();
+    e.allow_account(&lead, OTHER, Role::Lead, "vera").unwrap();
+    assert!(e.accounts()[0].hosts.is_empty());
+    assert!(!e.accounts()[0].may_reach("a.test", 443));
+    // Nobody can be listed under the owner's name.
+    let owner = oxytalon_core::accounts::owner_name();
+    assert!(e.allow_account(&lead, OTHER, Role::Viewer, &owner).is_err());
+
+    let log = Store::open(&p).unwrap().audit_entries(100).unwrap();
+    let mut said = log.iter().filter(|l| l.action == "access.account.allow");
+    assert!(said.all(|l| l.actor == "user:bob"));
+}

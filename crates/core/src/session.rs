@@ -1577,7 +1577,11 @@ impl Engine {
         actor: &Origin,
         profile: &str,
     ) -> Result<SessionProfile, Error> {
-        crate::agent::human_only(actor, "fetch a session profile's token")?;
+        crate::agent::person_only(
+            actor,
+            oxytalon_model::Role::Tester,
+            "fetch a session profile's token",
+        )?;
         let u = self.session_use(&SessionSel::named(profile))?;
         let Some(Credential::Oauth2(o)) = u.compiled.config.credential.clone() else {
             return Err(Error::invalid(format!(
