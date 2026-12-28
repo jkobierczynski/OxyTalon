@@ -100,6 +100,8 @@ jobs:
           # GitHub's runners), not skip.
           OXYTALON_REQUIRE_BROWSER: "1"
           OXYTALON_AGENT_ACCOUNT: oxyagent
+          # Made and removed by the test of `accounts setup`.
+          OXYTALON_SETUP_ACCOUNT: oxysetup
           OXYTALON_REQUIRE_AGENT_ACCOUNT: "1"
           # The remote-daemon test over a real sshd must run on Linux.
           OXYTALON_REQUIRE_ISOLATION: ${{ runner.os == 'Linux' && '1' || '' }}

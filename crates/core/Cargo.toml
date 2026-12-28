@@ -33,6 +33,7 @@ oxytalon-net.workspace = true
 oxytalon-oast.workspace = true
 oxytalon-proxy.workspace = true
 oxytalon-replay.workspace = true
+oxytalon-accounts.workspace = true
 oxytalon-active.workspace = true
 oxytalon-auth.workspace = true
 oxytalon-smuggle.workspace = true

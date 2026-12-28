@@ -6,6 +6,10 @@
 //! Unix `sudo -n -u ACCOUNT` must work. Without it they are skipped, unless
 //! `OXYTALON_REQUIRE_AGENT_ACCOUNT` is set.
 //!
+//! `setup_makes_an_account_and_check_finds_what_is_wrong` makes and removes
+//! an account itself, so it runs only with `OXYTALON_SETUP_ACCOUNT` set to
+//! a name that is free, as administrator on Windows.
+//!
 //! What the account is refused is tried from inside it, with the same
 //! command that works for the owner.
 
@@ -67,17 +71,29 @@ impl Lab {
 
     /// The CLI as the owner.
     fn owner(&self, args: &[&str]) -> (i32, Value) {
-        let out = Command::new(&self.bin)
+        self.owner_at(&self.dir, "", args)
+    }
+
+    /// The same with another home directory and with input.
+    fn owner_at(&self, home: &Path, input: &str, args: &[&str]) -> (i32, Value) {
+        use std::io::Write;
+        let mut child = Command::new(&self.bin)
             .arg("--project")
             .arg(&self.project)
             .args(args)
             .env("OXYTALON_LOG", "warn")
-            .env("HOME", &self.dir)
-            .env("XDG_CONFIG_HOME", self.dir.join("conf"))
-            .env("APPDATA", self.dir.join("conf"))
-            .stdin(Stdio::null())
-            .output()
+            .env("HOME", home)
+            .env("USERPROFILE", home)
+            .env("XDG_CONFIG_HOME", home.join("conf"))
+            .env("APPDATA", home.join("conf"))
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::inherit())
+            .spawn()
             .unwrap();
+        // Most commands do not read it.
+        let _ = child.stdin.take().unwrap().write_all(input.as_bytes());
+        let out = child.wait_with_output().unwrap();
         let text = String::from_utf8_lossy(&out.stdout);
         let v = serde_json::from_str(text.lines().last().unwrap_or("null")).unwrap_or(Value::Null);
         (out.status.code().unwrap_or(-1), v)
@@ -416,6 +432,138 @@ fn an_agents_account_gets_mcp_and_nothing_else() {
     // Said by the audit log.
     let log = lab.ok(&["audit"]).to_string();
     assert!(log.contains("access.account.allow"), "{log}");
+}
+
+/// Open or close a directory to other accounts.
+fn open(dir: &Path, open: bool) {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = if open { 0o755 } else { 0o700 };
+        std::fs::set_permissions(dir, std::fs::Permissions::from_mode(mode)).unwrap();
+    }
+    #[cfg(windows)]
+    {
+        let me = std::env::var("USERNAME").unwrap();
+        let mut c = Command::new("icacls");
+        c.arg(dir).arg("/inheritance:r").arg("/grant:r");
+        c.arg(format!("{me}:(OI)(CI)F"));
+        if open {
+            c.args(["/grant", "*S-1-5-32-545:(OI)(CI)RX"]);
+        } else {
+            c.args(["/remove", "*S-1-5-32-545"]);
+        }
+        assert!(c.output().unwrap().status.success(), "icacls {dir:?}");
+    }
+}
+
+#[test]
+fn setup_makes_an_account_and_check_finds_what_is_wrong() {
+    let Ok(name) = std::env::var("OXYTALON_SETUP_ACCOUNT") else {
+        eprintln!("skipped: OXYTALON_SETUP_ACCOUNT is not set");
+        return;
+    };
+    let name = name.as_str();
+    let Some(lab) = Lab::start("setup") else {
+        return;
+    };
+    open(&lab.dir, true);
+    let home = lab.dir.join("home");
+    std::fs::create_dir(&home).unwrap();
+    std::fs::write(home.join("private.txt"), "mine").unwrap();
+    // Setup closes it on Unix; on Windows homes are closed as they are made.
+    open(&home, cfg!(unix));
+    let run = |args: &[&str]| lab.owner_at(&home, "Aa1!correct horse battery\n", args);
+    let check = || {
+        let (code, v) = run(&["accounts", "check", name, "--password-stdin"]);
+        let points = v["data"]["check"].as_array().cloned();
+        let points = points.unwrap_or_else(|| panic!("no check: {v}"));
+        let bad: Vec<Value> = points
+            .into_iter()
+            .filter(|p| p["state"] == "problem")
+            .collect();
+        assert_eq!(code != 0, !bad.is_empty(), "{bad:?}");
+        bad
+    };
+    let exists = || run(&["accounts", "delete", name, "--print"]).0 == 0;
+
+    // Nothing changes without a person's yes.
+    assert!(!exists(), "{name} is there already");
+    let (code, v) = run(&["accounts", "setup", name, "--print"]);
+    assert_eq!(code, 0, "{v}");
+    assert!(v["data"]["steps"].to_string().contains(name), "{v}");
+    assert_ne!(run(&["accounts", "setup", name]).0, 0);
+    assert!(!exists());
+    assert_eq!(lab.accounts().len(), 0);
+
+    let (code, v) = run(&["accounts", "setup", name, "--yes", "--password-stdin"]);
+    // Take it away again whatever follows.
+    let tried = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        assert_eq!(code, 0, "{v}");
+        let program = v["data"]["mcp_config"]["mcpServers"]["oxytalon"]["command"].clone();
+        assert!(Path::new(program.as_str().unwrap()).is_absolute(), "{v}");
+        assert!(!v.to_string().contains("correct horse"), "{v}");
+        assert_eq!(check(), Vec::<Value>::new());
+        // Nothing is left to do.
+        let (_, v) = run(&["accounts", "setup", name, "--print"]);
+        assert_eq!(v["data"]["steps"], json!([]), "{v}");
+
+        // Each thing that is wrong is told, and only that.
+        let only = |what: &str| {
+            let bad = check();
+            assert_eq!(bad.len(), 1, "{bad:?}");
+            assert!(bad[0]["what"].to_string().contains(what), "{bad:?}");
+        };
+        open(&home, true);
+        only("It can read");
+        open(&home, false);
+        // Where the owner's program is.
+        let bins = lab.dir.join("open");
+        std::fs::create_dir(&bins).unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&bins, std::fs::Permissions::from_mode(0o777)).unwrap();
+        }
+        #[cfg(windows)]
+        {
+            let mut c = Command::new("icacls");
+            c.arg(&bins).args(["/grant", "*S-1-5-32-545:(OI)(CI)M"]);
+            assert!(c.output().unwrap().status.success());
+        }
+        let bin = bins.join(lab.bin.file_name().unwrap());
+        std::fs::copy(&lab.bin, &bin).unwrap();
+        let elsewhere = Lab {
+            bin,
+            dir: lab.dir.clone(),
+            project: lab.project.clone(),
+            account: name.into(),
+        };
+        let (code, v) = elsewhere.owner_at(
+            &home,
+            "Aa1!correct horse battery\n",
+            &["accounts", "check", name, "--password-stdin"],
+        );
+        // Dropping it would remove the directory.
+        std::mem::forget(elsewhere);
+        assert_ne!(code, 0, "{v}");
+        assert!(v.to_string().contains("It can change what you run"), "{v}");
+        lab.ok(&["accounts", "rm", name]);
+        only("not on this project's list");
+        lab.ok(&["accounts", "allow", name]);
+        assert_eq!(check(), Vec::<Value>::new());
+    }));
+    let (code, v) = run(&["accounts", "delete", name, "--yes"]);
+    if let Err(e) = tried {
+        std::panic::resume_unwind(e);
+    }
+    assert_eq!(code, 0, "{v}");
+    assert!(!exists());
+    assert_eq!(lab.accounts().len(), 0);
+
+    // An account that somebody else made is not removed.
+    assert_ne!(run(&["accounts", "delete", &lab.account, "--yes"]).0, 0);
+    assert!(run(&["accounts", "setup", &lab.account, "--print"]).0 == 0);
 }
 
 /// The full path of a program of the system.

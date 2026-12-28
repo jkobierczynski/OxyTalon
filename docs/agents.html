@@ -379,36 +379,33 @@ oxytalon agent resume</pre>
 <p>An AI that can run commands on your own account can do what you can: run <code>oxytalon approvals approve</code>, change the scope, or edit the project's files. A target can try to talk it into that. Approvals do not stop it. The way to rule it out is to run the AI under <strong>an account of its own</strong>, and to give that account an entrance to your project that offers MCP and nothing else. The project, the approvals and the policy stay yours.</p>
 <p>In the steps below you are <code>me</code>, the AI's account is <code>ai</code> and the project is <code>acme</code>.</p>
 
-<h4>1. Make the account</h4>
-<p>An ordinary one: no <code>sudo</code>, not an administrator, and not in a group that gives such rights (<code>docker</code> does). Put <code>oxytalon</code> where that account can run it and not change it.</p>
-<pre><span class="c"># Linux</span>
-sudo useradd --create-home --shell /bin/bash ai
-sudo install -m 755 oxytalon /usr/local/bin/oxytalon
-chmod 700 ~                                      <span class="c"># keeps the rest of your files from ai too</span>
+<h4>1. Make the account and let it in</h4>
+<p>One command, on your own account (on Windows in a terminal of an administrator, or say yes to the question Windows asks):</p>
+<pre>oxytalon --project acme accounts setup ai --print   <span class="c"># shows the commands and runs nothing</span>
+oxytalon --project acme accounts setup ai           <span class="c"># shows them, asks, then runs them</span></pre>
+<p>It makes an ordinary account, puts a copy of <code>oxytalon</code> where that account can run it and not change it, closes your home directory to other accounts when it is open (Linux and macOS), lets the account into the project, checks the result as in step 2 and prints the MCP configuration. Steps that are already done are left out, so you can run it again, for another project too, or with an account you made yourself. After an update of OxyTalon, run it again to renew the copy.</p>
+<p>On Linux and macOS it uses <code>sudo</code>, and nobody can log in to the account with a password; you start the AI with <code>sudo -iu ai</code>. On Windows you choose the account's password, since <code>runas</code> asks for it.</p>
 
-<span class="c"># macOS (or System Settings &gt; Users &amp; Groups, as a Standard user)</span>
-sudo sysadminctl -addUser ai -password -
-sudo install -d /usr/local/bin &amp;&amp; sudo install -m 755 oxytalon /usr/local/bin/oxytalon
-chmod 700 ~
+<h4>2. Check it</h4>
+<pre>oxytalon --project acme accounts check ai</pre>
+<p>This starts a small program <em>as that account</em>, which tries what it should not be able to do: read your home directory, your OxyTalon configuration and the project, change the <code>oxytalon</code> you run, reach your own channel to the daemon, and become administrator. It also tries that the entrance works. Each line is <em>ok</em>, a <em>warning</em> or a <em>problem</em> with what to do about it, and with a problem the command ends with an error, so a script can use it.</p>
+<p>It looks at how the account is set up. It does not find out whether something in that account was taken over earlier.</p>
+<pre>oxytalon --project acme accounts delete ai       <span class="c"># shuts it out and removes the account; its home directory stays</span></pre>
+<p><code>delete</code> removes only accounts that <code>setup</code> made.</p>
 
-<span class="c"># Windows, in PowerShell as administrator; oxytalon.exe goes in C:\Program Files\OxyTalon</span>
-<span class="c"># (a new folder directly under C:\ can be written by every account)</span>
-New-LocalUser ai -Password (Read-Host -AsSecureString "Password for ai")
-Add-LocalGroupMember -SID S-1-5-32-545 -Member ai</pre>
-
-<h4>2. Let it in, as an agent</h4>
-<p>On your own account:</p>
+<h4>3. Other projects, and shutting it out</h4>
+<p>The account gets into each project apart. When it exists already, these are enough:</p>
 <pre>oxytalon --project acme accounts allow ai --name sandbox
 oxytalon --project acme accounts list            <span class="c"># who may come in, where, and how many are connected</span>
 oxytalon --project acme accounts rm ai           <span class="c"># shut it out; open connections end at once</span></pre>
-<p><code>allow</code> shows an address and the MCP configuration for the AI. Run the AI as <code>ai</code> (<code>sudo -iu ai</code>, or <code>runas /user:ai cmd</code>) with that configuration:</p>
-<pre>{ "mcpServers": { "oxytalon": { "command": "oxytalon", "args": ["agent-connect", "/tmp/oxytalon-1000/0e67bf51ca05726d.sock"] } } }</pre>
+<p><code>allow</code> shows an address and the MCP configuration for the AI. Run the AI as <code>ai</code> (<code>sudo -iu ai</code>, or <code>runas /user:ai cmd</code>) with that configuration; the <code>command</code> is where <code>setup</code> put the copy:</p>
+<pre>{ "mcpServers": { "oxytalon": { "command": "/usr/local/lib/oxytalon-agent/oxytalon", "args": ["agent-connect", "/tmp/oxytalon-1000/0e67bf51ca05726d.sock"] } } }</pre>
 <ul>
 <li>The operating system tells the daemon which account is connecting. No other account gets in at that address, and the address is no secret.</li>
 <li>It has the tools of §37.2 and is always <code>agent:sandbox</code>, whatever name it gives. It cannot approve, change the policy or the scope, or stop the daemon: those are not in MCP, and your own channel stays closed to it.</li>
 <li>Files it imports are sent as text (<code>content</code>). A path is refused here, because the daemon would open it with your rights.</li>
 <li><strong>The project must be open</strong>, in the desktop app or with <code>oxytalon --project acme status</code>. The AI's account cannot start it.</li>
-<li>After <code>accounts rm</code>, jobs the agent started go on until they end or you cancel them on the Dashboard, and what waits for approval stays for you to decide. If you delete the account from the computer, remove it here too: the system can give its number to a new account.</li>
+<li>After <code>accounts rm</code>, jobs the agent started go on until they end or you cancel them on the Dashboard, and what waits for approval stays for you to decide. If you delete the account from the computer yourself, remove it here too.</li>
 <li>Only you can change this list, for each project apart, and each change is in the audit log.</li>
 </ul>
 <div class="note"><strong>What this does not stop.</strong> The AI's account still has its own network: it can send requests with <code>curl</code>, outside OxyTalon, its scope and its records. If the proxy runs, that account can also send through it, within the scope and recorded, but as proxy traffic rather than under the agent's name. Use a firewall rule for that account if that matters. The boundary is the one your operating system keeps between accounts, so a flaw in that is a flaw here.</div>

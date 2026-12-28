@@ -48,7 +48,7 @@ const FORMAT: u8 = 1;
 const MAX_FILE: u64 = 4096;
 
 /// Where the key file is, or would be.
-fn default_file() -> Option<PathBuf> {
+pub fn default_file() -> Option<PathBuf> {
     if let Some(p) = std::env::var_os(ENV).filter(|v| !v.is_empty()) {
         return Some(PathBuf::from(p));
     }

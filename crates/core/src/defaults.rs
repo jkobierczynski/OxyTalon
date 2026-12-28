@@ -160,7 +160,7 @@ pub fn path() -> Option<PathBuf> {
 }
 
 /// OxyTalon's per-user configuration directory; `None` without a home.
-pub(crate) fn user_dir() -> Option<PathBuf> {
+pub fn user_dir() -> Option<PathBuf> {
     let var = |k: &str| std::env::var_os(k).filter(|v| !v.is_empty());
     let base = if cfg!(windows) {
         var("APPDATA").map(PathBuf::from)
