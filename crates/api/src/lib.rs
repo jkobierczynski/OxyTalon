@@ -381,6 +381,12 @@ impl OxyTalon for Service {
             engagement: s.engagement.as_ref().map(convert::engagement_to_pb),
             proxy_listen: s.proxy_listen,
             lock: Some(lock),
+            keys: Some(pb::KeyStatus {
+                state: s.keys.state.as_str().into(),
+                holder: s.keys.holder,
+                place: s.keys.place.unwrap_or_default(),
+                problem: s.keys.problem.unwrap_or_default(),
+            }),
         }))
     }
 
@@ -4176,8 +4182,11 @@ impl OxyTalon for Service {
         &self,
         _req: Request<pb::SecretsJsonRequest>,
     ) -> Result<Response<pb::OrganizerJsonReply>, Status> {
-        let list = blocking(&self.engine, |e| e.stored_secrets()).await?;
-        Ok(json_reply(&serde_json::json!({ "secrets": list })))
+        let (list, key) =
+            blocking(&self.engine, |e| Ok((e.stored_secrets()?, e.key_status()))).await?;
+        Ok(json_reply(
+            &serde_json::json!({ "secrets": list, "key": key }),
+        ))
     }
 
     async fn forget_secrets(

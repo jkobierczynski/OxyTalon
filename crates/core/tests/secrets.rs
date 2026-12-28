@@ -5,6 +5,7 @@
 use std::path::Path;
 use std::sync::Arc;
 
+use oxytalon_core::keys::KeyState;
 use oxytalon_core::network::UpstreamInput;
 use oxytalon_core::oast::{OastConfig, OastProvider};
 use oxytalon_core::secrets::{ForgetReq, SecretKind, SecretMatch, SecretRef};
@@ -34,6 +35,7 @@ fn open(p: &Path) -> Arc<Engine> {
 
 struct Lab {
     dir: tempfile::TempDir,
+    keys: tempfile::TempDir,
     e: Arc<Engine>,
     /// The client certificate's key, and one line of it.
     key: String,
@@ -44,7 +46,8 @@ impl Lab {
     fn new() -> Lab {
         let dir = tempfile::tempdir().unwrap();
         oxytalon_core::create_project(&dir.path().join("p")).unwrap();
-        let e = open(&dir.path().join("p"));
+        let keys = tempfile::tempdir().unwrap();
+        let e = with_key(&dir.path().join("p"), &keys.path().join("secret.key"));
         let rule = |host: &str| UpstreamInput {
             host: host.into(),
             proxy: Some(format!("http://me:{PROXY}@127.0.0.1:3128")),
@@ -81,6 +84,7 @@ impl Lab {
         e.configure_oast(&me(), server, Some(OAST.into())).unwrap();
         Lab {
             dir,
+            keys,
             e,
             key_line: key.lines().nth(1).unwrap().to_string(),
             key,
@@ -103,41 +107,39 @@ impl Lab {
 
     /// The planted values that some file of the project holds.
     fn on_disk(&self) -> Vec<&str> {
-        fn walk(dir: &Path, out: &mut Vec<Vec<u8>>) {
-            for f in std::fs::read_dir(dir).unwrap() {
-                let p = f.unwrap().path();
-                if p.is_dir() {
-                    walk(&p, out);
-                } else if let Ok(b) = std::fs::read(&p) {
-                    out.push(b);
-                }
-            }
-        }
-        let mut files = Vec::new();
-        walk(self.dir.path(), &mut files);
-        // A key is stored as JSON, where its line breaks are escaped: one
-        // line of it is whole.
-        let has = |v: &&str| {
-            files
-                .iter()
-                .any(|f| f.windows(v.len()).any(|w| w == v.as_bytes()))
-        };
+        let has = |v: &&str| in_files(self.dir.path(), v);
         self.values().into_iter().filter(has).collect()
     }
+
+    fn listed(&self) -> Vec<String> {
+        let mut ids = self.ids();
+        ids.retain(|i| !i.starts_with("ca/"));
+        ids
+    }
+}
+
+/// Whether some file below `dir` holds `text`.
+fn in_files(dir: &Path, text: &str) -> bool {
+    std::fs::read_dir(dir).unwrap().any(|f| {
+        let p = f.unwrap().path();
+        if p.is_dir() {
+            return in_files(&p, text);
+        }
+        std::fs::read(&p).is_ok_and(|b| b.windows(text.len()).any(|w| w == text.as_bytes()))
+    })
 }
 
 #[test]
 fn every_stored_secret_is_listed_and_no_value_is() {
     let lab = Lab::new();
-    let mut ids = lab.ids();
-    ids.retain(|i| !i.starts_with("ca/"));
+    let ids = lab.listed();
     assert_eq!(
         ids,
         [
             "upstream-proxy/http://me@127.0.0.1:3128/password",
             "client-certificate/api.acme.test:443/private_key",
-            "session-profile/1/token",
             "session-profile/1/@var:csrf",
+            "session-profile/1/token",
             "oast/project/token",
         ]
     );
@@ -159,14 +161,16 @@ fn every_stored_secret_is_listed_and_no_value_is() {
 }
 
 #[test]
-fn a_forgotten_secret_is_in_no_file_and_in_no_audit_entry() {
+fn a_secret_is_in_no_file_and_in_no_audit_entry() {
     let lab = Lab::new();
-    assert_eq!(lab.on_disk(), lab.values(), "the test would see them");
+    // Variables are encrypted with a later change; until then they show that
+    // the test would see the others.
+    assert_eq!(lab.on_disk(), [VAR]);
 
     // A trial changes nothing.
     let trial = lab.forget(serde_json::json!({ "all": true, "dry_run": true }));
     assert_eq!(trial.forgotten.len(), 5);
-    assert_eq!(lab.on_disk(), lab.values());
+    assert_eq!(lab.listed(), trial.forgotten);
 
     let done = lab.forget(serde_json::json!({ "all": true }));
     assert_eq!(done.forgotten, trial.forgotten);
@@ -245,7 +249,7 @@ fn an_agent_forgets_nothing_and_an_unclear_request_neither() {
     };
     let e = lab.e.forget_secrets(&me(), &req).unwrap_err();
     assert_eq!(e.code, ErrorCode::NotFound);
-    assert_eq!(lab.on_disk(), lab.values());
+    assert_eq!(lab.listed().len(), 5);
 }
 
 #[test]
@@ -294,4 +298,169 @@ fn a_text_is_told_to_be_a_stored_secret() {
         SecretMatch::Unknown
     );
     std::fs::remove_dir(&ca).unwrap();
+}
+
+/// A project whose key file is this test's own.
+fn with_key(p: &Path, key: &Path) -> Arc<Engine> {
+    let e = open(p);
+    e.use_key_file(key).unwrap();
+    e
+}
+
+/// Close an engine and wait until the project can be opened again.
+fn closed(e: Arc<Engine>) {
+    let gone = Arc::downgrade(&e);
+    drop(e);
+    for _ in 0..1000 {
+        if gone.strong_count() == 0 {
+            return;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    panic!("the engine is still in use");
+}
+
+#[test]
+fn a_project_without_its_key_gives_nothing_away_and_takes_nothing_in() {
+    let lab = Lab::new();
+    let p = lab.dir.path().join("p");
+    let keys = tempfile::tempdir().unwrap();
+    let other = keys.path().join("other.key");
+    let ids = lab.ids();
+    let fine = lab.e.key_status();
+    assert_eq!(fine.state, KeyState::Open);
+    assert_eq!(fine.problem, None);
+
+    // The key file of another account, as on a machine the project was
+    // copied to: first none at all, then a real one of its own.
+    for made in [false, true] {
+        if made {
+            let q = keys.path().join("q");
+            oxytalon_core::create_project(&q).unwrap();
+            let e = with_key(&q, &other);
+            let set = SessionChange::SetSecret {
+                name: "token".into(),
+                value: Some("another-secret".into()),
+            };
+            e.change_session(&me(), "bob", SessionChange::Create)
+                .unwrap();
+            e.change_session(&me(), "bob", set).unwrap();
+            assert!(other.exists());
+        }
+        lab.e.use_key_file(&other).unwrap();
+        assert_eq!(other.exists(), made, "no key is made for old secrets");
+        let away = lab.e.key_status();
+        assert_eq!(away.state, KeyState::Locked);
+        assert!(away.problem.unwrap().contains("key file"));
+
+        // Everything is still named, and nothing is said to be unknown to it.
+        assert_eq!(lab.ids(), ids);
+        assert_eq!(lab.e.stored_secret_of(TOKEN), SecretMatch::Unknown);
+
+        // No proxy rule turns into a direct connection.
+        let net = lab.e.network_settings().unwrap();
+        assert!(
+            net.upstream
+                .iter()
+                .all(|r| r.has_password && r.proxy.is_some())
+        );
+        assert_eq!(net.client_certs.len(), 1);
+
+        // Nothing is stored unencrypted instead.
+        let new = "planted-while-locked";
+        let e = lab
+            .e
+            .change_session(
+                &me(),
+                "alice",
+                SessionChange::SetSecret {
+                    name: "password".into(),
+                    value: Some(new.into()),
+                },
+            )
+            .unwrap_err();
+        assert_eq!(e.code, ErrorCode::Conflict, "{e}");
+        let rule = UpstreamInput {
+            host: "*".into(),
+            proxy: Some(format!("http://me:{new}@127.0.0.1:1")),
+            keep_password: false,
+        };
+        let e = lab.e.set_upstream_proxies(&me(), vec![rule]).unwrap_err();
+        assert_eq!(e.code, ErrorCode::Conflict, "{e}");
+        assert_eq!(lab.e.network_settings().unwrap(), net, "all or nothing");
+        assert!(!in_files(lab.dir.path(), new));
+    }
+
+    // Put back, everything is as it was.
+    lab.e
+        .use_key_file(&lab.keys.path().join("secret.key"))
+        .unwrap();
+    assert_eq!(lab.e.key_status(), fine);
+    assert!(matches!(lab.e.stored_secret_of(TOKEN), SecretMatch::Yes(_)));
+
+    // Lost for good: they can still be forgotten, and then new ones set.
+    lab.e.use_key_file(&other).unwrap();
+    lab.forget(serde_json::json!({ "all": true }));
+    assert_eq!(lab.e.key_status().state, KeyState::Unused);
+    let set = SessionChange::SetSecret {
+        name: "token".into(),
+        value: Some("a-new-secret".into()),
+    };
+    lab.e.change_session(&me(), "alice", set).unwrap();
+    assert_eq!(lab.e.key_status().state, KeyState::Open);
+    assert!(!in_files(&p, "a-new-secret"));
+}
+
+#[test]
+fn an_older_project_is_encrypted_when_it_is_opened() {
+    let dir = tempfile::tempdir().unwrap();
+    let p = dir.path().join("p");
+    oxytalon_core::create_project(&p).unwrap();
+    let e = open(&p);
+    e.change_session(&me(), "alice", SessionChange::Create)
+        .unwrap();
+    closed(e);
+    // What an older version wrote.
+    let db = rusqlite::Connection::open(p.join("project.db")).unwrap();
+    let rules = serde_json::json!([
+        { "host": "a.test", "proxy": { "kind": "http", "host": "127.0.0.1", "port": 3128,
+          "username": "me", "password": PROXY } },
+        { "host": "*", "proxy": null },
+    ]);
+    let certs = serde_json::json!([
+        { "dest": "api.acme.test", "chain_pem": "no matter", "key_pem": VAR },
+    ]);
+    for (k, v) in [("network.upstream", rules), ("network.client_certs", certs)] {
+        db.execute(
+            "INSERT OR REPLACE INTO settings (key, value) VALUES (?1, ?2)",
+            [k, &v.to_string()],
+        )
+        .unwrap();
+    }
+    db.execute(
+        "INSERT INTO profile_secrets (profile_id, name, value, updated_ms) VALUES (1, 'token', ?1, 5)",
+        [TOKEN],
+    )
+    .unwrap();
+    drop(db);
+    let planted = [PROXY, VAR, TOKEN];
+    assert!(planted.iter().all(|v| in_files(&p, v)));
+
+    let e = open(&p);
+    assert_eq!(e.key_status().state, KeyState::Open);
+    assert_eq!(e.key_status().problem, None);
+    let of = |v: &str| match e.stored_secret_of(v) {
+        SecretMatch::Yes(r) => r[0].to_string(),
+        m => panic!("{m:?}"),
+    };
+    assert_eq!(
+        of(PROXY),
+        "upstream-proxy/http://me@127.0.0.1:3128/password"
+    );
+    assert_eq!(of(VAR), "client-certificate/api.acme.test/private_key");
+    assert_eq!(of(TOKEN), "session-profile/1/token");
+    // The rebuild is the daemon's, a moment after it started.
+    for v in planted {
+        assert!(!in_files(&p, v), "{v} is still in a file");
+    }
 }

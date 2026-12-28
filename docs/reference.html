@@ -218,7 +218,7 @@ content_type:application/json AND NOT path~/static/
 <li><strong>Transform tags:</strong> expanded in Replay, the Fuzzer and races, not in traffic typed in the browser.</li>
 <li><strong>Decoder:</strong> no MD5 or SHA-1 (and template DSL functions that need them make a template skip).</li>
 <li><strong>Managed browser:</strong> Chromium-family only (no Firefox); not a hardened everyday browser, and <a href="proxy.html#isolated"><code>--isolated</code></a> works on Linux only; a few start-up background requests reach the proxy and are refused by scope. The Render tab draws a picture of the page, not a live page.</li>
-<li><strong>Proxy settings:</strong> no PKCS#12 import or encrypted keys for the CA or client certificates; proxy passwords and client keys live in the project database, not the OS keychain.</li>
+<li><strong>Proxy settings:</strong> no PKCS#12 import or encrypted keys for the CA or client certificates; proxy passwords and client keys are encrypted with a key file outside the project, not yet with the OS keychain.</li>
 <li><strong>Logger:</strong> <code>logger tail</code> and the desktop view poll (every 1 and 1.5 seconds) rather than stream.</li>
 <li><strong>Remote daemon:</strong> one ssh login per CLI command (use ssh's <code>ControlMaster</code>).</li>
 <li><strong>JavaScript:</strong> bundles joined into one scope (Rollup, Vite) have no module borders to split at; JSFuck, JJencode and AAencode are not decoded; positions are those of the served file, not of its source map.</li>

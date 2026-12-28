@@ -17,30 +17,47 @@ use std::time::Duration;
 use oxytalon_model::{Error, ErrorCode, Origin};
 use oxytalon_session::credential::{ACCESS_TOKEN_KEY, ROTATED_REFRESH_KEY};
 use oxytalon_store::extensions::SettingValue;
+use oxytalon_store::vault::{self, SecretId, SecretRow};
 use serde::{Deserialize, Serialize};
-use serde_json::Value;
 
 use crate::session::SessionChange;
 use crate::{Engine, EventKind};
 
-/// How often a log that could not be cut is tried again.
-const CUT_AGAIN: Duration = Duration::from_secs(2);
+/// How often what could not be done at once is tried again.
+const AGAIN: Duration = Duration::from_secs(2);
 
-/// Finish cutting the write-ahead log where a reader was in the way.
+/// What the stored secrets need now and then: a key that is back, cutting
+/// the write-ahead log where a reader was in the way, and once, after the
+/// secrets of an older version were encrypted, writing the database anew.
 pub(crate) fn start(engine: &Arc<Engine>) {
     let Ok(rt) = tokio::runtime::Handle::try_current() else {
         return;
     };
     let weak = Arc::downgrade(engine);
     rt.spawn(async move {
+        let mut rebuilt = false;
         loop {
-            tokio::time::sleep(CUT_AGAIN).await;
+            tokio::time::sleep(AGAIN).await;
             let Some(engine) = weak.upgrade() else {
                 return;
             };
-            let cut = move || engine.store().cut_log_if_due();
-            if tokio::task::spawn_blocking(cut).await.is_err() {
-                return;
+            let tend = move || {
+                engine.tend_secrets();
+                let store = engine.store();
+                store.cut_log_if_due();
+                // Not at open: a large database takes longer than a client
+                // waits for its daemon.
+                if store.plain_left() || rebuilt {
+                    return rebuilt;
+                }
+                if let Err(e) = store.rebuild_if_due() {
+                    tracing::warn!("the database is not written anew, so older copies of secrets may be left in it: {e}");
+                }
+                true
+            };
+            match tokio::task::spawn_blocking(tend).await {
+                Ok(r) => rebuilt = r,
+                Err(_) => return,
             }
         }
     });
@@ -162,6 +179,9 @@ pub struct StoredSecret {
     /// When it was set, where that is known.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub set_ms: Option<i64>,
+    /// When it was last used, to the minute, where that is kept.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub used_ms: Option<i64>,
     /// When it stops working, where that is known.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub expires_ms: Option<i64>,
@@ -173,13 +193,20 @@ pub struct StoredSecret {
 /// A stored secret with its value. Not `Debug`, not `Serialize`.
 struct Held {
     entry: StoredSecret,
-    /// `None` for entries that stand for several values or for a request
-    /// that may hold one.
-    value: Option<String>,
+    value: Value,
+}
+
+enum Value {
+    Is(String),
+    /// The entry stands for several values or for a request that may hold
+    /// one.
+    Many,
+    /// The key is away, or the stored text is damaged.
+    Unreadable,
 }
 
 impl Held {
-    fn new(secret: SecretRef, what: &str, value: Option<String>) -> Self {
+    fn new(secret: SecretRef, what: &str, value: Value) -> Self {
         Self {
             entry: StoredSecret {
                 id: secret.to_string(),
@@ -187,6 +214,7 @@ impl Held {
                 owner_name: None,
                 what: what.into(),
                 set_ms: None,
+                used_ms: None,
                 expires_ms: None,
                 keep: None,
             },
@@ -266,6 +294,14 @@ impl SecretLookup {
 
 const PEM: &str = "-----BEGIN";
 
+/// An extension's setting is stored as JSON; what it stands for is compared.
+fn setting_text(json: String) -> String {
+    match serde_json::from_str(&json) {
+        Ok(serde_json::Value::String(s)) => s,
+        _ => json,
+    }
+}
+
 /// A PEM block is the same key however its lines are broken.
 fn comparable(text: &str) -> String {
     if text.contains("-----BEGIN ") {
@@ -318,88 +354,58 @@ impl Engine {
     fn held(&self) -> Result<Vec<Held>, Error> {
         use SecretKind as K;
         let mut list = Vec::new();
-        let network = self.network_settings()?;
-        for (url, password) in network.proxy_passwords() {
-            let r = SecretRef::new(K::UpstreamProxy, url, "password");
-            list.push(Held::new(r, "upstream proxy password", Some(password)));
-        }
-        for (dest, key) in network.client_keys() {
-            let r = SecretRef::new(K::ClientCertificate, dest, "private_key");
-            list.push(Held::new(r, "client certificate private key", Some(key)));
-        }
-        let (secrets, extensions, oast, oast_set) = {
-            let store = self.store();
-            (
-                store.all_profile_secrets()?,
-                store.all_extension_secrets()?,
-                store.oast_config()?,
-                store.oast_updated_ms()?,
-            )
-        };
         let profiles = self.list_sessions()?;
-        for s in secrets {
-            let what = match s.name.as_str() {
-                ACCESS_TOKEN_KEY => "issued access token",
-                ROTATED_REFRESH_KEY => "issued refresh token",
-                _ => "session profile secret",
+        for (row, value) in self.stored_rows()? {
+            let kind: K = row.kind.parse()?;
+            let what = match (kind, row.name.as_str()) {
+                (K::UpstreamProxy, _) => "upstream proxy password",
+                (K::ClientCertificate, _) => "client certificate private key",
+                (K::SessionProfile, ACCESS_TOKEN_KEY) => "issued access token",
+                (K::SessionProfile, ROTATED_REFRESH_KEY) => "issued refresh token",
+                (K::SessionProfile, _) => "session profile secret",
+                (K::Oast, _) => "OAST server token",
+                (K::Extension, _) => "secret extension setting",
+                (K::Ca, _) => "private key",
             };
-            let mut h = Held::new(
-                SecretRef::new(K::SessionProfile, s.profile_id.to_string(), &s.name),
-                what,
-                Some(s.value),
-            );
-            h.entry.owner_name = Some(s.profile);
-            h.entry.set_ms = Some(s.updated_ms);
-            if s.name == ACCESS_TOKEN_KEY {
-                h.entry.expires_ms = profiles
-                    .iter()
-                    .find(|p| p.id == s.profile_id)
-                    .and_then(|p| p.state.token.as_ref()?.expires_ms);
+            let profile = (kind == K::SessionProfile)
+                .then(|| profiles.iter().find(|p| p.id.to_string() == row.owner))
+                .flatten();
+            let mut h = Held::new(SecretRef::new(kind, row.owner, &row.name), what, value);
+            h.entry.set_ms = (row.set_ms > 0).then_some(row.set_ms);
+            h.entry.used_ms = row.used_ms;
+            h.entry.owner_name = profile.map(|p| p.name.clone());
+            if row.name == ACCESS_TOKEN_KEY {
+                h.entry.expires_ms = profile.and_then(|p| p.state.token.as_ref()?.expires_ms);
             }
             list.push(h);
         }
         for p in &profiles {
-            let mut push = |name: String, what: String, value, keep: Option<String>| {
+            let mut push = |name: String, what: String, keep: Option<String>| {
                 let r = SecretRef::new(K::SessionProfile, p.id.to_string(), name);
-                let mut h = Held::new(r, &what, value);
+                let mut h = Held::new(r, &what, Value::Many);
                 h.entry.owner_name = Some(p.name.clone());
                 h.entry.keep = keep;
                 list.push(h);
             };
             let cookies = p.state.jar.len();
             if cookies > 0 {
-                push(COOKIES.into(), format!("{cookies} cookie(s)"), None, None);
+                push(COOKIES.into(), format!("{cookies} cookie(s)"), None);
             }
             // Not looked up: most hold an id or a name, not a secret.
             for name in p.state.vars.keys() {
-                push(format!("{VARIABLE}{name}"), "variable".into(), None, None);
+                push(format!("{VARIABLE}{name}"), "variable".into(), None);
             }
             // What a person typed into them cannot be told from the rest.
             if !p.config.macros.is_empty() || !p.config.rules.is_empty() {
                 push(
                     REQUESTS.into(),
                     "macro requests and rules, which may hold a login".into(),
-                    None,
                     Some(format!(
                         "part of the profile's definition: remove the macro or rule, or delete the profile {:?}",
                         p.name
                     )),
                 );
             }
-        }
-        if let Some(token) = oast.and_then(|o| o.token) {
-            let r = SecretRef::new(K::Oast, PROJECT, "token");
-            let mut h = Held::new(r, "OAST server token", Some(token));
-            h.entry.set_ms = oast_set;
-            list.push(h);
-        }
-        for x in extensions {
-            let value = match x.value {
-                Value::String(s) => s,
-                other => other.to_string(),
-            };
-            let r = SecretRef::new(K::Extension, x.ext, x.name);
-            list.push(Held::new(r, "secret extension setting", Some(value)));
         }
         for (name, file) in [("ca_key", "ca.key.pem"), ("leaf_key", "leaf.key.pem")] {
             let path = self.project.join("ca").join(file);
@@ -412,7 +418,7 @@ impl Engine {
                 "ca_key" => "private key of the project's CA",
                 _ => "private key of the certificates the proxy shows",
             };
-            let mut h = Held::new(SecretRef::new(K::Ca, PROJECT, name), what, Some(key));
+            let mut h = Held::new(SecretRef::new(K::Ca, PROJECT, name), what, Value::Is(key));
             h.entry.set_ms = std::fs::metadata(&path)
                 .and_then(|m| m.modified())
                 .ok()
@@ -424,7 +430,42 @@ impl Engine {
             );
             list.push(h);
         }
+        list.sort_by(|a, b| a.entry.secret.cmp(&b.entry.secret));
         Ok(list)
+    }
+
+    /// The secrets in the database, each with its value where the key is
+    /// there.
+    fn stored_rows(&self) -> Result<Vec<(SecretRow, Value)>, Error> {
+        let store = self.store();
+        let mut rows = store.secret_rows()?;
+        if store.plain_left() {
+            rows.extend(
+                crate::network::plain(&store)?
+                    .0
+                    .into_iter()
+                    .map(|s| SecretRow {
+                        kind: s.kind.into(),
+                        owner: s.owner,
+                        name: s.name,
+                        set_ms: s.set_ms,
+                        used_ms: None,
+                    }),
+            );
+        }
+        Ok(rows
+            .into_iter()
+            .filter_map(|row| {
+                let id = SecretId::new(&row.kind, &row.owner, &row.name);
+                let value = match store.peek_secret(&id) {
+                    Ok(None) => return None,
+                    Ok(Some(v)) if row.kind == vault::EXTENSION => Value::Is(setting_text(v)),
+                    Ok(Some(v)) => Value::Is(v),
+                    Err(_) => Value::Unreadable,
+                };
+                Some((row, value))
+            })
+            .collect())
     }
 
     /// Every stored secret by name, never with its value. A read, for
@@ -436,10 +477,13 @@ impl Engine {
     /// The stored secrets to look texts up in.
     pub fn secret_lookup(&self) -> SecretLookup {
         let values = match self.held() {
+            Ok(list) if list.iter().any(|h| matches!(h.value, Value::Unreadable)) => None,
             Ok(list) => {
                 let mut map: HashMap<String, Vec<SecretRef>> = HashMap::new();
                 for h in list {
-                    if let Some(v) = h.value.filter(|v| v.len() >= MIN_MATCH) {
+                    if let Value::Is(v) = h.value
+                        && v.len() >= MIN_MATCH
+                    {
                         map.entry(comparable(&v)).or_default().push(h.entry.secret);
                     }
                 }
@@ -507,6 +551,11 @@ impl Engine {
             }
         }
         if !req.dry_run && !out.forgotten.is_empty() {
+            // Once nothing needs a key that is away, the project gets a new
+            // one with its next secret.
+            if self.keys.is_locked() {
+                self.unlock_secrets()?;
+            }
             let store = self.store();
             store.append_audit(
                 actor,

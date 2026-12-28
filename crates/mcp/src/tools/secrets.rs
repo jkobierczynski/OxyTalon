@@ -11,7 +11,7 @@ pub(super) fn tools() -> Vec<Tool> {
     vec![ro(
         "secrets_list",
         "List the stored secrets by name",
-        "The secrets this project stores (upstream proxy passwords, client certificate keys, session profile credentials, tokens, cookies and variables, the OAST token, extension secrets, the CA's keys): kind, owner, name, and where known when each was set and when it expires. Never a value, and there is no tool that gives one. Setting and forgetting secrets is for people.",
+        "The secrets this project stores (upstream proxy passwords, client certificate keys, session profile credentials, tokens, cookies and variables, the OAST token, extension secrets, the CA's keys): kind, owner, name, and where known when each was set, last used and expires; key says whether the key they are encrypted with is there. Never a value, and there is no tool that gives one. Setting and forgetting secrets is for people.",
         obj(json!({}), &[]),
     )]
 }
