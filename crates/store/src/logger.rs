@@ -93,6 +93,9 @@ pub struct FlowSource {
     pub identity: Option<String>,
     /// The test case: a payload, a rule, a replay session, a macro step.
     pub test: Option<String>,
+    /// Whose proxy listener it came through.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub person: Option<String>,
 }
 
 impl FlowSource {
@@ -108,6 +111,10 @@ impl FlowSource {
     }
     pub fn test(mut self, t: Option<&str>) -> Self {
         self.test = t.map(str::to_string);
+        self
+    }
+    pub fn person(mut self, p: Option<&str>) -> Self {
+        self.person = p.map(str::to_string);
         self
     }
 }
@@ -137,10 +144,11 @@ pub(crate) fn tag_flow(conn: &Connection, flow_id: i64, s: &FlowSource) -> Resul
     let test = s.test.as_deref().map(|t| clip(t, MAX_TEST_LABEL));
     conn.execute(
         "UPDATE flows SET component = COALESCE(component, NULLIF(?2, '')), job_id = COALESCE(job_id, ?3),
-            identity = COALESCE(identity, ?4), test = COALESCE(test, ?5)
+            identity = COALESCE(identity, ?4), test = COALESCE(test, ?5),
+            person = COALESCE(person, ?6)
          WHERE id = ?1 OR id IN (SELECT flow_id FROM session_flows
                                  WHERE main_flow_id = ?1 AND role = 'attempt')",
-        rusqlite::params![flow_id, s.component, s.job_id, s.identity, test],
+        rusqlite::params![flow_id, s.component, s.job_id, s.identity, test, s.person],
     )
     .map_err(db_err)?;
     Ok(())
@@ -178,6 +186,7 @@ pub(crate) fn tag_job_flow(
             job_id: Some(job_id),
             identity: session,
             test: Some(test),
+            person: None,
         },
     )
 }

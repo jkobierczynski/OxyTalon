@@ -260,6 +260,11 @@ const FIELDS: &[Field] = &[
         kind: Kind::Text(false),
     },
     Field {
+        name: "person",
+        column: crate::people::person_sql!(),
+        kind: Kind::Text(true),
+    },
+    Field {
         name: "sent_by",
         column: "sent_by",
         kind: Kind::Text(false),
@@ -1271,6 +1276,9 @@ struct View<'a> {
     f: &'a NewFlow,
     path: &'a str,
     origin: String,
+    /// Whose listener browser traffic comes through is not known before it
+    /// is stored.
+    person: Option<String>,
     ip: Option<String>,
     content_type: Option<String>,
     req_ct: Option<String>,
@@ -1284,6 +1292,7 @@ impl<'a> View<'a> {
             id,
             path: crate::flows::path_of(&f.target),
             origin: f.origin.to_string(),
+            person: crate::people::person_of(&f.origin),
             ip: f.ip.map(|ip| ip.to_string()),
             req_ct: crate::flows::content_type(&f.request.head),
             content_type: f
@@ -1340,6 +1349,7 @@ impl<'a> View<'a> {
                 .and_then(|r| trailers_text(&r.trailers)),
             // A flow not stored yet: only the proxy's is known.
             "component" => (self.f.origin == oxytalon_model::Origin::Proxy).then_some("proxy"),
+            "person" => self.person.as_deref(),
             _ => None,
         }
     }

@@ -48,6 +48,7 @@ fn row(name: &str, autostart: bool, http1_only: bool) -> ListenerSpec {
         start_with_daemon: autostart,
         http1_only,
         ca_page: true,
+        person: None,
     }
 }
 

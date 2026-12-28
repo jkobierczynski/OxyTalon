@@ -368,6 +368,8 @@ pub(crate) struct ListenersUi {
     draft: Vec<pb::ProxyListener>,
     /// The unnamed listener `Start proxy` started, while it runs.
     adhoc: String,
+    /// The unnamed listeners people started for themselves.
+    people: Vec<pb::PersonListener>,
 }
 
 impl ListenersUi {
@@ -385,6 +387,7 @@ impl ListenersUi {
     fn take(&mut self, l: pb::ProxyListeners) {
         let editing = self.dirty();
         self.adhoc = l.adhoc_listen;
+        self.people = l.people;
         if !editing {
             self.draft = l.listeners.clone();
         } else {
@@ -408,6 +411,7 @@ fn same_row(a: &pb::ProxyListener, b: &pb::ProxyListener) -> bool {
         && a.allow_remote == b.allow_remote
         && a.start_with_daemon == b.start_with_daemon
         && a.http1_only == b.http1_only
+        && a.person == b.person
         && a.ca_page.unwrap_or(true) == b.ca_page.unwrap_or(true)
 }
 
@@ -431,6 +435,7 @@ pub(crate) fn new_listener(rows: &[pb::ProxyListener]) -> pb::ProxyListener {
         start_with_daemon: true,
         http1_only: false,
         ca_page: Some(true),
+        person: String::new(),
         running: String::new(),
     }
 }
@@ -1313,10 +1318,10 @@ impl App {
         let mut remove = None;
         let mut run: Option<(String, bool)> = None;
         egui::Grid::new("proxy-listeners")
-            .num_columns(8)
+            .num_columns(9)
             .striped(true)
             .show(ui, |ui| {
-                for h in ["Name", "Address", "Remote", "With daemon", "HTTP/1.1 only", "CA page", "State", ""] {
+                for h in ["Name", "Address", "Person", "Remote", "With daemon", "HTTP/1.1 only", "CA page", "State", ""] {
                     ui.label(RichText::new(h).strong());
                 }
                 ui.end_row();
@@ -1324,6 +1329,15 @@ impl App {
                     let saved = l.saved.iter().find(|s| s.name == row.name);
                     ui.add(egui::TextEdit::singleline(&mut row.name).desired_width(crate::panes::z(120.0)));
                     ui.add(egui::TextEdit::singleline(&mut row.listen).desired_width(crate::panes::z(170.0)));
+                    ui.add(
+                        egui::TextEdit::singleline(&mut row.person)
+                            .desired_width(crate::panes::z(90.0))
+                            .hint_text("shared"),
+                    )
+                    .on_hover_text(
+                        "Whose listener it is, by the name in the project's list of accounts. \
+                         Traffic through it is recorded under that name.",
+                    );
                     ui.checkbox(&mut row.allow_remote, "")
                         .on_hover_text("Accept clients from other machines (needed for an address that is not loopback)");
                     ui.checkbox(&mut row.start_with_daemon, "")
@@ -1399,7 +1413,9 @@ impl App {
                 );
                 if ui
                     .button("Stop proxy")
-                    .on_hover_text("Stop every listener that runs, saved ones included")
+                    .on_hover_text(
+                        "Stop your listeners that run, saved ones included; those of others stay",
+                    )
                     .clicked()
                 {
                     self.backend.stop_proxy();
@@ -1429,6 +1445,10 @@ impl App {
         let adhoc = &self.proxy_settings.listeners.adhoc;
         if !adhoc.is_empty() {
             ui.label(RichText::new(format!("Unsaved listener running on {adhoc}")).weak());
+        }
+        for p in &self.proxy_settings.listeners.people {
+            let text = format!("Unsaved listener of {} running on {}", p.person, p.listen);
+            ui.label(RichText::new(text).weak());
         }
     }
 
@@ -1752,6 +1772,7 @@ mod tests {
         l.take(pb::ProxyListeners {
             listeners: vec![row.clone()],
             adhoc_listen: String::new(),
+            people: Vec::new(),
         });
         assert!(!l.dirty());
         l.draft[0].http1_only = true;
@@ -1761,6 +1782,7 @@ mod tests {
         l.take(pb::ProxyListeners {
             listeners: vec![running],
             adhoc_listen: String::new(),
+            people: Vec::new(),
         });
         assert!(l.dirty() && l.draft[0].http1_only);
         assert_eq!(l.draft[0].running, "127.0.0.1:8080");

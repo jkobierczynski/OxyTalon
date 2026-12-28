@@ -148,7 +148,7 @@ pub use oxytalon_store::{
 pub use oxytalon_store::{MatchKind, MatchReplaceRule, RuleDirection, RulePart, RuleSpec};
 pub use oxytalon_store::{SiteMapPage, SiteNode, StatusCounts};
 pub use oxytalon_store::{WsMatchReplaceRule, WsRuleDirection, WsRuleSpec};
-pub use proxy::BrowserLaunch;
+pub use proxy::{BrowserLaunch, ListenersOf, Listening};
 pub use scan::{CheckView, PassiveStatus, Report, RescanProgress};
 
 /// The administrator-owned system scope file. Deliberately not configurable by

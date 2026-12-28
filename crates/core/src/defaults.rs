@@ -346,7 +346,15 @@ impl Engine {
                         .collect();
                     to_json(&rules)?
                 }
-                Section::Listeners => to_json(&self.saved_listeners()?)?,
+                Section::Listeners => {
+                    let mut l = self.saved_listeners()?;
+                    let all = l.len();
+                    l.retain(|l| l.person.is_none());
+                    if l.len() < all {
+                        notes.push("listeners of people of this project are left out".into());
+                    }
+                    to_json(&l)?
+                }
                 Section::Logging => {
                     let mut l = self.proxy_logging()?.settings;
                     if l.paused {

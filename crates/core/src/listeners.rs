@@ -3,19 +3,27 @@
 //! it offers clients HTTP/2.
 //!
 //! Stored as the project setting `proxy.listeners` (absent = empty table, so
-//! nothing listens until a person starts the proxy, as before). Changing it,
-//! and starting or stopping a saved listener, is person-only and audited
-//! (`proxy.listeners.set`, `proxy.start`, `proxy.stop` with the name).
+//! nothing listens until a person starts the proxy, as before). Changing it
+//! is for a lead; a row is started and stopped by a lead or by the person it
+//! belongs to. All of it is audited (`proxy.listeners.set`, `proxy.start`,
+//! `proxy.stop` with the name).
 //! A running listener whose row is removed is stopped; one whose address or
-//! HTTP/1.1 switch changed is started again with the new row. The one
-//! listener `start_proxy` starts (no name) is unaffected by the table.
+//! HTTP/1.1 switch changed is started again with the new row. The
+//! listeners `start_proxy` starts (no name, one per person) are unaffected
+//! by the table.
+//!
+//! What comes through a listener of a person is recorded under their name.
+//! The listener is no secret: every program on the daemon's host can connect
+//! to a loopback port, so the name says whose listener was used, not who
+//! used it.
 
 use std::net::SocketAddr;
 use std::sync::Arc;
 
-use oxytalon_model::{Error, ErrorCode, Origin};
+use oxytalon_model::{Error, ErrorCode, Origin, Role};
 use serde::{Deserialize, Serialize};
 
+use crate::proxy::{Listening, own_person};
 use crate::{Engine, EventKind};
 
 pub(crate) const SETTING: &str = "proxy.listeners";
@@ -43,6 +51,11 @@ pub struct ListenerSpec {
     /// Serve the CA download page (`http://oxytalon/`) to loopback clients.
     #[serde(default = "yes")]
     pub ca_page: bool,
+    /// Whose listener it is, by the name on the project's list: what comes
+    /// through it is recorded under that name, and they start and stop it.
+    /// `None`: everybody's.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub person: Option<String>,
 }
 
 fn yes() -> bool {
@@ -50,10 +63,11 @@ fn yes() -> bool {
 }
 
 /// What a running listener is started with besides its address.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct ListenerOptions {
     pub http1_only: bool,
     pub ca_page: bool,
+    pub person: Option<String>,
 }
 
 impl Default for ListenerOptions {
@@ -61,6 +75,7 @@ impl Default for ListenerOptions {
         Self {
             http1_only: false,
             ca_page: true,
+            person: None,
         }
     }
 }
@@ -70,6 +85,7 @@ impl ListenerSpec {
         ListenerOptions {
             http1_only: self.http1_only,
             ca_page: self.ca_page,
+            person: self.person.clone(),
         }
     }
 }
@@ -81,12 +97,15 @@ pub struct ListenerView {
     pub running: Option<SocketAddr>,
 }
 
-/// The table and the listener `start_proxy` started, if any.
+/// The table and the listeners `start_proxy` started, if any.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Listeners {
     pub listeners: Vec<ListenerView>,
-    /// The unnamed listener (`proxy start`), when it runs.
+    /// The shared unnamed listener (`proxy start` by the daemon's owner),
+    /// when it runs.
     pub adhoc: Option<SocketAddr>,
+    /// The unnamed listeners people started for themselves.
+    pub people: Vec<Listening>,
 }
 
 pub(crate) fn check(list: &[ListenerSpec]) -> Result<(), Error> {
@@ -150,8 +169,8 @@ impl Engine {
         let at = |name: &str| {
             running
                 .iter()
-                .find(|(n, _)| n.as_deref() == Some(name))
-                .map(|(_, a)| *a)
+                .find(|r| r.name.as_deref() == Some(name))
+                .map(|r| r.listen)
         };
         Ok(Listeners {
             listeners: saved
@@ -161,7 +180,14 @@ impl Engine {
                     spec,
                 })
                 .collect(),
-            adhoc: running.iter().find(|(n, _)| n.is_none()).map(|(_, a)| *a),
+            adhoc: running
+                .iter()
+                .find(|r| r.name.is_none() && r.person.is_none())
+                .map(|r| r.listen),
+            people: running
+                .into_iter()
+                .filter(|r| r.name.is_none() && r.person.is_some())
+                .collect(),
         })
     }
 
@@ -171,11 +197,19 @@ impl Engine {
     pub async fn set_proxy_listeners(
         self: &Arc<Self>,
         actor: &Origin,
-        list: Vec<ListenerSpec>,
+        mut list: Vec<ListenerSpec>,
     ) -> Result<Listeners, Error> {
         crate::agent::human_only(actor, "change the proxy listeners")?;
         check(&list)?;
         let before = self.saved_listeners()?;
+        for l in &mut list {
+            // A row of somebody who left can stay; it does not start.
+            if !before.contains(l)
+                && let Some(p) = &l.person
+            {
+                l.person = Some(self.may_have_listener(p)?);
+            }
+        }
         self.store().set_setting(
             actor,
             SETTING,
@@ -197,14 +231,16 @@ impl Engine {
         let restart: Vec<String> = self
             .proxy_listening()
             .into_iter()
-            .filter_map(|(n, _)| n)
+            .filter_map(|r| r.name)
             .filter(|n| changed(n))
             .collect();
         // Held messages are forwarded when every listener goes down at once.
-        self.forward_held_if_none_left(actor, |n| n.as_ref().is_some_and(|n| restart.contains(n)))
-            .await;
+        self.forward_held_if_none_left(actor, |r| {
+            r.name.as_ref().is_some_and(|n| restart.contains(n))
+        })
+        .await;
         for name in restart {
-            self.stop_listeners(actor, |n| n.as_deref() == Some(name.as_str()))?;
+            self.stop_listeners(actor, |r| r.name.as_deref() == Some(name.as_str()))?;
             if let Some(n) = list.iter().find(|l| l.name == name)
                 && let Err(e) = self
                     .listen_on(actor, Some(&n.name), n.listen, n.allow_remote, n.options())
@@ -217,18 +253,60 @@ impl Engine {
         self.proxy_listeners()
     }
 
-    /// Start a saved listener (person-only).
+    /// The name on the list of a person who may have a listener.
+    pub(crate) fn may_have_listener(&self, person: &str) -> Result<String, Error> {
+        let list = self.accounts();
+        let of = list
+            .iter()
+            .filter(|a| a.name.eq_ignore_ascii_case(person))
+            .find(|a| a.role.person().is_some());
+        match of {
+            Some(a) if a.role.person() >= Some(Role::Tester) => Ok(a.name.clone()),
+            Some(a) => Err(Error::permission_denied(format!(
+                "{} is a viewer in this project, and viewers have no proxy listener",
+                a.name
+            ))),
+            None => Err(Error::new(
+                ErrorCode::NotFound,
+                format!("no person named {person} is on this project's list"),
+            )),
+        }
+    }
+
+    /// Stop the listeners of who may not have one any more.
+    pub(crate) fn stop_listeners_of_gone(&self, actor: &Origin) {
+        let gone = |r: &Listening| {
+            r.person
+                .as_deref()
+                .is_some_and(|p| self.may_have_listener(p).is_err())
+        };
+        if let Err(e) = self.stop_listeners(actor, gone) {
+            tracing::warn!(error = %e, "a stopped proxy listener is not in the audit log");
+        }
+    }
+
+    /// Who starts and stops a row: whose it is, or a lead.
+    fn may_run(actor: &Origin, spec: &ListenerSpec, what: &str) -> Result<(), Error> {
+        let one = format!("{what} a proxy listener");
+        crate::agent::person_only(actor, Role::Tester, &one)?;
+        match own_person(actor) {
+            Some(own) if spec.person.as_deref() == Some(own) => Ok(()),
+            _ => crate::agent::human_only(actor, &format!("{one} that is not theirs")),
+        }
+    }
+
+    /// Start a saved listener (its own person, or a lead).
     pub async fn start_listener(
         self: &Arc<Self>,
         actor: &Origin,
         name: &str,
     ) -> Result<Listeners, Error> {
-        crate::agent::human_only(actor, "start a proxy listener")?;
         let spec = self.named(name)?;
-        if let Some((_, addr)) = self
+        Self::may_run(actor, &spec, "start")?;
+        if let Some(Listening { listen: addr, .. }) = self
             .proxy_listening()
             .into_iter()
-            .find(|(n, _)| n.as_deref() == Some(name))
+            .find(|r| r.name.as_deref() == Some(name))
         {
             return Err(Error::new(
                 ErrorCode::Conflict,
@@ -246,15 +324,15 @@ impl Engine {
         self.proxy_listeners()
     }
 
-    /// Stop a saved listener (person-only).
+    /// Stop a saved listener (its own person, or a lead).
     /// Messages intercept holds are forwarded first when it is the last
     /// listener running.
     pub async fn stop_listener(&self, actor: &Origin, name: &str) -> Result<Listeners, Error> {
-        crate::agent::human_only(actor, "stop a proxy listener")?;
-        self.named(name)?;
-        self.forward_held_if_none_left(actor, |n| n.as_deref() == Some(name))
-            .await;
-        if self.stop_listeners(actor, |n| n.as_deref() == Some(name))? == 0 {
+        let spec = self.named(name)?;
+        Self::may_run(actor, &spec, "stop")?;
+        let pick = |r: &Listening| r.name.as_deref() == Some(name);
+        self.forward_held_if_none_left(actor, pick).await;
+        if self.stop_listeners(actor, pick)? == 0 {
             return Err(Error::new(
                 ErrorCode::Conflict,
                 format!("listener {name} is not running"),
@@ -315,6 +393,7 @@ mod tests {
             start_with_daemon: true,
             http1_only: false,
             ca_page: true,
+            person: None,
         }
     }
 

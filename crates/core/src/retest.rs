@@ -680,6 +680,7 @@ impl Sender<'_> {
                     job_id: Some(self.job),
                     identity: self.identity.clone(),
                     test: Some(format!("retest #{finding}: {note}")),
+                    person: None,
                 },
             )
             .map_err(|e| tracing::warn!(job = self.job, "retest: flow not stored: {e}"))

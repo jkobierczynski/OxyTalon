@@ -468,6 +468,7 @@ async fn run_smuggle(
                     job_id: Some(id),
                     identity: None,
                     test: Some(label.chars().take(200).collect()),
+                    person: None,
                 },
             ) {
                 Ok(fid) => Some(fid),

@@ -605,6 +605,7 @@ impl Fetch {
                     job_id: Some(self.id),
                     identity: self.profile.clone(),
                     test: Some("script chunk".into()),
+                    person: None,
                 },
             )
             .map_err(|e| tracing::warn!(job = self.id, "js_chunk_fetch: flow not stored: {e}"))

@@ -57,6 +57,7 @@ mod jobs;
 mod jschunk_fetch;
 mod jsmap_fetch;
 mod jsminer;
+mod listener_people;
 mod listeners;
 mod log_table;
 mod logging;

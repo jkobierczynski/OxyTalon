@@ -662,6 +662,7 @@ async fn run_mine(
                         job_id: Some(id),
                         identity: spec.session.as_ref().map(|s| s.profile.clone()),
                         test: Some(label.chars().take(200).collect()),
+                        person: None,
                     },
                 ) {
                     Ok(fid) => {
@@ -1073,6 +1074,7 @@ async fn drive_cache(
                         .take(200)
                         .collect(),
                 ),
+                person: None,
             },
         ) {
             Ok(fid) => {

@@ -75,10 +75,11 @@ impl Drop for WsQueue {
 }
 
 /// Record the handshake `flow` and return the queue for its messages.
-/// `source` is the key a linked browser tells its source by.
+/// `from` tags the flow; `source` is the key a linked browser tells its source by.
 pub(crate) fn capture(
     engine: Weak<Engine>,
     flow: NewFlow,
+    from: Option<oxytalon_store::FlowSource>,
     source: Option<String>,
 ) -> Box<dyn WsSink> {
     let (tx, mut rx) = mpsc::channel::<NewWsMessage>(WS_QUEUE);
@@ -89,7 +90,7 @@ pub(crate) fn capture(
             return;
         };
         let record = move || {
-            let id = e.record_flow(flow)?;
+            let id = e.record_flow_from(flow, from.as_ref())?;
             e.flow_arrived(id, source);
             Ok::<_, Error>(id)
         };

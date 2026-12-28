@@ -1121,6 +1121,7 @@ impl Shared {
                     job_id: Some(self.id),
                     identity: None,
                     test: Some(format!("{template}: {note}").chars().take(200).collect()),
+                    person: None,
                 };
                 crate::jobs::record_as(&self.engine, sent, result, source).await
             }

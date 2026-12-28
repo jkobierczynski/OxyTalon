@@ -31,6 +31,11 @@ pub(crate) enum ListenersCmd {
         /// Do not serve the CA download page (http://oxytalon/) on it.
         #[arg(long)]
         no_ca_page: bool,
+        /// Whose it is: a name of `oxytalon accounts list`. What comes
+        /// through it is recorded under that name, and that person can start
+        /// and stop it.
+        #[arg(long, value_name = "NAME")]
+        person: Option<String>,
         /// Start it now as well.
         #[arg(long)]
         start: bool,
@@ -49,6 +54,9 @@ pub(crate) enum ListenersCmd {
         /// Serve the CA download page to loopback clients.
         #[arg(long, value_parser = on_off)]
         ca_page: Option<bool>,
+        /// Whose it is; "" makes it a shared one.
+        #[arg(long, value_name = "NAME")]
+        person: Option<String>,
         /// Rename it.
         #[arg(long)]
         rename: Option<String>,
@@ -94,6 +102,7 @@ pub(crate) async fn listeners(
             no_autostart,
             http1_only,
             no_ca_page,
+            person,
             start,
         } => {
             rows.push(pb::ProxyListener {
@@ -104,6 +113,7 @@ pub(crate) async fn listeners(
                 http1_only,
                 ca_page: Some(!no_ca_page),
                 running: String::new(),
+                person: person.unwrap_or_default(),
             });
             let r = set(c, rows).await?;
             if start {
@@ -122,6 +132,7 @@ pub(crate) async fn listeners(
             autostart,
             http1_only,
             ca_page,
+            person,
             rename,
         } => {
             let i = find(&rows, &name)?;
@@ -140,6 +151,9 @@ pub(crate) async fn listeners(
             }
             if let Some(v) = ca_page {
                 r.ca_page = Some(v);
+            }
+            if let Some(v) = person {
+                r.person = v;
             }
             if let Some(v) = rename {
                 r.name = v;
@@ -184,6 +198,10 @@ fn text(r: &pb::ProxyListeners) -> String {
         .iter()
         .map(|l| {
             let mut flags = Vec::new();
+            let of = format!("for {}", l.person);
+            if !l.person.is_empty() {
+                flags.push(of.as_str());
+            }
             if l.start_with_daemon {
                 flags.push("autostart");
             }
@@ -215,6 +233,12 @@ fn text(r: &pb::ProxyListeners) -> String {
     }
     if !r.adhoc_listen.is_empty() {
         s.push(format!("(proxy start) listening on {}", r.adhoc_listen));
+    }
+    for p in &r.people {
+        s.push(format!(
+            "(proxy start of {}) listening on {}",
+            p.person, p.listen
+        ));
     }
     s.join("\n")
 }

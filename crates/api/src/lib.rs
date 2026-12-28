@@ -15,7 +15,7 @@ use oxytalon_core::lock;
 use oxytalon_core::notes;
 use oxytalon_core::replay::{DiffSide, ReplayEdit, ReplaySendOptions, ReplaySource};
 use oxytalon_core::session::SessionChange;
-use oxytalon_core::{Engine, EventKind, SystemScopeSource};
+use oxytalon_core::{Engine, EventKind, ListenersOf, SystemScopeSource};
 use oxytalon_model::{Error, ErrorCode, Origin};
 use tokio::sync::Notify;
 use tokio_stream::Stream;
@@ -384,6 +384,7 @@ impl OxyTalon for Service {
         req: Request<pb::StatusRequest>,
     ) -> Result<Response<pb::StatusReply>, Status> {
         let s = self.engine.status().map_err(to_status)?;
+        let proxy_listen = self.engine.proxy_listen_of(&self.actor(&req));
         let lock = self.lock_state(&req)?;
         Ok(Response::new(pb::StatusReply {
             version: s.version.into(),
@@ -392,7 +393,7 @@ impl OxyTalon for Service {
             started_ms: s.started_ms,
             scope: Some(convert::scopes_to_pb(&s.scope)),
             engagement: s.engagement.as_ref().map(convert::engagement_to_pb),
-            proxy_listen: s.proxy_listen,
+            proxy_listen: proxy_listen.map(|a| a.to_string()),
             lock: Some(lock),
             keys: Some(pb::KeyStatus {
                 state: s.keys.state.as_str().into(),
@@ -603,10 +604,11 @@ impl OxyTalon for Service {
     ) -> Result<Response<pb::ProxyStatusReply>, Status> {
         let actor = self.actor(&req);
         let r = req.into_inner();
-        let listen = if r.listen.is_empty() {
-            oxytalon_core::proxy::DEFAULT_LISTEN
-        } else {
-            &r.listen
+        let listen = match r.listen.as_str() {
+            // One port cannot serve several people.
+            "" if matches!(actor, Origin::Member { .. }) => "127.0.0.1:0",
+            "" => oxytalon_core::proxy::DEFAULT_LISTEN,
+            l => l,
         };
         let listen: std::net::SocketAddr = listen.parse().map_err(|_| {
             to_status(Error::invalid(format!(
@@ -618,7 +620,7 @@ impl OxyTalon for Service {
             .start_proxy(&actor, listen, r.allow_remote)
             .await
             .map_err(to_status)?;
-        let mut reply = proxy_status_reply(&self.engine);
+        let mut reply = proxy_status_reply(&self.engine, &actor);
         reply.running = true;
         reply.listen = addr.to_string();
         Ok(Response::new(reply))
@@ -628,18 +630,25 @@ impl OxyTalon for Service {
         &self,
         req: Request<pb::StopProxyRequest>,
     ) -> Result<Response<pb::ProxyStatusReply>, Status> {
+        let actor = self.actor(&req);
+        let of = match req.get_ref().person.as_deref() {
+            None => ListenersOf::Caller,
+            Some("") => ListenersOf::Shared,
+            Some(p) => ListenersOf::Person(p),
+        };
         self.engine
-            .stop_proxy(&self.actor(&req))
+            .stop_proxy_of(&actor, of)
             .await
             .map_err(to_status)?;
-        Ok(Response::new(proxy_status_reply(&self.engine)))
+        Ok(Response::new(proxy_status_reply(&self.engine, &actor)))
     }
 
     async fn proxy_status(
         &self,
-        _req: Request<pb::ProxyStatusRequest>,
+        req: Request<pb::ProxyStatusRequest>,
     ) -> Result<Response<pb::ProxyStatusReply>, Status> {
-        Ok(Response::new(proxy_status_reply(&self.engine)))
+        let actor = self.actor(&req);
+        Ok(Response::new(proxy_status_reply(&self.engine, &actor)))
     }
 
     async fn get_proxy_logging(
@@ -5568,22 +5577,30 @@ pub async fn serve_with(
     serve_engine_with(engine, agents).await
 }
 
-/// Serve an already open engine on its project's socket (named pipe on
-/// Windows) until a stop signal or a Shutdown call. For embedding (and tests
-/// that drive the engine directly while clients use the socket).
-fn proxy_status_reply(engine: &Engine) -> pb::ProxyStatusReply {
-    let listening = engine.proxy_listening();
+/// The listeners of `actor`.
+fn proxy_status_reply(engine: &Engine, actor: &Origin) -> pb::ProxyStatusReply {
+    let person = match actor {
+        Origin::Member { name, .. } => Some(name.as_str()),
+        _ => None,
+    };
+    let listening: Vec<String> = engine
+        .proxy_listening()
+        .into_iter()
+        .filter(|r| r.person.as_deref() == person)
+        .map(|r| r.listen.to_string())
+        .collect();
     pb::ProxyStatusReply {
         running: !listening.is_empty(),
-        listen: listening
-            .first()
-            .map(|(_, a)| a.to_string())
-            .unwrap_or_default(),
-        listening: listening.iter().map(|(_, a)| a.to_string()).collect(),
+        listen: listening.first().cloned().unwrap_or_default(),
+        listening,
         page_label: oxytalon_core::PAGE_LABEL.into(),
+        person: person.unwrap_or_default().into(),
     }
 }
 
+/// Serve an already open engine on its project's socket (named pipe on
+/// Windows) until a stop signal or a Shutdown call. For embedding (and tests
+/// that drive the engine directly while clients use the socket).
 pub async fn serve_engine(engine: Arc<Engine>) -> Result<(), Error> {
     serve_engine_with(engine, None).await
 }

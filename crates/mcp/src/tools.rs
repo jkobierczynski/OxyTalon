@@ -184,7 +184,7 @@ fn base_tools() -> Vec<Tool> {
         ro(
             "proxy_listeners_list",
             "List proxy listeners",
-            "The project's saved proxy listeners (name, address, whether remote clients are allowed, whether it starts with the daemon, whether it offers clients only HTTP/1.1) with the address each is bound to while it runs, and the listener `proxy start` started, if any. Only a person changes, starts or stops them.",
+            "The project's saved proxy listeners (name, address, whether remote clients are allowed, whether it starts with the daemon, whether it offers clients only HTTP/1.1, whose it is when it is one person's) with the address each is bound to while it runs, and the unnamed listeners `proxy start` started, the shared one and each person's. Only a person changes, starts or stops them.",
             obj(json!({}), &[]),
         ),
         ro(
@@ -266,14 +266,14 @@ fn base_tools() -> Vec<Tool> {
         ro(
             "flows_query",
             "Search captured traffic",
-            "List captured flows (request/response pairs), newest first, as compact rows. Query language: field:value terms joined with AND, OR, NOT, parentheses. Fields: id, port, job, status (= != > >= < <=; also lists and ranges with : = !=, e.g. id=4161-4164,4170), host, scheme, content_type, method, path, target, origin, ip, error, component, identity, test, title, highlight (the person's mark), auto_highlight (the Highlighter's colour), extract (ids of the Highlighter rules that matched, stored as ,id,id, so use extract~\",jwt,\"), comment, and for requests of a linked managed browser sent_by (the function or line of HTML that sent it), page (the page it belongs to) and tab (a number) (: is equality with * wildcards, ~ is contains, !~ not contains, ~~ regex match, !~~ not regex), req.head, resp.head, req.body, resp.body (~, !~, ~~, !~~; bodies are searched decoded: chunked, gzip, deflate, br, zstd undone). The req./resp. prefix is optional on fields that belong to one side (e.g. resp.status == status, req.host == host). Regex is Rust syntax, case-sensitive (use (?i)); inside a quoted ~~ value backslashes are verbatim. A bare word is full-text search. Examples: `host:api.acme.test AND status>=500`, `method:POST path~login`, `resp.body~\"stack trace\"`, `resp.body~~\"(?i)stack\\s+trace\"`, `origin:agent:*`. Page with after_id = the previous next_after_id.",
+            "List captured flows (request/response pairs), newest first, as compact rows. Query language: field:value terms joined with AND, OR, NOT, parentheses. Fields: id, port, job, status (= != > >= < <=; also lists and ranges with : = !=, e.g. id=4161-4164,4170), host, scheme, content_type, method, path, target, origin, person (who sent it, or whose proxy listener it came through), ip, error, component, identity, test, title, highlight (the person's mark), auto_highlight (the Highlighter's colour), extract (ids of the Highlighter rules that matched, stored as ,id,id, so use extract~\",jwt,\"), comment, and for requests of a linked managed browser sent_by (the function or line of HTML that sent it), page (the page it belongs to) and tab (a number) (: is equality with * wildcards, ~ is contains, !~ not contains, ~~ regex match, !~~ not regex), req.head, resp.head, req.body, resp.body (~, !~, ~~, !~~; bodies are searched decoded: chunked, gzip, deflate, br, zstd undone). The req./resp. prefix is optional on fields that belong to one side (e.g. resp.status == status, req.host == host). Regex is Rust syntax, case-sensitive (use (?i)); inside a quoted ~~ value backslashes are verbatim. A bare word is full-text search. Examples: `host:api.acme.test AND status>=500`, `method:POST path~login`, `resp.body~\"stack trace\"`, `resp.body~~\"(?i)stack\\s+trace\"`, `origin:agent:*`. Page with after_id = the previous next_after_id.",
             obj(
                 json!({
                     "query": { "type": "string", "description": "Flow query; empty matches all." },
                     "limit": { "type": "integer", "minimum": 1, "maximum": render::MAX_FLOWS, "description": "Rows (default 20, max 100)." },
                     "after_id": { "type": "integer", "description": "Continue after this id (next_after_id of the previous page)." },
                     "oldest_first": { "type": "boolean", "description": "Oldest first; with sort, the smallest value first." },
-                    "sort": { "type": "string", "description": "Order by a column instead of by id, largest value first: method, host, path, status, length, mime, ext, params, title, comment, extracted, time, ms, ttfb, origin, component, sent_by, tab, identity, test, job, req_type, req_length, server, location, cookies, ip, tls, version, resp:HEADER or req:HEADER. E.g. length for the largest responses, ms for the slowest. Page with the same sort." },
+                    "sort": { "type": "string", "description": "Order by a column instead of by id, largest value first: method, host, path, status, length, mime, ext, params, title, comment, extracted, time, ms, ttfb, origin, person, component, sent_by, tab, identity, test, job, req_type, req_length, server, location, cookies, ip, tls, version, resp:HEADER or req:HEADER. E.g. length for the largest responses, ms for the slowest. Page with the same sort." },
                     "headers": { "type": "array", "items": { "type": "string" }, "maxItems": 8, "description": "Also show these headers' values per row: NAME or resp:NAME (response), req:NAME (request)." }
                 }),
                 &[],
@@ -1116,6 +1116,9 @@ fn flow_row(f: &pb::FlowSummary) -> Value {
     if let Some(s) = &f.sent_by {
         v["sent_by"] = json!(clip(s, MAX_FIELD));
     }
+    if let Some(p) = &f.person {
+        v["person"] = json!(clip(p, MAX_FIELD));
+    }
     if let Some(p) = &f.page {
         v["page"] = json!(clip(p, MAX_FIELD));
     }
@@ -1626,9 +1629,14 @@ async fn proxy_listeners_list(ctx: &Ctx) -> R {
             "start_with_daemon": l.start_with_daemon,
             "http1_only": l.http1_only,
             "ca_page": l.ca_page.unwrap_or(true),
+            "person": opt(&l.person),
             "running": opt(&l.running),
         })).collect::<Vec<_>>(),
         "adhoc_listen": opt(&r.adhoc_listen),
+        "people": r.people.iter().map(|p| json!({
+            "person": p.person,
+            "listen": p.listen,
+        })).collect::<Vec<_>>(),
     }))
 }
 

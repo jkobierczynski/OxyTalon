@@ -587,6 +587,7 @@ async fn run(
                     job_id: Some(id),
                     identity: spec.session.as_ref().map(|s| s.profile.clone()),
                     test: Some(label.chars().take(200).collect()),
+                    person: None,
                 },
             )
             .map_err(|e| tracing::warn!(job = id, "api_undocumented: flow not stored: {e}"))

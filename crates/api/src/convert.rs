@@ -384,6 +384,7 @@ pub fn flow_summary_to_pb(f: FlowSummary) -> pb::FlowSummary {
         page: f.page,
         tab: f.tab,
         sort_key: f.sort_key,
+        person: f.person,
     }
 }
 
@@ -4253,6 +4254,7 @@ pub fn proxy_listener_from_pb(
         start_with_daemon: l.start_with_daemon,
         http1_only: l.http1_only,
         ca_page: l.ca_page.unwrap_or(true),
+        person: Some(l.person).filter(|p| !p.is_empty()),
     })
 }
 
@@ -4268,10 +4270,19 @@ pub fn proxy_listeners_to_pb(l: oxytalon_core::listeners::Listeners) -> pb::Prox
                 start_with_daemon: v.spec.start_with_daemon,
                 http1_only: v.spec.http1_only,
                 ca_page: Some(v.spec.ca_page),
+                person: v.spec.person.unwrap_or_default(),
                 running: v.running.map(|a| a.to_string()).unwrap_or_default(),
             })
             .collect(),
         adhoc_listen: l.adhoc.map(|a| a.to_string()).unwrap_or_default(),
+        people: l
+            .people
+            .into_iter()
+            .map(|r| pb::PersonListener {
+                person: r.person.unwrap_or_default(),
+                listen: r.listen.to_string(),
+            })
+            .collect(),
     }
 }
 

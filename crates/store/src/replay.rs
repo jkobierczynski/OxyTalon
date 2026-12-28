@@ -727,6 +727,7 @@ impl Store {
                     .and_then(|e| e["profile"].as_str())
                     .map(str::to_string),
                 test: Some(session.name.clone()),
+                person: None,
             },
         )?;
         append_audit_tx(&tx, actor, "replay.send", &args, result)?;

@@ -841,6 +841,7 @@ mod tests {
                     job_id: None,
                     identity: identity.map(str::to_string),
                     test: None,
+                    person: None,
                 },
             )
             .unwrap();
@@ -940,6 +941,7 @@ mod tests {
                 job_id: None,
                 identity: Some("alice".into()),
                 test: None,
+                person: None,
             },
         )
         .unwrap();
