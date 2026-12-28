@@ -224,9 +224,15 @@ impl Endpoint {
     }
 
     /// Whether the app may start a daemon for this endpoint: a local one
-    /// by running the CLI here, a remote one by running it over ssh.
+    /// by running the CLI here, a remote one by running it over ssh. Not at
+    /// a person's entrance: the project is another account's.
     pub fn can_start(&self) -> bool {
-        true
+        self.entrance().is_none()
+    }
+
+    /// The person's entrance this is, on another machine.
+    pub fn entrance(&self) -> Option<&str> {
+        self.remote_project().and_then(|r| r.url.entrance())
     }
 
     /// The project directory, for a local endpoint (to run the CLI there).
@@ -6345,6 +6351,12 @@ mod tests {
         assert_eq!(e.remote_project().unwrap().remote_bin, "/x/oxytalon");
         let e = Endpoint::remote_from("ssh://vps/p", None, |_| None).unwrap();
         assert_eq!(e.remote_project().unwrap().remote_bin, "oxytalon");
+        assert_eq!(e.entrance(), None);
+        // A person of a team has no daemon to start and no project to make.
+        let e = Endpoint::remote_from("ssh://bob@vps/tmp/oxytalon-1000/ab.sock", None, |_| None);
+        let e = e.unwrap();
+        assert_eq!(e.entrance(), Some("/tmp/oxytalon-1000/ab.sock"));
+        assert!(!e.can_start());
         let err = Endpoint::remote_from("vps:/p", None, |_| None).unwrap_err();
         assert_eq!(err.code, "invalid_argument");
     }

@@ -10,6 +10,7 @@ use oxytalon_accounts::plan::{self, Os, Step};
 use oxytalon_accounts::probe::{self, Answer, Ask, Point, State};
 use oxytalon_accounts::start::{agent_program, mcp_config, start_command};
 use oxytalon_accounts::{DEFAULT_ACCOUNT, run};
+use oxytalon_api::remote::RemoteUrl;
 use oxytalon_api::{Client, pb};
 use oxytalon_model::Error;
 use serde_json::{Value, json};
@@ -171,11 +172,28 @@ fn how_to_start(a: &pb::Account) -> String {
 }
 
 /// Said to a person's lead after the account got its entrance.
-fn how_to_open(a: &pb::Account) -> String {
-    format!(
+fn how_to_open(a: &pb::Account, url: Option<&str>) -> String {
+    let here = format!(
         "{} opens the project from that account with:\n  oxytalon --entrance {} status",
         a.name, a.address
-    )
+    );
+    match url {
+        None => here,
+        Some(url) => format!(
+            "{} opens the project from another computer with this address, in the desktop app \
+             (Project, Remote) or after `oxytalon --remote`. It needs an ssh key for {} on this \
+             server, and `oxytalon` installed here:\n  {url}\n\nOn this server itself, {here}",
+            a.name, a.account
+        ),
+    }
+}
+
+/// What a person of the team opens from another computer.
+fn url_of(a: &pb::Account, server: Option<&RemoteUrl>) -> Option<String> {
+    if a.role == "agent" {
+        return None;
+    }
+    RemoteUrl::to_entrance(&a.account, &a.address, server)
 }
 
 fn hosts_line(a: &pb::Account) -> String {
@@ -399,6 +417,7 @@ pub(crate) async fn accounts(
     cmd: AccountsCmd,
     client: impl AsyncFnOnce() -> Result<Client, Error>,
     project: &Path,
+    server: Option<&RemoteUrl>,
     out: &Output,
 ) -> Result<ExitCode, Error> {
     match cmd {
@@ -560,12 +579,21 @@ pub(crate) async fn accounts(
         }
         AccountsCmd::List => {
             let all = listed(&mut client().await?).await?;
-            let v: Vec<Value> = all.iter().map(to_json).collect();
+            let one = |a: &pb::Account| {
+                let mut v = to_json(a);
+                v["url"] = json!(url_of(a, server));
+                v
+            };
+            let v: Vec<Value> = all.iter().map(one).collect();
             out.ok(&json!({ "accounts": v }), || {
                 if all.is_empty() {
                     return "no other account may use this project".into();
                 }
-                let l: Vec<String> = all.iter().map(line).collect();
+                let one = |a| match url_of(a, server) {
+                    Some(url) => format!("{}\n  {url}", line(a)),
+                    None => line(a),
+                };
+                let l: Vec<String> = all.iter().map(one).collect();
                 l.join("\n")
             });
         }
@@ -585,8 +613,11 @@ pub(crate) async fn accounts(
                 .map_err(st)?
                 .into_inner();
             if a.role != "agent" {
-                out.ok(&to_json(&a), || {
-                    format!("{}\n\n{}", line(&a), how_to_open(&a))
+                let url = url_of(&a, server);
+                let mut v = to_json(&a);
+                v["url"] = json!(url);
+                out.ok(&v, || {
+                    format!("{}\n\n{}", line(&a), how_to_open(&a, url.as_deref()))
                 });
                 return Ok(ExitCode::SUCCESS);
             }

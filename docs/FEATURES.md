@@ -1614,7 +1614,7 @@ The steps for Linux, macOS and Windows, and what this does not stop, are in [the
 
 ### People of a team
 
-A small team can share one project on one computer. Each person has an account of their own there, and the project's lead lets that account in with a role:
+A small team can share one project on one computer, usually a Linux server. Each person has an account of their own there, and the project's lead lets that account in with a role:
 
 ```sh
 oxytalon accounts allow bob --role tester         # prints the address for bob
@@ -1622,7 +1622,8 @@ oxytalon accounts allow vera --role viewer --name "vera"
 oxytalon accounts list
 oxytalon accounts rm bob                          # ends bob's connections too
 
-oxytalon --entrance ADDRESS flows query           # what bob runs, from his own account
+oxytalon --entrance ADDRESS flows query           # what bob runs there, from that account
+oxytalon --remote ssh://bob@SERVER/ADDRESS status # what bob runs on another computer
 ```
 
 | Role | What it may do |
@@ -1635,8 +1636,10 @@ The account that runs the daemon needs no entry and may do everything. The opera
 
 - A changed role or a removed account ends the connections that were open.
 - `--entrance` is refused for what needs the project's own files or account: `init`, `daemon`, `stop`, `mcp`, `browser`, `lock`, `proxy forward` and `accounts setup|check|delete`.
+- **From another computer** a person opens `ssh://ACCOUNT@SERVER/tmp/oxytalon-.../....sock`: `accounts allow` prints it (with `SERVER` to fill in, or complete when the lead runs it with `--remote`), and **Copy ssh address** in the desktop app copies it. It goes where the address of any remote project goes: `--remote`, `OXYTALON_REMOTE`, or **Remote (ssh)** in the desktop app. The person needs an ssh key for their own account on the server, and `oxytalon` has to be installed there ([Remote daemon](#remote-daemon-hostingervps) has the rest). `browser` and `proxy forward` work this way once a lead has started the proxy.
+- An entrance is open while the project is. A person of the team cannot start the daemon; the lead does, by opening the project.
 - Whoever controls the daemon's account, or is administrator of the computer, can read and change everything.
-- For now this works on the computer the daemon runs on, from the CLI. Opening a team project over SSH and from the desktop app, a proxy and an Intercept queue per person, and agents of a person's own come next. A person's traffic through the shared proxy is not recorded under their name yet.
+- On Windows and macOS servers entrances work for accounts of the computer itself; over ssh only a Linux or macOS server has them. A proxy and an Intercept queue per person, and agents of a person's own come next. A person's traffic through the shared proxy is not recorded under their name yet.
 
 **A passphrase for what you do yourself** (`oxytalon lock set|status|change|remove|dismiss`, off by default). With it, every call that does not give it counts as an agent: a program on your account can read, and send or change under the agent policy, but not approve, change the scope or the policy, or stop the daemon (error `locked`). Commands ask in the terminal; scripts give it on standard input with `--passphrase-stdin`. Rejecting an approval and stopping all agents never ask. It holds for all projects of your account on that computer; the file keeps only a salted hash (PBKDF2-SHA-256, 600,000 rounds). In the desktop app the Agent view sets, changes and removes it; the app asks when you open a project and when something needs it, shows *locked* or *unlocked* beside the connection status (a click changes it), and locks itself after an hour without use. It is no boundary against a program that edits the project's files or replaces `oxytalon` itself: that needs an account of its own. [More](https://jkobierczynski.github.io/OxyTalon/agents.html#agent-lock).
 
