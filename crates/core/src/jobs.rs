@@ -1364,10 +1364,11 @@ impl Engine {
         self.store().delete_jobs(actor, ids, owner.as_deref())
     }
 
-    /// The kill switch: cancel every live agent job.
-    pub(crate) fn cancel_agent_jobs(&self, reason: &str) {
+    /// Cancel the live jobs of the agents that `which` names; the kill switch
+    /// names all.
+    pub(crate) fn cancel_agent_jobs(&self, reason: &str, which: impl Fn(&Origin) -> bool) {
         for live in self.live_jobs().values() {
-            if matches!(live.actor, Origin::Agent(_)) {
+            if matches!(live.actor, Origin::Agent(_)) && which(&live.actor) {
                 *live.reason.lock().unwrap_or_else(|p| p.into_inner()) = Some(reason.to_string());
                 live.control.send_replace(Control::Cancel);
             }

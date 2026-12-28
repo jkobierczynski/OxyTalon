@@ -41,7 +41,8 @@ pub enum Origin {
     /// the name and reads back as `User`: **rights are never taken from a
     /// record.**
     Member { name: String, role: Role },
-    /// A named agent session.
+    /// A named agent session; `PERSON/NAME` where it works for a person of the
+    /// project ([`Origin::agent_of`]).
     Agent(String),
     /// The daemon itself (startup, migrations).
     System,
@@ -50,6 +51,23 @@ pub enum Origin {
 }
 
 impl Origin {
+    /// The agent `name` of `person`. A name has no `/`, so no agent can say
+    /// that it is one of these: only the daemon, which knows the person,
+    /// makes them.
+    pub fn agent_of(person: &str, name: &str) -> Self {
+        Origin::Agent(format!("{person}/{name}"))
+    }
+
+    /// The person of the project that this caller is or works for; `None`
+    /// for the daemon's owner and for agents of the project itself.
+    pub fn person(&self) -> Option<&str> {
+        match self {
+            Origin::Member { name, .. } => Some(name),
+            Origin::Agent(n) => n.split_once('/').map(|(person, _)| person),
+            Origin::User(_) | Origin::System | Origin::Proxy => None,
+        }
+    }
+
     /// What a person may do; `None` for agents, the daemon and the proxy.
     pub fn role(&self) -> Option<Role> {
         match self {
@@ -162,5 +180,22 @@ mod tests {
         );
         assert_eq!(bob.to_string(), "user:bob");
         assert!(serde_json::from_str::<Origin>(r#"{"kind":"member","name":"bob"}"#).is_err());
+    }
+
+    #[test]
+    fn an_agent_of_a_person_is_an_agent() {
+        let a = Origin::agent_of("anna", "claude");
+        assert_eq!(a.to_string(), "agent:anna/claude");
+        assert_eq!((a.person(), a.role()), (Some("anna"), None));
+        assert!(a.is_restricted());
+        let text = serde_json::to_string(&a).unwrap();
+        assert_eq!(serde_json::from_str::<Origin>(&text).unwrap(), a);
+        for none in [
+            Origin::Agent("claude".into()),
+            Origin::Agent("trigger:new-api".into()),
+            Origin::User("anna/claude".into()),
+        ] {
+            assert_eq!(none.person(), None);
+        }
     }
 }

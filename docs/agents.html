@@ -419,7 +419,7 @@ oxytalon --project acme accounts rm ai           <span class="c"># shut it out; 
 <pre>{ "mcpServers": { "oxytalon": { "command": "/usr/local/lib/oxytalon-agent/oxytalon", "args": ["agent-connect", "/tmp/oxytalon-1000/0e67bf51ca05726d.sock"] } } }</pre>
 <ul>
 <li>The operating system tells the daemon which account is connecting. No other account gets in at that address, and the address is no secret.</li>
-<li>It has the tools of §37.2 and is always <code>agent:sandbox</code>, whatever name it gives. It cannot approve, change the policy or the scope, or stop the daemon: those are not in MCP, and your own channel stays closed to it.</li>
+<li>It has the tools of §37.2 and is always <code>agent:sandbox</code>, whatever name it gives. In a team, <code>accounts allow ai --name sandbox --for bob</code> ties it to bob: it is then <code>agent:bob/sandbox</code>, gets no more than bob's role, bob decides on what it asks for, and it leaves the list together with bob. It cannot approve, change the policy or the scope, or stop the daemon: those are not in MCP, and your own channel stays closed to it.</li>
 <li>Files it imports are sent as text (<code>content</code>). A path is refused here, because the daemon would open it with your rights.</li>
 <li><strong>The project must be open</strong>, in the desktop app or with <code>oxytalon --project acme status</code>. The AI's account cannot start it.</li>
 <li>After <code>accounts rm</code>, jobs the agent started go on until they end or you cancel them on the Dashboard, and what waits for approval stays for you to decide. If you delete the account from the computer yourself, remove it here too.</li>

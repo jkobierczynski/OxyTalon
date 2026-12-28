@@ -105,6 +105,16 @@ pub fn declared_actor(md: &tonic::metadata::MetadataMap) -> Result<Option<Origin
     Ok(Some(Origin::Agent(name.to_string())))
 }
 
+/// Who makes a call of `caller`, a person at their entrance: they or, where
+/// the call names one, their agent.
+fn acts_as(caller: &Origin, md: &tonic::metadata::MetadataMap) -> Origin {
+    // `people::ByRole` refused what is no agent's name before the call got here.
+    match (caller.person(), declared_actor(md)) {
+        (Some(person), Ok(Some(Origin::Agent(name)))) => Origin::agent_of(person, &name),
+        _ => caller.clone(),
+    }
+}
+
 /// The approval id of a `pending_approval` error.
 pub fn approval_id(s: &Status) -> Option<u64> {
     s.metadata().get(APPROVAL_KEY)?.to_str().ok()?.parse().ok()
@@ -252,7 +262,7 @@ impl Service {
     /// Self-declared, like the agent name: attribution, not a boundary.
     fn actor<T>(&self, req: &Request<T>) -> Origin {
         if let Some(caller) = &self.caller {
-            return caller.clone();
+            return acts_as(caller, req.metadata());
         }
         let suffix = if is_remote(req.metadata()) {
             "@remote"
@@ -282,7 +292,7 @@ impl Service {
     /// declared agent, else the user, whether or not the lock is on.
     fn owner<T>(&self, req: &Request<T>) -> Origin {
         if let Some(caller) = &self.caller {
-            return caller.clone();
+            return acts_as(caller, req.metadata());
         }
         let suffix = if is_remote(req.metadata()) {
             "@remote"
@@ -402,7 +412,8 @@ impl OxyTalon for Service {
         req: Request<pb::StatusRequest>,
     ) -> Result<Response<pb::StatusReply>, Status> {
         let s = self.engine.status().map_err(to_status)?;
-        let proxy_listen = self.engine.proxy_listen_of(&self.actor(&req));
+        let caller = self.actor(&req);
+        let proxy_listen = self.engine.proxy_listen_of(&caller);
         let lock = self.lock_state(&req)?;
         Ok(Response::new(pb::StatusReply {
             version: s.version.into(),
@@ -421,6 +432,7 @@ impl OxyTalon for Service {
                 can_ask: s.keys.can_ask,
                 needs_passphrase: s.keys.needs_passphrase,
             }),
+            caller: caller.to_string(),
         }))
     }
 
@@ -1334,9 +1346,14 @@ impl OxyTalon for Service {
         req: Request<pb::InterceptSettings>,
     ) -> Result<Response<pb::InterceptSettings>, Status> {
         let actor = self.actor(&req);
-        // Agents have the shared one, by whichever name, and ask first.
-        let shared = req.get_ref().person.as_deref().is_none_or(str::is_empty);
-        if !(shared && matches!(actor, Origin::Agent(_))) {
+        // Agents ask first, for the one they have: their person's, or the
+        // shared one by whichever name.
+        let own = match (&actor, req.get_ref().person.as_deref()) {
+            (Origin::Agent(_), None) => true,
+            (Origin::Agent(_), Some(p)) => p == actor.person().unwrap_or_default(),
+            _ => false,
+        };
+        if !own {
             let actor = self.writer(&req)?;
             let mut s = req.into_inner();
             let person = s.person.take();
@@ -1349,7 +1366,8 @@ impl OxyTalon for Service {
         let settings = convert::intercept_settings_from_pb(req.into_inner());
         match self.perform(&actor, Action::InterceptSet(settings)).await? {
             Outcome::Intercept(s) => {
-                Ok(Response::new(convert::intercept_settings_to_pb((None, s))))
+                let of = actor.person().map(str::to_string);
+                Ok(Response::new(convert::intercept_settings_to_pb((of, s))))
             }
             o => Err(unexpected(o)),
         }
@@ -1918,7 +1936,13 @@ impl OxyTalon for Service {
         let r = req.into_inner();
         let role = oxytalon_core::accounts::Role::parse(&r.role).map_err(to_status)?;
         let a = blocking(&self.engine, move |e| {
-            e.allow_account(&actor, &r.account, role, &r.name)
+            if r.person.is_empty() {
+                return e.allow_account(&actor, &r.account, role, &r.name);
+            }
+            if role != oxytalon_core::accounts::Role::Agent {
+                return Err(Error::invalid("only an agent works for a person"));
+            }
+            e.allow_agent_of(&actor, &r.account, &r.name, &r.person)
         })
         .await?;
         self.doors.settled(&a).await;
@@ -1940,6 +1964,7 @@ impl OxyTalon for Service {
             id: a.id,
             role: a.role.as_str().into(),
             name: a.name,
+            person: a.person.unwrap_or_default(),
             ..Default::default()
         }))
     }
@@ -5644,10 +5669,7 @@ fn whose(person: &Option<String>) -> Whose<'_> {
 
 /// The listeners of `actor`.
 fn proxy_status_reply(engine: &Engine, actor: &Origin) -> pb::ProxyStatusReply {
-    let person = match actor {
-        Origin::Member { name, .. } => Some(name.as_str()),
-        _ => None,
-    };
+    let person = actor.person();
     let listening: Vec<String> = engine
         .proxy_listening()
         .into_iter()

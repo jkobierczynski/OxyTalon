@@ -30,6 +30,9 @@ pub(crate) enum AccountsCmd {
         /// The agent's name in flows, approvals and the audit log.
         #[arg(long)]
         name: Option<String>,
+        /// The person of the team it works for, as for `accounts allow`.
+        #[arg(long = "for", value_name = "PERSON")]
+        person: Option<String>,
         /// Only show the commands; change nothing.
         #[arg(long)]
         print: bool,
@@ -95,6 +98,13 @@ pub(crate) enum AccountsCmd {
         /// agents. Run this again to change it.
         #[arg(long, default_value = "agent", value_parser = ["agent", "viewer", "tester", "lead"])]
         role: String,
+        /// For an agent: the person of the list it works for. It is recorded
+        /// as `agent:PERSON/NAME`, never has more rights than they have, is
+        /// approved by them or a lead, and is shut out with them. Without
+        /// this, an agent stays with the person it has; to take it from
+        /// them, use `accounts rm` first.
+        #[arg(long = "for", value_name = "PERSON")]
+        person: Option<String>,
     },
     /// Shut an account out again. Its connections end at once.
     Rm {
@@ -214,6 +224,7 @@ fn to_json(a: &pb::Account) -> Value {
         "id": a.id,
         "role": a.role,
         "name": a.name,
+        "person": (!a.person.is_empty()).then_some(&a.person),
         "address": a.address,
         "hosts": a.hosts,
         "connections": a.connections,
@@ -221,10 +232,23 @@ fn to_json(a: &pb::Account) -> Value {
     })
 }
 
+/// Its name as flows and the audit log have it.
+fn recorded_name(a: &pb::Account) -> String {
+    match a.person.as_str() {
+        "" => a.name.clone(),
+        person => format!("{person}/{}", a.name),
+    }
+}
+
 fn line(a: &pb::Account) -> String {
     let mut s = format!(
         "{} (id {})  {}:{}  {} connected\n  {}",
-        a.account, a.id, a.role, a.name, a.connections, a.address
+        a.account,
+        a.id,
+        a.role,
+        recorded_name(a),
+        a.connections,
+        a.address
     );
     if !a.hosts.is_empty() {
         s.push_str(&format!("\n  may reach {}", a.hosts.join(", ")));
@@ -424,6 +448,7 @@ pub(crate) async fn accounts(
         AccountsCmd::Setup {
             account,
             name,
+            person,
             print,
             host,
             open_network,
@@ -455,6 +480,7 @@ pub(crate) async fn accounts(
                     account: account.clone(),
                     role: "agent".into(),
                     name: name.unwrap_or_default(),
+                    person: person.unwrap_or_default(),
                 })
                 .await
                 .map_err(st)?
@@ -601,6 +627,7 @@ pub(crate) async fn accounts(
             account,
             name,
             role,
+            person,
         } => {
             let a = client()
                 .await?
@@ -608,6 +635,7 @@ pub(crate) async fn accounts(
                     account,
                     role,
                     name: name.unwrap_or_default(),
+                    person: person.unwrap_or_default(),
                 })
                 .await
                 .map_err(st)?

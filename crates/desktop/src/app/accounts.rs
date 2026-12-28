@@ -182,6 +182,9 @@ impl App {
                             ui.label(&a.account).on_hover_text(&a.id);
                             let agent = a.role == "agent";
                             ui.label(match agent {
+                                true if !a.person.is_empty() => {
+                                    format!("agent:{}/{}", a.person, a.name)
+                                }
                                 true => format!("agent:{}", a.name),
                                 false => format!("{} ({})", a.name, a.role),
                             });

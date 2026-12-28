@@ -4,6 +4,11 @@
 //! calls and with which role comes from the project's list and from nothing
 //! that the caller sends. Every call is checked against the role first
 //! ([`crate::roles`]).
+//!
+//! A call can name an agent of the person ([`ACTOR_KEY`]). It is then made
+//! and recorded as `agent:PERSON/NAME`, held to what the person may do now
+//! and to the agent policy. Nothing makes a program that runs in the person's
+//! own account say so: an agent with a shell there can call as the person.
 
 use std::convert::Infallible;
 use std::future::Future;
@@ -12,16 +17,17 @@ use std::sync::{Arc, Weak};
 use std::task::{Context, Poll};
 
 use oxytalon_core::Engine;
-use oxytalon_model::{Origin, Role};
+use oxytalon_model::{Error, Origin, Role};
 use tokio::sync::Notify;
 use tonic::Status;
 use tonic::body::Body;
 use tonic::server::NamedService;
+use tonic::transport::Endpoint;
 
 use crate::pb::oxy_talon_server::OxyTalonServer;
 use crate::transport::account::Stream;
 use crate::versions::Versioned;
-use crate::{ACTOR_KEY, Service, doors, roles};
+use crate::{ACTOR_KEY, Client, Keys, Service, declared_actor, doors, roles, to_status};
 
 /// What serves the connections of people. It does not keep the engine.
 #[derive(Clone)]
@@ -38,7 +44,10 @@ impl People {
         let (Some(engine), Some(doors)) = (self.engine.upgrade(), self.doors.upgrade()) else {
             return;
         };
-        let Some(role) = caller.role() else { return };
+        let (Some(role), Some(person)) = (caller.role(), caller.person()) else {
+            return;
+        };
+        let person = person.to_string();
         let service = Service {
             engine,
             shutdown: self.shutdown.clone(),
@@ -51,6 +60,8 @@ impl People {
         let one = tokio_stream::iter([Ok::<_, std::io::Error>(far)]);
         let served = tonic::transport::Server::builder()
             .add_service(ByRole {
+                engine: service.engine.clone(),
+                person,
                 role,
                 inner: Versioned {
                     engine: service.engine.clone(),
@@ -66,13 +77,57 @@ impl People {
         // An error is how a connection that was cut ends.
         let _ = tokio::io::copy_bidirectional(&mut stream, &mut near).await;
     }
+
+    /// The API as the agent `name` of `person`, for an agent with an account
+    /// of its own. It is served until the client is dropped.
+    pub async fn agent_client(&self, person: &str, name: &str) -> Result<Client, Error> {
+        let engine = self.engine.upgrade();
+        let engine = engine.ok_or_else(|| Error::internal("the project is closing"))?;
+        let caller = Origin::Member {
+            name: person.into(),
+            role: engine.person_role(person)?,
+        };
+        drop(engine);
+        let keys = Keys::agent(name)?;
+        let (mine, theirs) = tokio::io::duplex(1 << 16);
+        let people = self.clone();
+        tokio::spawn(async move { people.serve(caller, Box::new(theirs)).await });
+        let mut mine = Some(mine);
+        let channel = Endpoint::from_static("http://oxytalon.local")
+            .connect_with_connector(tower::service_fn(move |_| {
+                let one = mine.take().map(hyper_util::rt::TokioIo::new);
+                async move { one.ok_or_else(|| std::io::Error::other("closed")) }
+            }))
+            .await
+            .map_err(|e| Error::internal(format!("cannot serve the agent {name}: {e}")))?;
+        Ok(keys.client(channel))
+    }
 }
 
 /// Lets a call through when the caller's role is enough for it.
 #[derive(Clone)]
 struct ByRole<S> {
+    engine: Arc<Engine>,
+    person: String,
     role: Role,
     inner: S,
+}
+
+impl<S> ByRole<S> {
+    /// The role that counts for a call: the person's, also for their agent.
+    /// An agent's is read anew each time, since its connection can outlive a
+    /// change of its person's.
+    fn role_for(&self, req: &http::Request<Body>) -> Result<Role, Status> {
+        if !req.headers().contains_key(ACTOR_KEY) {
+            return Ok(self.role);
+        }
+        let md = tonic::metadata::MetadataMap::from_headers(req.headers().clone());
+        let agent = declared_actor(&md)
+            .map_err(|e| Status::permission_denied(e.message))?
+            .ok_or_else(|| Status::permission_denied("no agent named"))?;
+        self.engine.admit(&agent).map_err(to_status)?;
+        self.engine.person_role(&self.person).map_err(to_status)
+    }
 }
 
 /// Why `role` may not make the call at `path`.
@@ -108,14 +163,9 @@ where
     }
 
     fn call(&mut self, req: http::Request<Body>) -> Self::Future {
-        let no = if req.headers().contains_key(ACTOR_KEY) {
-            // Recorded as the person's own, it would pass for their work.
-            Some(Status::permission_denied(
-                "agents cannot use a person's entrance yet; ask the lead for one of their own \
-                 (`oxytalon accounts allow ACCOUNT`)",
-            ))
-        } else {
-            refusal(self.role, req.uri().path())
+        let no = match self.role_for(&req) {
+            Ok(role) => refusal(role, req.uri().path()),
+            Err(status) => Some(status),
         };
         match no {
             Some(status) => Box::pin(async { Ok(status.into_http()) }),
@@ -489,6 +539,70 @@ mod tests {
         };
         assert_eq!(by("note.create"), ["user:tom"]);
         assert_eq!(by("agent.policy.set"), ["user:lea"]);
+    }
+
+    /// A person's agent is recorded as theirs, has their role as it is now,
+    /// and stops with the kill switch, which leaves the person alone.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn an_agent_of_a_person_has_what_they_have() {
+        fn by<T>(who: &str, message: T) -> tonic::Request<T> {
+            let mut r = tonic::Request::new(message);
+            r.metadata_mut().insert(ACTOR_KEY, who.parse().unwrap());
+            r
+        }
+        let lab = Lab::new();
+        let owner = Origin::User("local".into());
+        let account = if cfg!(windows) { "Guest" } else { "nobody" };
+        let tom_is = |role| {
+            let list = &lab.engine;
+            list.allow_account(&owner, account, role, "tom").unwrap();
+        };
+        use oxytalon_core::accounts::Role as Listed;
+        tom_is(Listed::Tester);
+        let mut tom = lab.open("tom", Role::Tester).await.client;
+        let note = |t: &str| pb::NotesJsonRequest {
+            json: format!(r#"{{"title":"{t}","body":"x"}}"#),
+        };
+        let status = || by("agent:claude", pb::StatusRequest {});
+        let s = tom.status(status()).await.unwrap().into_inner();
+        assert_eq!(s.caller, "agent:tom/claude");
+        tom.save_note(by("agent:claude", note("a"))).await.unwrap();
+        let log = lab.engine.audit(100).unwrap();
+        let made = log.iter().find(|l| l.action == "note.create").unwrap();
+        assert_eq!(made.actor.to_string(), "agent:tom/claude");
+
+        // It names itself, not whose it is, and it is no person.
+        for who in [
+            "agent:bob/claude",
+            "agent:",
+            "agent:trigger:x",
+            "user:tom",
+            "",
+        ] {
+            let r = tom.save_note(by(who, note("b"))).await;
+            assert!(r.is_err(), "{who}");
+        }
+        // What a tester may decide for their agents, the agent may not.
+        for call in ["claude", "another"] {
+            let r = pb::ApproveRequest { id: 1 };
+            let r = tom.approve(by(&format!("agent:{call}"), r)).await;
+            assert_eq!(code(r), Some(ErrorCode::PermissionDenied));
+        }
+        // The kill switch stops it, not its person.
+        lab.engine.stop_agents(&owner, "enough").unwrap();
+        let r = tom.save_note(by("agent:claude", note("c"))).await;
+        assert_eq!(code(r), Some(ErrorCode::PermissionDenied));
+        tom.save_note(note("d")).await.unwrap();
+        lab.engine.resume_agents(&owner).unwrap();
+
+        // The list counts, also on a connection opened before it changed.
+        tom_is(Listed::Viewer);
+        let r = tom.save_note(by("agent:claude", note("e"))).await;
+        assert_eq!(code(r), Some(ErrorCode::PermissionDenied));
+        tom.status(status()).await.unwrap();
+        lab.engine.remove_account(&owner, account).unwrap();
+        let r = tom.status(status()).await;
+        assert_eq!(code(r), Some(ErrorCode::PermissionDenied));
     }
 
     /// The proxy a person is told of, starts and stops is their own.

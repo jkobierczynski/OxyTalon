@@ -3193,6 +3193,9 @@ message StatusReply {
   optional string proxy_listen = 7;
   LockState lock = 8;
   KeyStatus keys = 9;
+  // Who this call is recorded as: `user:NAME`, `agent:NAME`, or
+  // `agent:PERSON/NAME` for an agent of somebody in the team.
+  string caller = 10;
 }
 
 // The key that the project's stored secrets are encrypted with. Never the key
@@ -5791,6 +5794,9 @@ message AllowAccountRequest {
   string role = 2;
   // Its name in flows and the audit log; default: the account's.
   string name = 3;
+  // For an agent: the person of the list it works for. It then never has
+  // more rights than they have. Empty keeps the one an agent already has.
+  string person = 4;
 }
 message RemoveAccountRequest {
   // The account's name or id.
@@ -5809,6 +5815,8 @@ message Account {
   string problem = 7;
   // What its programs may reach through the daemon: HOST:PORT.
   repeated string hosts = 8;
+  // The person an agent works for; empty for people and the project's own.
+  string person = 9;
 }
 message ChangeAccountHostsRequest {
   // Its name or id.

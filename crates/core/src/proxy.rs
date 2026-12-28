@@ -65,13 +65,11 @@ pub enum Whose<'a> {
     Person(&'a str),
 }
 
-/// Whose listeners `actor` starts and uses: somebody on the project's list
-/// has their own, the daemon's owner the shared ones.
-pub(crate) fn own_person(actor: &Origin) -> Option<&str> {
-    match actor {
-        Origin::Member { name, .. } => Some(name),
-        _ => None,
-    }
+/// Whose listeners and Intercept are `actor`'s: somebody on the project's
+/// list has their own, and so have the agents that work for them; the
+/// daemon's owner and the project's own agents have the shared ones.
+pub fn own_person(actor: &Origin) -> Option<&str> {
+    actor.person()
 }
 
 pub(crate) struct Running {

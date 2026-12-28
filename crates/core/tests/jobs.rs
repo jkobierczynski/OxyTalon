@@ -155,6 +155,18 @@ fn spec(source: JobSource, attack: Attack, sets: Vec<PayloadSet>) -> FuzzSpec {
     }
 }
 
+/// A job that goes on for minutes, at one request a second.
+pub(crate) fn long_fuzz(port: u16) -> FuzzSpec {
+    let words = (0..1000).map(|i| i.to_string().into_bytes());
+    let mut s = spec(
+        raw(port, "GET /?n=§1§ HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n"),
+        Attack::Sniper,
+        vec![PayloadSet::list(words)],
+    );
+    s.limits.rate_per_s = 1.0;
+    s
+}
+
 async fn wait_done(engine: &Engine, id: i64) -> JobRecord {
     let start = Instant::now();
     loop {
