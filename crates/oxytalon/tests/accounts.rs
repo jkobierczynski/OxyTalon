@@ -230,7 +230,7 @@ if (-not $hung) {
   if ($rest.Wait(120000)) { [void]$out.Append($rest.Result) } else { $hung = $true; $p.Kill() }
 }
 $p.WaitForExit()
-if ($hung) { [IO.File]::WriteAllText($env:RA_INPUT + '.hung', $out.ToString()) }
+if ($hung) { [IO.File]::WriteAllText($env:RA_INPUT + '.hung', $out.ToString() + ' / ' + $err.Result) }
 [IO.File]::WriteAllText($env:RA_INPUT + '.out', $out.ToString())
 [IO.File]::WriteAllText($env:RA_INPUT + '.err', $err.Result)
 [IO.File]::WriteAllText($env:RA_INPUT + '.code', [string]$p.ExitCode)
