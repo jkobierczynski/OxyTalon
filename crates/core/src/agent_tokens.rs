@@ -124,7 +124,12 @@ impl Engine {
 
     /// As [`Engine::may_carry`], for the parameters of a tool a workflow
     /// starts.
-    pub(crate) fn may_carry_params(&self, actor: &Origin, params: &Value) -> Result<(), String> {
+    pub(crate) fn may_carry_params(
+        &self,
+        actor: &Origin,
+        params: &Value,
+        origins: &BTreeSet<String>,
+    ) -> Result<(), String> {
         if !matches!(actor, Origin::Agent(_)) {
             return Ok(());
         }
@@ -132,6 +137,7 @@ impl Engine {
         walk(params, false, &mut found);
         let mut all: Hosts = found.into_iter().map(|(h, _)| h).collect();
         self.flow_hosts(params, &mut all);
+        may_move(actor, origins, &all.iter().collect::<Vec<_>>())?;
         let mut pieces = Vec::new();
         split_args(params, false, &all, &mut pieces);
         let mut profiles = BTreeSet::new();
@@ -272,6 +278,30 @@ impl Engine {
         }
         Ok(false)
     }
+}
+
+/// Refuse an agent's send of something made from another site's answers,
+/// whatever it looks like by now: a script can turn a token into anything.
+/// `to` is where it goes; none is a place that is not known.
+pub(crate) fn may_move<H: AsRef<str>>(
+    actor: &Origin,
+    origins: &BTreeSet<String>,
+    to: &[H],
+) -> Result<(), String> {
+    if !matches!(actor, Origin::Agent(_)) {
+        return Ok(());
+    }
+    for from in origins.iter().map(|o| site_of(o)) {
+        let other = to.iter().map(|t| site_of(t.as_ref())).find(|t| *t != from);
+        if other.is_some() || to.is_empty() {
+            let other = other.as_deref().unwrap_or("a place that is not known");
+            return Err(format!(
+                "not sent: it is made from an answer of {from} and goes to {other}, \
+                 which an agent may not do unasked"
+            ));
+        }
+    }
+    Ok(())
 }
 
 fn refused(r: Result<Option<String>, Error>) -> Result<(), String> {

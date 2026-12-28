@@ -37,6 +37,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::Engine;
 use crate::agent::human_only;
+use crate::agent_tokens::may_move;
 use crate::replay::{ReplaySource, SessionTarget, target_of};
 
 /// The flows' component and the findings' source.
@@ -863,6 +864,7 @@ impl Host for EngineHost {
         if !self.tokens_approved {
             self.engine
                 .may_carry(&self.actor, &target.host, &req.raw)
+                .and_then(|()| may_move(&self.actor, &req.origins, &[&target.host]))
                 .map_err(|why| HostError::Refused(format!("{why} ({ASK_A_PERSON})")))?;
         }
         let mut opts = SendOptions::new(self.actor.clone());
@@ -914,6 +916,7 @@ impl Host for EngineHost {
             params: req.params,
             resolved: None,
             tokens_approved: self.tokens_approved,
+            origins: req.origins,
         };
         self.engine
             .resolve_ext_command(&mut spec)
@@ -935,6 +938,11 @@ impl Host for EngineHost {
                 .await
                 .map_err(|e| HostError::Failed(format!("the command task failed: {e}")))?
                 .map_err(|e| HostError::Failed(e.message))?;
+        let hosts = {
+            let reader = self.engine.reader();
+            let host = |id: &i64| reader.flow(*id).ok().map(|f| f.host);
+            run.flow_ids.iter().filter_map(host).collect()
+        };
         Ok(CommandDone {
             output: match run.error {
                 Some(e) => Err(e),
@@ -942,6 +950,7 @@ impl Host for EngineHost {
             },
             sends: run.sends,
             flow_ids: run.flow_ids,
+            hosts,
         })
     }
 
