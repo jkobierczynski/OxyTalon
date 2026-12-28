@@ -637,6 +637,7 @@ mod tests {
             host: "a.test".into(),
             port: 443,
             ip: None,
+            person: None,
             method: "GET".into(),
             target: "/".into(),
             request: None,

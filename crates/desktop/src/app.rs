@@ -1080,7 +1080,7 @@ impl App {
             }
             K::InterceptHeld(h) => {
                 self.queue.on_held(&h);
-                if self.held_selected.is_none() {
+                if self.held_selected.is_none() && self.queue.contains(h.id) {
                     self.select_held(h.id);
                 }
             }
@@ -1101,12 +1101,15 @@ impl App {
                     }
                 }
             }
+            // That of others is theirs.
+            K::InterceptChanged(c) if !self.queue.is_ours(&c.person) => {}
             K::InterceptChanged(c) => {
                 self.queue.settings = pb::InterceptSettings {
                     enabled: c.enabled,
                     filter: c.filter.clone(),
                     responses: c.responses,
                     websockets: c.websockets,
+                    person: c.person,
                 };
                 self.icpt_filter_input = c.filter.unwrap_or_default();
                 self.icpt_responses = c.responses;
@@ -1225,7 +1228,7 @@ impl App {
                 self.icpt_filter_input = s.filter.clone().unwrap_or_default();
                 self.icpt_responses = s.responses;
                 self.icpt_websockets = s.websockets;
-                self.queue.settings = s;
+                self.queue.on_settings(s);
             }
             Reply::InterceptList(items) => {
                 self.queue.on_list(items);
@@ -2022,6 +2025,7 @@ impl App {
             filter: (!filter.is_empty()).then(|| filter.to_string()),
             responses: self.icpt_responses,
             websockets: self.icpt_websockets,
+            person: None,
         });
     }
 

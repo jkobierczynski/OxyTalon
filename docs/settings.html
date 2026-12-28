@@ -79,6 +79,7 @@ oxytalon intercept rules disable --request 2
 oxytalon intercept rules skip --host cdn.acme.test               <span class="c"># stop holding this host; --ext pdf for a file type</span>
 oxytalon intercept rules reset                                   <span class="c"># the default tables back</span>
 oxytalon intercept rules on-start restore                        <span class="c"># intercept comes back on as last set (default: off)</span></pre>
+<p>These tables are the project's: they hold for the Intercept of everybody in a team.</p>
 
 <h3>Edits in the queue</h3>
 <p>When you forward a message you edited, two fixes run (both on by default): <strong>Content-Length</strong> is set to the new body length (unless the message uses <code>Transfer-Encoding</code>), and a hand-edited head gets the empty line it lacks (a request whose body is only stray CR/LF is sent without it). The hook note names every fix applied.</p>

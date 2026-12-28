@@ -647,6 +647,7 @@ impl Session {
             host: dest.host.clone(),
             port: dest.port,
             ip: Some(ip),
+            person: inner.pipeline.person(),
             method: method.clone(),
             target: target.clone(),
             request: None,
@@ -870,6 +871,7 @@ impl Session {
             request: Some(f.request.clone()),
             head: out_head.clone(),
             body: None,
+            person: inner.pipeline.person(),
             ..msg_meta(&f)
         };
         let rinterest = if rframing == Framing::Tunnel {
@@ -1223,6 +1225,7 @@ fn msg_meta(f: &NewFlow) -> Message {
         host: f.host.clone(),
         port: f.port,
         ip: f.ip,
+        person: None,
         method: f.method.clone(),
         target: f.target.clone(),
         request: None,

@@ -240,6 +240,8 @@ pub struct FlowRecord {
     pub original_response: Option<StoredMessage>,
     /// What the hook pipeline did, in order.
     pub hooks: Vec<HookEvent>,
+    /// Who sent it, or whose listener it came through.
+    pub person: Option<String>,
 }
 
 /// Which page of results to return.
@@ -962,21 +964,25 @@ impl FlowReader {
     pub fn flow(&self, id: i64) -> Result<FlowRecord, Error> {
         self.conn
             .query_row(
-                "SELECT id, origin, scheme, host, port, ip, http_version, method, target, path,
+                concat!(
+                    "SELECT id, origin, scheme, host, port, ip, http_version, method, target, path,
                     status, started_ms, ttfb_ms, duration_ms, tls, tls_sni, tls_version, tls_cipher,
                     tls_alpn, error, req_head, req_content_type, req_body_len, req_body_hash,
                     req_body_truncated, has_response, resp_head, resp_content_type, resp_body_len,
                     resp_body_hash, resp_body_truncated, orig_req_head, orig_req_body_len,
                     orig_req_body_hash, orig_req_body_truncated, orig_resp_head,
                     orig_resp_body_len, orig_resp_body_hash, orig_resp_body_truncated, hooks_json,
-                    req_trailers, resp_trailers
-                 FROM flows WHERE id = ?1",
+                    req_trailers, resp_trailers, ",
+                    crate::people::person_sql!(),
+                    " FROM flows WHERE id = ?1"
+                ),
                 [id],
                 |r| {
                     let scheme: String = r.get(2)?;
                     let ip: Option<String> = r.get(5)?;
                     let version: String = r.get(6)?;
                     Ok(FlowRecord {
+                        person: r.get(42)?,
                         id: FlowId(r.get(0)?),
                         origin: parse_origin(&r.get::<_, String>(1)?),
                         scheme: match scheme.as_str() {

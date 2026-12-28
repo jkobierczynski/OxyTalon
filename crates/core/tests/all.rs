@@ -53,6 +53,7 @@ mod graphql_scan;
 mod grpc_reflect;
 mod highlight;
 mod hooks;
+mod intercept_people;
 mod jobs;
 mod jschunk_fetch;
 mod jsmap_fetch;

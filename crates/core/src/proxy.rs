@@ -56,9 +56,9 @@ pub struct Listening {
     pub listen: SocketAddr,
 }
 
-/// Whose listeners a call is about.
+/// Whose proxy listeners, or whose Intercept, a call is about.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum ListenersOf<'a> {
+pub enum Whose<'a> {
     /// The caller's own; for the daemon's owner the shared ones.
     Caller,
     Shared,
@@ -101,7 +101,7 @@ impl FlowSink for Sink {
             return;
         };
         let mut flow = flow;
-        if !engine.keep_proxy_flow(&mut flow) {
+        if !engine.keep_proxy_flow(&mut flow, self.person.as_deref()) {
             return;
         }
         let key = source_key(&flow, label);
@@ -122,7 +122,11 @@ impl FlowSink for Sink {
         label: Option<String>,
     ) -> Option<Box<dyn oxytalon_proxy::WsSink>> {
         let mut flow = flow;
-        if !self.engine.upgrade()?.keep_proxy_flow(&mut flow) {
+        if !self
+            .engine
+            .upgrade()?
+            .keep_proxy_flow(&mut flow, self.person.as_deref())
+        {
             return None;
         }
         let key = source_key(&flow, label);
@@ -344,7 +348,7 @@ impl Engine {
                 ca_page: opts.ca_page,
                 ..ProxyConfig::default()
             },
-            self.stages(),
+            self.stages(opts.person.as_deref()),
         )?
         .with_capture_limit(self.capture_limit_handle())
         .with_open_links(Arc::new(crate::browser_open::Links(Arc::downgrade(self))));
@@ -442,23 +446,24 @@ impl Engine {
         Ok(())
     }
 
-    /// Stop the caller's proxy listeners (see [`ListenersOf::Caller`]) and
+    /// Stop the caller's proxy listeners (see [`Whose::Caller`]) and
     /// close their connections. Returns whether any was running.
     pub async fn stop_proxy(&self, actor: &Origin) -> Result<bool, Error> {
-        self.stop_proxy_of(actor, ListenersOf::Caller).await
+        self.stop_proxy_of(actor, Whose::Caller).await
     }
 
     /// Stop one person's proxy listeners, or the shared ones, and close
-    /// their connections. Those of others are for a lead. Messages intercept
-    /// holds are forwarded unchanged first when no listener is left (and given
+    /// their connections. Those of others are for a lead. Messages their
+    /// Intercept holds are forwarded unchanged first when they have no
+    /// listener left (and given
     /// up to [`crate::hooks::DRAIN_TIMEOUT`] to complete), so none is lost.
-    pub async fn stop_proxy_of(&self, actor: &Origin, of: ListenersOf<'_>) -> Result<bool, Error> {
+    pub async fn stop_proxy_of(&self, actor: &Origin, of: Whose<'_>) -> Result<bool, Error> {
         crate::agent::person_only(actor, Role::Tester, "stop the proxy")?;
         let own = own_person(actor);
         let person = match of {
-            ListenersOf::Caller => own,
-            ListenersOf::Shared => None,
-            ListenersOf::Person(p) => Some(p),
+            Whose::Caller => own,
+            Whose::Shared => None,
+            Whose::Person(p) => Some(p),
         };
         if person != own {
             crate::agent::human_only(actor, "stop a proxy listener of others")?;
@@ -468,8 +473,9 @@ impl Engine {
         Ok(self.stop_listeners(actor, pick)? > 0)
     }
 
-    /// When stopping the listeners `pick` chooses leaves none running,
-    /// forward every held message unchanged and wait (at most
+    /// For each person (and the shared listeners) of whom stopping the
+    /// listeners `pick` chooses leaves none running, forward every message
+    /// their Intercept holds unchanged and wait (at most
     /// [`crate::hooks::DRAIN_TIMEOUT`]) for those exchanges to complete,
     /// while their connections are still open. Intercept stays as it is.
     pub(crate) async fn forward_held_if_none_left(
@@ -478,14 +484,22 @@ impl Engine {
         pick: impl Fn(&Listening) -> bool,
     ) {
         let running = self.proxy_listening();
-        if running.is_empty() || !running.iter().all(pick) {
-            return;
+        let mut last: Vec<Option<String>> = Vec::new();
+        for r in &running {
+            let mut theirs = running.iter().filter(|o| o.person == r.person);
+            if !last.contains(&r.person) && theirs.all(&pick) {
+                last.push(r.person.clone());
+            }
         }
-        if self.release_held(actor, "the proxy is stopping") == 0 {
+        let mut released = 0;
+        for p in &last {
+            released += self.release_held(actor, p.as_deref(), "the proxy is stopping");
+        }
+        if released == 0 {
             return;
         }
         let deadline = tokio::time::Instant::now() + crate::hooks::DRAIN_TIMEOUT;
-        while self.intercept().in_flight > 0 && tokio::time::Instant::now() < deadline {
+        while self.intercept().on_their_way(&last) > 0 && tokio::time::Instant::now() < deadline {
             tokio::time::sleep(std::time::Duration::from_millis(20)).await;
         }
     }

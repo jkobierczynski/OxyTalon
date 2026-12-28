@@ -29,6 +29,9 @@ use crate::{Engine, EventKind, InterceptSettings};
 
 pub(crate) const SETTING: &str = "intercept.rules";
 pub(crate) const LAST: &str = "intercept.last";
+
+/// The same for people with an Intercept of their own, by name.
+const LAST_PEOPLE: &str = "intercept.last.people";
 /// Rows per table.
 pub const MAX_RULES: usize = 100;
 /// Bytes of one condition.
@@ -736,6 +739,25 @@ pub struct InterceptRulesView {
     pub defaults: bool,
 }
 
+/// The last settings of people, by name; what is not such a list is none.
+fn last_people(
+    store: &oxytalon_store::Store,
+) -> Result<serde_json::Map<String, serde_json::Value>, Error> {
+    Ok(match store.setting(LAST_PEOPLE)? {
+        Some(serde_json::Value::Object(m)) => m,
+        _ => Default::default(),
+    })
+}
+
+/// What the audit log says of a change of `person`'s Intercept.
+fn set_args(person: Option<&str>, settings: &InterceptSettings) -> serde_json::Value {
+    let mut args = serde_json::json!({ "settings": settings });
+    if let Some(p) = person {
+        args["person"] = p.into();
+    }
+    args
+}
+
 impl Engine {
     /// The project's interception rules (the defaults until changed).
     pub fn intercept_rules(&self) -> Result<InterceptRulesView, Error> {
@@ -766,16 +788,22 @@ impl Engine {
             return Ok(());
         }
         // Read first: the store lock must not be held while auditing below.
-        let last = self.store().setting(LAST)?;
-        if let Some(v) = last {
+        let last = self.store().setting(LAST)?.map(|v| (None, v));
+        let people = last_people(&self.store())?;
+        let people = people
+            .into_iter()
+            .filter(|(p, _)| self.may_have_listener(p).is_ok())
+            .map(|(p, v)| (Some(p), v));
+        for (person, v) in last.into_iter().chain(people) {
             match serde_json::from_value::<InterceptSettings>(v) {
                 Ok(last) => match crate::hooks::hold_filter(&last) {
                     Ok(filter) => {
-                        self.intercept().set(last.clone(), filter);
+                        self.intercept()
+                            .set(person.as_deref(), last.clone(), filter);
                         self.store().append_audit(
                             &Origin::System,
                             "intercept.restore",
-                            &serde_json::json!({ "settings": last }),
+                            &set_args(person.as_deref(), &last),
                             "ok",
                         )?;
                     }
@@ -785,6 +813,50 @@ impl Engine {
             }
         }
         Ok(())
+    }
+
+    /// Keep the settings for `on_start: restore`, with their audit entry.
+    pub(crate) fn keep_last_intercept(
+        &self,
+        actor: &Origin,
+        person: Option<&str>,
+        settings: &InterceptSettings,
+    ) -> Result<(), Error> {
+        let value = serde_json::to_value(settings).map_err(|e| Error::internal(e.to_string()))?;
+        let args = set_args(person, settings);
+        // One guard: two people may set theirs at the same time.
+        let mut store = self.store();
+        let (key, value) = match person {
+            None => (LAST, value),
+            Some(p) => {
+                let mut all = last_people(&store)?;
+                all.insert(p.to_string(), value);
+                (LAST_PEOPLE, all.into())
+            }
+        };
+        store.set_setting(actor, key, &value, "intercept.set", &args)
+    }
+
+    /// Forget what was kept for the people `gone` names.
+    pub(crate) fn forget_last_intercept(
+        &self,
+        actor: &Origin,
+        gone: impl Fn(&str) -> bool,
+    ) -> Result<(), Error> {
+        let mut store = self.store();
+        let (out, kept): (Vec<_>, Vec<_>) =
+            last_people(&store)?.into_iter().partition(|(p, _)| gone(p));
+        if out.is_empty() {
+            return Ok(());
+        }
+        let names: Vec<&String> = out.iter().map(|(p, _)| p).collect();
+        store.set_setting(
+            actor,
+            LAST_PEOPLE,
+            &serde_json::Map::from_iter(kept).into(),
+            "intercept.forget",
+            &serde_json::json!({ "people": names }),
+        )
     }
 
     /// Replace both tables and the start-up behaviour (checked and compiled
@@ -888,6 +960,7 @@ mod tests {
             host: "app.acme.test".into(),
             port: 443,
             ip: Some("10.0.0.7".parse().unwrap()),
+            person: None,
             method: "POST".into(),
             target: target.into(),
             request: None,

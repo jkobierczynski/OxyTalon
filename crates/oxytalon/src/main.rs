@@ -1063,6 +1063,24 @@ enum ReplayCmd {
     },
 }
 
+/// Whose Intercept. Each person of a team has their own switch and queue;
+/// the owner's are the shared ones.
+#[derive(clap::Args)]
+struct WhoseArgs {
+    /// That of this person (only a lead can change it).
+    #[arg(long, value_name = "NAME")]
+    person: Option<String>,
+    /// The shared one (only the owner and a lead can change it).
+    #[arg(long, conflicts_with = "person")]
+    shared: bool,
+}
+
+impl WhoseArgs {
+    fn person(self) -> Option<String> {
+        self.person.or(self.shared.then(String::new))
+    }
+}
+
 #[derive(Subcommand)]
 enum InterceptCmd {
     /// Hold requests of flows matching FILTER (a flow query; all when omitted).
@@ -1076,13 +1094,15 @@ enum InterceptCmd {
         /// with --responses). FILTER matches the connection's handshake.
         #[arg(long)]
         websockets: bool,
+        #[command(flatten)]
+        whose: WhoseArgs,
     },
     /// Stop holding; everything held is forwarded unchanged.
-    Off,
+    Off(WhoseArgs),
     /// Show the intercept settings and how many messages are held.
-    Status,
+    Status(WhoseArgs),
     /// List held messages, oldest first.
-    List,
+    List(WhoseArgs),
     /// Show one held message.
     Show {
         id: u64,
@@ -1098,7 +1118,7 @@ enum InterceptCmd {
     },
     /// Forward held messages, unchanged, or one of them edited.
     Forward {
-        #[arg(required_unless_present = "all")]
+        #[arg(required_unless_present = "all", conflicts_with_all = ["person", "shared"])]
         ids: Vec<u64>,
         /// Everything held now.
         #[arg(long, conflicts_with_all = ["ids", "raw"])]
@@ -1119,14 +1139,18 @@ enum InterceptCmd {
         /// the rules and `on --responses` say about responses.
         #[arg(long, conflicts_with = "all")]
         hold_response: bool,
+        #[command(flatten)]
+        whose: WhoseArgs,
     },
     /// Drop held messages; the proxy answers the client itself.
     Drop {
-        #[arg(required_unless_present = "all")]
+        #[arg(required_unless_present = "all", conflicts_with_all = ["person", "shared"])]
         ids: Vec<u64>,
         /// Everything held now.
         #[arg(long, conflicts_with = "ids")]
         all: bool,
+        #[command(flatten)]
+        whose: WhoseArgs,
     },
     /// Interception rules: which requests and responses are held, and
     /// whether intercept comes back on at start.
@@ -3055,6 +3079,7 @@ async fn intercept(cmd: InterceptCmd, c: &mut Client, out: &Output) -> Result<()
             filter,
             responses,
             websockets,
+            whose,
         } => {
             let filter = filter.join(" ");
             let r = c
@@ -3063,37 +3088,50 @@ async fn intercept(cmd: InterceptCmd, c: &mut Client, out: &Output) -> Result<()
                     filter: (!filter.trim().is_empty()).then_some(filter),
                     responses,
                     websockets,
+                    person: whose.person(),
                 })
                 .await
                 .map_err(st)?
                 .into_inner();
             out.ok(&r, || human_intercept(&r, None));
         }
-        InterceptCmd::Off => {
+        InterceptCmd::Off(whose) => {
+            let person = whose.person();
             let held = c
-                .list_intercepted(pb::ListInterceptedRequest {})
+                .list_intercepted(pb::ListInterceptedRequest {
+                    person: person.clone(),
+                })
                 .await
                 .map_err(st)?
                 .into_inner()
                 .items
                 .len();
             let r = c
-                .set_intercept(pb::InterceptSettings::default())
+                .set_intercept(pb::InterceptSettings {
+                    person,
+                    ..Default::default()
+                })
                 .await
                 .map_err(st)?
                 .into_inner();
             out.ok(&r, || {
-                format!("intercept off; {held} held message(s) forwarded unchanged")
+                format!(
+                    "{}; {held} held message(s) forwarded unchanged",
+                    human_intercept(&r, None)
+                )
             });
         }
-        InterceptCmd::Status => {
+        InterceptCmd::Status(whose) => {
+            let person = whose.person();
             let r = c
-                .get_intercept(pb::GetInterceptRequest {})
+                .get_intercept(pb::GetInterceptRequest {
+                    person: person.clone(),
+                })
                 .await
                 .map_err(st)?
                 .into_inner();
             let held = c
-                .list_intercepted(pb::ListInterceptedRequest {})
+                .list_intercepted(pb::ListInterceptedRequest { person })
                 .await
                 .map_err(st)?
                 .into_inner()
@@ -3104,9 +3142,11 @@ async fn intercept(cmd: InterceptCmd, c: &mut Client, out: &Output) -> Result<()
             });
         }
         InterceptCmd::Rules(cmd) => intercept_rules::rules(cmd, c, out).await?,
-        InterceptCmd::List => {
+        InterceptCmd::List(whose) => {
             let r = c
-                .list_intercepted(pb::ListInterceptedRequest {})
+                .list_intercepted(pb::ListInterceptedRequest {
+                    person: whose.person(),
+                })
                 .await
                 .map_err(st)?
                 .into_inner();
@@ -3155,6 +3195,7 @@ async fn intercept(cmd: InterceptCmd, c: &mut Client, out: &Output) -> Result<()
             all,
             raw,
             hold_response,
+            whose,
             ..
         } if all || ids.len() > 1 => {
             if raw.is_some() {
@@ -3165,10 +3206,10 @@ async fn intercept(cmd: InterceptCmd, c: &mut Client, out: &Output) -> Result<()
                     "--hold-response is for one message; give one id",
                 ));
             }
-            release_held(c, out, ids, all, false).await?;
+            release_held(c, out, ids, all.then_some(whose), false).await?;
         }
-        InterceptCmd::Drop { ids, all } if all || ids.len() > 1 => {
-            release_held(c, out, ids, all, true).await?;
+        InterceptCmd::Drop { ids, all, whose } if all || ids.len() > 1 => {
+            release_held(c, out, ids, all.then_some(whose), true).await?;
         }
         InterceptCmd::Forward {
             ids,
@@ -3177,6 +3218,7 @@ async fn intercept(cmd: InterceptCmd, c: &mut Client, out: &Output) -> Result<()
             update_content_length,
             decoded,
             hold_response,
+            whose: _,
         } => {
             let id = ids[0];
             let raw = match raw {
@@ -4398,6 +4440,9 @@ fn human_intercept(s: &pb::InterceptSettings, held: Option<usize>) -> String {
     } else {
         "intercept off".to_string()
     };
+    if let Some(p) = &s.person {
+        text = format!("{p}: {text}");
+    }
     if let Some(n) = held {
         text += &format!("\n{n} held");
     }
@@ -4488,16 +4533,21 @@ fn human_rules(rules: &[pb::MatchReplaceRule]) -> String {
 }
 
 /// Read a raw request from a file, or stdin for `-`, exactly as stored.
-/// Forward or drop several held messages.
+/// Forward or drop several held messages, or all of somebody's.
 async fn release_held(
     c: &mut Client,
     out: &Output,
     ids: Vec<u64>,
-    all: bool,
+    all_of: Option<WhoseArgs>,
     drop: bool,
 ) -> Result<(), Error> {
     let r = c
-        .release_intercepted(pb::ReleaseInterceptedRequest { ids, all, drop })
+        .release_intercepted(pb::ReleaseInterceptedRequest {
+            ids,
+            all: all_of.is_some(),
+            drop,
+            person: all_of.and_then(WhoseArgs::person),
+        })
         .await
         .map_err(st)?
         .into_inner();

@@ -1829,7 +1829,7 @@ impl Engine {
                         "forwarding decoded needs the edited message (head and decoded body)",
                     ));
                 }
-                let item = self.intercepted_item(*id)?;
+                let item = self.shared_item(*id)?;
                 target = Some(format!("{}://{}:{}", item.scheme, item.host, item.port));
                 let bytes = raw.clone().unwrap_or_else(|| item.raw.clone());
                 let what = match (raw.is_some(), decoded) {
@@ -1863,7 +1863,7 @@ impl Engine {
                 )
             }
             Action::InterceptDrop { id } => {
-                let item = self.intercepted_item(*id)?;
+                let item = self.shared_item(*id)?;
                 target = Some(format!("{}://{}:{}", item.scheme, item.host, item.port));
                 let s = format!(
                     "drop held {} #{id} to {}: {}",
@@ -2624,7 +2624,7 @@ impl Engine {
             Action::InterceptRelease { ids, drop } => {
                 let items = ids
                     .iter()
-                    .map(|id| self.intercepted_item(*id))
+                    .map(|id| self.shared_item(*id))
                     .collect::<Result<Vec<_>, _>>()?;
                 let lines: Vec<String> = items
                     .iter()

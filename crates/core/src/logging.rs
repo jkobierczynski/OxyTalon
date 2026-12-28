@@ -324,7 +324,7 @@ impl Engine {
     /// Apply the settings to a flow the proxy captured: `false` when it is
     /// not to be stored (counted instead); its bodies are dropped for a
     /// static asset under `heads`.
-    pub(crate) fn keep_proxy_flow(&self, f: &mut NewFlow) -> bool {
+    pub(crate) fn keep_proxy_flow(&self, f: &mut NewFlow, person: Option<&str>) -> bool {
         let s = self.logging.get();
         let l = &self.logging;
         let skip = if s.paused {
@@ -345,7 +345,7 @@ impl Engine {
             Some(counter) => {
                 counter.fetch_add(1, Ordering::Relaxed);
                 // Held messages forwarded meanwhile still finish.
-                self.after_hooks(None, f);
+                self.after_hooks(None, f, person);
                 false
             }
             None => true,

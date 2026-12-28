@@ -382,6 +382,7 @@ mod tests {
             original_request: None,
             original_response: None,
             hooks: Vec::new(),
+            person: None,
         }
     }
 }

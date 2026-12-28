@@ -391,8 +391,11 @@ impl Stage for ResponseModStage {
         let c = self.compiled();
         let view = flow_view(msg);
         let applies = |id: &str| {
-            c.on.iter()
-                .any(|(on, q)| *on == id && q.as_ref().is_none_or(|q| q.matches_flow(None, &view)))
+            c.on.iter().any(|(on, q)| {
+                *on == id
+                    && q.as_ref()
+                        .is_none_or(|q| q.matches_flow_of(None, &view, msg.person.as_deref()))
+            })
         };
         let mut notes: Vec<String> = Vec::new();
         let mut head = msg.head.clone();

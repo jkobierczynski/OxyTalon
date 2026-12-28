@@ -392,7 +392,7 @@ fn text(b: &[u8]) -> String {
 /// Let go of the engine and wait until it is gone. Its background workers
 /// hold it for a moment while they look for work, and the project stays
 /// locked until the last one lets go.
-async fn closed(e: Arc<Engine>) {
+pub(crate) async fn closed(e: Arc<Engine>) {
     let weak = Arc::downgrade(&e);
     drop(e);
     for _ in 0..1000 {
