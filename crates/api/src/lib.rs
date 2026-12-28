@@ -4171,6 +4171,26 @@ impl OxyTalon for Service {
         ))
     }
 
+    async fn list_secrets(
+        &self,
+        _req: Request<pb::SecretsJsonRequest>,
+    ) -> Result<Response<pb::OrganizerJsonReply>, Status> {
+        let list = blocking(&self.engine, |e| e.stored_secrets()).await?;
+        Ok(json_reply(&serde_json::json!({ "secrets": list })))
+    }
+
+    async fn forget_secrets(
+        &self,
+        req: Request<pb::SecretsJsonRequest>,
+    ) -> Result<Response<pb::OrganizerJsonReply>, Status> {
+        let actor = self.actor(&req);
+        let r: oxytalon_core::secrets::ForgetReq =
+            from_json(&req.into_inner().json, "secrets to forget")?;
+        Ok(json_reply(
+            &blocking(&self.engine, move |e| e.forget_secrets(&actor, &r)).await?,
+        ))
+    }
+
     async fn get_pipes(
         &self,
         _req: Request<pb::PipesJsonRequest>,

@@ -63,6 +63,7 @@ mod reflections;
 mod response_mods;
 mod retest;
 mod search;
+mod secrets;
 mod sequencer;
 mod session;
 mod smuggle;
@@ -390,6 +391,10 @@ enum Command {
     /// import, export and run them on a flow.
     #[command(subcommand)]
     Panes(panes::PanesCmd),
+    /// The secrets this project stores (proxy passwords, client keys, session
+    /// tokens, cookies...): list them by name, and forget them.
+    #[command(subcommand)]
+    Secrets(secrets::SecretsCmd),
     /// Pipe a message or a selection through an external command-line tool
     /// and back (like Burp's Piper): saved tools, run on a flow, a file or
     /// stdin, and by a workflow's `pipe` step (person-only, off unless
@@ -2776,6 +2781,7 @@ waiting for the browser to exit..."
         Command::Discover(cmd) => discover::discover(cmd, &mut client().await?, out).await?,
         Command::Dom(cmd) => dom::dom(cmd, &mut client().await?, out).await?,
         Command::Panes(cmd) => panes::panes(cmd, &mut client().await?, out).await?,
+        Command::Secrets(cmd) => secrets::secrets(cmd, &mut client().await?, out).await?,
         Command::Pipe(cmd) => pipe::pipe(cmd, &mut client().await?, out).await?,
         Command::Console(cmd) => console::console(cmd, &mut client().await?, out).await?,
         Command::Search(cmd) => search::search(cmd, &mut client().await?, out).await?,

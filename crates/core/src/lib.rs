@@ -100,6 +100,7 @@ pub mod scan;
 mod scan_verify;
 pub mod script;
 pub mod search;
+pub mod secrets;
 pub mod sequencer;
 pub mod session;
 pub mod smuggle;
@@ -865,6 +866,7 @@ impl Engine {
         ext_updates::start(&engine);
         vuln_feed::start(&engine);
         search::start(&engine);
+        secrets::start(&engine);
         engine.store().append_audit(
             &Origin::System,
             "engine.start",

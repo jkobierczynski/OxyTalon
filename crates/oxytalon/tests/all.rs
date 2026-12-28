@@ -40,6 +40,7 @@ mod playbook;
 mod remote;
 mod replay;
 mod search;
+mod secrets;
 mod sequencer;
 mod sessions;
 mod smuggle;

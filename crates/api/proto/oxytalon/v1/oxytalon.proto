@@ -529,6 +529,15 @@ service OxyTalon {
   // "location"?, "only"?, "panes"? (a draft), "include_empty"?}.
   rpc RunMessagePanes(PanesJsonRequest) returns (OrganizerJsonReply);
 
+  // Every secret the project stores, by name and never with its value:
+  // {"secrets": [{id, kind, owner, name, owner_name, what, set_ms,
+  // expires_ms, keep}]}. `keep` says why one cannot be forgotten.
+  rpc ListSecrets(SecretsJsonRequest) returns (OrganizerJsonReply);
+  // Forget {"ids": [...]}, every one of a {"kind"}, or {"all": true};
+  // {"dry_run": true} changes nothing. Person-only, audited by name. Replies
+  // {"forgotten": [id], "kept": [{id, why}], "dry_run"}.
+  rpc ForgetSecrets(SecretsJsonRequest) returns (OrganizerJsonReply);
+
   // Pipes: saved external command-line tools a message or a selection is
   // run through, like Burp's Piper. {"allowed": bool, "tools": [...]}.
   rpc GetPipes(PipesJsonRequest) returns (OrganizerJsonReply);
@@ -5379,6 +5388,7 @@ message VulnJsonRequest { string json = 1; }
 message DomJsonRequest { string json = 1; }
 message PanesJsonRequest { string json = 1; }
 message PipesJsonRequest { string json = 1; }
+message SecretsJsonRequest { string json = 1; }
 
 message NotesJsonRequest { string json = 1; }
 message LoggerJsonRequest { string json = 1; }

@@ -4222,6 +4222,57 @@ async fn an_agent_sees_external_tools_and_never_runs_them() {
     );
 }
 
+/// An agent sees which secrets a project stores. It finds no value in any
+/// answer and no tool that forgets or tells one.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_agent_sees_stored_secrets_by_name_only() {
+    use oxytalon_core::session::SessionChange;
+    let dir = if cfg!(unix) {
+        tempfile::Builder::new().prefix("oxy").tempdir_in("/tmp")
+    } else {
+        tempfile::Builder::new().prefix("oxy").tempdir()
+    }
+    .unwrap();
+    let p = oxytalon_core::create_project(&dir.path().join("p")).unwrap();
+    let engine = Engine::open(
+        &p,
+        SystemScopeSource::Fixed(SystemScope::Absent),
+        oxytalon_net::Resolver::System,
+        "test",
+    )
+    .unwrap();
+    let person = Origin::User("tester".into());
+    let set = SessionChange::SetSecret {
+        name: "token".into(),
+        value: Some("planted-session-token".into()),
+    };
+    for change in [SessionChange::Create, set] {
+        engine.change_session(&person, "alice", change).unwrap();
+    }
+    serve(engine.clone(), &p).await;
+    let d = dir.path().to_path_buf();
+    blocking(move || {
+        let mut m = Mcp::start(&p, &d.join("mcp.log"));
+        m.call(
+            "initialize",
+            json!({ "protocolVersion": "2025-11-25", "capabilities": {}, "clientInfo": { "name": "t", "version": "1" } }),
+        );
+        m.send(&json!({ "jsonrpc": "2.0", "method": "notifications/initialized" }));
+        let list = m.ok("secrets_list", json!({})).to_string();
+        assert!(list.contains("session-profile/1/token"), "{list}");
+        let profile = m.ok("session_get", json!({ "profile": "alice" })).to_string();
+        assert!(!(list + &profile).contains("planted-session-token"));
+        let tools = m.call("tools/list", json!({})).to_string();
+        assert!(tools.contains("secrets_list"));
+        for name in ["secrets_forget", "secret_get", "secrets_get"] {
+            assert!(!tools.contains(&format!("\"{name}\"")), "{name}");
+        }
+    })
+    .await;
+    let left = engine.stored_secrets().unwrap();
+    assert!(left.iter().any(|s| s.id == "session-profile/1/token"));
+}
+
 /// An agent keeps notes: it writes, adds, reads and finds them by what they
 /// are about; a change and a deletion wait for a person. A replay session
 /// goes into a collection with a note of its own.
