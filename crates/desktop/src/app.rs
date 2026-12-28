@@ -95,6 +95,7 @@ mod shortcuts;
 mod sitemap;
 mod smuggler;
 mod stepper;
+mod team;
 mod together;
 mod toolbar;
 mod transform;
@@ -2703,6 +2704,8 @@ impl App {
             self.pools_section(ui);
             ui.separator();
             self.secrets_section(ui);
+            ui.separator();
+            self.team_section(ui);
             ui.separator();
             self.accounts_section(ui);
             ui.separator();

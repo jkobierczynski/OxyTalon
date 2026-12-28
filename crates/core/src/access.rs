@@ -328,6 +328,7 @@ impl crate::Engine {
             let send_target = crate::active::target_for(&target);
 
             // Baseline: as-is, or under the named baseline profile.
+            self.team.pace(&|| false).await;
             let baseline_flow = match &spec.baseline_profile {
                 Some(name) => {
                     let u = self.session_use(&crate::session::SessionSel::named(name.clone()))?;
@@ -362,6 +363,7 @@ impl crate::Engine {
             for profile in &spec.profiles {
                 // The built-in unauthenticated identity sends the request
                 // without a session and without credential headers.
+                self.team.pace(&|| false).await;
                 let outcome = if profile == UNAUTHENTICATED {
                     let stripped = strip_credentials(&request);
                     oxytalon_replay::send(self.connector(), &send_target, &stripped, &opts).await
@@ -473,6 +475,10 @@ impl crate::Engine {
         opts: &oxytalon_replay::SendOptions,
         job: Option<i64>,
     ) -> Result<Option<oxytalon_replay::Sent>, oxytalon_model::Error> {
+        // A job has waited for its turn already.
+        if job.is_none() {
+            self.team.pace(&|| false).await;
+        }
         let outcome = if profile == UNAUTHENTICATED {
             let stripped = strip_credentials(request);
             oxytalon_replay::send(self.connector(), send_target, &stripped, opts).await
@@ -574,6 +580,7 @@ impl crate::Engine {
         let opts = oxytalon_replay::SendOptions::new(actor.clone());
         let limits = self.decode_limits();
 
+        self.team.pace(&|| false).await;
         let baseline_flow = oxytalon_replay::send(self.connector(), &send_target, &request, &opts)
             .await?
             .flow;
@@ -696,6 +703,7 @@ impl crate::Engine {
         let opts = oxytalon_replay::SendOptions::new(actor.clone());
         let limits = self.decode_limits();
 
+        self.team.pace(&|| false).await;
         let baseline_flow = oxytalon_replay::send(self.connector(), &send_target, &request, &opts)
             .await?
             .flow;

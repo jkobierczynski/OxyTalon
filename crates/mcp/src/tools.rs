@@ -192,7 +192,7 @@ fn base_tools() -> Vec<Tool> {
         ro(
             "resource_pools_list",
             "List resource pools",
-            "The project's resource pools: each pool's name, its shared concurrency ceiling and rate, and — for a pool with jobs running on it — a live read (jobs on it, requests in flight, the pace and concurrency it is sending at now). A job draws from a pool when it names one (fuzz_start pool=...); only a person creates or changes pools.",
+            "The project's resource pools: each pool's name, its shared concurrency ceiling and rate, and — for a pool with jobs running on it — a live read (jobs on it, requests in flight, the pace and concurrency it is sending at now). A job draws from a pool when it names one (fuzz_start pool=...). The pool marked `default` also holds every job that names none, on top of the job's own limits, so naming no pool does not make a job faster. Only a person creates or changes pools.",
             obj(json!({}), &[]),
         ),
         ro(
@@ -1662,6 +1662,7 @@ async fn resource_pools_list(ctx: &Ctx) -> R {
                 "max_concurrency": p.max_concurrency,
                 "rate_per_s": p.rate_per_s,
                 "description": p.description,
+                "default": p.default_pool,
                 "jobs": v.jobs,
                 "in_flight": v.in_flight,
                 "concurrency": v.concurrency,

@@ -142,6 +142,14 @@ impl Guard {
                 tokio::time::sleep(wait).await;
             }
         }
+        let deadline = self.deadline;
+        engine
+            .team
+            .pace(&|| deadline.is_some_and(|d| Instant::now() >= d))
+            .await;
+        if let Some(why) = self.expired() {
+            return Err(HostError::Stopped(why));
+        }
         engine
             .reserve_workflow_daily(&self.workflow, self.policy.daily_cap)
             .map_err(HostError::Stopped)?;

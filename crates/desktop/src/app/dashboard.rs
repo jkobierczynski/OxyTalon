@@ -551,6 +551,11 @@ impl App {
                                 egui::Label::new(RichText::new(&cfg.name).monospace())
                                     .wrap_mode(egui::TextWrapMode::Extend),
                             );
+                            if cfg.default_pool {
+                                ui.label(
+                                    RichText::new("default: every job without a pool").small(),
+                                );
+                            }
                             if !cfg.description.is_empty() {
                                 ui.label(RichText::new(&cfg.description).weak().small());
                             }

@@ -2119,7 +2119,7 @@ async fn run_fuzz(
         // pause while waiting for one.
         let permit = loop {
             tokio::select! {
-                p = rel.budget.gate.acquire() => break Some(p),
+                p = rel.budget.slot() => break Some(p),
                 c = ctl.changed() => {
                     if c.is_err() || !runnable(&mut ctl, &t).await {
                         break None;

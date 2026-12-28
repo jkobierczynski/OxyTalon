@@ -51,10 +51,11 @@
 <div class="grp">Automate</div>
 <a href="agents.html">37. MCP &amp; AI agents</a>
 <a href="agents.html#remote">38. Remote daemon</a>
+<a href="agents.html#team">39. Working with a team</a>
 <div class="grp">Reference</div>
-<a href="reference.html">39. CLI reference</a>
-<a href="reference.html#query">40. Query language</a>
-<a href="reference.html#limits">41. Limits &amp; gaps</a>
+<a href="reference.html">40. CLI reference</a>
+<a href="reference.html#query">41. Query language</a>
+<a href="reference.html#limits">42. Limits &amp; gaps</a>
 </nav>
 <main>
 
@@ -229,7 +230,7 @@ oxytalon diff 41 42                                 <span class="c"># responses 
 <p><code>flows show</code> never returns unbounded output, except with <code>--raw</code>, which writes the whole message as captured and nothing else. <code>oxytalon flows reindex</code> decodes the bodies of flows recorded by an older version so they can be searched decoded; it is resumable.</p>
 
 <h3 id="query">6.4 The query language</h3>
-<p>The same filter works in the desktop, the CLI, intercept and rule filters, and for agents. Full grammar in <a href="reference.html#query">chapter 40</a>.</p>
+<p>The same filter works in the desktop, the CLI, intercept and rule filters, and for agents. Full grammar in <a href="reference.html#query">chapter 41</a>.</p>
 <table>
 <tr><th>Field</th><th>Type</th><th>Operators</th></tr>
 <tr><td><code>id</code>, <code>port</code>, <code>status</code></td><td>integer</td><td><code>:</code> <code>=</code> <code>!=</code> <code>&gt;</code> <code>&gt;=</code> <code>&lt;</code> <code>&lt;=</code></td></tr>
@@ -316,7 +317,7 @@ oxytalon intercept forward 7 --hold-response           <span class="c"># and hol
 oxytalon intercept drop 7                              <span class="c"># the proxy answers the client with a 403</span>
 oxytalon intercept forward 7 9 12                      <span class="c"># several, unchanged; --all for everything held; drop takes the same</span>
 oxytalon intercept off                                 <span class="c"># forwards everything held, unchanged</span></pre>
-<p>In a project shared with <a href="https://github.com/jkobierczynski/OxyTalon/blob/main/docs/FEATURES.md#people-of-a-team">people of a team</a>, each person has a switch and a queue of their own for what comes through their own proxy listener, so holding a request stops nobody else. A lead reaches the one of somebody else with <code>--person NAME</code>, and the shared one with <code>--shared</code>.</p>
+<p>In a project shared with <a href="agents.html#team">people of a team</a>, each person has a switch and a queue of their own for what comes through their own proxy listener, so holding a request stops nobody else. A lead reaches the one of somebody else with <code>--person NAME</code>, and the shared one with <code>--shared</code>.</p>
 <p>Stopping the daemon also forwards everything held. Edited forwards are audited as <code>intercept.forward_edited</code> (with actor and flow id); plain forwards and drops as <code>intercept.forward</code> and <code>intercept.drop</code>.</p>
 <p><strong>Desktop.</strong> The Proxy view (<kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>P</kbd>, its Intercept tab; <kbd>Ctrl</kbd>+<kbd>T</kbd> toggles intercept from anywhere) shows the queue and the held message in an exact-bytes editor: a paste keeps <code>CR</code>, <kbd>Enter</kbd> types <code>CR LF</code>. Keys: <kbd>Ctrl</kbd>+<kbd>F</kbd> forwards (edited bytes if you changed them), <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>Enter</kbd> forwards unchanged, <kbd>Ctrl</kbd>+<kbd>D</kbd> drops, <kbd>Ctrl</kbd>+<kbd>R</kbd> sends the bytes in the editor to a new Replay session and <kbd>Ctrl</kbd>+<kbd>I</kbd> to Intruder, <em>while the request stays held</em>; <kbd>Ctrl</kbd>+<kbd>S</kbd> finds. The <strong>Decoded</strong> toggle edits a compressed body as text.</p>
 <p id="queue-many"><strong>Several at once.</strong> <strong>Forward all</strong> and <strong>Drop all</strong> release the messages listed. Mark some with <kbd>Ctrl</kbd>+click (<kbd>Shift</kbd>+click for a range) and the buttons act on those. The message you edited goes out with your edits, the others unchanged.</p>

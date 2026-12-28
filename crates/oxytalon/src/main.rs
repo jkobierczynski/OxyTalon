@@ -3297,6 +3297,9 @@ fn human_approval(a: &pb::Approval) -> String {
     if let Some(t) = &a.target {
         s.push_str(&format!("\n  target: {}", visible_line(t)));
     }
+    if let Some(why) = a.not_yours.as_ref().filter(|_| a.state == "pending") {
+        s.push_str(&format!("\n  not yours to decide: {why}"));
+    }
     if let Some(by) = &a.decided_by {
         s.push_str(&format!("\n  decided by {by}"));
     }

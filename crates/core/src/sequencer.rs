@@ -395,6 +395,10 @@ async fn run_capture(
                     _ = cancelled(ctl.clone()) => { was_cancelled = true; break; }
                 }
             }
+            if !engine.team_turn(&ctl).await {
+                was_cancelled = true;
+                break;
+            }
             last_send = Instant::now();
             let seq = next;
             next += 1;

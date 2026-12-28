@@ -51,14 +51,15 @@
 <div class="grp">Automate</div>
 <a class="active" href="agents.html">37. MCP &amp; AI agents</a>
 <a href="agents.html#remote">38. Remote daemon</a>
+<a href="agents.html#team">39. Working with a team</a>
 <div class="grp">Reference</div>
-<a href="reference.html">39. CLI reference</a>
-<a href="reference.html#query">40. Query language</a>
-<a href="reference.html#limits">41. Limits &amp; gaps</a>
+<a href="reference.html">40. CLI reference</a>
+<a href="reference.html#query">41. Query language</a>
+<a href="reference.html#limits">42. Limits &amp; gaps</a>
 </nav>
 <main>
 
-<h1>37–38. MCP agents &amp; the remote daemon</h1>
+<h1>37–39. MCP agents, the remote daemon &amp; teams</h1>
 
 <h2 id="mcp">37. MCP &amp; AI agents</h2>
 <p><code>oxytalon mcp</code> is a <a href="https://modelcontextprotocol.io">Model Context Protocol</a> server on stdin/stdout. Like the CLI and the desktop app it is only a client of the daemon's API, so an AI agent gets the same capabilities and the same limits as a person: scope is enforced on every send, and everything it sends is recorded and audited under its name. It starts the daemon if none runs (<code>--no-start</code> refuses), and cannot run with <code>--oneshot</code>.</p>
@@ -554,6 +555,41 @@ oxytalon-desktop --remote ssh://me@vps.example.com/home/me/msf</pre>
 <li><strong>Access:</strong> <code>run/daemon.sock</code> is mode 0600 in a 0700 directory, so anyone who can log in over ssh as that user is the project owner. Give people of a team accounts of their own and let those in with <code>oxytalon accounts allow ACCOUNT --role viewer|tester|lead</code>: it prints the <code>ssh://</code> address that each of them opens, here or in the desktop app, and the role is checked on every call.</li>
 </ul>
 <p><strong>For the Metasploitable lab</strong> the target is on a host-only network, so the daemon must run on the machine that hosts the VM, or on a server with a route to it. A remote daemon is most useful for OAST: a self-hosted Collaborator listener on a public server (<a href="oast.html#provider">chapter 16</a>).</p>
+
+<h2 id="team">39. Working with a team</h2>
+<p>A small team can share one project on one computer, usually a Linux server. Everybody sees the same traffic, findings and notes, and each person keeps a proxy listener and an Intercept queue of their own.</p>
+<h3>Let somebody in</h3>
+<ol>
+<li>Make an account for the person on the server, with their own SSH key, and install <code>oxytalon</code> there.</li>
+<li>Let the account into the project, in the desktop app under <strong>Team</strong> in the Project view, or with the command:
+<pre>oxytalon --project acme accounts allow bob --role tester</pre></li>
+<li>Give them the <code>ssh://</code> address it prints. They open it in the desktop app under <strong>Remote (ssh)</strong>, or with <code>--remote</code>.</li>
+</ol>
+<figure>
+<img src="screenshots/desktop/team.png" alt="The Team section in the Project view" style="max-width:100%;border:1px solid #2a3550;border-radius:8px">
+<figcaption>Two people and an agent that works for one of them.</figcaption>
+</figure>
+<table>
+<tr><th>Role</th><th>What it may do</th></tr>
+<tr><td><code>viewer</code></td><td>Read everything in the project, the logins in recorded traffic included.</td></tr>
+<tr><td><code>tester</code></td><td>Also send requests, run scans, and edit findings, notes and Replay sessions. Stored passwords and keys can be used, not read.</td></tr>
+<tr><td><code>lead</code></td><td>Also decide on scope, people, network settings, the CA, stored secrets, extensions and all agents, and what runs on the server itself.</td></tr>
+</table>
+<p>The server's operating system says which account calls. The role and the name in the audit log come from the project's list, not from what somebody's program says.</p>
+<h3>What is different with several people</h3>
+<ul>
+<li><strong>Traffic has a name.</strong> The column <strong>Person</strong> in History says whose listener a request came through (<code>person:bob</code> in a filter).</li>
+<li><strong>Nobody overwrites somebody else's work unseen.</strong> The second save of the same thing is refused, and the app offers <strong>Take theirs</strong> or <strong>Keep mine</strong>. It also says who else has the same thing open; <code>oxytalon who</code> lists it.</li>
+<li><strong>One agreed request rate.</strong> A lead can make a <a href="replay.html#pools">resource pool</a> the default, which every job then shares.</li>
+<li><strong>An agent of your own</strong> never gets more than your role, and only you or a lead decides on what it asks for. An agent that can run commands needs <a href="#agent-account">an account of its own</a>, tied to you with <code>--for bob</code>.</li>
+</ul>
+<h3>What it does not protect against</h3>
+<ul>
+<li>Whoever controls the daemon's account, or is administrator of the server, can read and change everything.</li>
+<li>Every account of the server can connect to a local port, so the name on proxied traffic is no proof of who sent it.</li>
+<li>People from other computers need a Linux or macOS server; a Windows one has entrances for its own accounts only.</li>
+</ul>
+<p>The details are in <a href="https://github.com/jkobierczynski/OxyTalon/blob/main/docs/FEATURES.md#people-of-a-team">the feature list</a>.</p>
 
 <div class="pager"><a href="extend.html">← Modules &amp; extensions</a><a href="reference.html">Next: Reference →</a></div>
 </main>

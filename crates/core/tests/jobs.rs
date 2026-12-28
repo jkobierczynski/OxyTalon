@@ -16,7 +16,7 @@ use oxytalon_core::jobs::{
 use oxytalon_core::pools::ResourcePool;
 use oxytalon_core::{Engine, EventKind, SystemScopeSource};
 use oxytalon_model::scope::SystemScope;
-use oxytalon_model::{ErrorCode, HttpVersion, Origin, Scope};
+use oxytalon_model::{ErrorCode, HttpVersion, Origin, Role, Scope};
 use oxytalon_net::Resolver;
 use oxytalon_store::{JobRecord, Store};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -1452,6 +1452,7 @@ fn pool(name: &str, concurrency: u32) -> ResourcePool {
         max_concurrency: concurrency,
         rate_per_s: 1000.0,
         description: String::new(),
+        default: false,
     }
 }
 
@@ -1701,4 +1702,115 @@ async fn an_agent_fuzz_with_a_library_source_is_resolved_before_approval() {
     let done = wait_done(&engine, job.id).await;
     assert_eq!(done.state, "done", "{:?}", done.message);
     assert_eq!(done.sent, count);
+}
+
+/// A pool that holds every job without one, at `rate` requests a second.
+fn team_pool(rate: f64) -> ResourcePool {
+    ResourcePool {
+        rate_per_s: rate,
+        default: true,
+        ..pool("team", 8)
+    }
+}
+
+/// A job of `n` requests that names no pool and asks for 1000 a second.
+fn greedy(port: u16, n: i64) -> FuzzSpec {
+    spec(
+        raw(port, "GET /?x=§p§ HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n"),
+        Attack::Sniper,
+        vec![PayloadSet::list(
+            (1..=n).map(|i| i.to_string().into_bytes()),
+        )],
+    )
+}
+
+#[tokio::test]
+async fn jobs_without_a_pool_stay_together_under_the_default_one() {
+    let (port, seen) = origin().await;
+    let dir = tempfile::tempdir().unwrap();
+    let engine = engine(dir.path(), port);
+    engine
+        .set_resource_pools(&me(), vec![team_pool(10.0)])
+        .unwrap();
+
+    // Two people start a job each, and each job asks for 1000 a second.
+    let tom = Origin::Member {
+        name: "tom".into(),
+        role: Role::Tester,
+    };
+    let a = engine.start_fuzz(&me(), greedy(port, 15)).unwrap();
+    let b = engine.start_fuzz(&tom, greedy(port, 15)).unwrap();
+    wait_done(&engine, a.id).await;
+    wait_done(&engine, b.id).await;
+    assert_eq!(seen.lock().unwrap().len(), 30);
+    // 30 requests at 10 a second, less what the bucket lets through at once.
+    let took = spread(&seen);
+    assert!(took >= Duration::from_millis(1700), "took {took:?}");
+
+    // A tool that sends one request after another is held to it too, though
+    // it never takes a slot.
+    seen.lock().unwrap().clear();
+    let look = oxytalon_core::discover::DiscoverSpec {
+        urls: vec![format!("http://127.0.0.1:{port}/")],
+        rate: 1000.0,
+        max_requests: 30,
+        ..Default::default()
+    };
+    let job = engine.start_discovery(&me(), look).unwrap();
+    wait_done(&engine, job.id).await;
+    let n = seen.lock().unwrap().len();
+    assert!(n >= 25, "{n} requests");
+    let took = spread(&seen);
+    assert!(took >= Duration::from_millis(1200), "took {took:?}");
+}
+
+#[tokio::test]
+async fn the_default_pool_never_makes_a_job_faster_and_is_felt_at_once() {
+    let (port, seen) = origin().await;
+    let dir = tempfile::tempdir().unwrap();
+    let engine = engine(dir.path(), port);
+    engine
+        .set_resource_pools(&me(), vec![team_pool(1000.0)])
+        .unwrap();
+    // The job's own limit is the lower one.
+    let mut slow = greedy(port, 10);
+    slow.limits.rate_per_s = 5.0;
+    slow.limits.concurrency = 1;
+    let job = engine.start_fuzz(&me(), slow).unwrap();
+    wait_done(&engine, job.id).await;
+    let took = spread(&seen);
+    assert!(took >= Duration::from_millis(900), "took {took:?}");
+
+    // A lead lowers the rate while a job runs, and that job slows down.
+    seen.lock().unwrap().clear();
+    engine
+        .set_resource_pools(&me(), vec![team_pool(20.0)])
+        .unwrap();
+    let job = engine.start_fuzz(&me(), greedy(port, 60)).unwrap();
+    while seen.lock().unwrap().len() < 22 {
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+    engine
+        .set_resource_pools(&me(), vec![team_pool(2.0)])
+        .unwrap();
+    let before = seen.lock().unwrap().len();
+    tokio::time::sleep(Duration::from_secs(2)).await;
+    let after = seen.lock().unwrap().len();
+    // At the old rate 40 more would have gone.
+    assert!(after - before <= 14, "{before} then {after}");
+    engine.control_job(&me(), job.id, JobOp::Cancel).unwrap();
+    wait_done(&engine, job.id).await;
+
+    // Nobody but a lead changes it.
+    for who in [
+        Origin::Member {
+            name: "tom".into(),
+            role: Role::Tester,
+        },
+        Origin::Agent("claude".into()),
+    ] {
+        let e = engine.set_resource_pools(&who, vec![]).unwrap_err();
+        assert_eq!(e.code, ErrorCode::PermissionDenied);
+    }
+    assert!(engine.resource_pools().unwrap().pools[0].pool.default);
 }

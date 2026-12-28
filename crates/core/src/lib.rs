@@ -631,6 +631,8 @@ pub struct Engine {
     /// every job on a pool draws from one concurrency and rate budget
     /// (`crate::pools`).
     pool_budgets: Mutex<std::collections::HashMap<String, Arc<fuzz_run::PoolBudget>>>,
+    /// The default pool's budget, which jobs without a pool stay under.
+    team: fuzz_run::Team,
     /// The passive scanner's queue, checks and counters.
     passive: scan::Passive,
     /// The modules and what they register.
@@ -876,6 +878,7 @@ impl Engine {
             workflow_debug: Mutex::new(workflow_debug::Sessions::default()),
             workflow_daily: Mutex::new(std::collections::HashMap::new()),
             pool_budgets: Mutex::new(std::collections::HashMap::new()),
+            team: fuzz_run::Team::default(),
             passive: scan::Passive::new(disabled_checks),
             workflow_hooks: Mutex::new(Arc::new(Vec::new())),
             workflow_triggers: Mutex::new(workflow_triggers::Runtime::default()),
@@ -920,6 +923,7 @@ impl Engine {
         engine.load_highlight_rules()?;
         // Before what asks who is on the list.
         engine.load_accounts()?;
+        engine.load_default_pool()?;
         engine.load_intercept_rules()?;
         engine.load_logging()?;
         engine.load_response_mods()?;

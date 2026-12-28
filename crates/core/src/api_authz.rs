@@ -988,6 +988,10 @@ async fn run(
                 _ = cancelled(ctl.clone()) => { was_cancelled = true; break; }
             }
         }
+        if !engine.team_turn(&ctl).await {
+            was_cancelled = true;
+            break;
+        }
         last_send = Instant::now();
 
         let loaded = flow_request(&engine, cell.flow_id);
@@ -1355,6 +1359,10 @@ async fn run(
                 _ = tokio::time::sleep(wait) => {}
                 _ = cancelled(ctl.clone()) => { was_cancelled = true; break; }
             }
+        }
+        if !engine.team_turn(&ctl).await {
+            was_cancelled = true;
+            break;
         }
         last_send = Instant::now();
         let _expected = plan.policy.expected(op, &cell.requester);

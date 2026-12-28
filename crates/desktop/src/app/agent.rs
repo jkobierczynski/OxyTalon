@@ -156,7 +156,7 @@ impl App {
             .state
             .approvals
             .iter()
-            .find(|a| a.id == id && a.state == "pending")
+            .find(|a| a.id == id && a.state == "pending" && a.not_yours.is_none())
             .map(|a| a.id)
             .filter(|_| self.agent.deciding.is_none())
     }
@@ -351,6 +351,7 @@ impl App {
         }
         let row = |ui: &mut egui::Ui, a: &pb::Approval, selected: bool| {
             let color = match a.state.as_str() {
+                "pending" if a.not_yours.is_some() => ui.visuals().weak_text_color(),
                 "pending" => AMBER,
                 "rejected" => RED,
                 _ if a.outcome.as_ref().is_some_and(|o| !o.ok) => RED,
@@ -364,7 +365,10 @@ impl App {
                 a.summary
             );
             ui.selectable_label(selected, RichText::new(text).monospace().color(color))
-                .on_hover_text(&a.summary)
+                .on_hover_text(match &a.not_yours {
+                    Some(why) if a.state == "pending" => format!("{}\n{why}", a.summary),
+                    _ => a.summary.clone(),
+                })
         };
         let decided: Vec<pb::Approval> = self.agent.state.decided().take(100).cloned().collect();
         let keys = crate::nav::ListNav::begin(
@@ -442,6 +446,10 @@ impl App {
             ui.label(RichText::new(format!("Over budget now: {w}")).color(AMBER));
         }
         match a.state.as_str() {
+            "pending" if a.not_yours.is_some() => {
+                let why = a.not_yours.as_deref().unwrap_or_default();
+                ui.label(RichText::new(format!("Not yours to decide: {why}.")).color(AMBER));
+            }
             "pending" => {
                 let busy = self.agent.deciding == Some(id);
                 ui.horizontal(|ui| {
