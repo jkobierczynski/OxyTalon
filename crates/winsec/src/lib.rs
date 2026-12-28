@@ -40,9 +40,13 @@
 #![warn(clippy::undocumented_unsafe_blocks)]
 
 #[cfg(windows)]
+mod confined;
+#[cfg(windows)]
 mod title_bar;
 #[cfg(windows)]
 mod win;
+#[cfg(windows)]
+pub use confined::{Confined, Holds};
 #[cfg(windows)]
 pub use title_bar::style_title_bars;
 #[cfg(windows)]

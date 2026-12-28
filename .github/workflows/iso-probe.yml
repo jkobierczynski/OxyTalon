@@ -1,0 +1,58 @@
+name: isolation probe (temporary)
+on:
+  push:
+    branches: [claude/project-thread-drzzji]
+permissions:
+  contents: read
+jobs:
+  windows:
+    runs-on: windows-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v5
+      - run: rustup show active-toolchain || rustup toolchain install
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo run -p oxytalon-cdp --example iso_probe
+  macos:
+    runs-on: macos-latest
+    timeout-minutes: 15
+    steps:
+      - run: |
+          C="/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"
+          "$C" --version; sw_vers
+          echo TOPSECRET > ~/secret.txt
+          printf '(version 1)\n(allow default)\n' > a.sb
+          printf '(version 1)\n(allow default)\n(deny file-read* (subpath "%s/Documents"))\n(deny file-read* (literal "%s/secret.txt"))\n' "$HOME" "$HOME" > b.sb
+          run() { echo "=== $*"; rm -rf /tmp/p; mkdir -p /tmp/p; ("$@" > out.txt 2> err.txt) & pid=$!; sleep 15; kill $pid 2>/dev/null; pkill -f user-data-dir=/tmp/p || true; head -c 600 out.txt; echo; echo --; head -12 err.txt; }
+          F=(--headless --user-data-dir=/tmp/p --no-first-run --enable-logging=stderr --dump-dom)
+          U='data:text/html,<body><script>document.write(6*7)</script>'
+          run "$C" "${F[@]}" "$U"
+          run sandbox-exec -f a.sb "$C" "${F[@]}" "$U"
+          run sandbox-exec -f b.sb "$C" "${F[@]}" "$U"
+          run sandbox-exec -f b.sb "$C" "${F[@]}" "file://$HOME/secret.txt"
+          run sandbox-exec -f b.sb "$C" --no-sandbox "${F[@]}" "$U"
+  ubuntu:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - run: |
+          sudo apt-get update -q >/dev/null; sudo apt-get install -y -q bubblewrap >/dev/null
+          sysctl kernel.apparmor_restrict_unprivileged_userns || true
+          ls /etc/apparmor.d | grep -i -E 'bwrap|chrome|userns' || true
+          C=$(readlink -f $(which google-chrome)); echo $C; google-chrome --version
+          D=$(dirname $C); mkdir -p /tmp/p
+          B=(bwrap --unshare-all --die-with-parent --new-session --clearenv --ro-bind /usr /usr --symlink usr/bin /bin --symlink usr/lib /lib --symlink usr/lib64 /lib64 --ro-bind-try /etc/fonts /etc/fonts --ro-bind-try /etc/ld.so.cache /etc/ld.so.cache --ro-bind-try /etc/alternatives /etc/alternatives --ro-bind-try /etc/ssl /etc/ssl --ro-bind $D $D --proc /proc --dev /dev --tmpfs /tmp --tmpfs /home --dir /home/u --setenv HOME /home/u --setenv PATH /usr/bin --bind /tmp/p /profile)
+          "${B[@]}" /usr/bin/id; echo rc $?
+          timeout 40 "${B[@]}" $D/chrome --headless --user-data-dir=/profile --no-first-run --enable-logging=stderr --dump-dom 'data:text/html,<body><script>document.write(6*7)</script>' 2>&1 | head -c 3000; echo
+          sudo dmesg | grep -i apparmor | tail -5 || true
+          echo "--- with the profile Ubuntu ships in apparmor-profiles"
+          sudo apt-get install -y -q apparmor-profiles >/dev/null; ls /usr/share/apparmor/extra-profiles | grep -i bwrap || true
+          if [ -f /usr/share/apparmor/extra-profiles/bwrap-userns-restrict ]; then cat /usr/share/apparmor/extra-profiles/bwrap-userns-restrict; sudo cp /usr/share/apparmor/extra-profiles/bwrap-userns-restrict /etc/apparmor.d/; sudo apparmor_parser -r /etc/apparmor.d/bwrap-userns-restrict; fi
+          "${B[@]}" /usr/bin/id; echo rc $?
+          timeout 40 "${B[@]}" $D/chrome --headless --user-data-dir=/profile --no-first-run --enable-logging=stderr --dump-dom 'data:text/html,<body><script>document.write(6*7)</script>' 2>&1 | head -c 3000; echo
+          sudo dmesg | grep -i apparmor | tail -5 || true
+          sudo rm -f /etc/apparmor.d/bwrap-userns-restrict; sudo aa-remove-unknown >/dev/null 2>&1 || true
+          echo "--- own profile: bwrap may, and everything it starts"
+          printf 'abi <abi/4.0>,\ninclude <tunables/global>\nprofile bwrap /usr/bin/bwrap flags=(unconfined) {\n  userns,\n}\n' | sudo tee /etc/apparmor.d/bwrap; sudo apparmor_parser -r /etc/apparmor.d/bwrap
+          "${B[@]}" /usr/bin/id; echo rc $?
+          timeout 40 "${B[@]}" $D/chrome --headless --user-data-dir=/profile --no-first-run --enable-logging=stderr --dump-dom 'data:text/html,<body><script>document.write(6*7)</script>' 2>&1 | head -c 3000; echo

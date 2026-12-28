@@ -3,7 +3,7 @@
 //! `OwnedHandle` and every LocalAlloc result a `LocalBox`, so nothing leaks
 //! on an error path.
 
-use std::ffi::{OsStr, c_void};
+use std::ffi::{OsStr, OsString, c_void};
 use std::fs::File;
 use std::io;
 use std::os::windows::ffi::OsStrExt;
@@ -25,14 +25,16 @@ use windows_sys::Win32::Security::Authorization::{
 use windows_sys::Win32::Security::{
     ACL, DACL_SECURITY_INFORMATION, GetSecurityDescriptorDacl, GetTokenInformation,
     OBJECT_SECURITY_INFORMATION, OWNER_SECURITY_INFORMATION, PROTECTED_DACL_SECURITY_INFORMATION,
-    PSECURITY_DESCRIPTOR, PSID, SECURITY_ATTRIBUTES, TOKEN_QUERY, TOKEN_USER, TokenUser,
+    PSECURITY_DESCRIPTOR, PSID, SECURITY_ATTRIBUTES, TOKEN_INFORMATION_CLASS, TOKEN_QUERY,
+    TOKEN_USER, TokenUser,
 };
 use windows_sys::Win32::System::Console::{ENABLE_ECHO_INPUT, GetConsoleMode, SetConsoleMode};
 use windows_sys::Win32::System::Pipes::GetNamedPipeServerProcessId;
 use windows_sys::Win32::System::Threading::{
-    CREATE_UNICODE_ENVIRONMENT, CreateProcessW, DeleteProcThreadAttributeList,
-    EXTENDED_STARTUPINFO_PRESENT, GetCurrentProcess, InitializeProcThreadAttributeList,
-    OpenProcess, OpenProcessToken, PROC_THREAD_ATTRIBUTE_HANDLE_LIST, PROCESS_INFORMATION,
+    CREATE_UNICODE_ENVIRONMENT, CreateProcessAsUserW, CreateProcessW,
+    DeleteProcThreadAttributeList, EXTENDED_STARTUPINFO_PRESENT, GetCurrentProcess,
+    InitializeProcThreadAttributeList, OpenProcess, OpenProcessToken,
+    PROC_THREAD_ATTRIBUTE_HANDLE_LIST, PROC_THREAD_ATTRIBUTE_JOB_LIST, PROCESS_INFORMATION,
     PROCESS_QUERY_LIMITED_INFORMATION, STARTF_USESTDHANDLES, STARTUPINFOEXW,
     UpdateProcThreadAttribute,
 };
@@ -42,12 +44,12 @@ pub use windows_sys::Win32::System::Threading::{
 };
 
 /// A NUL-terminated UTF-16 copy of `s`.
-fn wide(s: &OsStr) -> Vec<u16> {
+pub(crate) fn wide(s: &OsStr) -> Vec<u16> {
     s.encode_wide().chain(Some(0)).collect()
 }
 
 /// `BOOL` result to `io::Result`.
-fn check(ok: i32) -> io::Result<()> {
+pub(crate) fn check(ok: i32) -> io::Result<()> {
     if ok == 0 {
         Err(io::Error::last_os_error())
     } else {
@@ -56,7 +58,7 @@ fn check(ok: i32) -> io::Result<()> {
 }
 
 /// `WIN32_ERROR` result to `io::Result`.
-fn check_status(status: u32) -> io::Result<()> {
+pub(crate) fn check_status(status: u32) -> io::Result<()> {
     if status == 0 {
         Ok(())
     } else {
@@ -66,7 +68,7 @@ fn check_status(status: u32) -> io::Result<()> {
 
 /// Memory a Win32 function allocated with `LocalAlloc` and documents to be
 /// freed with `LocalFree`. Freed once, on drop.
-struct LocalBox(*mut c_void);
+pub(crate) struct LocalBox(pub(crate) *mut c_void);
 
 impl Drop for LocalBox {
     fn drop(&mut self) {
@@ -103,7 +105,7 @@ unsafe fn take_local_string(p: *mut u16) -> String {
 ///
 /// # Safety
 /// `sid` points to a valid SID that stays valid during the call.
-unsafe fn sid_string(sid: PSID) -> io::Result<String> {
+pub(crate) unsafe fn sid_string(sid: PSID) -> io::Result<String> {
     let mut s: *mut u16 = ptr::null_mut();
     // SAFETY: `sid` is valid (caller); `s` is a valid out pointer.
     check(unsafe { ConvertSidToStringSidW(sid, &mut s) })?;
@@ -134,10 +136,10 @@ pub fn grants_only_me(sddl: &str, protected: bool) -> io::Result<bool> {
 }
 
 /// A security descriptor allocated by Win32 (`LocalFree` on drop).
-struct SecurityDescriptor(LocalBox);
+pub(crate) struct SecurityDescriptor(LocalBox);
 
 impl SecurityDescriptor {
-    fn from_sddl(sddl: &str) -> io::Result<Self> {
+    pub(crate) fn from_sddl(sddl: &str) -> io::Result<Self> {
         let text = wide(OsStr::new(sddl));
         let mut sd: PSECURITY_DESCRIPTOR = ptr::null_mut();
         // SAFETY: `text` is NUL-terminated and outlives the call; `sd` is a
@@ -153,12 +155,12 @@ impl SecurityDescriptor {
         Ok(Self(LocalBox(sd)))
     }
 
-    fn as_ptr(&self) -> PSECURITY_DESCRIPTOR {
+    pub(crate) fn as_ptr(&self) -> PSECURITY_DESCRIPTOR {
         self.0.0
     }
 
     /// The DACL inside this descriptor (borrowed from it).
-    fn dacl(&self) -> io::Result<*mut ACL> {
+    pub(crate) fn dacl(&self) -> io::Result<*mut ACL> {
         let (mut present, mut defaulted) = (0, 0);
         let mut dacl: *mut ACL = ptr::null_mut();
         // SAFETY: the descriptor is valid while `self` lives; the out
@@ -223,35 +225,36 @@ fn handle_descriptor(
     Ok((sd, owner))
 }
 
-/// An access token's user SID.
-fn token_user(token: &OwnedHandle) -> io::Result<String> {
+/// One class of an access token's information, in a buffer aligned for the
+/// structures these calls return (they hold pointers into it).
+pub(crate) fn token_info(
+    token: &OwnedHandle,
+    class: TOKEN_INFORMATION_CLASS,
+) -> io::Result<Vec<u64>> {
     let mut len = 0u32;
     // SAFETY: a size query: null buffer with length 0 is documented; `len`
     // is a valid out pointer. It fails with ERROR_INSUFFICIENT_BUFFER.
-    unsafe {
-        GetTokenInformation(
-            token.as_raw_handle(),
-            TokenUser,
-            ptr::null_mut(),
-            0,
-            &mut len,
-        )
-    };
+    unsafe { GetTokenInformation(token.as_raw_handle(), class, ptr::null_mut(), 0, &mut len) };
     if len == 0 {
         return Err(io::Error::last_os_error());
     }
-    // u64 elements: aligned for TOKEN_USER (pointers).
     let mut buf = vec![0u64; (len as usize).div_ceil(8)];
     // SAFETY: `buf` has at least `len` writable bytes, suitably aligned.
     check(unsafe {
         GetTokenInformation(
             token.as_raw_handle(),
-            TokenUser,
+            class,
             buf.as_mut_ptr().cast(),
             len,
             &mut len,
         )
     })?;
+    Ok(buf)
+}
+
+/// An access token's user SID.
+fn token_user(token: &OwnedHandle) -> io::Result<String> {
+    let buf = token_info(token, TokenUser)?;
     // SAFETY: on success `buf` starts with an initialised TOKEN_USER.
     let sid = unsafe { (*buf.as_ptr().cast::<TOKEN_USER>()).User.Sid };
     // SAFETY: the SID points into `buf`, which outlives this call.
@@ -409,30 +412,37 @@ pub fn restrict_to_owner(path: &Path, container: bool) -> io::Result<Option<Stri
     Ok(Some(before))
 }
 
-/// A process attribute list holding one attribute: the handles a new
-/// process may inherit. Owns the handle array it points to.
+/// A process attribute list: the handles a new process may inherit and, for
+/// a confined one, the job it is born in. Owns the arrays it points to.
 struct HandleList {
     buf: Vec<u64>,
     handles: Box<[HANDLE]>,
+    jobs: Box<[HANDLE]>,
 }
 
 impl HandleList {
-    fn new(handles: Box<[HANDLE]>) -> io::Result<Self> {
+    /// `job` must stay open while the list is used.
+    fn new(handles: Box<[HANDLE]>, job: Option<HANDLE>) -> io::Result<Self> {
+        let count = 1 + u32::from(job.is_some());
         let mut size = 0usize;
         // SAFETY: a size query: a null list is documented; it fails with
         // ERROR_INSUFFICIENT_BUFFER and sets `size`.
-        unsafe { InitializeProcThreadAttributeList(ptr::null_mut(), 1, 0, &mut size) };
+        unsafe { InitializeProcThreadAttributeList(ptr::null_mut(), count, 0, &mut size) };
         if size == 0 {
             return Err(io::Error::last_os_error());
         }
         let mut buf = vec![0u64; size.div_ceil(8)];
         // SAFETY: `buf` has at least `size` writable bytes, 8-aligned.
         check(unsafe {
-            InitializeProcThreadAttributeList(buf.as_mut_ptr().cast(), 1, 0, &mut size)
+            InitializeProcThreadAttributeList(buf.as_mut_ptr().cast(), count, 0, &mut size)
         })?;
         // From here on, Drop deletes the initialised list.
-        let list = Self { buf, handles };
-        // SAFETY: the list is initialised for one attribute; the handle array
+        let list = Self {
+            buf,
+            handles,
+            jobs: job.into_iter().collect(),
+        };
+        // SAFETY: the list is initialised for `count` attributes; the handle array
         // is boxed (stable address) and owned by `list`, so it stays valid
         // as long as the list, as UpdateProcThreadAttribute requires.
         check(unsafe {
@@ -446,6 +456,20 @@ impl HandleList {
                 ptr::null(),
             )
         })?;
+        if !list.jobs.is_empty() {
+            // SAFETY: as above, for the second attribute and the job array.
+            check(unsafe {
+                UpdateProcThreadAttribute(
+                    list.as_ptr(),
+                    0,
+                    PROC_THREAD_ATTRIBUTE_JOB_LIST as usize,
+                    list.jobs.as_ptr().cast(),
+                    size_of_val(&*list.jobs),
+                    ptr::null_mut(),
+                    ptr::null(),
+                )
+            })?;
+        }
         Ok(list)
     }
 
@@ -492,7 +516,7 @@ pub fn spawn_detached(
     stderr: &File,
     creation_flags: u32,
 ) -> io::Result<u32> {
-    let args: Vec<std::ffi::OsString> = args.iter().map(|a| (*a).to_owned()).collect();
+    let args: Vec<OsString> = args.iter().map(|a| (*a).to_owned()).collect();
     spawn_with_handles(
         program,
         |_| args,
@@ -509,10 +533,56 @@ pub fn spawn_detached(
 /// keep their value), in the order of `extra`. Nothing else is inherited.
 pub fn spawn_with_handles(
     program: &Path,
-    args: impl FnOnce(&[usize]) -> Vec<std::ffi::OsString>,
+    args: impl FnOnce(&[usize]) -> Vec<OsString>,
     stdio: [BorrowedHandle<'_>; 3],
     extra: &[BorrowedHandle<'_>],
     creation_flags: u32,
+) -> io::Result<u32> {
+    spawn_as(program, args, stdio, extra, creation_flags, None)
+}
+
+/// The token and the job of a confined process, and the variables of our
+/// environment it gets another value for (`None`: does not get).
+pub(crate) struct As<'a> {
+    pub(crate) token: &'a OwnedHandle,
+    pub(crate) job: &'a OwnedHandle,
+    pub(crate) env: &'a [(&'a str, Option<&'a OsStr>)],
+}
+
+/// This process's environment with `changes`, as `CreateProcessW` takes it:
+/// `NAME=value` strings in the order of their names, each NUL-terminated,
+/// and one more NUL.
+fn environment(changes: &[(&str, Option<&OsStr>)]) -> Vec<u16> {
+    let mut vars: std::collections::BTreeMap<String, (OsString, OsString)> = std::env::vars_os()
+        .map(|(k, v)| (k.to_string_lossy().to_uppercase(), (k, v)))
+        .collect();
+    for (k, v) in changes {
+        vars.remove(&k.to_uppercase());
+        if let Some(v) = v {
+            vars.insert(k.to_uppercase(), ((*k).into(), (*v).to_owned()));
+        }
+    }
+    let mut block = Vec::new();
+    for (k, v) in vars.values() {
+        block.extend(k.encode_wide());
+        block.push(u16::from(b'='));
+        block.extend(v.encode_wide());
+        block.push(0);
+    }
+    if block.is_empty() {
+        block.push(0);
+    }
+    block.push(0);
+    block
+}
+
+pub(crate) fn spawn_as(
+    program: &Path,
+    args: impl FnOnce(&[usize]) -> Vec<OsString>,
+    stdio: [BorrowedHandle<'_>; 3],
+    extra: &[BorrowedHandle<'_>],
+    creation_flags: u32,
+    confined: Option<As<'_>>,
 ) -> io::Result<u32> {
     // Distinct duplicates (the same file may be given twice, and a handle
     // list must not repeat a handle), closed when this function returns.
@@ -538,7 +608,8 @@ pub fn spawn_with_handles(
         .chain(extra.iter())
         .map(|h| h.as_raw_handle())
         .collect();
-    let list = HandleList::new(raw)?;
+    let list = HandleList::new(raw, confined.as_ref().map(|c| c.job.as_raw_handle()))?;
+    let env = confined.as_ref().map(|c| environment(c.env));
 
     let mut si = STARTUPINFOEXW::default();
     si.StartupInfo.cb = size_of::<STARTUPINFOEXW>() as u32;
@@ -548,27 +619,49 @@ pub fn spawn_with_handles(
     si.StartupInfo.hStdError = stdio[2].as_raw_handle();
     si.lpAttributeList = list.as_ptr();
     let mut pi = PROCESS_INFORMATION::default();
-    // SAFETY: `app` and `command` are NUL-terminated and outlive the call
-    // (`command` is mutable, as CreateProcessW requires); `si` is a valid
-    // STARTUPINFOEXW (cb set, EXTENDED_STARTUPINFO_PRESENT passed) whose
-    // attribute list and std handles stay valid during the call; null
-    // environment and directory mean "inherit"; `pi` is a valid out pointer.
-    // bInheritHandles is TRUE but limited by the handle list to `stdio` and
-    // `extra`.
-    check(unsafe {
-        CreateProcessW(
-            app.as_ptr(),
-            command.as_mut_ptr(),
-            ptr::null(),
-            ptr::null(),
-            1,
-            creation_flags | EXTENDED_STARTUPINFO_PRESENT | CREATE_UNICODE_ENVIRONMENT,
-            ptr::null(),
-            ptr::null(),
-            &raw const si.StartupInfo,
-            &mut pi,
-        )
-    })?;
+    let flags = creation_flags | EXTENDED_STARTUPINFO_PRESENT | CREATE_UNICODE_ENVIRONMENT;
+    let env_ptr = env.as_ref().map_or(ptr::null(), |e| e.as_ptr().cast());
+    let started = match &confined {
+        // SAFETY: `app` and `command` are NUL-terminated and outlive the call
+        // (`command` is mutable, as CreateProcessW requires); `si` is a valid
+        // STARTUPINFOEXW (cb set, EXTENDED_STARTUPINFO_PRESENT passed) whose
+        // attribute list and std handles stay valid during the call; null
+        // environment and directory mean "inherit"; `pi` is a valid out
+        // pointer. bInheritHandles is TRUE but limited by the handle list to
+        // `stdio` and `extra`.
+        None => unsafe {
+            CreateProcessW(
+                app.as_ptr(),
+                command.as_mut_ptr(),
+                ptr::null(),
+                ptr::null(),
+                1,
+                flags,
+                env_ptr,
+                ptr::null(),
+                &raw const si.StartupInfo,
+                &mut pi,
+            )
+        },
+        // SAFETY: as above; the token is a primary token we own, open during
+        // the call, and the environment a block that ends in two NULs.
+        Some(c) => unsafe {
+            CreateProcessAsUserW(
+                c.token.as_raw_handle(),
+                app.as_ptr(),
+                command.as_mut_ptr(),
+                ptr::null(),
+                ptr::null(),
+                1,
+                flags,
+                env_ptr,
+                ptr::null(),
+                &raw const si.StartupInfo,
+                &mut pi,
+            )
+        },
+    };
+    check(started)?;
     // SAFETY: on success both handles are new and owned by nobody else;
     // they are closed here (the process keeps running).
     drop(unsafe {
