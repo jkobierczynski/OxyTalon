@@ -207,6 +207,7 @@ mod tests {
         const UNIX_ONLY: &[&str] = &[
             "browser/src/holder.rs",
             "cdp/src/profile.rs",
+            "core/src/accounts.rs",
             "oxytalon/src/lock.rs",
             "oxytalon/src/main.rs",
             // Its Windows part is a test, with a console of its own.
