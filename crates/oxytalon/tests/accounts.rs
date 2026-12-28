@@ -124,12 +124,7 @@ impl Lab {
     }
 
     fn agent(&self, address: &str, lines: &[Value], answers: usize) -> Ran {
-        let mut all = vec![
-            json!({ "jsonrpc": "2.0", "id": "hello", "method": "initialize", "params": {
-            "protocolVersion": "2025-11-25", "capabilities": {},
-            "clientInfo": { "name": "somebody-else", "version": "1" },
-        } }),
-        ];
+        let mut all = vec![hello()];
         all.extend_from_slice(lines);
         self.other(&self.bin, &["agent-connect", address], &all, answers)
     }
@@ -151,6 +146,14 @@ fn copy_program(from: &Path, to: &Path) {
     } else {
         std::fs::copy(from, to).unwrap();
     }
+}
+
+/// The first message of an MCP client.
+fn hello() -> Value {
+    json!({ "jsonrpc": "2.0", "id": "hello", "method": "initialize", "params": {
+        "protocolVersion": "2025-11-25", "capabilities": {},
+        "clientInfo": { "name": "somebody-else", "version": "1" },
+    } })
 }
 
 impl Drop for Lab {
@@ -567,6 +570,41 @@ fn a_persons_account_gets_its_role_and_nothing_else() {
         assert_ne!(r.code, 0, "{args:?}: {} {}", r.out, r.err);
     }
 
+    // Their own agent works as theirs, and they decide on what it asks for.
+    let mcp = |lines: &[Value]| {
+        let mut all = vec![hello()];
+        all.extend_from_slice(lines);
+        let args = ["--entrance", &address, "mcp", "--agent-name", "claude"];
+        lab.other(&lab.bin, &args, &all, all.len())
+    };
+    let r = mcp(&[
+        Lab::call(1, "status", json!({})),
+        Lab::call(
+            2,
+            "note_add",
+            json!({ "title": "seen", "text": "by claude" }),
+        ),
+        Lab::call(3, "note_delete", json!({ "id": 1, "wait_s": 0 })),
+        Lab::call(
+            4,
+            "module_set",
+            json!({ "id": "discover", "enabled": true }),
+        ),
+    ]);
+    assert!(r.out.contains("agent:bob/claude"), "{} {}", r.out, r.err);
+    assert!(r.out.contains("a tester"), "{} {}", r.out, r.err);
+    let waiting = lab.ok(&["approvals", "list"]);
+    let waiting = waiting["approvals"].as_array().unwrap();
+    assert_eq!(waiting.len(), 1, "{waiting:?} {} {}", r.out, r.err);
+    assert_eq!(waiting[0]["actor"], "agent:bob/claude");
+    let id = waiting[0]["id"].to_string();
+    let r = bob(&address, &["approvals", "approve", &id]);
+    assert_eq!(r.code, 0, "{} {}", r.out, r.err);
+    let log = lab.ok(&["audit"]);
+    let gone = log["entries"].as_array().unwrap().iter();
+    let mut gone = gone.filter(|e| e["action"] == "note.delete");
+    assert_eq!(gone.next().unwrap()["actor"], "agent:bob/claude", "{log}");
+
     // A lead decides on agents. The daemon stays the owner's.
     let address = allow("lead");
     let r = bob(&address, &policy);
@@ -576,6 +614,53 @@ fn a_persons_account_gets_its_role_and_nothing_else() {
     lab.ok(&["accounts", "rm", &lab.account]);
     let r = bob(&address, &["status"]);
     assert_ne!(r.code, 0, "{} {}", r.out, r.err);
+}
+
+/// An agent with an account of its own that works for a person: it has their
+/// role behind its own entrance, and leaves with them.
+#[test]
+fn an_agents_account_can_belong_to_a_person() {
+    let Some(lab) = Lab::start("for") else {
+        return;
+    };
+    // An account every machine has, for the person.
+    let person = if cfg!(windows) { "Guest" } else { "nobody" };
+    let bob_is = |role: &str| {
+        lab.ok(&["accounts", "allow", person, "--name", "bob", "--role", role]);
+    };
+    let agent = ["accounts", "allow", &lab.account, "--name", "claude"];
+    let of_bob = [&agent[..], &["--for", "bob"]].concat();
+    // Nobody of that name yet.
+    let (code, v) = lab.owner(&of_bob);
+    assert_ne!(code, 0, "{v}");
+    bob_is("tester");
+    let (code, v) = lab.owner(&[&of_bob[..], &["--role", "tester"]].concat());
+    assert_ne!(code, 0, "{v}");
+    let a = lab.ok(&of_bob);
+    assert_eq!(a["person"], "bob", "{a}");
+    let address = a["address"].as_str().unwrap().to_string();
+
+    let add = |id| Lab::call(id, "note_add", json!({ "title": "n", "text": "x" }));
+    let notes = || {
+        let v = lab.ok(&["notes", "list"]);
+        v["notes"].as_array().unwrap().len()
+    };
+    let r = lab.agent(&address, &[Lab::call(1, "status", json!({})), add(2)], 3);
+    assert!(r.out.contains("agent:bob/claude"), "{} {}", r.out, r.err);
+    assert_eq!(notes(), 1, "{} {}", r.out, r.err);
+    // Its entrance is for MCP, whoever it works for.
+    let r = lab.other(&lab.bin, &["--entrance", &address, "status"], &[], 0);
+    assert_ne!(r.code, 0, "{} {}", r.out, r.err);
+
+    bob_is("viewer");
+    let r = lab.agent(&address, &[add(1)], 2);
+    assert_eq!(notes(), 1, "{} {}", r.out, r.err);
+    assert!(r.out.contains("a viewer"), "{} {}", r.out, r.err);
+
+    lab.ok(&["accounts", "rm", person]);
+    assert!(lab.accounts().is_empty());
+    let r = lab.agent(&address, &[Lab::call(1, "status", json!({}))], 2);
+    assert!(!r.out.contains("serverInfo"), "{}", r.out);
 }
 
 #[test]
@@ -912,6 +997,7 @@ fn an_entrance_is_for_its_account_and_ends_with_it() {
 #[cfg(unix)]
 #[test]
 fn a_person_opens_the_project_over_ssh() {
+    use std::io::{BufRead, BufReader, Write};
     use std::os::unix::fs::PermissionsExt;
     use std::os::unix::net::UnixListener;
 
@@ -985,14 +1071,24 @@ cd / && exec sudo -n -u "$who" -- /bin/sh -c "$1"
 
     desktop_at_an_entrance(&lab, &ssh, &url);
 
+    // So does their agent, which is recorded as theirs.
+    let mut mcp = command(&url, &["mcp", "--agent-name", "claude"])
+        .stdin(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    let mut to = mcp.stdin.take().unwrap();
+    let mut from = BufReader::new(mcp.stdout.take().unwrap()).lines();
+    for m in [hello(), Lab::call(1, "status", json!({}))] {
+        writeln!(to, "{m}").unwrap();
+    }
+    let answers: Vec<String> = from.by_ref().take(2).map(Result::unwrap).collect();
+    drop(to);
+    mcp.wait().unwrap();
+    assert!(answers[1].contains("agent:bob/claude"), "{answers:?}");
+
     // What is the owner's stays the owner's, before ssh is even asked.
-    for args in [
-        &["init"][..],
-        &["stop"],
-        &["mcp"],
-        &["bridge"],
-        &["lock", "status"],
-    ] {
+    for args in [&["init"][..], &["stop"], &["bridge"], &["lock", "status"]] {
         let (code, out) = run(&url, args);
         assert_ne!(code, 0, "{args:?}: {out}");
         assert!(out.contains("through an entrance"), "{args:?}: {out}");

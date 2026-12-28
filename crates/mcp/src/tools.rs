@@ -460,7 +460,7 @@ fn base_tools() -> Vec<Tool> {
         ro(
             "intercept_list",
             "Intercept queue",
-            "The intercept settings (on/off, filter, responses, websockets) and the messages held now, oldest first. A held message waits until forwarded or dropped. WebSocket messages (websocket=true) go to_server or to_client; method is their opcode. In a team, each person has an Intercept of their own; you get the shared one, the only one you can change, unless you name a person.",
+            "The intercept settings (on/off, filter, responses, websockets) and the messages held now, oldest first. A held message waits until forwarded or dropped. WebSocket messages (websocket=true) go to_server or to_client; method is their opcode. In a team, each person has an Intercept of their own. You get the one you can change, your person's when you work for one of them and else the shared one, unless you name a person.",
             obj(
                 json!({
                     "person": { "type": "string", "description": "Look at the Intercept of this person of the team." }
@@ -1893,13 +1893,13 @@ async fn status(ctx: &Ctx) -> R {
         .into_inner()
         .approvals
         .into_iter()
-        .filter(|a| a.actor == ctx.actor())
+        .filter(|a| a.actor == s.caller)
         .map(|a| a.id)
         .collect::<Vec<_>>();
     let used = p
         .usage
         .iter()
-        .find(|u| u.agent == ctx.actor())
+        .find(|u| u.agent == s.caller)
         .map_or(0, |u| u.requests_last_hour);
     Ok(json!({
         "project": s.project,
@@ -1916,7 +1916,7 @@ async fn status(ctx: &Ctx) -> R {
             "a_person_can_unlock_it": k.can_ask || k.needs_passphrase,
         })),
         "agent": {
-            "you": ctx.actor(),
+            "you": s.caller,
             "mode": p.mode,
             "meaning": if p.mode == "ask" {
                 "sending traffic and changing state need a person's approval; reads are free"
@@ -3465,6 +3465,8 @@ async fn flows_mark(ctx: &Ctx, a: &Args<'_>) -> R {
 }
 
 async fn approval_status(ctx: &Ctx, a: &Args<'_>) -> R {
+    let me = ctx.client().status(ctx.req(pb::StatusRequest {})).await?;
+    let me = me.into_inner().caller;
     match a.uint("id")? {
         Some(id) => {
             let wait = match a.uint("wait_s")? {
@@ -3476,7 +3478,7 @@ async fn approval_status(ctx: &Ctx, a: &Args<'_>) -> R {
                 .get_approval(ctx.req(pb::GetApprovalRequest { id }))
                 .await?
                 .into_inner();
-            if ap.actor != ctx.actor() {
+            if ap.actor != me {
                 return Err(ToolError {
                     code: "not_found".into(),
                     message: format!("approval {id} is not yours"),
@@ -3496,7 +3498,7 @@ async fn approval_status(ctx: &Ctx, a: &Args<'_>) -> R {
                 .approvals;
             let mine: Vec<Value> = all
                 .iter()
-                .filter(|x| x.actor == ctx.actor())
+                .filter(|x| x.actor == me)
                 .take(50)
                 .map(approval_json)
                 .collect();

@@ -282,6 +282,7 @@ mod tests {
             role: Default::default(),
             name: "x".into(),
             hosts: Vec::new(),
+            person: None,
         };
         let dir = tempfile::tempdir().unwrap();
         let old = bind(dir.path(), &own, &a).unwrap();
@@ -307,6 +308,7 @@ mod tests {
             role: Default::default(),
             name: "x".into(),
             hosts: Vec::new(),
+            person: None,
         };
         let other = (own ^ 0x4000_0000).to_string();
         let dir = std::path::PathBuf::from(format!("/tmp/oxytalon-{other}"));

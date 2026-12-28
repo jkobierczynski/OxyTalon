@@ -1803,11 +1803,7 @@ fn project_label(cli: &Cli) -> String {
 /// project's files or the owner's own channel.
 fn works_at_entrance(cmd: &Command, over_ssh: bool) -> bool {
     match cmd {
-        Command::Init(_)
-        | Command::Daemon
-        | Command::Stop
-        | Command::Mcp { .. }
-        | Command::Lock(_) => false,
+        Command::Init(_) | Command::Daemon | Command::Stop | Command::Lock(_) => false,
         // The other end of `over_ssh`.
         Command::Bridge => !over_ssh,
         // They use the proxy, which is on the daemon's machine.
@@ -2065,10 +2061,10 @@ async fn run(cli: Cli, out: &Output) -> Result<ExitCode, Error> {
     let over_ssh = cli.remote.as_ref().is_some_and(|u| u.entrance().is_some());
     if (cli.entrance.is_some() || over_ssh) && !works_at_entrance(&cli.command, over_ssh) {
         return Err(Error::invalid(if over_ssh {
-            "init, daemon, stop, bridge, mcp, lock and accounts setup|check|delete are for the \
+            "init, daemon, stop, bridge, lock and accounts setup|check|delete are for the \
              account that the project belongs to; they do not work through an entrance"
         } else {
-            "init, daemon, stop, mcp, browser, lock, proxy forward and accounts \
+            "init, daemon, stop, browser, lock, proxy forward and accounts \
              setup|check|delete do not work with --entrance"
         }));
     }

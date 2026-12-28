@@ -508,6 +508,18 @@ pub enum Action {
 }
 
 impl Action {
+    /// The lowest role of the project with which a person may do this, and so
+    /// have an agent of theirs do it: what the API asks of people themselves
+    /// for the calls that end here.
+    fn needs(&self) -> Role {
+        match self {
+            Action::ModuleSet { .. }
+            | Action::ExtensionSet { .. }
+            | Action::TemplateDirsSet { .. } => Role::Lead,
+            _ => Role::Tester,
+        }
+    }
+
     /// Whether a person decides on this in every policy mode: what hides a
     /// finding, stops a check, switches features or deletes work. A target's
     /// text could talk an agent into it, and the person would not notice.
@@ -1228,13 +1240,79 @@ impl Engine {
             dir.as_deref()
                 .is_some_and(|d| crate::import::is_inside(d, f))
         };
-        if !matches!(actor, Origin::Agent(_)) || files.iter().all(free) {
+        // The files of a person's agent may be on another computer than the
+        // folder is.
+        let allowed = match actor.person() {
+            Some(_) => files.is_empty(),
+            None => files.iter().all(free),
+        };
+        if !matches!(actor, Origin::Agent(_)) || allowed {
             let r = self.import_api(actor, spec).await?;
             return Ok(Performed::Done(Outcome::Imported(Box::new(r))));
         }
         self.require_module("import")?;
         let spec = Box::new(spec);
         self.perform(actor, Action::ApiImport { spec, files }).await
+    }
+
+    /// An agent that works for a person does nothing that the person may not
+    /// do now, whatever they could do when it asked.
+    fn within_person(&self, actor: &Origin, action: &Action) -> Result<(), Error> {
+        let (Origin::Agent(_), Some(person)) = (actor, actor.person()) else {
+            return Ok(());
+        };
+        let role = self.person_role(person)?;
+        let needs = action.needs();
+        if role < needs {
+            return Err(Error::permission_denied(format!(
+                "this agent works for {person}, a {role}: that needs the role {needs} in this \
+                 project"
+            )));
+        }
+        Ok(())
+    }
+
+    /// Whether `actor` may decide on `approval`: a lead on every one, a
+    /// tester on those of their own agents.
+    fn may_decide(actor: &Origin, approval: &Approval, what: &str) -> Result<(), Error> {
+        person_only(actor, Role::Tester, what)?;
+        let agent = crate::jobs::parse_actor(&approval.actor);
+        if approval.trigger.is_none()
+            && actor.person().is_some()
+            && actor.person() == agent.person()
+        {
+            return Ok(());
+        }
+        human_only(actor, &format!("{what} that agents of others ask for"))
+    }
+
+    /// The list of people changed: what an agent asked for or runs that its
+    /// person may not have it do any more, ends.
+    pub(crate) fn end_agents_of_gone(&self, actor: &Origin) {
+        let pending: Vec<u64> = {
+            let state = self.agents();
+            let over = |e: &&Entry| {
+                let agent = crate::jobs::parse_actor(&e.approval.actor);
+                e.approval.state == ApprovalState::Pending
+                    && e.action
+                        .as_ref()
+                        .is_some_and(|a| self.within_person(&agent, a).is_err())
+            };
+            state
+                .queue
+                .values()
+                .filter(over)
+                .map(|e| e.approval.id)
+                .collect()
+        };
+        let why = "the person this agent works for may not do this any more";
+        for id in pending {
+            let _ = self.reject(actor, id, why);
+        }
+        self.cancel_agent_jobs(why, |a| {
+            a.person()
+                .is_some_and(|p| self.person_role(p).map_or(true, |r| r < Role::Tester))
+        });
     }
 
     /// The kill switch: refuse every agent call from now on and reject
@@ -1261,7 +1339,7 @@ impl Engine {
             r => format!("agents were stopped (kill switch): {r}"),
         };
         self.reject_all_pending(actor, &why);
-        self.cancel_agent_jobs(&why);
+        self.cancel_agent_jobs(&why, |_| true);
         Ok(view)
     }
 
@@ -1293,6 +1371,7 @@ impl Engine {
         let Origin::Agent(_) = actor else {
             return self.execute(actor, action).await.map(Performed::Done);
         };
+        self.within_person(actor, &action)?;
         // An extension command's class is its manifest's risk; a read
         // command runs like any read-only call.
         if let Action::ExtensionCommand(spec) = &mut action {
@@ -1808,7 +1887,11 @@ impl Engine {
             ),
             Action::InterceptSet(s) => (
                 format!(
-                    "turn intercept {}{}",
+                    "turn {} {}{}",
+                    match crate::proxy::own_person(actor) {
+                        Some(p) => format!("the Intercept of {p}"),
+                        None => "intercept".into(),
+                    },
                     if s.enabled { "on" } else { "off" },
                     s.filter
                         .as_deref()
@@ -1832,7 +1915,7 @@ impl Engine {
                         "forwarding decoded needs the edited message (head and decoded body)",
                     ));
                 }
-                let item = self.shared_item(*id)?;
+                let item = self.agents_item(actor, *id)?;
                 target = Some(format!("{}://{}:{}", item.scheme, item.host, item.port));
                 let bytes = raw.clone().unwrap_or_else(|| item.raw.clone());
                 let what = match (raw.is_some(), decoded) {
@@ -1866,7 +1949,7 @@ impl Engine {
                 )
             }
             Action::InterceptDrop { id } => {
-                let item = self.shared_item(*id)?;
+                let item = self.agents_item(actor, *id)?;
                 target = Some(format!("{}://{}:{}", item.scheme, item.host, item.port));
                 let s = format!(
                     "drop held {} #{id} to {}: {}",
@@ -2627,7 +2710,7 @@ impl Engine {
             Action::InterceptRelease { ids, drop } => {
                 let items = ids
                     .iter()
-                    .map(|id| self.shared_item(*id))
+                    .map(|id| self.agents_item(actor, *id))
                     .collect::<Result<Vec<_>, _>>()?;
                 let lines: Vec<String> = items
                     .iter()
@@ -3099,9 +3182,11 @@ impl Engine {
     /// agent (the agent stays the actor of what it causes; the approval is
     /// audited with the approver). Budget and kill switch still apply, and
     /// scope is checked as for any send. Returns the decided approval with
-    /// its outcome.
+    /// its outcome. A tester approves what their own agents ask for, a lead
+    /// everything.
     pub async fn approve(self: &Arc<Self>, actor: &Origin, id: u64) -> Result<Approval, Error> {
-        human_only(actor, "approve actions")?;
+        person_only(actor, Role::Tester, "approve actions")?;
+        Self::may_decide(actor, &self.approval(id)?, "approve actions")?;
         // What it replaces may be another version by now than the one the
         // agent and the person looked at.
         let replaces = self
@@ -3134,6 +3219,10 @@ impl Engine {
                     ErrorCode::Conflict,
                     format!("approval {id} is already {}", e.approval.state.as_str()),
                 ));
+            }
+            if let Some(action) = &e.action {
+                let agent = crate::jobs::parse_actor(&e.approval.actor);
+                self.within_person(&agent, action)?;
             }
             // Take the budget before the approval is decided: a send that no
             // longer fits (other sends used the budget while it waited, or
@@ -3225,7 +3314,8 @@ impl Engine {
     pub fn reject(&self, actor: &Origin, id: u64, reason: &str) -> Result<Approval, Error> {
         let actor = &lock::plain(actor);
         if !lock::is_locked(actor) {
-            human_only(actor, "reject actions")?;
+            person_only(actor, Role::Tester, "reject actions")?;
+            Self::may_decide(actor, &self.approval(id)?, "reject actions")?;
         }
         let done = {
             let mut a = self.agents();

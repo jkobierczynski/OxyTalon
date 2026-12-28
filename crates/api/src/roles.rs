@@ -195,6 +195,9 @@ pub(crate) const VIEWER: &[&str] = &[
 
 /// Sends to targets, or changes findings, notes and the like.
 pub(crate) const TESTER: &[&str] = &[
+    // For their own agents only, which `Engine::approve` looks at.
+    "Approve",
+    "Reject",
     "ExtensionGenerate",
     "RunExtensionCommand",
     "RecordBrowserLaunch",
@@ -354,8 +357,6 @@ pub(crate) const LEAD: &[&str] = &[
     "AllowAccount",
     "RemoveAccount",
     "ChangeAccountHosts",
-    "Approve",
-    "Reject",
     "SetBrowserCrawlSettings",
     "SetMessagePanes",
     "ForgetSecrets",

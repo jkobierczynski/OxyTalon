@@ -210,6 +210,7 @@ mod tests {
             role: Role::Agent,
             name: "agent".into(),
             hosts: hosts.iter().map(|h| h.to_string()).collect(),
+            person: None,
         }
     }
 

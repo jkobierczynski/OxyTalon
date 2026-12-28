@@ -96,14 +96,19 @@ pub struct Account {
     /// `HOST:PORT` or `*.SUFFIX:PORT`. Nothing else: empty is none.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub hosts: Vec<String>,
+    /// For an agent, the person of this list it works for: it has no more
+    /// rights than they have, and leaves the list with them.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub person: Option<String>,
 }
 
 impl Account {
     /// Who a call through this account's entrance is made by.
     pub fn caller(&self) -> Origin {
-        match self.role.person() {
-            None => Origin::Agent(self.name.clone()),
-            Some(role) => Origin::Member {
+        match (self.role.person(), &self.person) {
+            (None, Some(person)) => Origin::agent_of(person, &self.name),
+            (None, None) => Origin::Agent(self.name.clone()),
+            (Some(role), _) => Origin::Member {
                 name: self.name.clone(),
                 role,
             },
@@ -161,6 +166,17 @@ impl Engine {
         self.accounts.live.borrow().clone()
     }
 
+    /// What `person` may do now, by the list.
+    pub fn person_role(&self, person: &str) -> Result<oxytalon_model::Role, Error> {
+        let list = self.accounts.live.borrow();
+        let row = list.iter().find(|a| a.name == person);
+        row.and_then(|a| a.role.person()).ok_or_else(|| {
+            Error::permission_denied(format!(
+                "{person} is not one of the people of this project any more"
+            ))
+        })
+    }
+
     /// The list, and every change of it.
     pub fn watch_accounts(&self) -> watch::Receiver<Vec<Account>> {
         self.accounts.live.subscribe()
@@ -168,13 +184,37 @@ impl Engine {
 
     /// Let `account` use this project (person-only, audited
     /// `access.account.allow`). An account already listed gets the new role
-    /// and name. An empty `name` takes the account's.
+    /// and name; an agent's keeps its hosts and the person it works for. An
+    /// empty `name` takes the account's.
     pub fn allow_account(
         &self,
         actor: &Origin,
         account: &str,
         role: Role,
         name: &str,
+    ) -> Result<Account, Error> {
+        self.allow(actor, account, role, name, None)
+    }
+
+    /// [`Self::allow_account`] for an agent that works for `person`, a name
+    /// on the list.
+    pub fn allow_agent_of(
+        &self,
+        actor: &Origin,
+        account: &str,
+        name: &str,
+        person: &str,
+    ) -> Result<Account, Error> {
+        self.allow(actor, account, Role::Agent, name, Some(person))
+    }
+
+    fn allow(
+        &self,
+        actor: &Origin,
+        account: &str,
+        role: Role,
+        name: &str,
+        person: Option<&str>,
     ) -> Result<Account, Error> {
         crate::agent::human_only(actor, "decide which accounts may use this project")?;
         let (id, full) = find(account)?;
@@ -189,6 +229,7 @@ impl Engine {
             role,
             name: name.to_string(),
             hosts: Vec::new(),
+            person: None,
         };
         let _one = self
             .accounts
@@ -200,7 +241,25 @@ impl Engine {
             let old = list.remove(at);
             if role == Role::Agent {
                 new.hosts = old.hosts;
+                new.person = old.person;
+            } else if old.role != Role::Agent {
+                // Their agents go on under their new name.
+                for a in &mut list {
+                    if a.person.as_ref() == Some(&old.name) {
+                        a.person = Some(new.name.clone());
+                    }
+                }
             }
+        }
+        if let Some(person) = person {
+            let is = |a: &&Account| a.role != Role::Agent && a.name.eq_ignore_ascii_case(person);
+            let row = list.iter().find(is).ok_or_else(|| {
+                Error::new(
+                    ErrorCode::NotFound,
+                    format!("{person} is not one of the people on this project's list"),
+                )
+            })?;
+            new.person = Some(row.name.clone());
         }
         if let Some(a) = list.iter().find(|a| a.name.eq_ignore_ascii_case(name)) {
             return Err(Error::new(
@@ -222,7 +281,8 @@ impl Engine {
     }
 
     /// Shut `account` (its name or id) out again, at once: its open
-    /// connections end (person-only, audited `access.account.remove`).
+    /// connections end (person-only, audited `access.account.remove`). The
+    /// accounts of a person's agents go with theirs.
     pub fn remove_account(&self, actor: &Origin, account: &str) -> Result<Account, Error> {
         crate::agent::human_only(actor, "decide which accounts may use this project")?;
         let _one = self
@@ -294,16 +354,31 @@ impl Engine {
     fn store_accounts(
         &self,
         actor: &Origin,
-        list: Vec<Account>,
+        mut list: Vec<Account>,
         action: &str,
         which: &Account,
     ) -> Result<(), Error> {
+        let people: Vec<String> = list
+            .iter()
+            .filter(|a| a.role != Role::Agent)
+            .map(|a| a.name.clone())
+            .collect();
+        let mut args = json!(which);
+        let gone: Vec<Account> = list
+            .extract_if(.., |a| {
+                a.person.as_ref().is_some_and(|p| !people.contains(p))
+            })
+            .collect();
+        if !gone.is_empty() {
+            args["agents_removed"] = json!(gone);
+        }
         let v = serde_json::to_value(&list).map_err(|e| Error::internal(e.to_string()))?;
         self.store()
-            .set_setting(actor, SETTING, &v, action, &json!(which))?;
+            .set_setting(actor, SETTING, &v, action, &args)?;
         self.accounts.live.send_replace(list);
         self.stop_listeners_of_gone(actor);
         self.drop_intercept_of_gone(actor);
+        self.end_agents_of_gone(actor);
         Ok(())
     }
 }
@@ -418,6 +493,7 @@ mod tests {
             role: Role::Agent,
             name: "x".into(),
             hosts: listed.iter().map(|h| host_rule(h).unwrap()).collect(),
+            person: None,
         };
         assert_eq!(a.hosts[0], "api.a.test:443");
         assert!(a.may_reach("api.a.test", 443));

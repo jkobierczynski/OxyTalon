@@ -164,6 +164,7 @@ impl Doors {
             role: a.role.as_str().into(),
             name: a.name.clone(),
             hosts: a.hosts.clone(),
+            person: a.person.clone().unwrap_or_default(),
             ..Default::default()
         };
         match own_id() {
@@ -203,7 +204,8 @@ impl Doors {
 /// Whether an entrance made for one row serves the other. The hosts are read
 /// as they are used, so a change of them ends nobody's connection.
 fn same_entrance(a: &Account, b: &Account) -> bool {
-    (&a.account, &a.id, a.role, &a.name) == (&b.account, &b.id, b.role, &b.name)
+    (&a.account, &a.id, a.role, &a.name, &a.person)
+        == (&b.account, &b.id, b.role, &b.name, &b.person)
 }
 
 /// One less connection when it ends, however it ends.
@@ -337,7 +339,11 @@ async fn connection(
         tracing::info!(account = %a.account, "disconnected");
         return;
     }
-    match client(&project, &a.name).await {
+    let client = match &a.person {
+        None => client(&project, &a.name).await,
+        Some(person) => serve.people.agent_client(person, &a.name).await,
+    };
+    match client {
         Ok(client) => {
             (serve.agents)(AgentConnection {
                 client,
@@ -441,6 +447,7 @@ mod tests {
             role: Role::Agent,
             name: "sandbox".into(),
             hosts: Vec::new(),
+            person: None,
         };
         assert!(is_still(&row("daemon", &id)).await);
         assert!(!is_still(&row("daemon", "4242424")).await);

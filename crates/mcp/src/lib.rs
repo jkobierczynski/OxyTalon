@@ -134,7 +134,8 @@ impl Ctx {
         self.client.clone()
     }
 
-    /// `agent:NAME`.
+    /// `agent:NAME`, as the caller declares itself. What the daemon records
+    /// can say more (`StatusReply.caller`).
     pub fn actor(&self) -> String {
         format!("agent:{}", self.agent)
     }

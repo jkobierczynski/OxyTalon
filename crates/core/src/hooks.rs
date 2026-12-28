@@ -1916,7 +1916,7 @@ impl Engine {
 
     /// Whether `actor` may switch the Intercept of `person` and decide what
     /// becomes of the messages it holds: it is their own, or they are a lead.
-    /// Agents have the shared one.
+    /// An agent has that of its person, and the shared one without a person.
     pub(crate) fn may_intercept(actor: &Origin, person: Option<&str>) -> Result<(), Error> {
         let what = "change what Intercept holds";
         if matches!(actor, Origin::Member { .. }) {
@@ -2049,16 +2049,25 @@ impl Engine {
         Ok(items)
     }
 
-    /// A held message an agent asks to decide on. What a person's own
-    /// Intercept holds is not for agents, so there is nothing to approve.
-    pub(crate) fn shared_item(&self, id: u64) -> Result<HeldItem, Error> {
+    /// A held message that `agent` asks to decide on: of the Intercept of the
+    /// person it works for, or of the shared one. With any other there is
+    /// nothing to approve.
+    pub(crate) fn agents_item(&self, agent: &Origin, id: u64) -> Result<HeldItem, Error> {
         let item = self.intercepted_item(id)?;
-        match &item.person {
-            None => Ok(item),
-            Some(p) => Err(Error::permission_denied(format!(
-                "message {id} is held in the Intercept of {p}; an agent decides on the shared one only"
-            ))),
+        if item.person.as_deref() == own_person(agent) {
+            return Ok(item);
         }
+        let (held, own) = match (&item.person, own_person(agent)) {
+            (Some(p), None) => (format!("the Intercept of {p}"), "the shared one".into()),
+            (Some(p), Some(o)) => (format!("the Intercept of {p}"), format!("that of {o}")),
+            (None, o) => (
+                "the shared Intercept".into(),
+                format!("that of {}", o.unwrap_or_default()),
+            ),
+        };
+        Err(Error::permission_denied(format!(
+            "message {id} is held in {held}; this agent decides on {own} only"
+        )))
     }
 
     /// Messages held now for anybody, oldest first (without their bytes; see
