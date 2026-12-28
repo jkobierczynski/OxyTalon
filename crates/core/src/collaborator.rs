@@ -82,6 +82,9 @@ pub(crate) struct PendingFinding {
     /// Everywhere). It picks the store wrapper and the callback's grading.
     #[serde(default = "default_pending_source")]
     pub source: String,
+    /// The request the rule started from, for a later retest.
+    #[serde(default)]
+    pub base: Option<oxytalon_store::FindingBase>,
 }
 
 fn default_pending_source() -> String {
@@ -401,6 +404,9 @@ impl Engine {
                     );
                 }
             }
+        }
+        if let (Some(id), Some(base)) = (first, &p.base) {
+            self.store().set_finding_base(id, base)?;
         }
         Ok((new, first))
     }

@@ -33,7 +33,12 @@ fn answer(lab: &Lab, method: &str, target: &str) -> (u16, String) {
     let fixed = lab.fixed.load(Ordering::SeqCst);
     let path = target.split('?').next().unwrap_or("/");
     let query = target.split_once('?').map_or("", |(_, q)| q);
-    let decoded = query.replace("%27", "'").replace("%22", "\"");
+    let decoded = query
+        .replace("%27", "'")
+        .replace("%22", "\"")
+        .replace("%5B", "[")
+        .replace("%5D", "]")
+        .replace("%24", "$");
     match path {
         "/item" if !fixed && (decoded.contains('\'') || decoded.contains('"')) => {
             (500, format!("<html><body>{SQL_ERROR}</body></html>"))
@@ -41,6 +46,19 @@ fn answer(lab: &Lab, method: &str, target: &str) -> (u16, String) {
         "/item" => (200, "<html><body>A fine item.</body></html>".into()),
         "/page" if !fixed => (500, format!("<html><body><pre>{TRACE}</pre></body></html>")),
         "/page" => (200, format!("<html><body>{method} ok</body></html>")),
+        // NoSQL operator lab: an operator on `user` dumps every user (the rule
+        // raises no proof, so a retest must re-run the rule). `[$eq]`/`[$in]`
+        // and the plain value behave like the baseline (the rule's counter
+        // proof). Fixed: operators are ignored.
+        "/login"
+            if !fixed
+                && (decoded.contains("user[$ne]")
+                    || decoded.contains("user[$regex]")
+                    || decoded.contains("user[$gt]")) =>
+        {
+            (200, "ALL USERS: admin, bob, carol".into())
+        }
+        "/login" => (200, "one user: admin".into()),
         _ => (404, "not found".into()),
     }
 }
@@ -139,6 +157,33 @@ fn sqli_spec(port: u16) -> ActiveSpec {
         verification: VerifyLevel::Standard,
         pool: None,
     }
+}
+
+fn nosql_spec(port: u16) -> ActiveSpec {
+    let mut spec = sqli_spec(port);
+    let mut policy = Policy {
+        enabled: false,
+        ..Policy::default()
+    };
+    policy.rules.insert(
+        "active/nosql-mongodb".into(),
+        RuleSetting {
+            enabled: Some(true),
+            ..Default::default()
+        },
+    );
+    spec.policy = policy;
+    spec.targets = ActiveTargetSel::Raw {
+        url: format!("http://127.0.0.1:{port}"),
+        request: b"GET /login?user=admin HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n".to_vec(),
+        sni: None,
+        http_version: None,
+    };
+    // The NoSQL operator rule attaches no proof; keep scan-time verification
+    // off so the finding is stored unverified and the retest must re-run the
+    // rule itself.
+    spec.verification = VerifyLevel::Off;
+    spec
 }
 
 async fn wait_done(engine: &Engine, id: i64) -> JobRecord {
@@ -419,4 +464,69 @@ async fn an_agent_retest_waits_for_approval_with_its_cost() {
     // Nothing to retest is refused.
     let err = e.plan_retest(&RetestSpec::default()).unwrap_err();
     assert_eq!(err.code, ErrorCode::InvalidArgument);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_finding_without_a_proof_is_retested_by_re_running_its_rule() {
+    let lab = Lab::default();
+    let port = origin(lab.clone()).await;
+    let dir = tempfile::tempdir().unwrap();
+    let e = engine(dir.path(), port);
+    let job = e.start_active(&me(), nosql_spec(port)).unwrap();
+    assert_eq!(wait_done(&e, job.id).await.state, "done");
+    let f = e
+        .findings(&FindingFilter {
+            source: Some("active".into()),
+            ..Default::default()
+        })
+        .unwrap();
+    assert_eq!(f.len(), 1, "{f:?}");
+    let id = f[0].id;
+    assert_eq!(f[0].check_id, "active/nosql-mongodb");
+
+    // No proof was attached, so this would once have been skipped. The plan
+    // picks Rule mode (a positive request estimate, nothing sent yet).
+    let preview = e.preview_retest(&me(), &quick(vec![id])).unwrap();
+    assert_eq!(preview.total, 1);
+    assert_eq!(
+        preview.config["skipped"].as_array().map_or(1, |a| a.len()),
+        0,
+        "{preview:?}"
+    );
+    assert!(preview.config["planned_requests"].as_u64().unwrap() > 0);
+
+    // Still vulnerable: the rule raises the alert again -> still present.
+    let done = retest(&e, quick(vec![id])).await;
+    assert_eq!(
+        done.summary.clone().unwrap()["still_present"],
+        1,
+        "{:?}",
+        done.summary
+    );
+    let v = retests(&e, id);
+    assert_eq!(v.len(), 1, "{v:?}");
+    assert_eq!(v[0].verifier, "retest:rule");
+    assert_eq!(v[0].outcome, VerifyOutcome::Reproduced);
+    assert!(!v[0].flows.is_empty());
+    let verify_flows = e
+        .query_flows("component:verify", 200, None, false)
+        .unwrap()
+        .flows;
+    let ids: Vec<i64> = verify_flows.iter().map(|f| f.id).collect();
+    for fl in &v[0].flows {
+        assert!(ids.contains(fl), "{fl} not a verify flow");
+    }
+
+    // Fixed: the rule finds nothing -> not reproduced (tier kept, honest).
+    lab.fixed.store(true, Ordering::SeqCst);
+    let done = retest(&e, quick(vec![id])).await;
+    assert_eq!(
+        done.summary.clone().unwrap()["not_reproduced"],
+        1,
+        "{:?}",
+        done.summary
+    );
+    let v = retests(&e, id);
+    assert_eq!(v[0].verifier, "retest:rule");
+    assert_eq!(v[0].outcome, VerifyOutcome::NotReproduced);
 }
