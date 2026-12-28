@@ -236,7 +236,17 @@ pub fn sweep(root: &Path, min_age: Duration) -> Vec<PathBuf> {
 ///   the handle). So: if the file exists and cannot be deleted, it is in use.
 /// - Linux and macOS: `SingletonLock` is a symbolic link to `<host>-<pid>`,
 ///   removed on a clean exit. If it is there, the process is checked.
+/// - An isolated browser's process has another number inside than outside,
+///   so there the socket of [`crate::isolate`] tells: somebody answers on
+///   it while the browser runs.
 pub fn in_use(dir: &Path) -> bool {
+    #[cfg(target_os = "linux")]
+    {
+        let socket = dir.join(crate::isolate::SOCKET_NAME);
+        if std::fs::symlink_metadata(&socket).is_ok() {
+            return std::os::unix::net::UnixStream::connect(&socket).is_ok();
+        }
+    }
     let lockfile = dir.join("lockfile");
     if std::fs::symlink_metadata(&lockfile).is_ok() {
         match std::fs::remove_file(&lockfile) {

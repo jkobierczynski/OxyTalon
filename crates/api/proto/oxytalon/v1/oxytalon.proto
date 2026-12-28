@@ -3704,6 +3704,9 @@ message RecordBrowserLaunchRequest {
   uint32 pid = 5;
   // Whether the client is linked to it over a DevTools pipe.
   bool linked = 6;
+  // What isolates it from the client's machine ("bubblewrap"); empty for an
+  // ordinary managed browser.
+  string isolation = 7;
 }
 message RecordBrowserLaunchReply {}
 // One call of a call stack.

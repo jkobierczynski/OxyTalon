@@ -13,6 +13,7 @@ fn launch() -> BrowserLaunch {
         url: "https://app.acme.test/".into(),
         pid: 4242,
         linked: true,
+        isolation: "bubblewrap".into(),
     }
 }
 
@@ -38,6 +39,7 @@ fn browser_launch_is_audited() {
     assert_eq!(e.args["proxy"], "127.0.0.1:41000");
     assert_eq!(e.args["pid"], 4242);
     assert_eq!(e.args["linked"], true);
+    assert_eq!(e.args["isolation"], "bubblewrap");
     assert_eq!(e.args["url"], "https://app.acme.test/");
 
     let mut bad = launch();

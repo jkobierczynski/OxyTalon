@@ -12,6 +12,7 @@ use oxytalon_model::Error;
 use serde_json::{Value, json};
 
 use crate::conn::{Connection, Events};
+use crate::isolate::Isolation;
 use crate::process::{self, Process};
 
 /// How long a browser that closed its pipe may take to exit before it is
@@ -36,10 +37,30 @@ impl Piped {
         args: Vec<OsString>,
         start_timeout: Duration,
     ) -> Result<Piped, Error> {
-        let path = browser.to_path_buf();
-        let (mut process, pipes) = tokio::task::spawn_blocking(move || process::spawn(&path, args))
-            .await
-            .map_err(|e| Error::internal(e.to_string()))?
+        Piped::launch_in(None, browser, args, start_timeout).await
+    }
+
+    /// The same, inside `isolation` when there is one. It must be kept as
+    /// long as the browser runs.
+    pub async fn launch_in(
+        isolation: Option<&Isolation>,
+        browser: &Path,
+        args: Vec<OsString>,
+        start_timeout: Duration,
+    ) -> Result<Piped, Error> {
+        let spawned = match isolation {
+            Some(i) => {
+                let (program, args) = i.command.line(args);
+                i.start(move || process::spawn(&program, args)).await?
+            }
+            None => {
+                let path = browser.to_path_buf();
+                tokio::task::spawn_blocking(move || process::spawn(&path, args))
+                    .await
+                    .map_err(|e| Error::internal(e.to_string()))?
+            }
+        };
+        let (mut process, pipes) = spawned
             .map_err(|e| Error::internal(format!("cannot start {}: {e}", browser.display())))?;
         let (conn, events) = Connection::start(pipes.0, pipes.1);
         let version = conn

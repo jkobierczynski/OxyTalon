@@ -137,7 +137,7 @@ It is deliberately not a web page. A browser-hosted control UI shares a failure 
 
 The app starts a local daemon on launch if none is running, or attaches to a remote one over TLS with a token (or over an SSH-forwarded socket), so a daemon on a jump host inside the client network can still be driven from a laptop and two testers can share one project.
 
-For the traffic under test, the app launches a *managed browser*: a Chromium instance with a throwaway profile, preconfigured with the proxy address and the project CA. The tester's everyday browser and system proxy settings are never modified.
+For the traffic under test, the app launches a *managed browser*: a Chromium instance with a throwaway profile, preconfigured with the proxy address and the project CA. The tester's everyday browser and system proxy settings are never modified. It is made to be quiet, not hardened; for a target that may attack the browser itself, `--isolated` puts a second operating-system sandbox around it (Linux only) and starts nothing where it cannot.
 
 **AI.** Two modes over the same tool surface:
 
