@@ -1,0 +1,23 @@
+[package]
+name = "oxytalon-accounts"
+description = "OxyTalon operating system accounts: looking them up, making one for an AI agent, and trying from inside it what it can reach"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+oxytalon-model.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+
+[target.'cfg(windows)'.dependencies]
+base64.workspace = true
+oxytalon-winsec.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
+
+[lints]
+workspace = true

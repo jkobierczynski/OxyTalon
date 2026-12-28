@@ -325,6 +325,9 @@ enum Command {
     /// the address `oxytalon accounts allow` showed its owner. Needs no
     /// project and no rights of its own.
     AgentConnect { address: String },
+    /// What `accounts check` runs as the agent's account.
+    #[command(hide = true)]
+    AgentProbe,
     /// The approval queue: agent actions waiting for a person.
     #[command(subcommand)]
     Approvals(ApprovalsCmd),
@@ -1714,7 +1717,10 @@ fn project_label(cli: &Cli) -> String {
 /// analyses do not).
 fn uses_project(cmd: &Command) -> bool {
     !match cmd {
-        Command::Decode(_) | Command::Encode(_) | Command::AgentConnect { .. } => true,
+        Command::Decode(_)
+        | Command::Encode(_)
+        | Command::AgentConnect { .. }
+        | Command::AgentProbe => true,
         Command::Sequencer(c) => c.is_local(),
         Command::Compare(c) => c.is_local(),
         Command::Ext(c) => c.is_local(),
@@ -1926,6 +1932,10 @@ async fn run(cli: Cli, out: &Output) -> Result<ExitCode, Error> {
             // waiting would keep the process.
             std::process::exit(0);
         }
+        Command::AgentProbe => {
+            accounts::probe()?;
+            return Ok(ExitCode::SUCCESS);
+        }
         Command::Sequencer(cmd) if cmd.is_local() => {
             sequencer::analyze_local(cmd, out)?;
             return Ok(ExitCode::SUCCESS);
@@ -1991,6 +2001,8 @@ async fn run(cli: Cli, out: &Output) -> Result<ExitCode, Error> {
 /// How long `browser --hold` goes on trying to remove the profile of a
 /// browser that has exited.
 const HOLD_CLEANUP: std::time::Duration = std::time::Duration::from_secs(60);
+/// How long it looks whether a helper process writes the profile again.
+const HOLD_WATCH: std::time::Duration = std::time::Duration::from_secs(5);
 
 /// `browser --hold`: open a linked browser and stay until it exits. The two
 /// lines are what `oxytalon_browser::holder` reads. Whoever started this may
@@ -2013,16 +2025,14 @@ async fn hold_browser(c: &mut Client, opts: &oxytalon_browser::Options) -> Resul
         .await
         .map_err(|e| Error::internal(e.to_string()))??;
     say(serde_json::json!({ "launched": launched, "waited": true, "exited": exited }));
-    if !exited.profile_removed {
-        // Nobody waits for this process any more, so it can be patient with
-        // helper processes of a browser that was killed. A profile that
-        // stays even so goes with a later launch.
-        let _ = tokio::task::spawn_blocking(move || {
-            let dir = std::path::Path::new(&launched.profile_dir);
-            oxytalon_browser::profile::remove_retrying(dir, HOLD_CLEANUP)
-        })
-        .await;
-    }
+    // Nobody waits for this process any more, so it can be patient with helper
+    // processes of a browser that was killed. A profile that stays even so
+    // goes with a later launch.
+    let _ = tokio::task::spawn_blocking(move || {
+        let dir = std::path::Path::new(&launched.profile_dir);
+        oxytalon_browser::profile::remove_for_good(dir, HOLD_CLEANUP, HOLD_WATCH)
+    })
+    .await;
     Ok(ExitCode::SUCCESS)
 }
 
@@ -2103,7 +2113,10 @@ async fn dispatch(cli: Cli, out: &Output, oneshot: Option<Client>) -> Result<Exi
     }
     match cli.command {
         // Run in `run`, before any project is touched.
-        Command::Decode(_) | Command::Encode(_) | Command::AgentConnect { .. } => {
+        Command::Decode(_)
+        | Command::Encode(_)
+        | Command::AgentConnect { .. }
+        | Command::AgentProbe => {
             return Err(Error::internal("this command runs without a daemon"));
         }
         Command::Bridge => {
@@ -2180,7 +2193,15 @@ async fn dispatch(cli: Cli, out: &Output, oneshot: Option<Client>) -> Result<Exi
                 .into_inner();
             out.ok(&s, || human_status(&s));
         }
-        Command::Accounts(cmd) => accounts::accounts(cmd, &mut client().await?, out).await?,
+        Command::Accounts(cmd) => {
+            if cmd.is_for_this_machine() && (remote.is_some() || cli.oneshot) {
+                return Err(Error::invalid(
+                    "this changes or tries accounts of the machine that holds the project: run \
+                     it there, without --remote and --oneshot",
+                ));
+            }
+            return accounts::accounts(cmd, client, &project, out).await;
+        }
         Command::Lock(cmd) => lock::lock(cmd, &mut client().await?, out).await?,
         Command::Stop => match oxytalon_api::connect_with(&project, lock::keys()).await {
             Ok(mut c) => {

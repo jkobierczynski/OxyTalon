@@ -228,6 +228,10 @@ async fn connection(
     _counted: Counted,
 ) {
     let Role::Agent = a.role;
+    if !is_still(&a).await {
+        tracing::warn!(account = %a.account, id = %a.id, "refused: the account is another one now");
+        return;
+    }
     tracing::info!(account = %a.account, name = %a.name, "connected");
     match client(&project, &a.name).await {
         Ok(client) => {
@@ -243,6 +247,17 @@ async fn connection(
     tracing::info!(account = %a.account, "disconnected");
 }
 
+/// Whether the id is still that of the account the owner named. A Unix
+/// system gives the id of a removed account to the next one it makes.
+async fn is_still(a: &Account) -> bool {
+    if cfg!(windows) {
+        return true;
+    }
+    let (name, id) = (a.account.clone(), a.id.clone());
+    let now = tokio::task::spawn_blocking(move || oxytalon_core::accounts::lookup(&name)).await;
+    now.is_ok_and(|r| r.is_ok_and(|(now, _)| now == id))
+}
+
 async fn client(project: &std::path::Path, name: &str) -> Result<Client, Error> {
     crate::connect_with(project, Keys::agent(name)?).await
 }
@@ -254,4 +269,24 @@ pub async fn connect_stdio(address: &str) -> Result<(), Error> {
     let stream = transport::account::dial(address).await?;
     // On a line of its own, whatever came before it.
     crate::join_stdio(stream, format!("\n{END}\n").as_bytes()).await
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use super::*;
+
+    /// The id of an account that was removed can be another one's.
+    #[tokio::test]
+    async fn an_id_that_went_to_another_account_is_refused() {
+        let id = oxytalon_core::accounts::lookup("daemon").unwrap().0;
+        let row = |account: &str, id: &str| Account {
+            account: account.into(),
+            id: id.into(),
+            role: Role::Agent,
+            name: "sandbox".into(),
+        };
+        assert!(is_still(&row("daemon", &id)).await);
+        assert!(!is_still(&row("daemon", "4242424")).await);
+        assert!(!is_still(&row("oxy-no-such-account", &id)).await);
+    }
 }

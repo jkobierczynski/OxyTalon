@@ -205,10 +205,10 @@ mod tests {
     fn programs_are_started_without_a_console_window() {
         // These start programs on Unix only.
         const UNIX_ONLY: &[&str] = &[
+            "accounts/src/lookup.rs",
             "browser/src/holder.rs",
             "cdp/src/isolate/linux.rs",
             "cdp/src/profile.rs",
-            "core/src/accounts.rs",
             "core/src/keychain/macos.rs",
             "oxytalon/src/lock.rs",
             "oxytalon/src/main.rs",

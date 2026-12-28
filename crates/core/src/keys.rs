@@ -69,7 +69,7 @@ const LOOK_AGAIN: Duration = Duration::from_secs(300);
 const FORGET: &str = "or forget them with `oxytalon secrets forget --all` and set them again";
 
 /// Where the key file is, or would be.
-fn default_file() -> Option<PathBuf> {
+pub fn default_file() -> Option<PathBuf> {
     if let Some(p) = std::env::var_os(ENV).filter(|v| !v.is_empty()) {
         return Some(PathBuf::from(p));
     }

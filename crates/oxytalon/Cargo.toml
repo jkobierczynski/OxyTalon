@@ -12,6 +12,7 @@ autotests = false
 [dependencies]
 anyhow.workspace = true
 clap.workspace = true
+oxytalon-accounts.workspace = true
 oxytalon-api.workspace = true
 oxytalon-highlight.workspace = true
 oxytalon-browser.workspace = true

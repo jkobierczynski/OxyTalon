@@ -3827,6 +3827,7 @@ version = "0.9.1"
 dependencies = [
  "anyhow",
  "clap",
+ "oxytalon-accounts",
  "oxytalon-api",
  "oxytalon-auth",
  "oxytalon-browser",
@@ -3854,6 +3855,18 @@ dependencies = [
  "tonic",
  "tracing",
  "tracing-subscriber",
+]
+
+[[package]]
+name = "oxytalon-accounts"
+version = "0.9.1"
+dependencies = [
+ "base64 0.23.1",
+ "oxytalon-model",
+ "oxytalon-winsec",
+ "serde",
+ "serde_json",
+ "tempfile",
 ]
 
 [[package]]
@@ -3999,6 +4012,7 @@ dependencies = [
  "h2",
  "hex",
  "http",
+ "oxytalon-accounts",
  "oxytalon-active",
  "oxytalon-apimodel",
  "oxytalon-auth",

@@ -1564,6 +1564,10 @@ Any other MCP client (Claude Desktop, Cursor, Codex, ...), in the usual `mcpServ
 **An AI that can also run commands** on your own account can do what you can, approving its own actions included. Give it an account of its own on the computer, and let that account in:
 
 ```sh
+oxytalon accounts setup oxyagent                  # makes the account, lets it in, checks it; shows its steps and asks first
+oxytalon accounts check oxyagent                  # tries, as that account, what it must not be able to do
+oxytalon accounts delete oxyagent                 # removes what setup made; its home directory stays
+
 oxytalon accounts allow oxyagent --name sandbox   # prints the address for the agent's MCP configuration
 oxytalon accounts list
 oxytalon accounts rm oxyagent                     # ends its connections too

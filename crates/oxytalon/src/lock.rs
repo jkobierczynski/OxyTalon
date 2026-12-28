@@ -84,7 +84,7 @@ pub(crate) fn keys() -> Keys {
 }
 
 /// A line without its end. The rest of standard input stays for the command.
-fn stdin_line() -> Result<String, Error> {
+pub(crate) fn stdin_line() -> Result<String, Error> {
     let mut line = String::new();
     std::io::stdin()
         .read_line(&mut line)
@@ -271,7 +271,7 @@ pub(crate) fn keep_alive(c: &Client) {
 
 /// Ask on the terminal without showing what is typed.
 #[cfg(unix)]
-fn hidden(prompt: &str) -> std::io::Result<String> {
+pub(crate) fn hidden(prompt: &str) -> std::io::Result<String> {
     use std::fs::File;
     use std::io::{Error, ErrorKind, Read, Write};
     use std::process::{Command, Stdio};
@@ -352,7 +352,7 @@ fn typed(line: &mut Vec<u8>, b: u8) -> Typed {
 }
 
 #[cfg(windows)]
-fn hidden(prompt: &str) -> std::io::Result<String> {
+pub(crate) fn hidden(prompt: &str) -> std::io::Result<String> {
     let _quiet = oxytalon_winsec::hide_typing()?;
     eprint!("{prompt}");
     let mut line = String::new();
