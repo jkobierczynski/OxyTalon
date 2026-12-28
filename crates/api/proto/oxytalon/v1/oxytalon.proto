@@ -546,6 +546,14 @@ service OxyTalon {
   // {"dry_run": true} changes nothing. Person-only, audited by name. Replies
   // {"forgotten": [id], "kept": [{id, why}], "dry_run"}.
   rpc ForgetSecrets(SecretsJsonRequest) returns (OrganizerJsonReply);
+  // {}: ask the keychain for the key of the stored secrets, and let it ask
+  // the person, whose answer this waits for (at most two minutes). The
+  // question appears on the daemon's host. Person-only, audited.
+  rpc OpenSecretKey(SecretsJsonRequest) returns (OrganizerJsonReply);
+  // Keep that key somewhere else: {"holder": "keychain" | "key-file"}.
+  // Person-only, audited. Both reply with the key's status, as ListSecrets
+  // has it under "key".
+  rpc MoveSecretKey(SecretsJsonRequest) returns (OrganizerJsonReply);
 
   // Pipes: saved external command-line tools a message or a selection is
   // run through, like Burp's Piper. {"allowed": bool, "tools": [...]}.
@@ -3174,12 +3182,14 @@ message KeyStatus {
   // `unused` (nothing is encrypted yet), `open` or `locked` (no stored secret
   // can be read or added).
   string state = 1;
-  // `key-file`.
+  // `keychain` or `key-file`; while `unused`, the one that is tried first.
   string holder = 2;
   // Where the holder keeps its key, on the daemon's host; empty when unknown.
   string place = 3;
   // What is wrong and what to do; empty when nothing is.
   string problem = 4;
+  // The keychain has a question for a person: OpenSecretKey lets it ask.
+  bool can_ask = 5;
 }
 
 message LockStatusRequest {

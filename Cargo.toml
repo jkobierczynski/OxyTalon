@@ -130,6 +130,11 @@ tonic-prost-build = { version = "0.14", default-features = false, features = ["t
 tower = "0.5"
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+# The operating system's keychain, for the key that stored secrets are
+# encrypted with; used only by crates/core (approved 2026-12-28). Windows'
+# Credential Manager is reached through crates/winsec.
+security-framework = { version = "3.7", default-features = false }
+zbus = { version = "5.19", default-features = false, features = ["async-io", "blocking-api"] }
 # Win32 security and process calls, used only by crates/winsec (approved
 # 2026-12-03). The version tokio already uses; only the features we call.
 windows-sys = { version = "0.61", features = [
@@ -137,6 +142,7 @@ windows-sys = { version = "0.61", features = [
     "Win32_Graphics_Dwm",
     "Win32_Security",
     "Win32_Security_Authorization",
+    "Win32_Security_Credentials",
     "Win32_System_Console",
     "Win32_System_Pipes",
     "Win32_System_Threading",

@@ -42,6 +42,8 @@ async fn secrets_from_the_cli() {
         "test",
     )
     .unwrap();
+    let key_file = dir.path().join("secret.key");
+    engine.use_key_file(&key_file).unwrap();
     let me = Origin::User("tester".into());
     let set = SessionChange::SetSecret {
         name: "token".into(),
@@ -69,6 +71,23 @@ async fn secrets_from_the_cli() {
         assert!(code == 0 && !none.contains(id), "{none}");
         let (code, bad) = oxy(&p, &["secrets", "list", "--kind", "x"]);
         assert!(code != 0 && bad.contains("session-profile"), "{bad}");
+
+        // Where the key is; a place that is none changes nothing.
+        let file = key_file.display().to_string();
+        for args in [&["secrets", "key"][..], &["secrets", "unlock"], &["status"]] {
+            let (code, key) = oxy(&p, args);
+            let key = key.replace("\\\\", "\\");
+            assert!(code == 0 && key.contains(&file), "{args:?}: {key}");
+        }
+        std::fs::remove_file(&key_file).unwrap();
+        let (_, gone) = oxy(&p, &["secrets", "key"]);
+        assert!(gone.contains("is gone"), "{gone}");
+        let (code, r) = oxy(&p, &["secrets", "key", "key-file"]);
+        assert!(
+            code == 0 && !r.contains("is gone") && key_file.exists(),
+            "{r}"
+        );
+        assert_ne!(oxy(&p, &["secrets", "key", "pocket"]).0, 0);
 
         // All of them only when it is said twice.
         let (code, r) = oxy(&p, &["secrets", "forget", "--all"]);

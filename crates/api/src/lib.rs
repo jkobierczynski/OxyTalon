@@ -389,6 +389,7 @@ impl OxyTalon for Service {
                 holder: s.keys.holder,
                 place: s.keys.place.unwrap_or_default(),
                 problem: s.keys.problem.unwrap_or_default(),
+                can_ask: s.keys.can_ask,
             }),
         }))
     }
@@ -4249,6 +4250,28 @@ impl OxyTalon for Service {
             from_json(&req.into_inner().json, "secrets to forget")?;
         Ok(json_reply(
             &blocking(&self.engine, move |e| e.forget_secrets(&actor, &r)).await?,
+        ))
+    }
+
+    async fn open_secret_key(
+        &self,
+        req: Request<pb::SecretsJsonRequest>,
+    ) -> Result<Response<pb::OrganizerJsonReply>, Status> {
+        let actor = self.actor(&req);
+        Ok(json_reply(
+            &blocking(&self.engine, move |e| e.open_secret_key(&actor)).await?,
+        ))
+    }
+
+    async fn move_secret_key(
+        &self,
+        req: Request<pb::SecretsJsonRequest>,
+    ) -> Result<Response<pb::OrganizerJsonReply>, Status> {
+        let actor = self.actor(&req);
+        let r: oxytalon_core::keys::MoveKeyReq =
+            from_json(&req.into_inner().json, "holder of the key")?;
+        Ok(json_reply(
+            &blocking(&self.engine, move |e| e.move_secret_key(&actor, &r.holder)).await?,
         ))
     }
 

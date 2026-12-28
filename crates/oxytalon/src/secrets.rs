@@ -39,6 +39,17 @@ pub(crate) enum SecretsCmd {
         #[arg(long)]
         dry_run: bool,
     },
+    /// Where the key is kept that stored secrets are encrypted with; with a
+    /// holder, keep it there from now on.
+    Key {
+        /// `keychain` (the operating system's, on the daemon's host) or
+        /// `key-file` (a file outside the project that only you can read).
+        #[arg(value_parser = ["keychain", "key-file"])]
+        holder: Option<String>,
+    },
+    /// Ask the keychain for the key and answer its question. It appears on
+    /// the daemon's host.
+    Unlock,
 }
 
 fn parse(json: &str) -> Result<Value, Error> {
@@ -49,11 +60,32 @@ fn text<'a>(v: &'a Value, key: &str) -> &'a str {
     v[key].as_str().unwrap_or_default()
 }
 
+fn key_place(holder: &str, place: &str) -> String {
+    match holder {
+        "key-file" => format!("the file {place}"),
+        _ => place.to_string(),
+    }
+}
+
+/// The same from a JSON reply.
+fn key_of(v: &Value) -> pb::KeyStatus {
+    pb::KeyStatus {
+        state: text(v, "state").into(),
+        holder: text(v, "holder").into(),
+        place: text(v, "place").into(),
+        problem: text(v, "problem").into(),
+        can_ask: v["can_ask"] == true,
+    }
+}
+
 /// One line on the key that stored secrets are encrypted with.
 pub(crate) fn key_line(k: &pb::KeyStatus) -> String {
     let state = match k.state.as_str() {
-        "open" => format!("encrypted with the {} {}", k.holder, k.place),
-        "unused" => format!("none encrypted yet; the {} would be {}", k.holder, k.place),
+        "open" => format!("encrypted, key in {}", key_place(&k.holder, &k.place)),
+        "unused" => format!(
+            "none yet; the key would be in {}",
+            key_place(&k.holder, &k.place)
+        ),
         "locked" => "LOCKED: they cannot be read".into(),
         // An older daemon.
         _ => return "unknown".into(),
@@ -157,6 +189,32 @@ pub(crate) async fn secrets(cmd: SecretsCmd, c: &mut Client, out: &Output) -> Re
                 .map_err(st)?;
             let v = parse(&r.into_inner().json)?;
             out.ok(&v, || human_forgotten(&v));
+        }
+        SecretsCmd::Key { holder: None } => {
+            let r = c
+                .list_secrets(pb::SecretsJsonRequest { json: "{}".into() })
+                .await
+                .map_err(st)?;
+            let v = parse(&r.into_inner().json)?["key"].take();
+            out.ok(&v, || key_line(&key_of(&v)));
+        }
+        SecretsCmd::Key { holder: Some(h) } => {
+            let r = c
+                .move_secret_key(pb::SecretsJsonRequest {
+                    json: json!({ "holder": h }).to_string(),
+                })
+                .await
+                .map_err(st)?;
+            let v = parse(&r.into_inner().json)?;
+            out.ok(&v, || key_line(&key_of(&v)));
+        }
+        SecretsCmd::Unlock => {
+            let r = c
+                .open_secret_key(pb::SecretsJsonRequest { json: "{}".into() })
+                .await
+                .map_err(st)?;
+            let v = parse(&r.into_inner().json)?;
+            out.ok(&v, || key_line(&key_of(&v)));
         }
     }
     Ok(())

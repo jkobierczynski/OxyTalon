@@ -141,6 +141,16 @@ pub fn locked(why: &str) -> Error {
     )
 }
 
+fn insert_key(tx: &Connection, k: &KeyRow) -> Result<(), Error> {
+    tx.execute(
+        "INSERT INTO secret_keys (holder, key_ref, wrapped, created_ms)
+         VALUES (?1, ?2, ?3, ?4)",
+        params![k.holder, k.key_ref, k.wrapped, now_ms()],
+    )
+    .map(|_| ())
+    .map_err(db_err)
+}
+
 pub(crate) fn delete(tx: &Connection, id: &SecretId<'_>) -> Result<bool, Error> {
     let n = tx
         .execute(
@@ -240,14 +250,7 @@ impl Store {
     pub(crate) fn seal(&self, id: &SecretId<'_>, value: &str) -> Result<Vec<u8>, Error> {
         let vault = self.vault()?;
         if self.secret_keys()?.is_empty() {
-            let k = vault.new_key()?;
-            self.conn
-                .execute(
-                    "INSERT INTO secret_keys (holder, key_ref, wrapped, created_ms)
-                     VALUES (?1, ?2, ?3, ?4)",
-                    params![k.holder, k.key_ref, k.wrapped, now_ms()],
-                )
-                .map_err(db_err)?;
+            insert_key(&self.conn, &vault.new_key()?)?;
         }
         vault.seal(id, value)
     }
@@ -263,6 +266,25 @@ impl Store {
             )
             .map_err(db_err)?;
         Ok(self.secret_keys()?.is_empty())
+    }
+
+    /// Keep the project's key with another holder, and with no other from now
+    /// on. `row` wraps the same key, so no secret changes.
+    pub fn move_key(&mut self, actor: &Origin, row: &KeyRow) -> Result<(), Error> {
+        let from: Vec<String> = self.secret_keys()?.into_iter().map(|r| r.holder).collect();
+        let tx = self.conn.transaction().map_err(db_err)?;
+        tx.execute("DELETE FROM secret_keys", []).map_err(db_err)?;
+        insert_key(&tx, row)?;
+        append_audit_tx(
+            &tx,
+            actor,
+            "secrets.key.move",
+            &serde_json::json!({ "from": from, "to": row.holder }),
+            "ok",
+        )?;
+        tx.commit().map_err(db_err)?;
+        self.cut_log();
+        Ok(())
     }
 
     /// Every stored secret, without its value. Works without the key.

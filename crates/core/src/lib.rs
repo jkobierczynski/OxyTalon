@@ -63,6 +63,8 @@ pub mod jschunk_fetch;
 pub mod jsmap_fetch;
 pub mod jsminer;
 pub mod jsunpack;
+#[doc(hidden)]
+pub mod keychain;
 pub mod keys;
 pub mod listeners;
 pub mod lock;

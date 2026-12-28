@@ -12,13 +12,15 @@ use crate::state;
 pub struct SecretsUi {
     /// As last listed.
     list: Option<Vec<Row>>,
-    /// The key they are encrypted with: a line, and what is wrong with it.
-    key: (String, Option<String>),
+    /// The key they are encrypted with.
+    key: Key,
     listing: Pending<Value>,
     forgetting: Pending<Value>,
+    /// The key is being asked for or moved.
+    keying: Pending<Value>,
     /// The secret whose Forget was clicked once, or [`ALL`].
     confirm: Option<String>,
-    /// What the last forgetting did, or why it or the list failed.
+    /// What the last action did, or why it or the list failed.
     note: Option<Result<String, String>>,
 }
 
@@ -62,21 +64,41 @@ fn rows(v: &Value) -> Vec<Row> {
         .collect()
 }
 
-/// Where the key is, and what is wrong with it.
-fn key(v: &Value) -> (String, Option<String>) {
-    let k = &v["key"];
+#[derive(Debug, Default, PartialEq, Eq)]
+struct Key {
+    /// Where it is.
+    line: String,
+    problem: Option<String>,
+    /// The keychain has a question for the person.
+    can_ask: bool,
+    /// The other place it could be kept: its name, and the button's text.
+    other: Option<(&'static str, &'static str)>,
+}
+
+fn key(k: &Value) -> Key {
     let text = |f: &str| k[f].as_str().unwrap_or_default();
+    let in_file = text("holder") == "key-file";
+    let file = if in_file { "the file " } else { "" };
     let line = match text("state") {
-        "open" => format!("Encrypted with the {} {}", text("holder"), text("place")),
+        "open" => format!("Encrypted. The key is in {file}{}.", text("place")),
         "unused" => format!(
-            "Nothing is encrypted yet. The {} would be {}",
-            text("holder"),
+            "Nothing is encrypted yet. The key would be in {file}{}.",
             text("place")
         ),
         "locked" => "Locked: no stored secret can be read or added.".into(),
         _ => String::new(),
     };
-    (line, k["problem"].as_str().map(str::to_string))
+    Key {
+        // A key that is away cannot be moved.
+        other: match text("state") {
+            "open" | "unused" if in_file => Some(("keychain", "Keep it in the keychain")),
+            "open" | "unused" => Some(("key-file", "Keep it in a file")),
+            _ => None,
+        },
+        line,
+        problem: k["problem"].as_str().map(str::to_string),
+        can_ask: k["can_ask"] == true,
+    }
 }
 
 /// One line on what a forgetting did.
@@ -104,7 +126,7 @@ impl App {
         if let Some(r) = answer(&mut s.listing) {
             match r {
                 Ok(v) => {
-                    s.key = key(&v);
+                    s.key = key(&v["key"]);
                     s.list = Some(rows(&v));
                 }
                 Err(e) => {
@@ -115,6 +137,13 @@ impl App {
         }
         if let Some(r) = answer(&mut s.forgetting) {
             s.note = Some(r.map(|v| summary(&v)));
+            s.list = None;
+        }
+        if let Some(r) = answer(&mut s.keying) {
+            s.note = Some(r.map(|v| {
+                s.key = key(&v);
+                "Done".into()
+            }));
             s.list = None;
         }
         if s.list.is_none() && s.listing.is_none() {
@@ -129,10 +158,41 @@ impl App {
             )
             .weak(),
         );
-        if !s.key.0.is_empty() {
-            ui.label(RichText::new(&s.key.0).weak());
+        let mut ask = false;
+        let mut to = None;
+        if !s.key.line.is_empty() {
+            ui.horizontal_wrapped(|ui| {
+                ui.label(RichText::new(&s.key.line).weak());
+                ui.add_enabled_ui(s.keying.is_none(), |ui| {
+                    if s.key.can_ask {
+                        ask = ui
+                            .button("Unlock…")
+                            .on_hover_text(
+                                "Let the keychain ask you. Its question appears on the computer \
+                                 the project's daemon runs on.",
+                            )
+                            .clicked();
+                    }
+                    if let Some((holder, label)) = s.key.other
+                        && ui
+                            .button(label)
+                            .on_hover_text(
+                                "Only this project's key moves. The other place keeps its own, \
+                                 which other projects may use.",
+                            )
+                            .clicked()
+                    {
+                        to = Some(holder);
+                    }
+                });
+            });
         }
-        if let Some(why) = &s.key.1 {
+        if ask {
+            s.keying = Some(self.backend.open_secret_key());
+        } else if let Some(holder) = to {
+            s.keying = Some(self.backend.move_secret_key(holder));
+        }
+        if let Some(why) = &s.key.problem {
             ui.label(RichText::new(why).color(RED));
         }
         let mut forget = None;
@@ -255,11 +315,16 @@ mod tests {
         assert_eq!(r[1].owner, "project");
         assert_eq!(r[1].keep.as_deref(), Some("make a new one"));
 
-        let away = json!({ "key": { "state": "locked", "holder": "key-file", "problem": "gone" }});
-        let (line, why) = key(&away);
-        assert!(line.starts_with("Locked"));
-        assert_eq!(why.as_deref(), Some("gone"));
-        assert_eq!(key(&json!({})), (String::new(), None), "an older daemon");
+        let away = key(&json!({
+            "state": "locked", "holder": "keychain", "problem": "it asks", "can_ask": true
+        }));
+        assert!(away.line.starts_with("Locked") && away.can_ask);
+        assert_eq!(away.problem.as_deref(), Some("it asks"));
+        assert_eq!(away.other, None, "a key that is away cannot be moved");
+        let file = key(&json!({ "state": "open", "holder": "key-file", "place": "/k" }));
+        assert_eq!(file.line, "Encrypted. The key is in the file /k.");
+        assert_eq!(file.other.unwrap().0, "keychain");
+        assert_eq!(key(&json!(null)), Key::default(), "an older daemon");
 
         let done = json!({ "forgotten": ["a"], "kept": [{ "id": "b", "why": "because" }] });
         assert_eq!(summary(&done), "1 forgotten; kept: b (because)");

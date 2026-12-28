@@ -1897,6 +1897,7 @@ async fn status(ctx: &Ctx) -> R {
             "holder": k.holder,
             "place": k.place,
             "problem": k.problem,
+            "a_person_can_unlock_it": k.can_ask,
         })),
         "agent": {
             "you": ctx.actor(),

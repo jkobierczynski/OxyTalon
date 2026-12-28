@@ -61,6 +61,12 @@ tracing.workspace = true
 [target.'cfg(windows)'.dependencies]
 oxytalon-winsec.workspace = true
 
+[target.'cfg(target_os = "macos")'.dependencies]
+security-framework.workspace = true
+
+[target.'cfg(target_os = "linux")'.dependencies]
+zbus.workspace = true
+
 [dev-dependencies]
 bytes.workspace = true
 hex.workspace = true

@@ -1,7 +1,7 @@
 //! OxyTalon's Windows security calls, and the only crate allowed to use
 //! `unsafe` (approved by the maintainer on 2026-12-03; see AGENTS.md).
 //!
-//! On Windows it offers a safe API for four things the standard library and
+//! On Windows it offers a safe API for five things the standard library and
 //! tokio cannot do without `unsafe`:
 //!
 //! - **Owner-only named pipes** ([`create_pipe`]): every instance of the
@@ -18,6 +18,8 @@
 //!   `PROC_THREAD_ATTRIBUTE_HANDLE_LIST`. std's `Command` passes every
 //!   inheritable handle of this process, so a daemon started from a CLI
 //!   whose stdout is a pipe kept that pipe open.
+//! - **Credential Manager** ([`read_credential`], [`write_credential`]):
+//!   one entry of the current user, kept on this computer only.
 //!
 //! It also colours the desktop app's title bar ([`style_title_bars`]) with
 //! the app's theme: egui cannot reach the window's DWM attributes, and
@@ -40,9 +42,13 @@
 #![warn(clippy::undocumented_unsafe_blocks)]
 
 #[cfg(windows)]
+mod credential;
+#[cfg(windows)]
 mod title_bar;
 #[cfg(windows)]
 mod win;
+#[cfg(windows)]
+pub use credential::{delete_credential, has_no_credentials, read_credential, write_credential};
 #[cfg(windows)]
 pub use title_bar::style_title_bars;
 #[cfg(windows)]
