@@ -30,10 +30,14 @@ pub const BASED_ON_KEY: &str = "x-oxytalon-based-on";
 /// On a reply: the number up to which the client has now seen the things the
 /// call is about.
 pub const SEEN_KEY: &str = "x-oxytalon-seen";
+/// On a refused save: the change that is newer than what it was made from.
+pub const NEWER_KEY: &str = "x-oxytalon-newer";
 
 /// Every thing of a kind, for calls that list them.
 const RULES: &str = "rule:*";
 const WS_RULES: &str = "ws_rule:*";
+/// Any workflow: the list has their definitions.
+const WORKFLOWS: &str = "workflow:*";
 
 /// The largest request the server reads; tonic's own limit is 4 MiB.
 const MAX_REQUEST: usize = 5 << 20;
@@ -76,6 +80,7 @@ pub(crate) fn is_save(call: &str) -> bool {
                 | "UpdateReplaySession"
                 | "EditFinding"
                 | "WorkflowSave"
+                | "WorkflowCopyBuiltin"
                 | "WorkflowDelete"
                 | "SetApiAuthzPolicy"
                 | "SetMessagePanes"
@@ -92,7 +97,8 @@ fn setting_saved(call: &str) -> Option<&'static str> {
         "SetSuppressRules" => "findings.suppress",
         "SetLoggerView" => "logger.views",
         "SetModuleLoadable" => "modules.loadable",
-        "SetWorkingScope" => oxytalon_store::versions::WORKING_SCOPE,
+        // A new engagement starts without a working scope.
+        "SetWorkingScope" | "NewEngagement" => oxytalon_store::versions::WORKING_SCOPE,
         "SetProxyListeners" => "proxy.listeners",
         "SetResourcePools" => "resource.pools",
         "SetProxyLogging" => "proxy.logging",
@@ -151,6 +157,10 @@ pub(crate) fn saves(call: &str, frame: &[u8]) -> Option<String> {
                 json_field(&m.definition_json, "name")?
             ))
         }
+        "WorkflowCopyBuiltin" => message::<pb::WorkflowCopyRequest>(frame).map(|m| {
+            let copy = [m.save_as, m.name].into_iter().find(|n| !n.is_empty());
+            format!("workflow:{}", copy.unwrap_or_default())
+        }),
         "WorkflowDelete" => {
             message::<pb::WorkflowDeleteRequest>(frame).map(|m| format!("workflow:{}", m.name))
         }
@@ -195,6 +205,7 @@ fn setting_read(call: &str) -> &'static [&'static str] {
         "GetInterceptRules" => &["intercept.rules"],
         "ListMatchReplaceRules" => &[RULES],
         "ListWsMatchReplaceRules" => &[WS_RULES],
+        "WorkflowList" => &[WORKFLOWS],
         "GetReplayDefaults" => &["replay.defaults"],
         "GetSuppressRules" => &["findings.suppress"],
         "WorkflowHooksGet" => &["workflows.passive"],
@@ -321,9 +332,18 @@ where
             let _turn = engine.saving().await;
             if let Some(seen) = based_on {
                 let thing = thing.clone();
-                let newer = stored(&engine, move |e| e.based_on(&thing, seen).err()).await;
-                if let Some(e) = newer {
-                    return Ok(to_status(e).into_http());
+                let newer = stored(&engine, move |e| {
+                    let refused = e.based_on(&thing, seen).err()?;
+                    let change = e.last_change(&thing).ok().flatten();
+                    Some((refused, change.map_or(0, |c| c.seq)))
+                })
+                .await;
+                if let Some((refused, change)) = newer {
+                    let mut reply: Reply = to_status(refused).into_http();
+                    reply
+                        .headers_mut()
+                        .insert(NEWER_KEY, http::HeaderValue::from(change));
+                    return Ok(reply);
                 }
             }
             let mut reply = inner.call(req).await?;
@@ -518,9 +538,12 @@ mod tests {
                 | "DeleteWsMatchReplaceRule" => frame(&pb::DeleteMatchReplaceRuleRequest { id: 3 }),
                 "WorkflowSave" => frame(&pb::WorkflowSaveRequest {
                     definition_json: json.clone(),
-                    ..Default::default()
                 }),
                 "WorkflowDelete" => frame(&pb::WorkflowDeleteRequest { name: "n".into() }),
+                "WorkflowCopyBuiltin" => frame(&pb::WorkflowCopyRequest {
+                    name: "n".into(),
+                    save_as: String::new(),
+                }),
                 _ => frame(&pb::ApiJsonRequest { json: json.clone() }),
             };
             let thing = saves(c, &f).unwrap_or_else(|| panic!("{c}"));

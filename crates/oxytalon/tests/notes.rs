@@ -48,6 +48,14 @@ async fn notes_and_collections_from_the_cli() {
         }
         tokio::time::sleep(Duration::from_millis(20)).await;
     }
+
+    // What a person has open in the desktop app shows in the terminal.
+    let ana = oxytalon_model::Origin::User("ana".into());
+    engine.set_open(&ana, "w", vec!["note:1".into()]).unwrap();
+    let (code, out) = oxy(&p, &["who"]);
+    assert_eq!(code, 0, "{out}");
+    let v: Value = serde_json::from_str(&out).unwrap();
+    assert!(out.contains("\"ana\"") && out.contains("note:1"), "{v}");
     tokio::task::spawn_blocking(move || steps(&p))
         .await
         .unwrap();

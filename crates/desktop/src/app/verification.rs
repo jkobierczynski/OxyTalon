@@ -263,6 +263,8 @@ impl RetestDialog {
 pub struct RuleEditor {
     pub open: bool,
     rules: Vec<RuleDraft>,
+    /// The rules as the daemon has them.
+    saved: Vec<RuleDraft>,
     loaded: bool,
     dirty: bool,
     selected: usize,
@@ -278,6 +280,17 @@ pub struct RuleEditor {
 }
 
 impl RuleEditor {
+    pub(super) fn unsaved(&self) -> bool {
+        self.dirty
+    }
+
+    pub(super) fn drop_edits(&mut self) {
+        self.rules = self.saved.clone();
+        self.dirty = false;
+        self.selected = 0;
+        self.tests.clear();
+    }
+
     fn add(&mut self, rule: RuleDraft) {
         let mut rule = rule;
         let base = rule.id.clone();
@@ -415,11 +428,14 @@ impl App {
         if let Some(r) = poll(&mut e.get_rx) {
             match r {
                 Ok(v) => {
-                    e.rules = rules_from(&v);
+                    let rules = rules_from(&v);
+                    e.saved = rules.clone();
                     e.loaded = true;
-                    e.dirty = false;
-                    e.selected = 0;
-                    e.tests.clear();
+                    if !e.dirty {
+                        e.rules = rules;
+                        e.selected = e.selected.min(e.rules.len().saturating_sub(1));
+                        e.tests.clear();
+                    }
                     if let Some(rule) = e.pending_add.take() {
                         e.add(rule);
                     }
@@ -458,6 +474,7 @@ impl App {
             match r {
                 Ok(v) => {
                     e.rules = rules_from(&v);
+                    e.saved = e.rules.clone();
                     e.dirty = false;
                     e.selected = e.selected.min(e.rules.len().saturating_sub(1));
                     let n = |k: &str| {
@@ -484,6 +501,17 @@ impl App {
         if saved {
             self.log.info("suppression rules saved");
             self.findings_reload();
+        }
+    }
+
+    /// Somebody else changed the rules: read them again, if they were shown.
+    pub(super) fn suppress_rules_again(&mut self) {
+        let e = &mut self.verify.rules;
+        if e.loaded && e.get_rx.is_none() {
+            e.get_rx = Some(
+                self.backend
+                    .findings_json(FindingsCall::SuppressGet, json!({})),
+            );
         }
     }
 
@@ -1075,6 +1103,7 @@ impl App {
                         .add_enabled(e.dirty, egui::Button::new("Revert"))
                         .clicked()
                     {
+                        e.dirty = false;
                         load = true;
                     }
                     if e.dirty {

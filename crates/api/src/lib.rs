@@ -34,8 +34,9 @@ mod transport;
 mod versions;
 
 pub use keys::{Asker, Keyed, Keys};
+pub use oxytalon_store::versions::WORKING_SCOPE;
 pub use transport::{pipe_name, socket_path};
-pub use versions::{BASED_ON_KEY, SEEN_KEY};
+pub use versions::{BASED_ON_KEY, NEWER_KEY, SEEN_KEY};
 
 #[allow(clippy::all)]
 pub mod pb {
@@ -5796,6 +5797,12 @@ pub struct OneShot {
 }
 
 impl OneShot {
+    /// For tests: what somebody else does in this project meanwhile.
+    #[doc(hidden)]
+    pub fn engine(&self) -> &Arc<Engine> {
+        &self.engine
+    }
+
     /// For tests that must not touch the lock of whoever runs them.
     #[doc(hidden)]
     pub fn use_lock_file(&self, file: &std::path::Path, rounds: u32) -> Result<(), Error> {

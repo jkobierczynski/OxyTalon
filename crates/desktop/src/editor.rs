@@ -791,6 +791,11 @@ impl ByteEditor {
         self.buf.bytes()
     }
 
+    /// The bytes that are stored.
+    pub fn original(&self) -> &[u8] {
+        &self.original
+    }
+
     pub fn is_modified(&self) -> bool {
         self.buf.bytes() != self.original.as_slice()
     }

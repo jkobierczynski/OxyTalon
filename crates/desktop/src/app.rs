@@ -95,6 +95,7 @@ mod shortcuts;
 mod sitemap;
 mod smuggler;
 mod stepper;
+mod together;
 mod toolbar;
 mod transform;
 mod upload;
@@ -596,6 +597,7 @@ pub struct App {
     playbooks: playbooks::PlaybooksUi,
     console: console::ConsoleUi,
     stepper: stepper::StepperUi,
+    together: together::Together,
     notes: notes::NotesUi,
     decoder: decoder::DecoderUi,
     ws: websockets::WsUi,
@@ -812,6 +814,7 @@ impl App {
             playbooks: playbooks::PlaybooksUi::default(),
             console: console::ConsoleUi::default(),
             stepper: stepper::StepperUi::default(),
+            together: together::Together::default(),
             notes: notes::NotesUi::default(),
             decoder: decoder::DecoderUi::default(),
             ws: websockets::WsUi::default(),
@@ -960,6 +963,7 @@ impl App {
         self.organizer_reset();
         self.workflows_reset();
         self.stepper_reset();
+        self.together = together::Together::default();
         self.notes_reset();
         self.search_reset();
         self.extensions_reset();
@@ -1055,6 +1059,8 @@ impl App {
         self.sessions_event(&kind);
         match kind {
             K::FlowRecorded(f) => self.history.on_flow_recorded(f.id),
+            K::Saved(s) => self.saved_by(&e.actor, s),
+            K::OpenChanged(_) => self.together.ask(),
             K::HighlightRulesChanged(_) => self.highlight_rules_changed(),
             K::InterceptRulesChanged(_) => self.intercept_rules_changed(),
             K::CaChanged(_) => self.ca_changed(),
@@ -5633,7 +5639,9 @@ impl eframe::App for App {
         self.page_state_tick();
         self.pauses_tick(&ctx);
         self.market_news();
+        self.together_tick();
         self.menus(ui);
+        self.together_strip(ui);
         let zone = view_id(self.view).unwrap_or("view");
         egui::CentralPanel::default()
             .show(ui, |ui| crate::panes::zone(ui, zone, |ui| self.view_ui(ui)));

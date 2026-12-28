@@ -38,6 +38,8 @@ enum Leave {
 pub(super) struct StepperUi {
     list: Vec<Saved>,
     asked: bool,
+    /// Open the chain again when the list is there: somebody changed it.
+    reopen: bool,
     chain: Chain,
     /// The chain as last opened or saved.
     clean: Chain,
@@ -102,6 +104,7 @@ impl Default for StepperUi {
         StepperUi {
             list: Vec::new(),
             asked: false,
+            reopen: false,
             chain: Chain::default(),
             clean: Chain::default(),
             opened: None,
@@ -167,6 +170,26 @@ fn saved(v: &Value) -> Vec<Saved> {
 }
 
 impl StepperUi {
+    /// The saved chain that is open.
+    pub(super) fn opened(&self) -> Option<&str> {
+        self.opened.as_deref()
+    }
+
+    pub(super) fn unsaved(&self) -> bool {
+        self.dirty()
+    }
+
+    pub(super) fn drop_edits(&mut self) {
+        self.chain = self.clean.clone();
+        self.selected = 0;
+    }
+
+    /// Read the open chain again and show it as it is saved.
+    pub(super) fn open_again(&mut self) {
+        self.reopen = true;
+        self.asked = false;
+    }
+
     fn dirty(&self) -> bool {
         self.chain != self.clean
     }
@@ -290,7 +313,14 @@ impl App {
         let s = &mut self.stepper;
         if let Some(r) = take(&mut s.list_rx) {
             match r {
-                Ok(v) => s.list = saved(&v),
+                Ok(v) => {
+                    s.list = saved(&v);
+                    if std::mem::take(&mut s.reopen)
+                        && let Some(name) = s.opened.clone()
+                    {
+                        s.go(Leave::Open(name));
+                    }
+                }
                 Err(e) => s.error = Some(e),
             }
         }

@@ -218,13 +218,27 @@ pub(crate) struct PanesSettings {
 }
 
 impl PanesSettings {
-    fn dirty(&self) -> bool {
+    pub(super) fn dirty(&self) -> bool {
         self.draft != self.saved
     }
 
-    fn take(&mut self, v: &Value) {
-        self.saved = list_of(v, "panes");
+    pub(super) fn drop_edits(&mut self) {
         self.draft = self.saved.clone();
+        self.selected = None;
+    }
+
+    /// Somebody else changed the panes: ask again, if they were shown.
+    pub(super) fn forget(&mut self) {
+        self.loaded = false;
+    }
+
+    /// The daemon's panes. An unsaved draft stays, unless it was `saved`.
+    fn take(&mut self, v: &Value, saved: bool) {
+        let keep = self.dirty() && !saved;
+        self.saved = list_of(v, "panes");
+        if !keep {
+            self.draft = self.saved.clone();
+        }
         self.defaults = list_of(v, "defaults");
         self.is_default = v["is_default"].as_bool().unwrap_or(false);
         self.shell_enabled = v["shell_enabled"].as_bool().unwrap_or(false);
@@ -276,7 +290,7 @@ impl App {
                             self.panes_gen += 1;
                         }
                         (_, Ok(v)) => {
-                            st.take(&v);
+                            st.take(&v, call == PanesCall::Set);
                             if call == PanesCall::Set {
                                 st.status = Some((true, "saved".into()));
                                 self.panes_gen += 1;

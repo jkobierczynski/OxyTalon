@@ -64,7 +64,7 @@ fn text_of(note: &Value) -> Text {
 #[derive(Default)]
 pub(super) struct Open {
     /// `None`: not saved yet.
-    id: Option<i64>,
+    pub(super) id: Option<i64>,
     revision: i64,
     /// As the daemon has it.
     base: Text,

@@ -390,9 +390,22 @@ mod tests {
         bob.keys.hold(POLICY);
         let e = bob.client.set_agent_policy(set("ask")).await;
         assert_eq!(code(e), Some(ErrorCode::Conflict));
-        // "Keep mine".
-        bob.keys.release(POLICY);
-        bob.client.set_agent_policy(set("ask")).await.unwrap();
+        // The refusal tells of which change, so that a client that missed
+        // the event can ask as well.
+        let first = bob.keys.refused(POLICY).unwrap();
+        assert!(first > bob.keys.held(POLICY).unwrap());
+        // "Keep mine" is for that change, not for one after it.
+        ann.client.set_agent_policy(set("ask")).await.unwrap();
+        bob.keys.save_over(POLICY, first);
+        let e = bob.client.set_agent_policy(set("auto")).await;
+        assert_eq!(code(e), Some(ErrorCode::Conflict));
+        let second = bob.keys.refused(POLICY).unwrap();
+        assert!(second > first);
+        assert!(ann.keys.is_own(POLICY, second));
+        assert!(!bob.keys.is_own(POLICY, second));
+        bob.keys.save_over(POLICY, second);
+        bob.client.set_agent_policy(set("auto")).await.unwrap();
+        assert_eq!(bob.keys.refused(POLICY), None);
     }
 
     /// Everybody sees what others have open; a gone client has nothing open.
@@ -419,11 +432,12 @@ mod tests {
         ann.client.set_open(open(&[])).await.unwrap();
         let r = ann.client.list_open(pb::ListOpenRequest {}).await.unwrap();
         assert_eq!(r.into_inner().open.len(), 1);
-        // An agent is answered, and noted nowhere.
+        // An agent has nothing open.
         let mut r = tonic::Request::new(open(&["replay:9"]));
         r.metadata_mut()
             .insert(ACTOR_KEY, "agent:x".parse().unwrap());
-        assert!(bob.client.set_open(r).await.is_ok());
+        let r = bob.client.set_open(r).await;
+        assert_eq!(code(r), Some(ErrorCode::PermissionDenied));
         assert!(
             lab.engine
                 .open_now()

@@ -348,7 +348,7 @@ pub struct WorkflowsUi {
     /// The graph editor and debugger.
     pub(super) graph: super::workflow_canvas::GraphUi,
     /// A workflow to open when the list arrives.
-    wanted: Option<String>,
+    pub(super) wanted: Option<String>,
     /// The background triggers.
     pub(super) triggers: super::workflow_triggers::TriggersUi,
 }

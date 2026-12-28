@@ -62,6 +62,10 @@ struct Versions {
     seen: HashMap<String, u64>,
     /// What an unsaved draft was made from.
     held: HashMap<String, u64>,
+    /// The changes this client made itself.
+    own: HashMap<String, u64>,
+    /// The newer changes that saves were refused for.
+    refused: HashMap<String, u64>,
 }
 
 impl Versions {
@@ -128,10 +132,30 @@ impl Keys {
         self.versions().held.get(thing).copied()
     }
 
-    /// The draft was saved or given up, or a person wants it saved over the
-    /// newer version.
+    /// The draft was saved or given up.
     pub fn release(&self, thing: &str) {
-        self.versions().held.remove(thing);
+        let mut v = self.versions();
+        v.held.remove(thing);
+        v.refused.remove(thing);
+    }
+
+    /// A person who was told of `change` wants the draft of `thing` saved over
+    /// it. A later change still refuses the save.
+    pub fn save_over(&self, thing: &str, change: u64) {
+        let mut v = self.versions();
+        let h = v.held.entry(thing.to_string()).or_default();
+        *h = change.max(*h);
+        v.refused.remove(thing);
+    }
+
+    /// Whether `change` is what this client saved last.
+    pub fn is_own(&self, thing: &str, change: u64) -> bool {
+        self.versions().own.get(thing) == Some(&change)
+    }
+
+    /// The newer change that the last save of `thing` was refused for.
+    pub fn refused(&self, thing: &str) -> Option<u64> {
+        self.versions().refused.get(thing).copied()
     }
 
     /// The token of `Unlock` or `SetLock`, for the calls from now on.
@@ -274,8 +298,16 @@ impl tower::Service<http::Request<Body>> for Keyed {
             };
             let req = http::Request::from_parts(parts, Body::new(Full::new(frame)));
             let reply = send(channel, keys.clone(), req).await?;
+            if let Some(n) = versions::number(reply.headers(), versions::NEWER_KEY)
+                && let Some(t) = &saved
+            {
+                keys.versions().refused.insert(t.clone(), n);
+            }
             if let Some(n) = versions::number(reply.headers(), versions::SEEN_KEY) {
                 let mut v = keys.versions();
+                if let Some(t) = &saved {
+                    v.own.insert(t.clone(), n);
+                }
                 // Who saved without having read has not seen the rest of it.
                 for t in things.into_iter().chain(saved.filter(|_| base.is_some())) {
                     if save && let Some(h) = v.held.get_mut(&t) {

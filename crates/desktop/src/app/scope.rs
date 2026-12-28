@@ -38,7 +38,7 @@ pub struct ScopeUi {
     /// The working scope being edited.
     working: ScopeDraft,
     /// Edited since it was loaded from the daemon.
-    dirty: bool,
+    pub(super) dirty: bool,
     check_url: String,
     check: Option<Result<ScopeCheck, String>>,
     /// The last failed scope change.

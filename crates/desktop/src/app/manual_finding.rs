@@ -8,6 +8,7 @@ use eframe::egui::{self, RichText};
 use oxytalon_api::pb;
 use serde_json::{Value, json};
 
+use super::together::Choice;
 use super::{App, RED, View, findings, verification};
 use crate::client::FindingsCall;
 
@@ -37,7 +38,7 @@ struct Fields {
 
 pub(super) struct Form {
     /// The finding being changed, else a new one.
-    id: Option<i64>,
+    pub(super) id: Option<i64>,
     /// The flow a new finding is about.
     flow: i64,
     now: Fields,
@@ -220,12 +221,18 @@ impl App {
         }
         let mut keep = true;
         let mut save = false;
+        let newer =
+            d.id.and_then(|id| self.newer_than_dialog(format!("finding:{id}"), "this finding"));
+        let mut choice = None;
         let modal = egui::Modal::new(egui::Id::unique("manual-finding")).show(ctx, |ui| {
             ui.set_width(crate::panes::z(660.0));
             ui.heading(match d.id {
                 Some(id) => format!("Change finding #{id}"),
                 None => format!("Record a finding from flow #{}", d.flow),
             });
+            if let Some(n) = &newer {
+                choice = n.show(ui);
+            }
             egui::ScrollArea::vertical()
                 .max_height((ctx.content_rect().height() - crate::panes::z(170.0)).max(160.0))
                 .show(ui, |ui| form(ui, &mut d));
@@ -240,7 +247,9 @@ impl App {
                 } else {
                     "Record finding"
                 };
-                save = ui.add_enabled(!busy, egui::Button::new(label)).clicked();
+                save = ui
+                    .add_enabled(!busy && newer.is_none(), egui::Button::new(label))
+                    .clicked();
                 if ui.button("Cancel").clicked() {
                     keep = false;
                 }
@@ -263,6 +272,10 @@ impl App {
                 }
                 Err(e) => d.error = Some(e),
             }
+        }
+        if let (Some(n), Some(c)) = (&newer, choice) {
+            self.choose(n, c);
+            keep = c == Choice::Mine;
         }
         if keep {
             self.manual = Some(d);
