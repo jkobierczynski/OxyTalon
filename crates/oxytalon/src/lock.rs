@@ -117,8 +117,8 @@ fn ask(again: bool) -> Option<String> {
     typed
 }
 
-/// The passphrase for a `lock` command itself.
-fn given(prompt: &str) -> Result<String, Error> {
+/// A passphrase that the command itself needs.
+pub(crate) fn given(prompt: &str) -> Result<String, Error> {
     match SOURCE.get() {
         Some(Source::Terminal) => {
             hidden(prompt).map_err(|e| Error::invalid(format!("no passphrase was typed: {e}")))
@@ -135,7 +135,7 @@ fn given(prompt: &str) -> Result<String, Error> {
 }
 
 /// A new passphrase; typed twice, since nobody sees it.
-fn new_passphrase() -> Result<String, Error> {
+pub(crate) fn new_passphrase() -> Result<String, Error> {
     let first = given("New passphrase (at least 12 characters): ")?;
     if matches!(SOURCE.get(), Some(Source::Terminal)) && given("The same again: ")? != first {
         return Err(Error::invalid(

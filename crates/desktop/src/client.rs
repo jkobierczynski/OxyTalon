@@ -2528,18 +2528,36 @@ impl Backend {
     }
 
     /// Ask the keychain for the key of the stored secrets, and wait while it
-    /// asks the person.
-    pub fn open_secret_key(&self) -> Receiver<Result<serde_json::Value, String>> {
+    /// asks the person; or open it with the passphrase it is kept under.
+    pub fn open_secret_key(
+        &self,
+        passphrase: Option<String>,
+    ) -> Receiver<Result<serde_json::Value, String>> {
+        let json = serde_json::json!({ "passphrase": passphrase }).to_string();
         self.polled(move |mut c| async move {
-            let r = pb::SecretsJsonRequest { json: "{}".into() };
+            let r = pb::SecretsJsonRequest { json };
             let reply = c.open_secret_key(r).await?.into_inner();
             serde_json::from_str(&reply.json).map_err(|e| Status::internal(e.to_string()))
         })
     }
 
-    /// Keep that key with another holder (`keychain` or `key-file`).
-    pub fn move_secret_key(&self, holder: &str) -> Receiver<Result<serde_json::Value, String>> {
-        let json = serde_json::json!({ "holder": holder }).to_string();
+    /// Replace that key by a new one, kept in the same place.
+    pub fn rotate_secret_key(&self) -> Receiver<Result<serde_json::Value, String>> {
+        self.polled(move |mut c| async move {
+            let r = pb::SecretsJsonRequest { json: "{}".into() };
+            let reply = c.rotate_secret_key(r).await?.into_inner();
+            serde_json::from_str(&reply.json).map_err(|e| Status::internal(e.to_string()))
+        })
+    }
+
+    /// Keep that key with another holder (`keychain` or `key-file`), or
+    /// under a `passphrase`.
+    pub fn move_secret_key(
+        &self,
+        holder: &str,
+        passphrase: Option<String>,
+    ) -> Receiver<Result<serde_json::Value, String>> {
+        let json = serde_json::json!({ "holder": holder, "passphrase": passphrase }).to_string();
         self.polled(move |mut c| async move {
             let reply = c
                 .move_secret_key(pb::SecretsJsonRequest { json })

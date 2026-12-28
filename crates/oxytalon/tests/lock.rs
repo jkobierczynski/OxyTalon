@@ -277,6 +277,16 @@ fn without_the_passphrase_a_shell_is_only_an_agent() {
     let all = lab.ok(&["audit", "--limit", "500"]).to_string();
     assert!(!all.contains(PASS) && !all.contains("a wrong passphrase"));
 
+    // The key of the stored secrets under a passphrase of its own: the lock's
+    // comes first.
+    let project = "a passphrase for this project";
+    let under = ["--passphrase-stdin", "secrets", "key", "passphrase"];
+    let (code, out, _) = lab.oxy(&under, &format!("{PASS}\n{project}\n"));
+    assert_eq!(code, 0, "{out}");
+    assert_eq!(out["data"]["holder"], "passphrase");
+    let (_, out, _) = lab.oxy(&under, &format!("a wrong passphrase\n{project}\n"));
+    assert_eq!(out["error"]["code"], "permission_denied");
+
     // A new passphrase ends the old one.
     let (code, out, _) = lab.oxy(
         &["--passphrase-stdin", "lock", "change"],

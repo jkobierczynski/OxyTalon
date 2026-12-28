@@ -2222,6 +2222,9 @@ async fn dispatch(cli: Cli, out: &Output, oneshot: Option<Client>) -> Result<Exi
         Command::Stop => match oxytalon_api::connect_with(&project, lock::keys()).await {
             Ok(mut c) => {
                 c.shutdown(pb::ShutdownRequest {}).await.map_err(st)?;
+                // An open connection keeps the daemon from ending.
+                drop(c);
+                wait_until_gone(&project).await;
                 out.ok(&serde_json::json!({ "stopped": true }), || {
                     "daemon stopped".into()
                 });
@@ -5107,6 +5110,20 @@ async fn expect_engagement(c: &mut Client, want: &str, project: &str) -> Result<
 fn engagement_is(e: &pb::Engagement, want: &str) -> bool {
     let want = want.trim();
     e.name == want || want.parse::<i64>().is_ok_and(|id| id == e.id)
+}
+
+/// Wait until a daemon that was told to stop takes no more connections.
+/// Until then the next command could still reach it, and fail when it ends
+/// in the middle of the call. The wait has a limit, because somebody else may
+/// have started a new daemon meanwhile.
+async fn wait_until_gone(project: &Path) {
+    let until = tokio::time::Instant::now() + Duration::from_secs(5);
+    while tokio::time::Instant::now() < until {
+        if oxytalon_api::connect(project).await.is_err() {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
 }
 
 async fn client(project: &Path, start: bool) -> Result<Client, Error> {

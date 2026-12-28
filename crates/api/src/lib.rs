@@ -391,6 +391,7 @@ impl OxyTalon for Service {
                 place: s.keys.place.unwrap_or_default(),
                 problem: s.keys.problem.unwrap_or_default(),
                 can_ask: s.keys.can_ask,
+                needs_passphrase: s.keys.needs_passphrase,
             }),
         }))
     }
@@ -4275,8 +4276,12 @@ impl OxyTalon for Service {
         req: Request<pb::SecretsJsonRequest>,
     ) -> Result<Response<pb::OrganizerJsonReply>, Status> {
         let actor = self.actor(&req);
+        let r: oxytalon_core::keys::OpenKeyReq = from_json(&req.into_inner().json, "unlock")?;
         Ok(json_reply(
-            &blocking(&self.engine, move |e| e.open_secret_key(&actor)).await?,
+            &blocking(&self.engine, move |e| {
+                e.open_secret_key(&actor, r.passphrase.as_deref())
+            })
+            .await?,
         ))
     }
 
@@ -4288,7 +4293,17 @@ impl OxyTalon for Service {
         let r: oxytalon_core::keys::MoveKeyReq =
             from_json(&req.into_inner().json, "holder of the key")?;
         Ok(json_reply(
-            &blocking(&self.engine, move |e| e.move_secret_key(&actor, &r.holder)).await?,
+            &blocking(&self.engine, move |e| e.move_secret_key(&actor, &r)).await?,
+        ))
+    }
+
+    async fn rotate_secret_key(
+        &self,
+        req: Request<pb::SecretsJsonRequest>,
+    ) -> Result<Response<pb::OrganizerJsonReply>, Status> {
+        let actor = self.actor(&req);
+        Ok(json_reply(
+            &blocking(&self.engine, move |e| e.rotate_secret_key(&actor)).await?,
         ))
     }
 

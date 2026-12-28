@@ -245,7 +245,16 @@ $i.RedirectStandardError = $true
 # Else the program's input starts with a byte order mark where the code page
 # is UTF-8, and the first request is no JSON.
 [Console]::InputEncoding = New-Object System.Text.UTF8Encoding $false
-$p = [System.Diagnostics.Process]::Start($i)
+# Windows starts its logon service for this when it is not running. When
+# somebody else has just asked for that too, it says that the service is
+# already running (1056) and starts nothing: try again.
+for ($try = 0; ; $try++) {
+  try { $p = [System.Diagnostics.Process]::Start($i); break }
+  catch {
+    if ($try -ge 20 -or $_.Exception.GetBaseException().NativeErrorCode -ne 1056) { throw }
+    Start-Sleep -Milliseconds 250
+  }
+}
 $err = $p.StandardError.ReadToEndAsync()
 try { $p.StandardInput.Write([IO.File]::ReadAllText($env:RA_INPUT)); $p.StandardInput.Flush() } catch {}
 $out = New-Object System.Text.StringBuilder

@@ -7,7 +7,7 @@ use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 use std::sync::{Arc, Mutex, MutexGuard};
 
 use oxytalon_core::keychain::{Keychain, Refused};
-use oxytalon_core::keys::{KEY_FILE, KEYCHAIN, KeyState};
+use oxytalon_core::keys::{KEY_FILE, KEYCHAIN, KeyState, MoveKeyReq, PASSPHRASE};
 use oxytalon_core::network::UpstreamInput;
 use oxytalon_core::oast::{OastConfig, OastProvider};
 use oxytalon_core::secrets::{ForgetReq, SecretKind, SecretMatch, SecretRef};
@@ -724,6 +724,20 @@ fn set_token(e: &Engine) -> Result<(), oxytalon_model::Error> {
     e.change_session(&me(), "alice", set).map(|_| ())
 }
 
+fn to(holder: &str) -> MoveKeyReq {
+    MoveKeyReq {
+        holder: holder.into(),
+        passphrase: None,
+    }
+}
+
+fn under(passphrase: &str) -> MoveKeyReq {
+    MoveKeyReq {
+        holder: PASSPHRASE.into(),
+        passphrase: Some(passphrase.into()),
+    }
+}
+
 fn reads(e: &Engine) -> bool {
     e.stored_secret_of(TOKEN) != SecretMatch::Unknown
 }
@@ -758,13 +772,16 @@ fn a_keychain_holds_the_key_and_no_file_does() {
     );
     // Only a person lets it ask.
     let agent = Origin::Agent("claude".into());
-    let no = e.open_secret_key(&agent).unwrap_err();
+    let no = e.open_secret_key(&agent, None).unwrap_err();
     assert_eq!(no.code, ErrorCode::PermissionDenied);
-    let no = e.move_secret_key(&agent, KEY_FILE).unwrap_err();
+    let no = e.move_secret_key(&agent, &to(KEY_FILE)).unwrap_err();
     assert_eq!(no.code, ErrorCode::PermissionDenied);
     // A key that is away cannot be moved either.
-    assert!(e.move_secret_key(&me(), KEY_FILE).is_err() && !lab.file().exists());
-    assert_eq!(e.open_secret_key(&me()).unwrap().state, KeyState::Open);
+    assert!(e.move_secret_key(&me(), &to(KEY_FILE)).is_err() && !lab.file().exists());
+    assert_eq!(
+        e.open_secret_key(&me(), None).unwrap().state,
+        KeyState::Open
+    );
     assert!(reads(&e));
 
     // An entry that is gone, is another one or is damaged is never replaced.
@@ -774,7 +791,7 @@ fn a_keychain_holds_the_key_and_no_file_does() {
         *lab.chain.entry.lock().unwrap() = entry.clone();
         let e = lab.open();
         assert_eq!(e.key_status().state, KeyState::Locked, "{entry:?}");
-        assert!(set_token(&e).is_err() && e.open_secret_key(&me()).is_err());
+        assert!(set_token(&e).is_err() && e.open_secret_key(&me(), None).is_err());
         assert_eq!(*lab.chain.entry.lock().unwrap(), entry);
         closed(e);
     }
@@ -794,7 +811,10 @@ fn a_new_project_uses_the_key_file_only_where_there_is_no_keychain() {
         "{no}"
     );
     assert!(!lab.file().exists());
-    assert_eq!(e.open_secret_key(&me()).unwrap().state, KeyState::Unused);
+    assert_eq!(
+        e.open_secret_key(&me(), None).unwrap().state,
+        KeyState::Unused
+    );
     set_token(&e).unwrap();
     assert_eq!(e.key_status().holder, KEYCHAIN);
 
@@ -815,14 +835,14 @@ fn a_new_project_uses_the_key_file_only_where_there_is_no_keychain() {
 fn the_key_moves_between_its_holders() {
     let lab = Chained::new();
     let e = lab.open();
-    assert!(e.move_secret_key(&me(), "my pocket").is_err());
+    assert!(e.move_secret_key(&me(), &to("my pocket")).is_err());
     // Chosen before there is a secret.
-    let k = e.move_secret_key(&me(), KEY_FILE).unwrap();
+    let k = e.move_secret_key(&me(), &to(KEY_FILE)).unwrap();
     assert_eq!((k.state, &*k.holder), (KeyState::Open, KEY_FILE));
     set_token(&e).unwrap();
     assert!(lab.chain.entry.lock().unwrap().is_none());
 
-    e.move_secret_key(&me(), KEYCHAIN).unwrap();
+    e.move_secret_key(&me(), &to(KEYCHAIN)).unwrap();
     assert!(reads(&e));
     closed(e);
     // The file has no part in it any more.
@@ -833,7 +853,7 @@ fn the_key_moves_between_its_holders() {
     // The keychain is gone for good: the daemon that still has the key can
     // write it down elsewhere.
     lab.chain.absent.store(true, Relaxed);
-    e.move_secret_key(&me(), KEY_FILE).unwrap();
+    e.move_secret_key(&me(), &to(KEY_FILE)).unwrap();
     closed(e);
     let e = lab.open();
     assert!(reads(&e));
@@ -845,4 +865,239 @@ fn the_key_moves_between_its_holders() {
         .map(|a| a.args["to"].as_str().unwrap().to_string())
         .collect();
     assert_eq!(moves, [KEY_FILE, KEYCHAIN, KEY_FILE]);
+}
+
+const PASS: &str = "correct horse battery staple";
+
+#[test]
+fn a_key_under_a_passphrase_needs_it_after_every_start() {
+    let lab = Chained::new();
+    let e = lab.open();
+    set_token(&e).unwrap();
+    let agent = Origin::Agent("x".into());
+    for (who, req) in [
+        (&agent, under(PASS)),
+        (&me(), under("too short")),
+        (&me(), to(PASSPHRASE)),
+        (
+            &me(),
+            MoveKeyReq {
+                holder: KEY_FILE.into(),
+                passphrase: Some(PASS.into()),
+            },
+        ),
+    ] {
+        assert!(e.move_secret_key(who, &req).is_err());
+        assert_eq!(e.key_status().holder, KEYCHAIN);
+    }
+    let k = e.move_secret_key(&me(), &under(PASS)).unwrap();
+    assert_eq!((k.state, &*k.holder), (KeyState::Open, PASSPHRASE));
+    assert!(reads(&e) && !k.needs_passphrase);
+    closed(e);
+
+    // The keychain still has its key; it opens nothing.
+    let e = lab.open();
+    let k = e.key_status();
+    assert_eq!(k.state, KeyState::Locked);
+    assert!(k.needs_passphrase && !k.can_ask && !reads(&e));
+    assert!(k.problem.unwrap().contains("secrets unlock"));
+    assert_eq!(set_token(&e).unwrap_err().code, ErrorCode::Conflict);
+    assert!(e.rotate_secret_key(&me()).is_err());
+    assert!(e.move_secret_key(&me(), &to(KEYCHAIN)).is_err());
+    let try_with = |who: &Origin, p: Option<&str>| e.open_secret_key(who, p);
+    assert_eq!(
+        try_with(&agent, Some(PASS)).unwrap_err().code,
+        ErrorCode::PermissionDenied
+    );
+    assert_eq!(
+        try_with(&me(), Some("not the passphrase"))
+            .unwrap_err()
+            .code,
+        ErrorCode::PermissionDenied
+    );
+    let _ = try_with(&me(), None);
+    assert!(!reads(&e));
+    let k = try_with(&me(), Some(PASS)).unwrap();
+    assert!(k.state == KeyState::Open && !k.needs_passphrase && reads(&e));
+    set_token(&e).unwrap();
+    // A second passphrase takes the place of the first.
+    let other = "another passphrase entirely";
+    e.move_secret_key(&me(), &under(other)).unwrap();
+    let audit = format!("{:?}", e.audit(1000).unwrap());
+    assert!(!audit.contains(PASS) && !audit.contains(other));
+    closed(e);
+    assert!(!in_files(lab.dir.path(), PASS) && !in_files(lab.dir.path(), other));
+    let e = lab.open();
+    assert!(e.open_secret_key(&me(), Some(PASS)).is_err() && !reads(&e));
+    e.open_secret_key(&me(), Some(other)).unwrap();
+    assert!(reads(&e));
+    // Back to where no passphrase is needed.
+    e.move_secret_key(&me(), &to(KEYCHAIN)).unwrap();
+    closed(e);
+    assert!(reads(&lab.open()));
+}
+
+/// Every file of `from`, into the new directory `to`.
+fn copy(from: &Path, to: &Path) {
+    std::fs::create_dir_all(to).unwrap();
+    for f in std::fs::read_dir(from).unwrap().map(Result::unwrap) {
+        let there = to.join(f.file_name());
+        match f.file_type().unwrap() {
+            t if t.is_dir() => copy(&f.path(), &there),
+            t if t.is_file() => {
+                std::fs::copy(f.path(), there).unwrap();
+            }
+            _ => {}
+        }
+    }
+}
+
+#[test]
+fn a_project_travels_with_its_secrets_by_passphrase() {
+    let here = Chained::new();
+    let e = here.open();
+    set_token(&e).unwrap();
+    closed(e);
+    let project = here.dir.path().join("p");
+    let there = |with_key: bool| {
+        let lab = Chained::new();
+        let p = lab.dir.path().join("p");
+        std::fs::remove_dir_all(&p).unwrap();
+        copy(&project, &p);
+        let e = lab.open();
+        assert_eq!(e.key_status().state, KeyState::Locked);
+        let opened = e.open_secret_key(&me(), Some(PASS));
+        assert_eq!(opened.is_ok() && reads(&e), with_key);
+        (lab, e)
+    };
+    // The key is in the keychain here, which the copy lacks.
+    there(false);
+    let e = here.open();
+    e.move_secret_key(&me(), &under(PASS)).unwrap();
+    closed(e);
+    let (lab, e) = there(true);
+    // It moves into that computer's keychain, and this one keeps its own.
+    e.move_secret_key(&me(), &to(KEYCHAIN)).unwrap();
+    closed(e);
+    assert!(reads(&lab.open()));
+    let e = here.open();
+    assert!(e.key_status().needs_passphrase);
+}
+
+#[test]
+fn a_new_key_leaves_the_old_one_useless() {
+    let lab = Chained::new();
+    let e = lab.open();
+    assert!(e.rotate_secret_key(&me()).is_err(), "there is none yet");
+    set_token(&e).unwrap();
+    assert!(e.rotate_secret_key(&Origin::Agent("x".into())).is_err());
+    let raw = || rusqlite::Connection::open(lab.dir.path().join("p/project.db")).unwrap();
+    let wrapped = || -> Vec<u8> {
+        raw()
+            .query_row("SELECT wrapped FROM secret_keys", [], |r| r.get(0))
+            .unwrap()
+    };
+    let before = wrapped();
+    let r = e.rotate_secret_key(&me()).unwrap();
+    assert!(r.secrets >= 1 && r.damaged.is_empty() && reads(&e));
+    assert_eq!(r.key.holder, KEYCHAIN);
+    assert_ne!(before, wrapped());
+
+    // A damaged one stays, named, and stops nothing.
+    e.change_session(&me(), "bob", SessionChange::Create)
+        .unwrap();
+    let set = SessionChange::SetSecret {
+        name: "token".into(),
+        value: Some("another-planted-value".into()),
+    };
+    e.change_session(&me(), "bob", set).unwrap();
+    let bob = e.get_session("bob").unwrap().id;
+    let n = raw()
+        .execute(
+            "UPDATE secrets SET sealed = zeroblob(length(sealed))
+             WHERE owner = ?1 AND name = 'token'",
+            [bob.to_string()],
+        )
+        .unwrap();
+    assert_eq!(n, 1);
+    let r = e.rotate_secret_key(&me()).unwrap();
+    assert_eq!(r.damaged.len(), 1, "{:?}", r.damaged);
+    assert!(r.damaged[0].contains(&format!("/{bob}/token")));
+    closed(e);
+
+    // The new key is the one a start finds; with the old one put back,
+    // nothing opens.
+    let e = lab.open();
+    assert_eq!(e.key_status().state, KeyState::Open);
+    closed(e);
+    raw()
+        .execute("UPDATE secret_keys SET wrapped = ?1", [before])
+        .unwrap();
+    assert!(!reads(&lab.open()));
+}
+
+#[test]
+fn a_forgotten_passphrase_costs_the_secrets_and_not_the_project() {
+    let lab = Chained::new();
+    let e = lab.open();
+    set_token(&e).unwrap();
+    e.move_secret_key(&me(), &under(PASS)).unwrap();
+    closed(e);
+    let e = lab.open();
+    assert!(set_token(&e).is_err());
+    let all = ForgetReq {
+        all: true,
+        ..Default::default()
+    };
+    e.forget_secrets(&me(), &all).unwrap();
+    set_token(&e).unwrap();
+    assert!(reads(&e) && e.key_status().holder == KEYCHAIN);
+}
+
+#[test]
+fn a_prepared_file_cannot_make_a_passphrase_take_forever() {
+    let lab = Chained::new();
+    let e = lab.open();
+    set_token(&e).unwrap();
+    e.move_secret_key(&me(), &under(PASS)).unwrap();
+    closed(e);
+    let c = rusqlite::Connection::open(lab.dir.path().join("p/project.db")).unwrap();
+    let salt = "00".repeat(16);
+    for how in [
+        format!("pbkdf2-sha256:4294967295:{salt}"),
+        format!("pbkdf2-sha256:0:{salt}"),
+        "scrypt:1:00".to_string(),
+    ] {
+        c.execute("UPDATE secret_keys SET key_ref = ?1", [how])
+            .unwrap();
+        let e = lab.open();
+        let start = std::time::Instant::now();
+        let r = e.open_secret_key(&me(), Some(PASS));
+        assert_eq!(r.unwrap_err().code, ErrorCode::Conflict);
+        assert!(start.elapsed().as_secs() < 10 && !reads(&e));
+        closed(e);
+    }
+}
+
+#[test]
+fn a_reader_never_meets_half_a_change_of_key() {
+    let lab = Chained::new();
+    let e = lab.open();
+    set_token(&e).unwrap();
+    let done = AtomicBool::new(false);
+    std::thread::scope(|s| {
+        let reader = s.spawn(|| {
+            let mut n = 0;
+            while !done.load(Relaxed) {
+                assert!(reads(&e), "after {n} reads");
+                n += 1;
+            }
+            n
+        });
+        for _ in 0..40 {
+            e.rotate_secret_key(&me()).unwrap();
+        }
+        done.store(true, Relaxed);
+        assert!(reader.join().unwrap() > 0);
+    });
 }

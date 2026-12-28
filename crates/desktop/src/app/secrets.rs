@@ -16,8 +16,15 @@ pub struct SecretsUi {
     key: Key,
     listing: Pending<Value>,
     forgetting: Pending<Value>,
-    /// The key is being asked for or moved.
+    /// The key is being asked for, moved or replaced.
     keying: Pending<Value>,
+    /// A passphrase being typed, twice for a new one; gone once it is sent.
+    typed: [String; 2],
+    /// Makes each field a new one, so that undo cannot bring back what was
+    /// typed in the one before.
+    round: u32,
+    /// The fields for a new passphrase are open.
+    new_passphrase: bool,
     /// The secret whose Forget was clicked once, or [`ALL`].
     confirm: Option<String>,
     /// What the last action did, or why it or the list failed.
@@ -71,34 +78,89 @@ struct Key {
     problem: Option<String>,
     /// The keychain has a question for the person.
     can_ask: bool,
-    /// The other place it could be kept: its name, and the button's text.
-    other: Option<(&'static str, &'static str)>,
+    /// It waits for the passphrase it is kept under.
+    needs_passphrase: bool,
+    /// It can be replaced by a new one.
+    open: bool,
+    /// Where else it could be kept: the name, and the button's text.
+    others: &'static [(&'static str, &'static str)],
 }
 
 fn key(k: &Value) -> Key {
     let text = |f: &str| k[f].as_str().unwrap_or_default();
-    let in_file = text("holder") == "key-file";
-    let file = if in_file { "the file " } else { "" };
+    let holder = text("holder");
+    let place = match holder {
+        "passphrase" => "under a passphrase".to_string(),
+        "key-file" => format!("in the file {}", text("place")),
+        _ => format!("in {}", text("place")),
+    };
     let line = match text("state") {
-        "open" => format!("Encrypted. The key is in {file}{}.", text("place")),
-        "unused" => format!(
-            "Nothing is encrypted yet. The key would be in {file}{}.",
-            text("place")
-        ),
+        "open" => format!("Encrypted. The key is {place}."),
+        "unused" => format!("Nothing is encrypted yet. The key would be {place}."),
         "locked" => "Locked: no stored secret can be read or added.".into(),
         _ => String::new(),
     };
     Key {
         // A key that is away cannot be moved.
-        other: match text("state") {
-            "open" | "unused" if in_file => Some(("keychain", "Keep it in the keychain")),
-            "open" | "unused" => Some(("key-file", "Keep it in a file")),
-            _ => None,
+        others: match (text("state"), holder) {
+            ("open" | "unused", "key-file") => &[
+                ("keychain", "Keep it in the keychain"),
+                ("passphrase", "Keep it under a passphrase…"),
+            ],
+            ("open" | "unused", "passphrase") => &[
+                ("keychain", "Keep it in the keychain"),
+                ("key-file", "Keep it in a file"),
+                ("passphrase", "Change the passphrase…"),
+            ],
+            ("open" | "unused", _) => &[
+                ("key-file", "Keep it in a file"),
+                ("passphrase", "Keep it under a passphrase…"),
+            ],
+            _ => &[],
         },
+        open: text("state") == "open",
         line,
         problem: k["problem"].as_str().map(str::to_string),
         can_ask: k["can_ask"] == true,
+        needs_passphrase: k["needs_passphrase"] == true,
     }
+}
+
+/// One line on what an action on the key did: it answers with the key's
+/// status, or for a new key also with how many secrets that encrypts.
+fn keyed(v: &Value) -> String {
+    let damaged = v["damaged"].as_array().map_or(0, Vec::len);
+    match v["secrets"].as_u64() {
+        None => "Done".into(),
+        Some(n) if damaged == 0 => format!("A new key; {n} encrypted with it"),
+        Some(n) => format!(
+            "A new key; {n} encrypted with it. {damaged} are damaged and were left: forget \
+             them and set them again"
+        ),
+    }
+}
+
+/// What is wrong with a new passphrase as typed, if anything.
+fn passphrase_problem(typed: &[String; 2]) -> Option<&'static str> {
+    if typed[0].chars().count() < 12 {
+        Some("at least 12 characters")
+    } else if typed[0] != typed[1] {
+        Some("the two are not the same")
+    } else {
+        None
+    }
+}
+
+/// A field for a passphrase, and whether Enter was pressed in it.
+fn passphrase_field(ui: &mut egui::Ui, round: u32, text: &mut String, hint: &str) -> bool {
+    let r = ui.add(
+        egui::TextEdit::singleline(text)
+            .password(true)
+            .id_salt((hint, round))
+            .hint_text(hint)
+            .desired_width(crate::panes::z(220.0)),
+    );
+    r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter))
 }
 
 /// One line on what a forgetting did.
@@ -141,8 +203,8 @@ impl App {
         }
         if let Some(r) = answer(&mut s.keying) {
             s.note = Some(r.map(|v| {
-                s.key = key(&v);
-                "Done".into()
+                s.key = key(if v["key"].is_object() { &v["key"] } else { &v });
+                keyed(&v)
             }));
             s.list = None;
         }
@@ -160,6 +222,7 @@ impl App {
         );
         let mut ask = false;
         let mut to = None;
+        let mut rotate = false;
         if !s.key.line.is_empty() {
             ui.horizontal_wrapped(|ui| {
                 ui.label(RichText::new(&s.key.line).weak());
@@ -173,24 +236,78 @@ impl App {
                             )
                             .clicked();
                     }
-                    if let Some((holder, label)) = s.key.other
-                        && ui
+                    if s.key.needs_passphrase {
+                        let enter = passphrase_field(ui, s.round, &mut s.typed[0], "passphrase");
+                        ask = (ui.button("Unlock").clicked() || enter) && !s.typed[0].is_empty();
+                    }
+                    for &(holder, label) in s.key.others {
+                        let clicked = ui
                             .button(label)
+                            .on_hover_text(if holder == "passphrase" {
+                                "For a project you copy to another computer: its files and the \
+                                 passphrase are all it needs there. You give it again after every \
+                                 start of the daemon."
+                            } else {
+                                "The project gets a new key there. The place it is in now keeps \
+                                 its own, which other projects may use."
+                            })
+                            .clicked();
+                        if clicked && holder == "passphrase" {
+                            s.new_passphrase = !s.new_passphrase;
+                            s.typed = Default::default();
+                        } else if clicked {
+                            to = Some(holder);
+                        }
+                    }
+                    if s.key.open {
+                        rotate = ui
+                            .button("New key")
                             .on_hover_text(
-                                "Only this project's key moves. The other place keeps its own, \
-                                 which other projects may use.",
+                                "For when somebody may have had the key: every stored secret is \
+                                 encrypted again with a new one, kept in the same place.",
                             )
-                            .clicked()
-                    {
-                        to = Some(holder);
+                            .clicked();
                     }
                 });
             });
         }
-        if ask {
-            s.keying = Some(self.backend.open_secret_key());
-        } else if let Some(holder) = to {
-            s.keying = Some(self.backend.move_secret_key(holder));
+        if s.new_passphrase && !s.key.others.is_empty() {
+            ui.horizontal_wrapped(|ui| {
+                passphrase_field(ui, s.round, &mut s.typed[0], "new passphrase");
+                let enter = passphrase_field(ui, s.round, &mut s.typed[1], "the same again");
+                let problem = passphrase_problem(&s.typed);
+                let ready = problem.is_none() && s.keying.is_none();
+                let clicked = ui.add_enabled(ready, egui::Button::new("Use it")).clicked();
+                if ready && (clicked || enter) {
+                    to = Some("passphrase");
+                }
+                if ui.button("Cancel").clicked() {
+                    s.new_passphrase = false;
+                    s.round += 1;
+                    s.typed = Default::default();
+                }
+                ui.label(
+                    RichText::new(problem.unwrap_or(
+                        "Nothing brings a forgotten passphrase back: the secrets are lost with it.",
+                    ))
+                    .weak(),
+                );
+            });
+        }
+        if ask || to.is_some() || rotate {
+            let [typed, _] = std::mem::take(&mut s.typed);
+            s.new_passphrase = false;
+            s.round += 1;
+            s.note = None;
+            s.keying = Some(if let Some(holder) = to {
+                let passphrase = (holder == "passphrase").then_some(typed);
+                self.backend.move_secret_key(holder, passphrase)
+            } else if rotate {
+                self.backend.rotate_secret_key()
+            } else {
+                let passphrase = s.key.needs_passphrase.then_some(typed);
+                self.backend.open_secret_key(passphrase)
+            });
         }
         if let Some(why) = &s.key.problem {
             ui.label(RichText::new(why).color(RED));
@@ -320,14 +437,26 @@ mod tests {
         }));
         assert!(away.line.starts_with("Locked") && away.can_ask);
         assert_eq!(away.problem.as_deref(), Some("it asks"));
-        assert_eq!(away.other, None, "a key that is away cannot be moved");
+        assert!(away.others.is_empty() && !away.open, "it cannot be moved");
         let file = key(&json!({ "state": "open", "holder": "key-file", "place": "/k" }));
         assert_eq!(file.line, "Encrypted. The key is in the file /k.");
-        assert_eq!(file.other.unwrap().0, "keychain");
+        assert!(file.open && file.others.iter().any(|o| o.0 == "keychain"));
+        assert!(file.others.iter().all(|o| o.0 != "key-file"));
+        let k = json!({ "state": "locked", "holder": "passphrase", "needs_passphrase": true });
+        assert!(key(&k).needs_passphrase && key(&k).others.is_empty());
+        let k = key(&json!({ "state": "open", "holder": "passphrase" }));
+        assert_eq!(k.line, "Encrypted. The key is under a passphrase.");
+        assert_eq!(k.others.len(), 3, "it can be changed, too");
         assert_eq!(key(&json!(null)), Key::default(), "an older daemon");
 
         let done = json!({ "forgotten": ["a"], "kept": [{ "id": "b", "why": "because" }] });
         assert_eq!(summary(&done), "1 forgotten; kept: b (because)");
+        assert_eq!(keyed(&json!({ "state": "open" })), "Done");
+        assert!(keyed(&json!({ "secrets": 2, "damaged": ["x"] })).contains("1 are damaged"));
+        let typed = |a: &str, b: &str| passphrase_problem(&[a.into(), b.into()]);
+        assert!(typed("short", "short").is_some());
+        assert!(typed("long enough now", "long enough not").is_some());
+        assert_eq!(typed("long enough now", "long enough now"), None);
     }
 
     #[test]
