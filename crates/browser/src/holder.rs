@@ -62,7 +62,21 @@ impl Holder {
         if unlock.is_some() {
             args.push("--unlock-stdin".into());
         }
-        Holder::start(program, &args, unlock)
+        let holder = Holder::start(program, &args, unlock)?;
+        if opts.isolated && holder.launched.isolation.is_none() {
+            // Not wanted, whatever program that was.
+            #[cfg(unix)]
+            {
+                let mut child = holder.child;
+                let _ = child.kill();
+                let _ = child.wait();
+            }
+            return Err(HoldError::Refused(Error::internal(format!(
+                "{} did not say that the browser is isolated",
+                program.display()
+            ))));
+        }
+        Ok(holder)
     }
 
     /// Run `program args` detached, with the line `input` on its standard input, and
@@ -178,6 +192,9 @@ fn command_line(project: &Path, opts: &Options) -> Vec<OsString> {
     if let Some(u) = &opts.url {
         args.push(format!("--url={u}").into());
     }
+    if opts.isolated {
+        args.push("--isolated".into());
+    }
     for a in &opts.extra_args {
         let mut arg = OsString::from("--browser-arg=");
         arg.push(a);
@@ -222,6 +239,7 @@ mod tests {
                 browser: Some("/b".into()),
                 url: Some("-x".into()),
                 extra_args: vec!["--lang=nl".into()],
+                isolated: true,
                 ..Default::default()
             },
         );
@@ -237,6 +255,7 @@ mod tests {
                 "--browser",
                 "/b",
                 "--url=-x",
+                "--isolated",
                 "--browser-arg=--lang=nl",
             ]
         );

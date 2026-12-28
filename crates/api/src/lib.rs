@@ -888,6 +888,7 @@ impl OxyTalon for Service {
             url: r.url,
             pid: r.pid,
             linked: r.linked,
+            isolation: r.isolation,
         };
         blocking(&self.engine, move |e| {
             e.record_browser_launch(&actor, &launch)

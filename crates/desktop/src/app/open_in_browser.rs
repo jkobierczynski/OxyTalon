@@ -40,11 +40,13 @@ impl Open {
 }
 
 /// The `OpenInBrowser` request.
-fn request(of: Stored, open: Open) -> Value {
+/// `isolated`: a browser that is open may not be, so a new one is opened.
+fn request(of: Stored, open: Open, isolated: bool) -> Value {
     let mut v = json!({
         "what": if open.is_response() { "response" } else { "request" },
         "cookies": if open == Open::RequestAsBrowser { "browser" } else { "request" },
         "link_only": open.link_only(),
+        "new_browser": isolated,
     });
     match of {
         Stored::Flow(id) => v["flow"] = id.into(),
@@ -146,7 +148,8 @@ impl App {
             self.replay_snapshot();
             save = Some((id, self.replay_editor.bytes().to_vec()));
         }
-        self.backend.open_in_browser(request(of, open), save);
+        let request = request(of, open, self.config.browser_isolated);
+        self.backend.open_in_browser(request, save);
     }
 
     /// The daemon's answer: opened, or a link that is still to be.
@@ -182,15 +185,17 @@ mod tests {
 
     #[test]
     fn requests_name_the_message_and_whose_cookies() {
-        let v = request(Stored::Flow(7), Open::RequestAsBrowser);
+        let v = request(Stored::Flow(7), Open::RequestAsBrowser, true);
         assert_eq!(
             v,
-            json!({ "flow": 7, "what": "request", "cookies": "browser", "link_only": false })
+            json!({ "flow": 7, "what": "request", "cookies": "browser", "link_only": false,
+                "new_browser": true })
         );
-        let v = request(Stored::Replay(3), Open::CopyResponseLink);
+        let v = request(Stored::Replay(3), Open::CopyResponseLink, false);
         assert_eq!(
             v,
-            json!({ "replay": "3", "what": "response", "cookies": "request", "link_only": true })
+            json!({ "replay": "3", "what": "response", "cookies": "request", "link_only": true,
+                "new_browser": false })
         );
     }
 }

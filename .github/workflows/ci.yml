@@ -48,6 +48,19 @@ jobs:
           fi
           /usr/sbin/sshd -V 2>&1 || true
           ssh -V
+      # `oxytalon browser --isolated` (crates/oxytalon/tests/isolated_browser.rs)
+      # needs bubblewrap, and on Ubuntu the AppArmor profile that
+      # docs/FEATURES.md, "Isolated browser", gives.
+      - name: Install bubblewrap (Linux)
+        if: runner.os == 'Linux'
+        run: |
+          if [ ! -x /usr/bin/bwrap ]; then
+            sudo apt-get update && sudo apt-get install -y --no-install-recommends bubblewrap
+          fi
+          printf '%s\n' 'abi <abi/4.0>,' 'include <tunables/global>' \
+            'profile bwrap /usr/bin/bwrap flags=(unconfined) {' '  userns,' '}' |
+            sudo tee /etc/apparmor.d/bwrap
+          sudo apparmor_parser -r /etc/apparmor.d/bwrap
       # Every test makes projects, whose databases wait for the disk at each
       # commit, so they go on the runner's second disk, not the system one.
       - name: Temporary files on the second disk (Windows)
@@ -68,4 +81,5 @@ jobs:
           # GitHub's runners), not skip.
           OXYTALON_REQUIRE_BROWSER: "1"
           # The remote-daemon test over a real sshd must run on Linux.
+          OXYTALON_REQUIRE_ISOLATION: ${{ runner.os == 'Linux' && '1' || '' }}
           OXYTALON_REQUIRE_SSHD: ${{ runner.os == 'Linux' && '1' || '' }}

@@ -101,12 +101,15 @@ In the desktop app, right-click the lab's first flow and choose **Add host to wo
 
 `oxytalon browser` (or **Open browser** on the desktop app's Project view) starts a Chromium-family browser that is ready to test with: its traffic goes through the project's proxy and the proxy's certificates are accepted, with no setup and nothing changed on your machine outside one temporary directory.
 
+> **Not a hardened everyday browser.** The managed browser is made to be quiet and to show you everything a target does. For that, Safe Browsing, component updates and other background services are off, and the certificates of your project are accepted. A throwaway profile keeps your own passwords and history out of it, but a page that breaks out of Chromium's sandbox runs as you, with all your files. Use it for targets only, keep the browser itself up to date, and use [the isolated browser](#isolated-browser) for targets that may attack you.
+
 ```
 oxytalon browser                                  # returns once the browser runs
 oxytalon browser --url https://www.acme.test/ --wait   # waits, then deletes the profile
 oxytalon browser --browser "/opt/thorium/thorium"     # or OXYTALON_BROWSER=...
 oxytalon browser --browser-arg=--auto-open-devtools-for-tabs
 oxytalon browser --no-link                        # no DevTools link (see Link below)
+oxytalon browser --isolated                       # for a hostile target (Linux; see Isolated browser)
 oxytalon browser --flow 1234                      # send a recorded request again, live in the browser
 oxytalon browser --flow 1234 --response           # show the recorded response; nothing is sent
 oxytalon browser --replay login --browser-session # a Replay request, with the browser's own cookies
@@ -139,12 +142,70 @@ oxytalon browser --replay login --browser-session # a Replay request, with the b
 ![The menu that opens a Replay request or its response in the browser](screenshots/desktop/replay-open-in-browser.png)
 
 - **Who holds the link.** A browser on such a pipe closes when the pipe does. Without `--wait`, and in the desktop app, a small background process (`oxytalon browser --hold`) therefore keeps it, so the browser stays open when the command returns or the app closes. That process deletes the profile and ends when the browser exits; ending it closes the browser.
-- **Audit.** Every launch is written to the audit log as `browser.launch` (browser, proxy, profile, URL, process id, whether it is linked), through the `RecordBrowserLaunch` call. The daemon cannot see a browser on the client's machine, so this records what the client reports. If the record cannot be written, the browser is closed. A proxy started for the browser is audited as `proxy.start` as usual.
+- **Audit.** Every launch is written to the audit log as `browser.launch` (browser, proxy, profile, URL, process id, whether it is linked, what isolates it), through the `RecordBrowserLaunch` call. The daemon cannot see a browser on the client's machine, so this records what the client reports. If the record cannot be written, the browser is closed. A proxy started for the browser is audited as `proxy.start` as usual.
 - `--browser-arg` adds a switch after OxyTalon's (for example `--headless=new`). Switches for the profile, the proxy, certificates or the link (`--user-data-dir`, `--proxy-*`, `--no-proxy-server`, `--ignore-certificate-errors*`, `--remote-debugging-pipe`) are refused.
 
 Output (JSON envelope) names the browser, its process id, the profile directory, the proxy address, whether the proxy was started for it and whether the browser is linked; with `--wait`, also the exit code and whether the profile was deleted.
 
 Known gaps: a few background requests still reach the proxy and are refused by scope (and stored without headers, like any refused request): with Chromium 156, `accounts.google.com` account checks and an `update.googleapis.com` component check at start-up. Edge and Brave may have background services of their own that these switches do not cover (not measured). Browsers are found only in standard locations (no registry or Launch Services lookup; use `--browser`). Firefox is not supported yet (it would need the CA in the throwaway profile's own certificate database, which trusts the CA rather than one key). With `--no-link` and without `--wait`, a profile stays in the temp directory until the next launch.
+
+### Isolated browser
+
+For a target you expect to attack your browser (malware, a phishing kit, a compromised site), open the managed browser isolated:
+
+```
+oxytalon browser --isolated
+oxytalon browser --isolated --url https://hostile.example.test/
+```
+
+In the desktop app, tick **Isolated, for hostile targets** beside **Open browser** on the Project view; it stays ticked until you change it, and also counts for **Open in browser**. Linux only, for now.
+
+Chromium keeps its own sandbox, and the operating system puts a second wall around the whole browser. A page then has to break through both, and even one that has taken over the browser completely finds this:
+
+| | Managed browser | Isolated browser |
+| --- | --- | --- |
+| Your files and home directory, SSH keys, this project | readable and writable to the browser | not there |
+| The file system | as you see it | the system's programs, read-only; its own profile and an empty `/tmp`, both gone when it closes |
+| Network | everything your machine reaches, once a page is out of Chromium's sandbox | the project's proxy and nothing else, so scope holds for the whole browser |
+| Services on your machine (`127.0.0.1`, the desktop's own bus) | reachable | reachable through the proxy only, so only when they are in scope |
+| Your other programs | visible | not visible |
+| Environment variables (tokens in your shell) | inherited | not passed on |
+
+**It fails closed.** Where the second wall cannot be built, no browser starts, and the message says what is missing. Switches that weaken Chromium's own sandbox (`--no-sandbox`, `--single-process` and the like) are refused, and so is running as root. The launch is audited with `isolation: bubblewrap`, and the desktop's list of running browsers says **isolated**.
+
+**What you need.** The package `bubblewrap` (`apt install bubblewrap`; dnf, pacman and zypper use the same name) and a Chromium-family browser from an ordinary package. A browser from Snap, which is what Ubuntu installs as Chromium, cannot run inside: install Google Chrome, Edge or Brave as a `.deb`.
+
+On **Ubuntu 23.10 and later**, AppArmor does not let the browser inside build its own sandbox, so it does not start. This profile allows it:
+
+```
+sudo tee /etc/apparmor.d/bwrap >/dev/null <<'EOF'
+abi <abi/4.0>,
+include <tunables/global>
+profile bwrap /usr/bin/bwrap flags=(unconfined) {
+  userns,
+}
+EOF
+sudo apparmor_parser -r /etc/apparmor.d/bwrap
+```
+
+It has a price: any program can then use `bwrap` to get the user namespaces that Ubuntu restricts, which attacks on the kernel often need. To undo it, run `sudo apparmor_parser -R /etc/apparmor.d/bwrap` and delete the file.
+
+**What differs in use.** Downloads work but are gone when the browser closes, because the browser has nowhere else to put them; the response is in History. Pages cannot open or upload your files. Drawing is done without the graphics card, so heavy pages are slower. `--isolated` with `--flow` or `--replay` always opens a new browser, never one that is already open. The browser is either linked or waited for: `--no-link` needs `--wait`.
+
+**What it does not stop.**
+
+- A flaw in the Linux kernel. Both walls are the kernel's, so for a target worth such an exploit use a virtual machine.
+- On **X11**, every program that draws on your screen can read the keys you type and take pictures of other windows, an isolated browser included. OxyTalon says so when it opens one. Wayland does not have this problem, and is used when your session has it.
+- What you do with a page: text you copy out of it, or a password you type into it.
+- The target seeing you. The proxy sends from your address; isolation is not anonymity.
+- Everything else that reads the target's answers. The daemon and the desktop app parse hostile responses outside this wall, and the Render tab, the crawler and the DOM scan run headless browsers with Chromium's own sandbox only.
+
+**Windows and macOS.** `--isolated` is refused there, because a wall that only looks like one is worse than none.
+
+- On Windows, a browser at low integrity runs, but still reads all your files; it only cannot change them. Everything tried that does hide them (a restricted token, the limits of a job object) stopped Chrome from starting or from loading pages. Running it under a separate Windows account was not tested.
+- On macOS nothing has been tested yet.
+
+There, and whenever you want more than two walls, use a virtual machine that you can throw away: run OxyTalon and its browser in it, with no shared folders and no shared clipboard. On Windows Pro and Enterprise, Windows Sandbox is such a machine. A [remote project](#remote-daemon-hostingervps) on a separate host keeps the project away from you, but its browser still runs on your own machine.
 
 ### Remote daemon (Hostinger/VPS)
 
@@ -1784,7 +1845,7 @@ The full design and the reasons behind it are in [design.md](design.md).
 | `crates/fuzz` | Fuzzer building blocks, no I/O: insertion points (marked and automatic), attack plans, payload sources and processors, grep, rate limiter. |
 | `crates/codec` | The Decoder: URL, base64, hex, HTML, JS escapes, decompression, JWT and SHA-2, as a chain of steps with smart decode. No I/O. Used by the CLI and the desktop app. |
 | `crates/cdp` | Headless Chromium over the DevTools Protocol (a pipe, never a port): browser discovery, marked profiles, launch, pages, commands and events; used by the browser crawler, and its discovery and profiles by the managed browser and the Render tab. |
-| `crates/browser` | The managed browser (client side): browser discovery, throwaway profiles, the command line, launch. Used by the CLI and the desktop app. |
+| `crates/browser` | The managed browser (client side): browser discovery, throwaway profiles, the command line, launch, isolation. Used by the CLI and the desktop app. |
 | `crates/active` | The active scanner, no I/O: insertion points (query, path, form, JSON, GraphQL variables and inline literals, XML, multipart, cookies, headers, names) with injection and re-encoding, the `ActiveRule` trait over a `Probe`, the scan policy, comparison, timing and canary helpers, and the rules (ZAP ports by way of brainproxy). The engine sends. |
 | `crates/crawl` | The crawler's decisions, no I/O: URL canonicalisation, link, form, `robots.txt` and sitemap extraction, the frontier and its limits. The engine fetches. |
 | `crates/discover` | Content discovery's decisions, no I/O: the built-in wordlists, not-found fingerprints, recursion, backups, routes from responses, parameter batches and bisection, lookalike clustering. The engine sends. |

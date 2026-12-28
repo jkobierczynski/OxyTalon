@@ -1877,11 +1877,14 @@ impl Backend {
     /// the `oxytalon` binary holds it, so it survives closing the app; with a
     /// binary that cannot (an older one), it is opened without the link. For
     /// a remote project the app holds the link and the forward itself.
+    ///
+    /// `isolated`: in the operating system's sandbox, or not at all.
     pub fn open_browser(
         &self,
         browser: Option<PathBuf>,
         url: Option<String>,
         endpoint: Option<&Endpoint>,
+        isolated: bool,
     ) {
         let (tx, wake) = self.sender();
         let opts = oxytalon_browser::Options {
@@ -1892,6 +1895,8 @@ impl Backend {
             daemon_is_local: endpoint.is_some_and(|e| e.local_project().is_some()),
             remote: endpoint.and_then(|e| e.remote_project()).cloned(),
             link: true,
+            isolated,
+            helper: isolated.then(crate::daemon::cli_binary),
         };
         let project = endpoint
             .and_then(|e| e.local_project())
@@ -1921,6 +1926,11 @@ impl Backend {
                 match r {
                     Ok(h) => held = Some(h),
                     Err(HoldError::Refused(e)) => return Err(refused(e)),
+                    Err(HoldError::NoHolder(why)) if isolated => {
+                        return Err(ApiError::local(format!(
+                            "the browser was not opened, because it could not be isolated: {why}"
+                        )));
+                    }
                     Err(HoldError::NoHolder(_)) => opts.link = false,
                 }
             }

@@ -26,6 +26,7 @@ mod highlight;
 mod hooks;
 mod import;
 mod intercept_rules;
+mod isolated_browser;
 mod js;
 mod listeners;
 mod lock;
