@@ -707,4 +707,19 @@ async fn a_stored_secret_waits_for_a_person_too() {
     );
     assert!(a.summary.contains("cannot be read"), "{}", a.summary);
     assert_eq!(count(&seen), 2);
+
+    // The same when the key they are encrypted with is away.
+    std::fs::remove_dir(&ca).unwrap();
+    ran(e
+        .perform(&bot(), send_to(&e, EVIL, port, plain()))
+        .await
+        .unwrap());
+    e.use_key_file(&dir.path().join("no.key")).unwrap();
+    let a = held(
+        e.perform(&bot(), send_to(&e, EVIL, port, plain()))
+            .await
+            .unwrap(),
+    );
+    assert!(a.summary.contains("cannot be read"), "{}", a.summary);
+    assert_eq!(count(&seen), 3);
 }
