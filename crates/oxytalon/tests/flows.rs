@@ -424,7 +424,7 @@ async fn flows_end_to_end() {
     let status = blocking(move || child.wait().unwrap()).await;
     assert!(status.success());
     server.await.unwrap().unwrap();
-    drop(engine);
+    crate::closed(engine).await;
 
     // One-shot: queries work, tail is refused.
     let pp = p.clone();

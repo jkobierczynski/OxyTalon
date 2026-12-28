@@ -71,3 +71,17 @@ fn every_test_file_is_listed() {
         .collect();
     assert!(missing.is_empty(), "add to tests/all.rs: {missing:?}");
 }
+
+/// Let go of an engine and wait until it is gone: its background workers hold
+/// it for a moment more, and the project stays locked until the last lets go.
+pub(crate) async fn closed(e: std::sync::Arc<oxytalon_core::Engine>) {
+    let weak = std::sync::Arc::downgrade(&e);
+    drop(e);
+    for _ in 0..1000 {
+        if weak.strong_count() == 0 {
+            return;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+    }
+    panic!("the engine is still in use");
+}

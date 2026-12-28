@@ -1446,8 +1446,16 @@ async fn a_recorded_message_opens_live_in_a_linked_browser() {
         of.cloned().collect::<Vec<_>>()
     };
     assert_eq!(starts().len(), 1);
-    let (_, v) = q(&["flows", "query", "path:/start"]).await;
-    let flow = v["data"]["flows"][0]["id"].to_string();
+    // The page can show before its flow is stored.
+    let deadline = Instant::now() + Duration::from_secs(60);
+    let flow = loop {
+        let (_, v) = q(&["flows", "query", "path:/start"]).await;
+        if let Some(id) = v["data"]["flows"][0]["id"].as_i64() {
+            break id.to_string();
+        }
+        assert!(Instant::now() < deadline, "no flow: {v}");
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    };
 
     // The request had no cookie, and has none again: the browser's own
     // cookie is not put in.
