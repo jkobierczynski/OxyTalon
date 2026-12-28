@@ -70,12 +70,19 @@ fn content_type_for(name: &str) -> &'static str {
 }
 
 /// The `http://HOST/` the bypass body asks the server to fetch, if any.
-fn oob_host(body: &[u8]) -> Option<String> {
+/// The callback host and path from a `http://host/path` reference in a body.
+/// In wildcard mode the id is in the host and the path is `/`; in path mode the
+/// authority is plain and the id/token are the path, so a server running the
+/// file must send the real path, not just `GET /`.
+fn oob_target(body: &[u8]) -> Option<(String, String)> {
     let s = String::from_utf8_lossy(body);
     let at = s.find("http://")? + "http://".len();
     let rest = &s[at..];
     let end = rest.find('/').unwrap_or(rest.len());
-    Some(rest[..end].to_string())
+    let host = rest[..end].to_string();
+    let path = if end < rest.len() { &rest[end..] } else { "/" };
+    let path = path.split(['?', '#', '"', ' ', '<']).next().unwrap_or("/");
+    Some((host, path.to_string()))
 }
 
 /// A vulnerable upload origin. It stores files by basename under `/uploads/`,
@@ -109,12 +116,12 @@ async fn origin(vulnerable: bool, oast: Option<Arc<OnceLock<SocketAddr>>>) -> u1
                         let base = filename.rsplit(['/', '\\']).next().unwrap_or(&filename);
                         // A script body that asks for an out-of-band request:
                         // the server "runs" it and makes that request.
-                        if let (Some(host), Some(cell)) = (oob_host(&body), oast.as_ref())
+                        if let (Some((host, path)), Some(cell)) = (oob_target(&body), oast.as_ref())
                             && let Some(addr) = cell.get()
                             && let Ok(mut up) = tokio::net::TcpStream::connect(addr).await
                         {
                             let get = format!(
-                                "GET / HTTP/1.1\r\nHost: {host}\r\nConnection: close\r\n\r\n"
+                                "GET {path} HTTP/1.1\r\nHost: {host}\r\nConnection: close\r\n\r\n"
                             );
                             let _ = up.write_all(get.as_bytes()).await;
                             let mut sink = [0u8; 256];
@@ -304,6 +311,50 @@ async fn an_extension_bypass_is_tentative_until_an_oast_callback_confirms_it() {
     // The vulnerable server made the out-of-band request, so the callback
     // confirms it.
     assert_eq!(f.tier, Tier::Confirmed, "{f:?}");
+}
+
+/// The same confirmation works when the self-hosted listener has no wildcard
+/// domain: the correlation id is in the URL path, so each variant's token is a
+/// path segment and the callback's path names it. This is the common lab setup
+/// (a reachable IP, no DNS), where out-of-band upload techniques were skipped
+/// before.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_extension_bypass_is_confirmed_through_a_path_mode_callback() {
+    let http_addr = Arc::new(OnceLock::new());
+    let vulnerable = origin(true, Some(http_addr.clone())).await;
+    let dir = tempfile::tempdir().unwrap();
+    let engine = engine(dir.path(), &[vulnerable]);
+
+    // No dns_domain and no wildcard: the listener runs in path mode, so the id
+    // lands in the URL path (`http://oast.test:8081/{id}`), not the host.
+    let cfg = OastConfig {
+        provider: OastProvider::SelfHosted,
+        public_url: Some("http://oast.test:8081".into()),
+        listen: Some("127.0.0.1:0".into()),
+        ..OastConfig::default()
+    };
+    engine.configure_oast(&me(), cfg, None).unwrap();
+    let status = engine.oast_status(true).await.unwrap();
+    assert!(status.running, "{:?}", status.error);
+    let listening: SocketAddr = status
+        .listening
+        .as_deref()
+        .expect("the HTTP listener is bound")
+        .parse()
+        .unwrap();
+    http_addr.set(listening).unwrap();
+
+    let done = run(&engine, spec(vulnerable, &["extension-bypass"])).await;
+    assert_eq!(done.state, "done", "{done:?}");
+    let found = upload_findings(&engine);
+    assert!(!found.is_empty(), "an extension-bypass finding is expected");
+    let f = &found[0];
+    assert_eq!(f.check_id, "upload/extension-bypass");
+    assert_eq!(
+        f.tier,
+        Tier::Confirmed,
+        "a path-mode callback must confirm the finding: {f:?}"
+    );
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
