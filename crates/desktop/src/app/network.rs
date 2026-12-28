@@ -131,21 +131,71 @@ pub(crate) fn lines_from_text(text: &str) -> Vec<String> {
         .collect()
 }
 
+impl NetworkUi {
+    fn take(&mut self, s: pb::NetworkSettings) {
+        let hosts = hosts_to_text(&s.hosts);
+        if hosts_from_text(&self.hosts_text).is_ok_and(|h| hosts_to_text(&h) == hosts) {
+            self.dirty = false;
+        }
+        let upstream = upstream_to_text(&s.upstream);
+        if self.upstream_text.trim() == upstream.trim() {
+            self.upstream_dirty = false;
+        }
+        if lines_from_text(&self.passthrough_text) == s.passthrough {
+            self.passthrough_dirty = false;
+        }
+        self.error = None;
+        self.settings = Some(s);
+        self.fill();
+    }
+
+    /// Show the daemon's settings where nothing is being edited.
+    fn fill(&mut self) {
+        let Some(s) = &self.settings else { return };
+        if !self.dirty {
+            self.hosts_text = hosts_to_text(&s.hosts);
+        }
+        if !self.upstream_dirty {
+            self.upstream_text = upstream_to_text(&s.upstream);
+        }
+        if !self.passthrough_dirty {
+            self.passthrough_text = s.passthrough.iter().map(|r| format!("{r}\n")).collect();
+        }
+    }
+
+    pub(super) fn loaded(&self) -> bool {
+        self.requested
+    }
+
+    pub(super) fn unsaved(&self) -> [(&'static str, bool); 3] {
+        [
+            ("network.hosts", self.dirty),
+            ("network.upstream", self.upstream_dirty),
+            ("network.passthrough", self.passthrough_dirty),
+        ]
+    }
+
+    pub(super) fn drop_edits(&mut self, thing: &str) {
+        match thing {
+            "network.hosts" => self.dirty = false,
+            "network.upstream" => self.upstream_dirty = false,
+            "network.passthrough" => self.passthrough_dirty = false,
+            _ => return,
+        }
+        self.error = None;
+        self.fill();
+    }
+}
+
 impl App {
     pub(super) fn network_reset(&mut self) {
         self.network = NetworkUi::default();
     }
 
+    /// The daemon's settings. What is being edited stays, unless it is what
+    /// was saved.
     pub(super) fn network_reply(&mut self, s: pb::NetworkSettings) {
-        let n = &mut self.network;
-        n.hosts_text = hosts_to_text(&s.hosts);
-        n.dirty = false;
-        n.upstream_text = upstream_to_text(&s.upstream);
-        n.upstream_dirty = false;
-        n.passthrough_text = s.passthrough.iter().map(|r| format!("{r}\n")).collect();
-        n.passthrough_dirty = false;
-        n.error = None;
-        n.settings = Some(s);
+        self.network.take(s);
     }
 
     pub(super) fn network_error(&mut self, op: &str, err: &ApiError) -> bool {
@@ -201,9 +251,8 @@ impl App {
             if ui
                 .add_enabled(self.network.dirty, egui::Button::new("Revert"))
                 .clicked()
-                && let Some(s) = self.network.settings.clone()
             {
-                self.network_reply(s);
+                self.network.drop_edits("network.hosts");
             }
             if let Some(s) = &self.network.settings {
                 ui.label(RichText::new(format!("{} in force", s.hosts.len())).weak());
@@ -264,9 +313,8 @@ impl App {
             if ui
                 .add_enabled(self.network.upstream_dirty, egui::Button::new("Revert"))
                 .clicked()
-                && let Some(s) = self.network.settings.clone()
             {
-                self.network_reply(s);
+                self.network.drop_edits("network.upstream");
             }
         });
         if save {
@@ -310,9 +358,8 @@ impl App {
             if ui
                 .add_enabled(self.network.passthrough_dirty, egui::Button::new("Revert"))
                 .clicked()
-                && let Some(s) = self.network.settings.clone()
             {
-                self.network_reply(s);
+                self.network.drop_edits("network.passthrough");
             }
         });
         ui.add_space(crate::panes::z(6.0));

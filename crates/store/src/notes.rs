@@ -624,7 +624,9 @@ impl Store {
             }),
             "ok",
         )?;
+        let change = crate::versions::changed(&tx, actor, "replay.sessions")?;
         tx.commit().map_err(db_err)?;
+        self.tell([change]);
         Ok(n)
     }
 }

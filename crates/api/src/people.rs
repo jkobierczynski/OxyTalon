@@ -20,6 +20,7 @@ use tonic::server::NamedService;
 
 use crate::pb::oxy_talon_server::OxyTalonServer;
 use crate::transport::account::Stream;
+use crate::versions::Versioned;
 use crate::{ACTOR_KEY, Service, doors, roles};
 
 /// What serves the connections of people. It does not keep the engine.
@@ -51,7 +52,10 @@ impl People {
         let served = tonic::transport::Server::builder()
             .add_service(ByRole {
                 role,
-                inner: OxyTalonServer::new(service),
+                inner: Versioned {
+                    engine: service.engine.clone(),
+                    inner: OxyTalonServer::new(service),
+                },
             })
             .serve_with_incoming(one)
             .await;
@@ -155,6 +159,7 @@ mod tests {
     struct Conn {
         channel: tonic::transport::Channel,
         client: crate::Client,
+        keys: crate::Keys,
         task: tokio::task::JoinHandle<()>,
     }
 
@@ -174,6 +179,12 @@ mod tests {
                 engine,
                 doors: Arc::default(),
             }
+        }
+
+        fn note(&self, session: &str) -> String {
+            let all = self.engine.list_replay_sessions().unwrap();
+            let one = all.into_iter().find(|s| s.id.to_string() == session);
+            one.unwrap().note
         }
 
         async fn open(&self, name: &str, role: Role) -> Conn {
@@ -196,8 +207,10 @@ mod tests {
                 }))
                 .await
                 .unwrap();
+            let keys = crate::Keys::default();
             Conn {
-                client: crate::Keys::default().client(channel.clone()),
+                client: keys.client(channel.clone()),
+                keys,
                 channel,
                 task,
             }
@@ -266,6 +279,171 @@ mod tests {
             }
             assert!(wrong.is_empty(), "{wrong:#?}");
         }
+    }
+
+    /// The second of two people who save the same thing is told that there is
+    /// a newer version, and nothing of the first one's is lost.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_save_over_a_newer_version_is_refused() {
+        let lab = Lab::new();
+        let mut ann = lab.open("ann", Role::Tester).await;
+        let mut bob = lab.open("bob", Role::Tester).await;
+        let new = pb::CreateReplaySessionRequest {
+            name: "login".into(),
+            source: Some(pb::create_replay_session_request::Source::Text(
+                "http://127.0.0.1:1/".into(),
+            )),
+            ..Default::default()
+        };
+        let made = ann.client.create_replay_session(new).await.unwrap();
+        let id = made.into_inner().session.unwrap().id;
+        let get = |s: &str| pb::GetReplaySessionRequest { session: s.into() };
+        let note = |s: &str, n: &str| pb::UpdateReplaySessionRequest {
+            session: s.into(),
+            note: Some(n.into()),
+            ..Default::default()
+        };
+        let by_id = id.to_string();
+        ann.client.get_replay_session(get(&by_id)).await.unwrap();
+        bob.client.get_replay_session(get("login")).await.unwrap();
+
+        // Several saves of one's own are no conflict.
+        for n in ["ann 1", "ann 2"] {
+            ann.client
+                .update_replay_session(note(&by_id, n))
+                .await
+                .unwrap();
+        }
+        // By its name or by its id, it is the same session.
+        let e = bob.client.update_replay_session(note("login", "bob")).await;
+        let e = crate::from_status(&e.unwrap_err());
+        assert_eq!(e.code, ErrorCode::Conflict);
+        assert!(e.message.contains("ann changed"), "{e}");
+        let now = lab.note(&by_id);
+        assert_eq!(now, "ann 2");
+
+        // Read again, it goes; and now it is ann who is behind.
+        bob.client.get_replay_session(get("login")).await.unwrap();
+        bob.client
+            .update_replay_session(note("login", "bob"))
+            .await
+            .unwrap();
+        let e = ann
+            .client
+            .update_replay_session(note(&by_id, "ann 3"))
+            .await;
+        assert_eq!(code(e), Some(ErrorCode::Conflict));
+        assert_eq!(lab.note(&by_id), "bob");
+    }
+
+    /// Of many who save at once from the same version, one is the first.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn saves_at_the_same_moment_do_not_pass_each_other() {
+        let lab = Lab::new();
+        let mut people = Vec::new();
+        for i in 0..8 {
+            let mut c = lab.open(&format!("p{i}"), Role::Lead).await;
+            let get = pb::GetNetworkSettingsRequest {};
+            c.client.get_network_settings(get).await.unwrap();
+            people.push(c);
+        }
+        let mut saves = tokio::task::JoinSet::new();
+        for (i, mut c) in people.into_iter().enumerate() {
+            saves.spawn(async move {
+                let hosts = pb::SetHostOverridesRequest {
+                    hosts: vec![pb::HostOverride {
+                        host: format!("h{i}.test"),
+                        addresses: vec!["127.0.0.1".into()],
+                    }],
+                };
+                code(c.client.set_host_overrides(hosts).await)
+            });
+        }
+        let results = saves.join_all().await;
+        let saved = results.iter().filter(|r| r.is_none()).count();
+        assert_eq!(saved, 1, "{results:?}");
+        assert!(
+            results.iter().flatten().all(|c| *c == ErrorCode::Conflict),
+            "{results:?}"
+        );
+    }
+
+    /// A draft is held to the version it was made from, whatever the client
+    /// reads while it is written.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_held_draft_is_held_to_where_it_started() {
+        let lab = Lab::new();
+        let mut ann = lab.open("ann", Role::Lead).await;
+        let mut bob = lab.open("bob", Role::Lead).await;
+        const POLICY: &str = "agent.policy";
+        let get = pb::GetAgentPolicyRequest {};
+        let set = |m: &str| pb::SetAgentPolicyRequest {
+            mode: Some(m.into()),
+            ..Default::default()
+        };
+        assert_eq!(bob.keys.seen(POLICY), None);
+        bob.client.get_agent_policy(get).await.unwrap();
+        bob.keys.hold(POLICY);
+        ann.client.set_agent_policy(set("auto")).await.unwrap();
+        // The screen reads it again by itself, and the draft stays.
+        bob.client.get_agent_policy(get).await.unwrap();
+        bob.keys.hold(POLICY);
+        let e = bob.client.set_agent_policy(set("ask")).await;
+        assert_eq!(code(e), Some(ErrorCode::Conflict));
+        // The refusal tells of which change, so that a client that missed
+        // the event can ask as well.
+        let first = bob.keys.refused(POLICY).unwrap();
+        assert!(first > bob.keys.held(POLICY).unwrap());
+        // "Keep mine" is for that change, not for one after it.
+        ann.client.set_agent_policy(set("ask")).await.unwrap();
+        bob.keys.save_over(POLICY, first);
+        let e = bob.client.set_agent_policy(set("auto")).await;
+        assert_eq!(code(e), Some(ErrorCode::Conflict));
+        let second = bob.keys.refused(POLICY).unwrap();
+        assert!(second > first);
+        assert!(ann.keys.is_own(POLICY, second));
+        assert!(!bob.keys.is_own(POLICY, second));
+        bob.keys.save_over(POLICY, second);
+        bob.client.set_agent_policy(set("auto")).await.unwrap();
+        assert_eq!(bob.keys.refused(POLICY), None);
+    }
+
+    /// Everybody sees what others have open; a gone client has nothing open.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn people_see_what_others_have_open() {
+        let lab = Lab::new();
+        let mut ann = lab.open("ann", Role::Viewer).await;
+        let mut bob = lab.open("bob", Role::Tester).await;
+        let open = |things: &[&str]| pb::SetOpenRequest {
+            client: "one".into(),
+            things: things.iter().map(|t| t.to_string()).collect(),
+        };
+        ann.client.set_open(open(&["replay:3"])).await.unwrap();
+        // The client's name is made up: bob's "one" is not ann's.
+        let r = bob.client.set_open(open(&["finding:1"])).await.unwrap();
+        let seen: Vec<_> = r
+            .into_inner()
+            .open
+            .into_iter()
+            .map(|o| (o.person, o.things))
+            .collect();
+        let is = |p: &str, t: &str| (p.to_string(), vec![t.to_string()]);
+        assert_eq!(seen, [is("ann", "replay:3"), is("bob", "finding:1")]);
+        ann.client.set_open(open(&[])).await.unwrap();
+        let r = ann.client.list_open(pb::ListOpenRequest {}).await.unwrap();
+        assert_eq!(r.into_inner().open.len(), 1);
+        // An agent has nothing open.
+        let mut r = tonic::Request::new(open(&["replay:9"]));
+        r.metadata_mut()
+            .insert(ACTOR_KEY, "agent:x".parse().unwrap());
+        let r = bob.client.set_open(r).await;
+        assert_eq!(code(r), Some(ErrorCode::PermissionDenied));
+        assert!(
+            lab.engine
+                .open_now()
+                .iter()
+                .all(|o| !o.person.contains("agent"))
+        );
     }
 
     /// What a client sends about itself changes neither its rights nor its

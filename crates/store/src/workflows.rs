@@ -8,6 +8,7 @@ use rusqlite::{OptionalExtension, Row, params};
 use serde::Serialize;
 use sha2::{Digest, Sha256};
 
+use crate::versions::changed;
 use crate::{Store, append_audit_tx, db_err, now_ms};
 
 pub(crate) const MIGRATION: &str = r#"
@@ -108,7 +109,9 @@ impl Store {
             }),
             "ok",
         )?;
+        let change = changed(&tx, actor, format!("workflow:{name}"))?;
         tx.commit().map_err(db_err)?;
+        self.tell([change]);
         self.workflow(name)
     }
 
@@ -148,7 +151,9 @@ impl Store {
             &serde_json::json!({ "name": w.name, "sha256": w.sha256 }),
             "ok",
         )?;
+        let change = changed(&tx, actor, format!("workflow:{}", w.name))?;
         tx.commit().map_err(db_err)?;
+        self.tell([change]);
         Ok(w)
     }
 }

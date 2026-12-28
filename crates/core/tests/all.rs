@@ -95,6 +95,7 @@ mod sessions;
 mod smuggle;
 mod suppress;
 mod templates;
+mod together;
 mod transform;
 mod upload;
 mod vuln;

@@ -157,13 +157,21 @@ pub(super) struct Pipes {
 
 impl Pipes {
     /// Ask again: another connection, or the modules changed.
+    pub(super) fn dirty(&self) -> bool {
+        self.draft != self.saved
+    }
+
+    pub(super) fn drop_edits(&mut self) {
+        self.draft = self.saved.clone();
+    }
+
     pub(super) fn forget(&mut self) {
         self.asked = false;
     }
 
     /// The daemon's answer. An unsaved draft stays.
     fn take(&mut self, v: &Value, saved: bool) {
-        let dirty = self.draft != self.saved;
+        let dirty = self.dirty();
         self.allowed = v["allowed"].as_bool().unwrap_or(false);
         self.saved = v["tools"]
             .as_array()
@@ -593,7 +601,7 @@ impl App {
             }
         });
 
-        let dirty = p.draft != p.saved;
+        let dirty = p.dirty();
         ui.horizontal_wrapped(|ui| {
             if ui
                 .add_enabled(dirty && !busy, egui::Button::new("Save tools"))

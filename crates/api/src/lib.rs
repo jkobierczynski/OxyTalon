@@ -31,9 +31,12 @@ pub mod remote;
 mod roles;
 mod signal;
 mod transport;
+mod versions;
 
 pub use keys::{Asker, Keyed, Keys};
+pub use oxytalon_store::versions::WORKING_SCOPE;
 pub use transport::{pipe_name, socket_path};
+pub use versions::{BASED_ON_KEY, NEWER_KEY, SEEN_KEY};
 
 #[allow(clippy::all)]
 pub mod pb {
@@ -351,6 +354,21 @@ fn is_remote(md: &tonic::metadata::MetadataMap) -> bool {
 
 /// Checks every request before it reaches the service: a declared actor must
 /// be well formed, and the kill switch refuses every agent call.
+fn open_reply(engine: &Engine) -> pb::OpenReply {
+    pb::OpenReply {
+        open: engine
+            .open_now()
+            .into_iter()
+            .map(|o| pb::Open {
+                person: oxytalon_core::together::who(&o.person).to_string(),
+                client: o.client,
+                things: o.things,
+                since_ms: o.since_ms,
+            })
+            .collect(),
+    }
+}
+
 fn admission(
     engine: Arc<Engine>,
 ) -> impl FnMut(Request<()>) -> Result<Request<()>, Status> + Clone {
@@ -4845,6 +4863,29 @@ impl OxyTalon for Service {
         }
     }
 
+    async fn set_open(
+        &self,
+        req: Request<pb::SetOpenRequest>,
+    ) -> Result<Response<pb::OpenReply>, Status> {
+        let actor = self.actor(&req);
+        let r = req.into_inner();
+        // The desktop app calls this by itself: behind the passphrase lock
+        // it is not refused, or a question would appear nobody asked for.
+        if !matches!(actor, Origin::Agent(_)) {
+            self.engine
+                .set_open(&actor, &r.client, r.things)
+                .map_err(to_status)?;
+        }
+        Ok(Response::new(open_reply(&self.engine)))
+    }
+
+    async fn list_open(
+        &self,
+        _: Request<pb::ListOpenRequest>,
+    ) -> Result<Response<pb::OpenReply>, Status> {
+        Ok(Response::new(open_reply(&self.engine)))
+    }
+
     async fn get_api_authz_policy(
         &self,
         req: Request<pb::ApiJsonRequest>,
@@ -5676,8 +5717,11 @@ pub async fn serve_engine_with(
         }
     };
     tonic::transport::Server::builder()
-        .add_service(OxyTalonServer::with_interceptor(
-            service,
+        .add_service(tonic::service::interceptor::InterceptedService::new(
+            versions::Versioned {
+                engine: engine.clone(),
+                inner: OxyTalonServer::new(service),
+            },
             admission(engine.clone()),
         ))
         .serve_with_incoming_shutdown(listener.incoming(), stop)
@@ -5717,8 +5761,11 @@ pub async fn in_process_with(
     };
     let server = tokio::spawn(
         tonic::transport::Server::builder()
-            .add_service(OxyTalonServer::with_interceptor(
-                service,
+            .add_service(tonic::service::interceptor::InterceptedService::new(
+                versions::Versioned {
+                    engine: engine.clone(),
+                    inner: OxyTalonServer::new(service),
+                },
                 admission(engine.clone()),
             ))
             .serve_with_incoming(tokio_stream::wrappers::ReceiverStream::new(rx)),
@@ -5750,6 +5797,12 @@ pub struct OneShot {
 }
 
 impl OneShot {
+    /// For tests: what somebody else does in this project meanwhile.
+    #[doc(hidden)]
+    pub fn engine(&self) -> &Arc<Engine> {
+        &self.engine
+    }
+
     /// For tests that must not touch the lock of whoever runs them.
     #[doc(hidden)]
     pub fn use_lock_file(&self, file: &std::path::Path, rounds: u32) -> Result<(), Error> {

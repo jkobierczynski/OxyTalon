@@ -74,6 +74,7 @@ mod smuggle;
 mod source;
 mod suppress;
 mod templates;
+mod together;
 mod transform;
 mod upload;
 mod vuln;
@@ -335,6 +336,9 @@ enum Command {
     /// over MCP only.
     #[command(subcommand)]
     Accounts(accounts::AccountsCmd),
+    /// Who has what open in the desktop app now, in a project several people
+    /// work in.
+    Who,
     /// For the agent's account: reach a project over MCP on stdin/stdout, at
     /// the address `oxytalon accounts allow` showed its owner. Needs no
     /// project and no rights of its own.
@@ -2325,6 +2329,7 @@ async fn dispatch(cli: Cli, out: &Output, oneshot: Option<Client>) -> Result<Exi
                 .into_inner();
             out.ok(&s, || human_status(&s));
         }
+        Command::Who => together::who(&mut client().await?, out).await?,
         Command::Accounts(cmd) => {
             if cmd.is_for_this_machine() && (remote.is_some() || cli.oneshot) {
                 return Err(Error::invalid(

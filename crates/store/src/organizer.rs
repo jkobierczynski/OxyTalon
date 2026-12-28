@@ -879,7 +879,9 @@ impl Store {
             }
         }
         append_audit_tx(&tx, actor, "organizer.save", &args, "ok")?;
+        let change = crate::versions::changed(&tx, actor, "organizer")?;
         tx.commit().map_err(db_err)?;
+        self.tell([change]);
         Ok(OrganizerSaved {
             item: self.organizer_item(id)?.item,
             created,
@@ -911,7 +913,9 @@ impl Store {
         }
         apply(&tx, actor, id, c)?;
         append_audit_tx(&tx, actor, "organizer.update", &change_args(id, c), "ok")?;
+        let change = crate::versions::changed(&tx, actor, "organizer")?;
         tx.commit().map_err(db_err)?;
+        self.tell([change]);
         Ok(self.organizer_item(id)?.item)
     }
 
@@ -942,7 +946,9 @@ impl Store {
             &serde_json::json!({ "id": id, "title": title }),
             "ok",
         )?;
+        let change = crate::versions::changed(&tx, actor, "organizer")?;
         tx.commit().map_err(db_err)?;
+        self.tell([change]);
         Ok(())
     }
 

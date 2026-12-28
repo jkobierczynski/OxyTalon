@@ -4837,3 +4837,90 @@ fn the_passphrase_lock_through_the_client_layer() {
     drop(h);
     assert!(start.elapsed() < Duration::from_secs(5));
 }
+
+/// Somebody else changes what is being edited here: the app is told, its save
+/// is refused, and "Keep mine" saves it over that change.
+#[test]
+fn a_newer_version_through_the_client_layer() {
+    const HOSTS: &str = "network.hosts";
+    let dir = tempfile::tempdir().unwrap();
+    let project = oxytalon_core::create_project(&dir.path().join("p")).unwrap();
+    let backend = Backend::new(|| {}).unwrap();
+    let one = backend
+        .block_on(oxytalon_api::in_process_with(
+            &project,
+            SystemScopeSource::Fixed(SystemScope::Absent),
+            backend.keys(),
+        ))
+        .unwrap();
+    backend.attach(one.client.clone());
+    let mut h = Harness {
+        backend,
+        history: History::default(),
+        queue: InterceptQueue::default(),
+    };
+    h.wait("connected", |_, m| {
+        matches!(m, Msg::Conn(ConnState::Connected)).then_some(())
+    });
+    let hosts = |name: &str| {
+        vec![pb::HostOverride {
+            host: name.into(),
+            addresses: vec!["127.0.0.1".into()],
+        }]
+    };
+    let shown = |_: &mut Harness, m: &Msg| match m {
+        Msg::Reply(Reply::Network(s)) => {
+            Some(s.hosts.iter().map(|h| h.host.clone()).collect::<Vec<_>>())
+        }
+        _ => None,
+    };
+    h.backend.get_network_settings();
+    assert!(h.wait("the settings", shown).is_empty());
+    let keys = h.backend.keys();
+    keys.hold(HOSTS);
+
+    let ann = oxytalon_model::Origin::Member {
+        name: "ann".into(),
+        role: oxytalon_model::Role::Lead,
+    };
+    let theirs = vec![oxytalon_core::network::HostOverride {
+        host: "ann.test".into(),
+        addresses: vec!["127.0.0.1".parse().unwrap()],
+    }];
+    one.engine().set_host_overrides(&ann, theirs).unwrap();
+    let change = h.wait("the event", |_, m| match m {
+        Msg::Event(e) => match &e.kind {
+            Some(pb::event::Kind::Saved(s)) if s.thing == HOSTS => {
+                assert_eq!(e.actor, "user:ann");
+                Some(s.change)
+            }
+            _ => None,
+        },
+        _ => None,
+    });
+    assert!(change > keys.held(HOSTS).unwrap());
+    assert!(!keys.is_own(HOSTS, change));
+
+    h.backend.set_host_overrides(hosts("mine.test"));
+    let code = h.wait("the error of the save", |_, m| match m {
+        Msg::Error { err, .. } => Some(err.code.clone()),
+        _ => None,
+    });
+    assert_eq!(code, "conflict");
+    assert_eq!(keys.refused(HOSTS), Some(change));
+    h.backend.get_network_settings();
+    assert_eq!(h.wait("theirs", shown), ["ann.test"]);
+
+    keys.save_over(HOSTS, change);
+    h.backend.set_host_overrides(hosts("mine.test"));
+    assert_eq!(h.wait("mine", shown), ["mine.test"]);
+
+    h.backend.set_open("w".into(), vec![HOSTS.into()]);
+    h.wait("it is open", |_, m| match m {
+        Msg::Event(e) => matches!(e.kind, Some(pb::event::Kind::OpenChanged(_))).then_some(()),
+        _ => None,
+    });
+    let open = h.backend.list_open();
+    let open = open.recv_timeout(Duration::from_secs(20)).unwrap().unwrap();
+    assert_eq!(open[0].things, [HOSTS]);
+}

@@ -727,7 +727,9 @@ impl Store {
             }),
             "ok",
         )?;
+        let change = crate::versions::changed(&tx, actor, SUPPRESS_SETTING)?;
         tx.commit().map_err(db_err)?;
+        self.tell([change]);
         self.suppress_cache = None;
         Ok((rules, applied))
     }

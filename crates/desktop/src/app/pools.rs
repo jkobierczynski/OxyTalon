@@ -22,10 +22,23 @@ pub struct PoolsUi {
 impl PoolsUi {
     /// Take a fresh read; reseed the draft unless it has unsaved edits.
     pub fn on_pools(&mut self, r: &pb::ResourcePools) {
-        if !self.dirty {
-            self.draft = r.pools.iter().filter_map(|v| v.pool.clone()).collect();
+        let saved: Vec<_> = r.pools.iter().filter_map(|v| v.pool.clone()).collect();
+        if !self.dirty || self.draft == saved {
+            self.draft = saved;
+            self.dirty = false;
         }
         self.pools = Some(r.clone());
+    }
+
+    pub(super) fn unsaved(&self) -> bool {
+        self.dirty
+    }
+
+    pub(super) fn drop_edits(&mut self) {
+        self.dirty = false;
+        if let Some(r) = self.pools.take() {
+            self.on_pools(&r);
+        }
     }
 
     /// The names of the defined pools, for the dialogs' pool picker.
@@ -153,17 +166,12 @@ impl App {
             }
             ui.add_enabled_ui(self.pools.dirty, |ui| {
                 if ui.button("Save pools").clicked() {
+                    // The answer makes it the saved table; a refused save
+                    // stays a draft.
                     self.backend.set_resource_pools(self.pools.draft.clone());
-                    self.pools.dirty = false;
                 }
                 if ui.button("Revert").clicked() {
-                    self.pools.draft = self
-                        .pools
-                        .pools
-                        .as_ref()
-                        .map(|p| p.pools.iter().filter_map(|v| v.pool.clone()).collect())
-                        .unwrap_or_default();
-                    self.pools.dirty = false;
+                    self.pools.drop_edits();
                 }
             });
         });

@@ -255,7 +255,9 @@ impl Store {
         if let Some(t) = e.tier {
             set_tier(&tx, actor, id, t, &[])?;
         }
+        let change = crate::versions::changed(&tx, actor, format!("finding:{id}"))?;
         tx.commit().map_err(db_err)?;
+        self.tell([change]);
         Ok(self.finding(id)?.finding)
     }
 }

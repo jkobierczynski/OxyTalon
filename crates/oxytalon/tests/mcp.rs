@@ -4321,6 +4321,9 @@ async fn an_agent_keeps_notes_and_changes_them_only_with_approval() {
         .record_flow(captured("/orders", "alice", "{}"))
         .unwrap()
         .0;
+    engine
+        .set_open(&Origin::User("ana".into()), "w", vec!["note:1".into()])
+        .unwrap();
     const DOT: &str = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==";
     let picture = engine
         .add_note_picture(
@@ -4364,6 +4367,10 @@ async fn an_agent_keeps_notes_and_changes_them_only_with_approval() {
         let r = m.ok("notes_list", json!({ "on": format!("flow:{flow}") }));
         assert_eq!((&r["total"], &r["notes"][0]["id"]), (&json!(1), &json!(id)), "{r}");
         m.err("notes_list", json!({ "on": "job:1" }));
+        // Who looks at it, in a person's words and so marked as theirs.
+        let r = m.ok("people_open_list", json!({}));
+        assert_eq!(r["open"][0]["person"], "ana", "{r}");
+        assert_eq!(r["open"][0]["things"], json!(["note:1"]), "{r}");
         let r = m.ok("note_get", json!({ "id": id, "offset": 7 }));
         assert!(r["body"]["text"].as_str().unwrap().trim_end().ends_with("confirmed as bob"), "{r}");
         assert!(r["refs"][0]["title"].as_str().unwrap().contains("/orders"), "{r}");

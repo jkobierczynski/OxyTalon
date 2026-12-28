@@ -869,6 +869,9 @@ pub struct Approval {
     /// What approving it lets the session profiles in it send, and where.
     #[serde(skip)]
     pub(crate) profile_uses: Vec<crate::profile_sends::ProfileUse>,
+    /// What it replaces, and the counter of changes when the agent asked.
+    #[serde(skip)]
+    pub(crate) replaces: Option<(String, u64)>,
 }
 
 impl Approval {
@@ -2968,6 +2971,10 @@ impl Engine {
             budget_warning: None,
             trigger: None,
             profile_uses: Vec::new(),
+            replaces: match crate::together::replaced_by(action) {
+                Some(thing) => Some((thing, self.change_counter()?)),
+                None => None,
+            },
             extra_requests,
             state: ApprovalState::Pending,
             created_ms: now_ms(),
@@ -3095,6 +3102,27 @@ impl Engine {
     /// its outcome.
     pub async fn approve(self: &Arc<Self>, actor: &Origin, id: u64) -> Result<Approval, Error> {
         human_only(actor, "approve actions")?;
+        // What it replaces may be another version by now than the one the
+        // agent and the person looked at.
+        let replaces = self
+            .agents()
+            .queue
+            .get(&id)
+            .filter(|e| e.approval.state == ApprovalState::Pending)
+            .and_then(|e| e.approval.replaces.clone());
+        let _saving = match &replaces {
+            Some((thing, seen)) => {
+                let turn = self.saving().await;
+                self.based_on(thing, *seen).map_err(|e| {
+                    Error::new(
+                        e.code,
+                        format!("approval {id} stays pending: {}", e.message),
+                    )
+                })?;
+                Some(turn)
+            }
+            None => None,
+        };
         let (approval, mut action) = {
             let mut a = self.agents();
             let e = a

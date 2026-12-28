@@ -119,6 +119,41 @@ pub(crate) struct ProxySettingsUi {
 }
 
 impl ProxySettingsUi {
+    /// What is edited here, and whether it has unsaved changes.
+    pub(super) fn unsaved(&self) -> [(&'static str, bool); 6] {
+        [
+            ("intercept.rules", self.dirty()),
+            ("proxy.connection", self.connection.dirty()),
+            ("collaborator.everywhere", self.collab.dirty()),
+            ("proxy.response_mods", self.mods.dirty()),
+            ("proxy.logging", self.logging.dirty()),
+            ("proxy.listeners", self.listeners.dirty()),
+        ]
+    }
+
+    pub(super) fn drop_edits(&mut self, thing: &str) {
+        match thing {
+            "intercept.rules" => self.draft = self.saved.clone(),
+            "proxy.connection" => self.connection.draft = self.connection.saved,
+            "collaborator.everywhere" => {
+                let c = &mut self.collab;
+                c.headers = c.saved.headers.join("\n");
+                c.hosts = c.saved.hosts.join("\n");
+            }
+            "proxy.response_mods" => {
+                self.mods.draft = self.mods.saved.clone();
+                self.mods.armed = false;
+            }
+            "proxy.logging" => {
+                let l = &mut self.logging;
+                l.draft = l.saved.clone();
+                l.extensions = l.saved.static_extensions.join(", ");
+            }
+            "proxy.listeners" => self.listeners.draft = self.listeners.saved.clone(),
+            _ => {}
+        }
+    }
+
     /// Whether the settings tab was shown (and so follows changes).
     pub(crate) fn loaded(&self) -> bool {
         self.loaded

@@ -8,6 +8,7 @@ use rusqlite::{OptionalExtension, params};
 use serde::{Deserialize, Serialize};
 
 use crate::query::Query;
+use crate::versions::changed;
 use crate::{Store, append_audit_tx, db_err};
 
 /// Which message a rule changes.
@@ -426,7 +427,9 @@ impl Store {
             &serde_json::json!({ "rule": rule }),
             "ok",
         )?;
+        let change = changed(&tx, actor, format!("rule:{id}"))?;
         tx.commit().map_err(db_err)?;
+        self.tell([change]);
         Ok(rule)
     }
 
@@ -482,7 +485,10 @@ impl Store {
             &serde_json::json!({ "rule": rule }),
             "ok",
         )?;
-        tx.commit().map_err(db_err)
+        let change = changed(&tx, actor, format!("rule:{id}"))?;
+        tx.commit().map_err(db_err)?;
+        self.tell([change]);
+        Ok(())
     }
 
     /// All WebSocket rules in the order they apply.
@@ -590,7 +596,9 @@ impl Store {
             &serde_json::json!({ "rule": rule }),
             "ok",
         )?;
+        let change = changed(&tx, actor, format!("ws_rule:{id}"))?;
         tx.commit().map_err(db_err)?;
+        self.tell([change]);
         Ok(rule)
     }
 
@@ -658,7 +666,10 @@ impl Store {
             &serde_json::json!({ "rule": rule }),
             "ok",
         )?;
-        tx.commit().map_err(db_err)
+        let change = changed(&tx, actor, format!("ws_rule:{id}"))?;
+        tx.commit().map_err(db_err)?;
+        self.tell([change]);
+        Ok(())
     }
 }
 

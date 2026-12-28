@@ -36,6 +36,7 @@ mod secrets;
 mod sessions;
 mod suppress;
 mod templates;
+mod together;
 mod transform;
 mod vuln;
 
@@ -148,6 +149,7 @@ pub fn tools() -> Vec<Tool> {
     all.extend(pipes::tools());
     all.extend(secrets::tools());
     all.extend(search::tools());
+    all.extend(together::tools());
     all.extend(transform::tools());
     all.extend(grep::tools());
     all.extend(suppress::tools());
@@ -1536,6 +1538,7 @@ pub async fn call(ctx: &Ctx, name: &str, args: &Map<String, Value>) -> R {
             extension_command(ctx, &a, id.to_string(), command.to_string()).await
         }
         "flows_mark" => flows_mark(ctx, &a).await,
+        "people_open_list" => together::list(ctx).await,
         n if transform::handles(n) => transform::call(ctx, n, &a).await,
         n if grep::handles(n) => grep::call(ctx, n, &a).await,
         n if suppress::handles(n) => suppress::call(ctx, n, &a).await,

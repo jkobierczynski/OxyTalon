@@ -25,7 +25,7 @@ use serde::Serialize;
 
 use crate::{Engine, EventKind};
 
-const SETTING: &str = "highlight.rules";
+pub(crate) const SETTING: &str = "highlight.rules";
 /// Module id.
 pub const MODULE: &str = "highlighter";
 /// Body bytes matched per side (as the passive checks see).

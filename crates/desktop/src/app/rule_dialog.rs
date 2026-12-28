@@ -8,6 +8,7 @@ use std::sync::mpsc::Receiver;
 use egui::RichText;
 use oxytalon_api::pb;
 
+use super::together::Choice;
 use super::{AMBER, App, GREEN, RED};
 use crate::panes::z;
 
@@ -25,8 +26,8 @@ const RULE_PARTS: [(&str, &str); 7] = [
 /// One rule being added or edited in the Proxy view's dialog. `ws` picks
 /// the WebSocket table (no part selector, to_server/to_client only).
 pub(super) struct RuleDialog {
-    ws: bool,
-    editing: Option<i64>,
+    pub(super) ws: bool,
+    pub(super) editing: Option<i64>,
     enabled: bool,
     name: String,
     /// 0 request / to_server, 1 response / to_client.
@@ -462,6 +463,11 @@ impl App {
         let mut cancel = false;
         let mut test = false;
         let selected = self.selected_flow;
+        let newer = d.editing.and_then(|id| {
+            let kind = if d.ws { "ws_rule" } else { "rule" };
+            self.newer_than_dialog(format!("{kind}:{id}"), "this rule")
+        });
+        let mut choice = None;
         d.poll();
         egui::Window::new(title)
             .open(&mut open)
@@ -577,8 +583,11 @@ impl App {
                     test = test_ui(ui, &mut d, selected);
                 }
                 ui.separator();
+                if let Some(n) = &newer {
+                    choice = n.show(ui);
+                }
                 ui.horizontal(|ui| {
-                    let ok = d.complete();
+                    let ok = d.complete() && newer.is_none();
                     if ui
                         .add_enabled(ok, egui::Button::new(RichText::new("Save").strong()))
                         .clicked()
@@ -598,6 +607,10 @@ impl App {
                 flow: d.flow.clone(),
                 result: Err(String::new()),
             });
+        }
+        if let (Some(n), Some(c)) = (&newer, choice) {
+            self.choose(n, c);
+            open = c == Choice::Mine;
         }
         if cancel || save {
             open = false;

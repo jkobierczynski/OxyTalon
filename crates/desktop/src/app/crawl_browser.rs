@@ -211,6 +211,29 @@ pub(super) fn relogin_line(s: &Value) -> Option<String> {
     Some(line)
 }
 
+impl BrowserForm {
+    /// The do-not-click list. A changed text stays, unless it was saved.
+    fn take(&mut self, s: pb::BrowserCrawlSettings) {
+        let keep = self.list_unsaved() && dnc_words(&self.dnc_text) != s.do_not_click;
+        if !keep {
+            self.dnc_text = s.do_not_click.join("\n");
+        }
+        self.settings = Some(s);
+    }
+
+    pub(super) fn list_unsaved(&self) -> bool {
+        self.settings
+            .as_ref()
+            .is_some_and(|s| dnc_words(&self.dnc_text) != s.do_not_click)
+    }
+
+    pub(super) fn drop_edits(&mut self) {
+        if let Some(s) = &self.settings {
+            self.dnc_text = s.do_not_click.join("\n");
+        }
+    }
+}
+
 impl App {
     /// The browser crawl's part of the form.
     pub(super) fn crawl_browser_form(&mut self, ui: &mut egui::Ui) {
@@ -314,6 +337,7 @@ impl App {
                         .on_hover_text("Go back to the built-in list")
                         .clicked()
                     {
+                        b.dnc_text = now.default_do_not_click.join("\n");
                         save = Some(None);
                     }
                     ui.label(RichText::new(format!("{} word(s)", now.do_not_click.len())).weak());
@@ -325,8 +349,7 @@ impl App {
     }
 
     pub(super) fn browser_crawl_settings_reply(&mut self, s: pb::BrowserCrawlSettings) {
-        self.crawl.b.dnc_text = s.do_not_click.join("\n");
-        self.crawl.b.settings = Some(s);
+        self.crawl.b.take(s);
     }
 
     /// The summary and tabs of a browser crawl; returns whether the request

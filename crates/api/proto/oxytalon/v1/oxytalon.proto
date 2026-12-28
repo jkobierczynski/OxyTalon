@@ -1246,6 +1246,14 @@ service OxyTalon {
 
   // Authorization matrix (D1): the expected policy of an API and each
   // operation's expected cell per identity. JSON: GetApiAuthzPolicyReq {api}.
+  // Say what this client has open, so that others see it, and learn what they
+  // have open. Said again every 15 seconds; without a word for 45 seconds a
+  // client has nothing open. Kept in memory, for people only: a call of an
+  // agent is answered and nothing is noted.
+  rpc SetOpen(SetOpenRequest) returns (OpenReply);
+  // Who has what open.
+  rpc ListOpen(ListOpenRequest) returns (OpenReply);
+
   rpc GetApiAuthzPolicy(ApiJsonRequest) returns (OrganizerJsonReply);
   // Set or clear an API's expected policy ({"api": N, "policy": {...}|null}).
   // Audited `api.authz.policy.set`; an agent action of class change.
@@ -3387,6 +3395,8 @@ message Event {
     NotesChanged notes_changed = 69;
     FlowSourcesKnown flow_sources_known = 70;
     DomLeadsChanged dom_leads_changed = 71;
+    Saved saved = 72;
+    OpenChanged open_changed = 73;
   }
 }
 // The findings' suppression rules changed and were applied to the stored
@@ -3411,6 +3421,34 @@ message NotesChanged { int64 id = 1; }
 // A linked browser saw pages use text from outside them, or the leads were
 // cleared: call ListDomLeads again. `new` were not known before.
 message DomLeadsChanged { uint64 new = 1; }
+// Somebody changed something that people edit; the event's actor is who.
+message Saved {
+  // A setting's key, or an item such as `replay:3` or `workflow:login`.
+  string thing = 1;
+  // The number of the change (see SetOpen for the things, and the metadata
+  // x-oxytalon-based-on and x-oxytalon-seen for the numbers).
+  uint64 change = 2;
+}
+// Somebody opened or closed something: ListOpen says what.
+message OpenChanged {}
+
+// What a client has open now, instead of what it said before.
+message SetOpenRequest {
+  // A name the client made up for itself, the same in every call.
+  string client = 1;
+  // As in Saved. None: nothing is open.
+  repeated string things = 2;
+}
+message ListOpenRequest {}
+message OpenReply {
+  repeated Open open = 1;
+}
+message Open {
+  string person = 1;
+  string client = 2;
+  repeated string things = 3;
+  int64 since_ms = 4;
+}
 // A linked browser said what sent these flows: their sent_by, page and tab,
 // as FlowSummary has them. May come before or after their FlowRecorded.
 message FlowSourcesKnown { repeated FlowSourceKnown flows = 1; }

@@ -110,6 +110,16 @@ impl HighlightUi {
     }
 }
 
+impl HighlightUi {
+    pub(super) fn unsaved(&self) -> bool {
+        dirty(&self.rules, &self.saved)
+    }
+
+    pub(super) fn drop_edits(&mut self) {
+        self.rules = self.saved.clone();
+    }
+}
+
 impl App {
     fn reload_highlighter(&mut self) {
         self.highlight.loaded = true;

@@ -439,6 +439,18 @@ fn cell_hover(
     s
 }
 
+impl AuthzUi {
+    pub(super) fn unsaved(&self) -> bool {
+        self.dirty
+    }
+
+    pub(super) fn drop_edits(&mut self) {
+        self.draft = self.policy.as_ref().map_or_else(empty_policy, draft_of);
+        self.dirty = false;
+        self.json_open = false;
+    }
+}
+
 impl App {
     pub(super) fn api_authz_tab(&mut self, ui: &mut egui::Ui, id: i64) {
         if self.apiwb.authz.api != Some(id) {

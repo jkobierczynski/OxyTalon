@@ -1395,7 +1395,8 @@ impl Backend {
         keys
     }
 
-    fn keys(&self) -> Keys {
+    /// What this client has seen, holds and saved.
+    pub fn keys(&self) -> Keys {
         self.keys.lock().unwrap_or_else(|p| p.into_inner()).clone()
     }
 
@@ -2043,6 +2044,22 @@ impl Backend {
             wake();
         });
         rx
+    }
+
+    /// Tell the others what this window has open (`SetOpen`). Nobody waits for
+    /// the answer: an older daemon does not know the call.
+    pub fn set_open(&self, client: String, things: Vec<String>) {
+        drop(self.polled(|mut c| async move {
+            c.set_open(pb::SetOpenRequest { client, things }).await?;
+            Ok(())
+        }));
+    }
+
+    /// What everybody has open (`ListOpen`), polled by `together_tick`.
+    pub fn list_open(&self) -> Receiver<Result<Vec<pb::Open>, String>> {
+        self.polled(|mut c| async move {
+            Ok(c.list_open(pb::ListOpenRequest {}).await?.into_inner().open)
+        })
     }
 
     /// The built-in playbooks (`ListPlaybooks`), polled by the Playbooks view.
