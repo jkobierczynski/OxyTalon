@@ -198,7 +198,10 @@ $i.Arguments = $env:RA_ARGS
 $i.WorkingDirectory = 'C:\'
 $i.UserName = $env:RA_ACCOUNT
 $i.Domain = $env:COMPUTERNAME
-$i.Password = ConvertTo-SecureString $env:OXYTALON_AGENT_PASSWORD -AsPlainText -Force
+# Not ConvertTo-SecureString: its module does not load when PowerShell 7
+# started the tests and left its own module path in the environment.
+$i.Password = New-Object System.Security.SecureString
+foreach ($c in $env:OXYTALON_AGENT_PASSWORD.ToCharArray()) { $i.Password.AppendChar($c) }
 $i.UseShellExecute = $false
 $i.LoadUserProfile = $false
 $i.EnvironmentVariables.Remove('OXYTALON_AGENT_PASSWORD')
@@ -339,8 +342,14 @@ fn an_agents_account_gets_mcp_and_nothing_else() {
     // Each works for the owner.
     let db = wanted.to_str().unwrap();
     let mut tries: Vec<(&str, Vec<String>)> = Vec::new();
+    // What the other account may do with the same programs, so that a
+    // refusal below is not just a program that does not start for it.
+    let mut may: Vec<(&str, Vec<String>)> = Vec::new();
+    let open_to_all = lab.bin.to_str().unwrap();
     #[cfg(unix)]
     {
+        may.push(("ls", vec![open_to_all.into()]));
+        may.push(("head", vec!["-c1".into(), open_to_all.into()]));
         tries.push(("ls", vec![p.clone()]));
         tries.push(("head", vec!["-c1".into(), db.into()]));
         tries.push(("ls", vec![format!("{p}/run/daemon.sock")]));
@@ -349,6 +358,10 @@ fn an_agents_account_gets_mcp_and_nothing_else() {
     {
         let full = std::fs::canonicalize(&lab.project).unwrap();
         let pipe = oxytalon_api::pipe_name(&full);
+        may.push((
+            "cmd.exe",
+            vec!["/c".into(), "dir".into(), open_to_all.into()],
+        ));
         tries.push(("cmd.exe", vec!["/c".into(), "dir".into(), p.clone()]));
         let open = |path: &str, access: &str| {
             let s =
@@ -358,6 +371,7 @@ fn an_agents_account_gets_mcp_and_nothing_else() {
                 vec!["-NoProfile".into(), "-Command".into(), s],
             )
         };
+        may.push(open(open_to_all, "Read"));
         tries.push(open(db, "Read"));
         let short = pipe.trim_start_matches(r"\\.\pipe\");
         let s = format!(
@@ -367,6 +381,11 @@ fn an_agents_account_gets_mcp_and_nothing_else() {
             "powershell.exe",
             vec!["-NoProfile".into(), "-Command".into(), s],
         ));
+    }
+    for (program, args) in &may {
+        let args: Vec<&str> = args.iter().map(String::as_str).collect();
+        let r = lab.other(&find(program), &args, &[], 0);
+        assert_eq!(r.code, 0, "{program} {args:?}: {}", r.err);
     }
     for (program, args) in &tries {
         let args: Vec<&str> = args.iter().map(String::as_str).collect();
