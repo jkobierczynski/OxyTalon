@@ -5,6 +5,7 @@
 //! Run one file with `cargo test -p oxytalon --test all mcp::`.
 //! A new file in this directory needs its `mod` line here.
 
+mod accounts;
 mod active;
 mod auth;
 mod browser;

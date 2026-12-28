@@ -19,7 +19,9 @@ use tower::ServiceExt;
 
 use crate::pb::UnlockRequest;
 use crate::pb::oxy_talon_client::OxyTalonClient;
-use crate::{ASK_KEY, Client, ERROR_CODE_KEY, MAX_MESSAGE, UNLOCK_KEY, from_status, to_status};
+use crate::{
+    ACTOR_KEY, ASK_KEY, Client, ERROR_CODE_KEY, MAX_MESSAGE, UNLOCK_KEY, from_status, to_status,
+};
 
 /// Asks a person for the passphrase.
 pub trait Asker: Send + Sync {
@@ -43,6 +45,8 @@ struct Inner {
     /// One question at a time, and when the person last gave up: the calls
     /// that were waiting by then are not asked about again.
     asking: tokio::sync::Mutex<Option<Instant>>,
+    /// Every call is this agent's (`agent:NAME`), whatever it says itself.
+    agent: Option<http::HeaderValue>,
 }
 
 /// What this client knows about the owner's passphrase. Clones share it.
@@ -56,6 +60,18 @@ impl Keys {
             asker: Some(asker),
             ..Inner::default()
         }))
+    }
+
+    /// For calls made on behalf of an agent: each carries its name, and none
+    /// a passphrase or another actor.
+    pub fn agent(name: &str) -> Result<Self, Error> {
+        crate::validate_agent_name(name)?;
+        let v = http::HeaderValue::from_str(&format!("agent:{name}"))
+            .map_err(|_| Error::invalid("invalid agent name"))?;
+        Ok(Self(Arc::new(Inner {
+            agent: Some(v),
+            ..Inner::default()
+        })))
     }
 
     /// The token of `Unlock` or `SetLock`, for the calls from now on.
@@ -173,6 +189,13 @@ impl tower::Service<http::Request<Body>> for Keyed {
     fn call(&mut self, mut req: http::Request<Body>) -> Self::Future {
         let (channel, keys) = (self.channel.clone(), self.keys.clone());
         Box::pin(async move {
+            if let Some(agent) = &keys.0.agent {
+                let h = req.headers_mut();
+                h.remove(UNLOCK_KEY);
+                h.remove(ASK_KEY);
+                h.insert(ACTOR_KEY, agent.clone());
+                return Ok(channel.oneshot(req).await?);
+            }
             let (had, began) = (keys.held(), Instant::now());
             put_token(&mut req, had.as_ref());
             if keys.0.asker.is_none() {

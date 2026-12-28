@@ -82,6 +82,15 @@ pub fn pipe_descriptor(user: &str) -> String {
     format!("O:{user}D:P(A;;FA;;;{user})(A;;FA;;;SY)")
 }
 
+/// The security descriptor of the pipe one other account may use (an
+/// agent's entrance): owned by `owner`, full access for `owner` and SYSTEM,
+/// read and write for `account`, nobody else. `account` cannot change the
+/// descriptor. It could add an instance of this pipe, which only it can
+/// open: it would be talking to itself.
+pub fn account_pipe_descriptor(owner: &str, account: &str) -> String {
+    format!("O:{owner}D:P(A;;FA;;;{owner})(A;;FA;;;SY)(A;;GRGW;;;{account})")
+}
+
 /// Whether `sddl` (a security descriptor string as Windows renders it, with
 /// a `D:` part) grants access to nobody but `user` and SYSTEM. With
 /// `protected`, the DACL must also be protected (`D:P...`), so that a later
@@ -251,6 +260,18 @@ mod tests {
             pipe_descriptor(ME),
             "O:S-1-5-21-1-2-3-1001D:P(A;;FA;;;S-1-5-21-1-2-3-1001)(A;;FA;;;SY)"
         );
+    }
+
+    #[test]
+    fn an_accounts_pipe_lets_it_read_and_write_and_no_more() {
+        let other = "S-1-5-21-1-2-3-1002";
+        let sddl = account_pipe_descriptor(ME, other);
+        // Not FA: it cannot change who else may open the pipe.
+        assert_eq!(
+            sddl,
+            format!("O:{ME}D:P(A;;FA;;;{ME})(A;;FA;;;SY)(A;;GRGW;;;{other})")
+        );
+        assert!(!is_owner_only(&sddl, ME, true));
     }
 
     #[test]
