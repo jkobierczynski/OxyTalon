@@ -2,10 +2,12 @@
 //! and tries to find one again: in the list, in the audit log, or in the
 //! project's files after it was forgotten.
 
-use std::path::Path;
-use std::sync::Arc;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
+use std::sync::{Arc, Mutex, MutexGuard};
 
-use oxytalon_core::keys::KeyState;
+use oxytalon_core::keychain::{Keychain, Refused};
+use oxytalon_core::keys::{KEY_FILE, KEYCHAIN, KeyState};
 use oxytalon_core::network::UpstreamInput;
 use oxytalon_core::oast::{OastConfig, OastProvider};
 use oxytalon_core::secrets::{ForgetReq, SecretKind, SecretMatch, SecretRef};
@@ -463,4 +465,204 @@ fn an_older_project_is_encrypted_when_it_is_opened() {
     for v in planted {
         assert!(!in_files(&p, v), "{v} is still in a file");
     }
+}
+
+/// A keychain as a test wants it.
+#[derive(Default)]
+struct Chain {
+    entry: Mutex<Option<String>>,
+    /// There is none, or it asks before it answers.
+    absent: AtomicBool,
+    asks: AtomicBool,
+}
+
+impl Chain {
+    fn answer(&self, ask: bool) -> Result<MutexGuard<'_, Option<String>>, Refused> {
+        if self.absent.load(Relaxed) {
+            return Err(Refused::Absent("none here".into()));
+        }
+        if self.asks.load(Relaxed) && !ask {
+            return Err(Refused::Locked("it wants to ask".into()));
+        }
+        if ask {
+            self.asks.store(false, Relaxed);
+        }
+        Ok(self.entry.lock().unwrap())
+    }
+}
+
+impl Keychain for Chain {
+    fn place(&self) -> String {
+        "the test's keychain".into()
+    }
+    fn read(&self, ask: bool) -> Result<Option<String>, Refused> {
+        Ok(self.answer(ask)?.clone())
+    }
+    fn write(&self, text: &str, ask: bool) -> Result<(), Refused> {
+        *self.answer(ask)? = Some(text.into());
+        Ok(())
+    }
+    fn delete(&self) -> Result<(), Refused> {
+        *self.answer(false)? = None;
+        Ok(())
+    }
+}
+
+/// A project on that keychain, and where its key file would be.
+struct Chained {
+    dir: tempfile::TempDir,
+    chain: Arc<Chain>,
+}
+
+impl Chained {
+    fn new() -> Self {
+        let dir = tempfile::tempdir().unwrap();
+        oxytalon_core::create_project(&dir.path().join("p")).unwrap();
+        Self {
+            dir,
+            chain: Arc::default(),
+        }
+    }
+    fn file(&self) -> PathBuf {
+        self.dir.path().join("secret.key")
+    }
+    fn open(&self) -> Arc<Engine> {
+        let e = open(&self.dir.path().join("p"));
+        e.use_keychain(self.chain.clone(), &self.file()).unwrap();
+        e
+    }
+}
+
+fn set_token(e: &Engine) -> Result<(), oxytalon_model::Error> {
+    let set = SessionChange::SetSecret {
+        name: "token".into(),
+        value: Some(TOKEN.into()),
+    };
+    if e.get_session("alice").is_err() {
+        e.change_session(&me(), "alice", SessionChange::Create)?;
+    }
+    e.change_session(&me(), "alice", set).map(|_| ())
+}
+
+fn reads(e: &Engine) -> bool {
+    e.stored_secret_of(TOKEN) != SecretMatch::Unknown
+}
+
+#[test]
+fn a_keychain_holds_the_key_and_no_file_does() {
+    let lab = Chained::new();
+    let e = lab.open();
+    set_token(&e).unwrap();
+    let k = e.key_status();
+    assert_eq!((k.state, &*k.holder), (KeyState::Open, KEYCHAIN));
+    assert_eq!(
+        (k.place.as_deref(), k.problem),
+        (Some("the test's keychain"), None)
+    );
+    let key = lab.chain.entry.lock().unwrap().clone().unwrap();
+    assert!(!lab.file().exists() && !in_files(lab.dir.path(), key.trim()));
+    assert!(!in_files(lab.dir.path(), TOKEN));
+
+    // It asks from now on: a daemon that starts does not, and waits.
+    closed(e);
+    lab.chain.asks.store(true, Relaxed);
+    let e = lab.open();
+    let k = e.key_status();
+    assert!(k.state == KeyState::Locked && k.can_ask, "{k:?}");
+    assert!(k.problem.unwrap().contains("secrets unlock"));
+    assert!(!reads(&e));
+    assert_eq!(set_token(&e).unwrap_err().code, ErrorCode::Conflict);
+    assert!(
+        !lab.file().exists(),
+        "a locked keychain is no reason for a file"
+    );
+    // Only a person lets it ask.
+    let agent = Origin::Agent("claude".into());
+    let no = e.open_secret_key(&agent).unwrap_err();
+    assert_eq!(no.code, ErrorCode::PermissionDenied);
+    let no = e.move_secret_key(&agent, KEY_FILE).unwrap_err();
+    assert_eq!(no.code, ErrorCode::PermissionDenied);
+    // A key that is away cannot be moved either.
+    assert!(e.move_secret_key(&me(), KEY_FILE).is_err() && !lab.file().exists());
+    assert_eq!(e.open_secret_key(&me()).unwrap().state, KeyState::Open);
+    assert!(reads(&e));
+
+    // An entry that is gone, is another one or is damaged is never replaced.
+    closed(e);
+    let other = key.split_at(key.len() - 44).0.to_string() + &"A".repeat(43) + "=";
+    for entry in [None, Some(other), Some("junk".to_string())] {
+        *lab.chain.entry.lock().unwrap() = entry.clone();
+        let e = lab.open();
+        assert_eq!(e.key_status().state, KeyState::Locked, "{entry:?}");
+        assert!(set_token(&e).is_err() && e.open_secret_key(&me()).is_err());
+        assert_eq!(*lab.chain.entry.lock().unwrap(), entry);
+        closed(e);
+    }
+    *lab.chain.entry.lock().unwrap() = Some(key);
+    assert!(reads(&lab.open()));
+}
+
+#[test]
+fn a_new_project_uses_the_key_file_only_where_there_is_no_keychain() {
+    // One that is locked: nothing is stored, and the person is told.
+    let lab = Chained::new();
+    lab.chain.asks.store(true, Relaxed);
+    let e = lab.open();
+    let no = set_token(&e).unwrap_err();
+    assert!(
+        no.message.contains("secrets unlock") && no.message.contains("key-file"),
+        "{no}"
+    );
+    assert!(!lab.file().exists());
+    assert_eq!(e.open_secret_key(&me()).unwrap().state, KeyState::Unused);
+    set_token(&e).unwrap();
+    assert_eq!(e.key_status().holder, KEYCHAIN);
+
+    let lab = Chained::new();
+    lab.chain.absent.store(true, Relaxed);
+    let e = lab.open();
+    set_token(&e).unwrap();
+    assert!(e.key_status().holder == KEY_FILE && lab.file().exists());
+    // It stays there when a keychain turns up.
+    closed(e);
+    lab.chain.absent.store(false, Relaxed);
+    let e = lab.open();
+    assert!(reads(&e) && e.key_status().holder == KEY_FILE);
+    assert!(lab.chain.entry.lock().unwrap().is_none());
+}
+
+#[test]
+fn the_key_moves_between_its_holders() {
+    let lab = Chained::new();
+    let e = lab.open();
+    assert!(e.move_secret_key(&me(), "my pocket").is_err());
+    // Chosen before there is a secret.
+    let k = e.move_secret_key(&me(), KEY_FILE).unwrap();
+    assert_eq!((k.state, &*k.holder), (KeyState::Open, KEY_FILE));
+    set_token(&e).unwrap();
+    assert!(lab.chain.entry.lock().unwrap().is_none());
+
+    e.move_secret_key(&me(), KEYCHAIN).unwrap();
+    assert!(reads(&e));
+    closed(e);
+    // The file has no part in it any more.
+    std::fs::remove_file(lab.file()).unwrap();
+    let e = lab.open();
+    assert!(reads(&e) && e.key_status().problem.is_none());
+
+    // The keychain is gone for good: the daemon that still has the key can
+    // write it down elsewhere.
+    lab.chain.absent.store(true, Relaxed);
+    e.move_secret_key(&me(), KEY_FILE).unwrap();
+    closed(e);
+    let e = lab.open();
+    assert!(reads(&e));
+    let moves: Vec<String> = e
+        .audit(100)
+        .unwrap()
+        .into_iter()
+        .filter(|a| a.action == "secrets.key.move")
+        .map(|a| a.args["to"].as_str().unwrap().to_string())
+        .collect();
+    assert_eq!(moves, [KEY_FILE, KEYCHAIN, KEY_FILE]);
 }

@@ -49,7 +49,7 @@ One user key means one keychain entry and at most one question from the system. 
 | Holder | When | Notes |
 | --- | --- | --- |
 | OS keychain | Default when it answers | macOS Keychain, Windows Credential Manager, Secret Service on Linux (GNOME Keyring, KWallet) |
-| Key file | When there is no keychain | Owner-only from the moment it is made, in the user's OxyTalon configuration directory, outside every project |
+| Key file | When there is no keychain, or by choice | Owner-only from the moment it is made, in the user's OxyTalon configuration directory, outside every project |
 | Passphrase | By choice | The daemon starts locked. Requests that need a secret fail with a clear message until a person unlocks it |
 
 OxyTalon never falls back to unencrypted storage, and never switches holder silently: `status`, the desktop and the MCP `status` tool name the one in use. If a keychain that was in use does not answer, the store is **locked**. It does not make a new key, because that would lose the secrets.
