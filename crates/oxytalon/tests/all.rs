@@ -1,0 +1,69 @@
+//! The integration tests of this crate, one module per file, built as one
+//! program: every test program links the whole engine, so one per file made
+//! the build of the tests take longer than the tests.
+//!
+//! Run one file with `cargo test -p oxytalon --test all mcp::`.
+//! A new file in this directory needs its `mod` line here.
+
+mod active;
+mod auth;
+mod browser;
+mod browser_crawl;
+mod ca;
+mod cli;
+mod compare;
+mod console;
+mod decode;
+mod defaults;
+mod desktop_start;
+mod discover;
+mod dom;
+mod ext;
+mod findings;
+mod flows;
+mod fuzz;
+mod highlight;
+mod hooks;
+mod import;
+mod intercept_rules;
+mod js;
+mod listeners;
+mod lock;
+mod logger;
+mod mcp;
+mod mine;
+mod notes;
+mod oast;
+mod panes;
+mod pipe;
+mod playbook;
+mod remote;
+mod replay;
+mod search;
+mod sequencer;
+mod sessions;
+mod smuggle;
+mod templates;
+mod transform;
+mod upload;
+mod version;
+mod workflow;
+
+/// Cargo no longer finds the files by itself, so one that is not listed
+/// above would never run.
+#[test]
+fn every_test_file_is_listed() {
+    let listed: Vec<&str> = include_str!("all.rs")
+        .lines()
+        .filter_map(|l| l.strip_prefix("mod ")?.strip_suffix(';'))
+        .collect();
+    let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests");
+    let missing: Vec<String> = std::fs::read_dir(dir)
+        .unwrap()
+        .map(|f| f.unwrap().path())
+        .filter(|p| p.extension().is_some_and(|e| e == "rs"))
+        .map(|p| p.file_stem().unwrap().to_string_lossy().into_owned())
+        .filter(|name| name != "all" && !listed.contains(&name.as_str()))
+        .collect();
+    assert!(missing.is_empty(), "add to tests/all.rs: {missing:?}");
+}

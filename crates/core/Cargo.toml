@@ -6,6 +6,8 @@ edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 publish.workspace = true
+# One test program for every file in tests/: see tests/all.rs.
+autotests = false
 
 [dependencies]
 base64.workspace = true
@@ -73,6 +75,9 @@ rusqlite.workspace = true
 rustls.workspace = true
 tempfile.workspace = true
 tokio-rustls.workspace = true
+
+[[test]]
+name = "all"
 
 [lints]
 workspace = true

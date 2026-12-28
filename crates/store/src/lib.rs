@@ -332,14 +332,19 @@ impl Store {
                 MIGRATIONS.len()
             )));
         }
-        for (i, sql) in MIGRATIONS.iter().enumerate().skip(version) {
-            let tx = self.conn.transaction().map_err(db_err)?;
-            tx.execute_batch(sql).map_err(db_err)?;
-            tx.pragma_update(None, "user_version", (i + 1) as i64)
-                .map_err(db_err)?;
-            tx.commit().map_err(db_err)?;
+        if version == MIGRATIONS.len() {
+            return Ok(());
         }
-        Ok(())
+        // One transaction for all of them: each commit waits for the disk
+        // (seconds in all for a new project on a slow one), and an upgrade
+        // that fails leaves the project as the older build knew it.
+        let tx = self.conn.transaction().map_err(db_err)?;
+        for sql in &MIGRATIONS[version..] {
+            tx.execute_batch(sql).map_err(db_err)?;
+        }
+        tx.pragma_update(None, "user_version", MIGRATIONS.len() as i64)
+            .map_err(db_err)?;
+        tx.commit().map_err(db_err)
     }
 
     /// Limits for decoding bodies when flows are stored or reindexed.

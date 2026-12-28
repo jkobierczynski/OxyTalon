@@ -292,13 +292,19 @@ async fn collaborator_payloads_are_watched_associated_and_adopted_again() {
     assert_eq!(got[0].label.as_deref(), Some("blind xss, profile page"));
     assert!(!got[0].late);
     assert!(got[0].raw.starts_with("GET /c?d=1"));
-    let mut published = false;
-    while let Ok(e) = events.try_recv() {
-        if let oxytalon_core::EventKind::OastInteraction { payload_id, .. } = e.kind {
-            published |= payload_id == id;
+    // Published just after it is stored, so wait for it.
+    tokio::time::timeout(Duration::from_secs(10), async {
+        loop {
+            if let oxytalon_core::EventKind::OastInteraction { payload_id, .. } =
+                events.recv().await.unwrap().kind
+                && payload_id == id
+            {
+                break;
+            }
         }
-    }
-    assert!(published);
+    })
+    .await
+    .expect("the callback was published");
     let listed = engine
         .oast_payloads(&OastPayloadFilter {
             limit: 10,

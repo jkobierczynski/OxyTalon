@@ -570,22 +570,25 @@ fn alive(pid: u32) -> bool {
 
 fn stop(pid: u32) {
     assert!(alive(pid), "the browser {pid} had already gone");
-    let status = if cfg!(windows) {
+    let out = if cfg!(windows) {
         Command::new("taskkill")
             .args(["/F", "/T", "/PID", &pid.to_string()])
-            .status()
+            .output()
     } else {
         Command::new("kill")
             .args(["-KILL", &pid.to_string()])
-            .status()
+            .output()
     };
     // taskkill also fails when one of the browser's own processes ended while
-    // it went through them; what counts is that the browser is gone.
-    let status = status.unwrap();
-    if !status.success() {
+    // it went through them; what counts is the browser itself. taskkill's own
+    // word on it comes first, because with many tests side by side another
+    // process can have the same id moments later.
+    let out = out.unwrap();
+    let ended = format!("SUCCESS: The process with PID {pid} ");
+    if !out.status.success() && !String::from_utf8_lossy(&out.stdout).contains(&ended) {
         let deadline = Instant::now() + Duration::from_secs(10);
         while alive(pid) {
-            assert!(Instant::now() < deadline, "{pid} still runs: {status}");
+            assert!(Instant::now() < deadline, "{pid} still runs: {out:?}");
             std::thread::sleep(Duration::from_millis(100));
         }
     }
