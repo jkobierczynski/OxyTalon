@@ -137,7 +137,7 @@ It is deliberately not a web page. A browser-hosted control UI shares a failure 
 
 The app starts a local daemon on launch if none is running, or attaches to a remote one over TLS with a token (or over an SSH-forwarded socket), so a daemon on a jump host inside the client network can still be driven from a laptop and two testers can share one project.
 
-For the traffic under test, the app launches a *managed browser*: a Chromium instance with a throwaway profile, preconfigured with the proxy address and the project CA. The tester's everyday browser and system proxy settings are never modified.
+For the traffic under test, the app launches a *managed browser*: a Chromium instance with a throwaway profile, preconfigured with the proxy address and the project CA. The tester's everyday browser and system proxy settings are never modified. It is made to be quiet, not hardened; for a target that may attack the browser itself, `--isolated` puts a second operating-system sandbox around it (Linux only) and starts nothing where it cannot.
 
 **AI.** Two modes over the same tool surface:
 
@@ -172,7 +172,7 @@ The first two layers follow brainproxy's model, which is the strongest part of i
 
 **Audit log.** An append-only, hash-chained table records every state-changing API call with actor, origin, arguments and result. It is the engagement record: who sent what, when, and on whose approval.
 
-**Secrets.** The CA private key, client certificates and provider API keys live in the operating-system keychain where available, otherwise in a file with owner-only permissions. Captured credentials in history can be redacted on export.
+**Secrets.** What a project stores (proxy passwords, client keys, session credentials and tokens, the CA's keys) is not encrypted yet: it is readable to who can read the project's files, which are owner-only. No call gives a value back, `oxytalon secrets` lists them by name and forgets them, and a deleted one is overwritten. Encryption with a key from the operating-system keychain, or from an owner-only file where there is none, follows: see [the design](design/Secret%20protection%20at%20rest%20%E2%80%94%20design%20and%20PR%20plan.md). Captured credentials in history can be redacted on export.
 
 **Plugins and checks.** Plugins are sandboxed as described above. Check feeds are signature-verified before install and pinned to a version.
 

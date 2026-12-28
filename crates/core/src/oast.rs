@@ -172,6 +172,24 @@ impl Engine {
         Ok(settings_of(config, token_set))
     }
 
+    /// Forget the OAST server's token and keep the rest of the settings. A
+    /// running session, which holds it, is stopped.
+    pub(crate) fn forget_oast_token(&self, actor: &Origin) -> Result<(), Error> {
+        crate::agent::human_only(actor, "configure OAST")?;
+        {
+            let mut store = self.store();
+            let Some(mut stored) = store.oast_config()? else {
+                return Ok(());
+            };
+            stored.token = None;
+            let mut args = stored.config.clone();
+            args["token_set"] = serde_json::Value::Bool(false);
+            store.set_oast_config(actor, &stored, &args)?;
+        }
+        self.stop_oast();
+        Ok(())
+    }
+
     /// The project's OAST backend, started on first use; `None` when OAST
     /// is off. This is what out-of-band rules call: `None` means skip.
     pub async fn oast(self: &Arc<Self>) -> Result<Option<Arc<dyn Oast>>, Error> {

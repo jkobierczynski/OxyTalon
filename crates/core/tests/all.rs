@@ -83,6 +83,7 @@ mod retest;
 mod scanner_quality;
 mod script;
 mod search;
+mod secrets;
 mod sequencer;
 mod session_check;
 mod session_credentials;

@@ -48,6 +48,19 @@ jobs:
           fi
           /usr/sbin/sshd -V 2>&1 || true
           ssh -V
+      # `oxytalon browser --isolated` (crates/oxytalon/tests/isolated_browser.rs)
+      # needs bubblewrap, and on Ubuntu the AppArmor profile that
+      # docs/FEATURES.md, "Isolated browser", gives.
+      - name: Install bubblewrap (Linux)
+        if: runner.os == 'Linux'
+        run: |
+          if [ ! -x /usr/bin/bwrap ]; then
+            sudo apt-get update && sudo apt-get install -y --no-install-recommends bubblewrap
+          fi
+          printf '%s\n' 'abi <abi/4.0>,' 'include <tunables/global>' \
+            'profile bwrap /usr/bin/bwrap flags=(unconfined) {' '  userns,' '}' |
+            sudo tee /etc/apparmor.d/bwrap
+          sudo apparmor_parser -r /etc/apparmor.d/bwrap
       # Every test makes projects, whose databases wait for the disk at each
       # commit, so they go on the runner's second disk, not the system one.
       - name: Temporary files on the second disk (Windows)
@@ -80,12 +93,14 @@ jobs:
       - run: cargo test --locked --no-fail-fast
         env:
           # Most of the time tests wait for timers, sockets and browsers, not
-          # for a processor, so twice the runner's cores run at once.
-          RUST_TEST_THREADS: "8"
+          # for a processor, so twice the runner's cores run at once
+          # (four, and three on macOS).
+          RUST_TEST_THREADS: ${{ runner.os == 'macOS' && '6' || '8' }}
           # The managed-browser test must run (Chrome is preinstalled on
           # GitHub's runners), not skip.
           OXYTALON_REQUIRE_BROWSER: "1"
           OXYTALON_AGENT_ACCOUNT: oxyagent
           OXYTALON_REQUIRE_AGENT_ACCOUNT: "1"
           # The remote-daemon test over a real sshd must run on Linux.
+          OXYTALON_REQUIRE_ISOLATION: ${{ runner.os == 'Linux' && '1' || '' }}
           OXYTALON_REQUIRE_SSHD: ${{ runner.os == 'Linux' && '1' || '' }}

@@ -206,6 +206,7 @@ mod tests {
         // These start programs on Unix only.
         const UNIX_ONLY: &[&str] = &[
             "browser/src/holder.rs",
+            "cdp/src/isolate/linux.rs",
             "cdp/src/profile.rs",
             "core/src/accounts.rs",
             "oxytalon/src/lock.rs",

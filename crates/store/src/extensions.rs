@@ -206,7 +206,10 @@ const COLS: &str = "id, name, version, description, manifest, sha256, length(com
                     source, pinned, \
                     (SELECT version FROM extension_previous p WHERE p.id = extensions.id)";
 
-fn json_col<T: serde::de::DeserializeOwned>(r: &Row<'_>, i: usize) -> rusqlite::Result<T> {
+pub(crate) fn json_col<T: serde::de::DeserializeOwned>(
+    r: &Row<'_>,
+    i: usize,
+) -> rusqlite::Result<T> {
     let text: String = r.get(i)?;
     serde_json::from_str(&text).map_err(|e| {
         rusqlite::Error::FromSqlConversionFailure(i, rusqlite::types::Type::Text, Box::new(e))
@@ -378,6 +381,7 @@ impl Store {
             "ok",
         )?;
         tx.commit().map_err(db_err)?;
+        self.cut_log();
         self.extension(&x.id)
     }
 
@@ -657,7 +661,9 @@ impl Store {
             }),
             "ok",
         )?;
-        tx.commit().map_err(db_err)
+        tx.commit().map_err(db_err)?;
+        self.cut_log();
+        Ok(())
     }
 
     /// Remove an extension. Its stored data, settings and log stay unless
@@ -692,6 +698,7 @@ impl Store {
             "ok",
         )?;
         tx.commit().map_err(db_err)?;
+        self.cut_log();
         Ok(x)
     }
 

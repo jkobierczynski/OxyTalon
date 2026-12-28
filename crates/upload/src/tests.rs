@@ -1,7 +1,7 @@
 use oxytalon_active::Strength;
 use oxytalon_active::probe::Response;
 
-use crate::{FindingKind, Obs, Options, Step, Technique, UploadScan, techniques};
+use crate::{FindingKind, OastTarget, Obs, Options, Step, Technique, UploadScan, techniques};
 
 const BOUNDARY: &str = "oxybound";
 
@@ -170,7 +170,7 @@ fn a_site_that_serves_uploads_as_text_is_quiet() {
 fn a_bypass_name_that_is_accepted_awaits_an_oast_callback() {
     let opts = Options {
         techniques: vec![Technique::ExtensionBypass],
-        oast_host: Some("abcd.oast.example".into()),
+        oast: Some(OastTarget::Host("abcd.oast.example".into())),
         strength: Strength::Low,
         ..Options::default()
     };
@@ -208,7 +208,7 @@ fn a_bypass_name_that_is_accepted_awaits_an_oast_callback() {
 fn a_filter_that_rejects_scripts_raises_no_execution_finding() {
     let opts = Options {
         techniques: vec![Technique::ExtensionBypass, Technique::ContentTypeBypass],
-        oast_host: Some("abcd.oast.example".into()),
+        oast: Some(OastTarget::Host("abcd.oast.example".into())),
         strength: Strength::Low,
         ..Options::default()
     };
@@ -278,7 +278,7 @@ fn a_traversal_filename_that_lands_outside_the_upload_dir_is_found() {
 fn an_ssrf_url_field_is_probed_and_awaits_a_callback() {
     let opts = Options {
         techniques: vec![Technique::SsrfUrl],
-        oast_host: Some("abcd.oast.example".into()),
+        oast: Some(OastTarget::Host("abcd.oast.example".into())),
         ..Options::default()
     };
     let (findings, sent) = drive(&base_request(true), &opts, |_req| {
@@ -302,7 +302,7 @@ fn an_ssrf_url_field_is_probed_and_awaits_a_callback() {
 fn ssrf_is_skipped_when_there_is_no_url_field() {
     let opts = Options {
         techniques: vec![Technique::SsrfUrl],
-        oast_host: Some("abcd.oast.example".into()),
+        oast: Some(OastTarget::Host("abcd.oast.example".into())),
         ..Options::default()
     };
     let (findings, sent) = drive(&base_request(false), &opts, |_req| {
@@ -320,7 +320,7 @@ fn oast_techniques_are_skipped_without_an_oast_host() {
             Technique::XxeUpload,
             Technique::SsrfUrl,
         ],
-        oast_host: None,
+        oast: None,
         ..Options::default()
     };
     let scan = UploadScan::new(&base_request(true), &opts).unwrap();
@@ -329,10 +329,51 @@ fn oast_techniques_are_skipped_without_an_oast_host() {
 }
 
 #[test]
+fn path_mode_puts_the_token_in_the_url_path() {
+    // A self-hosted listener without a wildcard domain: the id is a path
+    // segment, so each variant's token goes under `<authority>/<id>/`.
+    let opts = Options {
+        techniques: vec![
+            Technique::ExtensionBypass,
+            Technique::XxeUpload,
+            Technique::SsrfUrl,
+        ],
+        oast: Some(OastTarget::Path("203.0.113.7:8081/abcd1234".into())),
+        strength: Strength::Low,
+        ..Options::default()
+    };
+    let tokens = UploadScan::new(&base_request(true), &opts)
+        .unwrap()
+        .oob_tokens();
+    assert!(!tokens.is_empty(), "path mode still produces OAST variants");
+
+    // Every out-of-band variant points at `<authority>/<id>/<token>/`, never a
+    // subdomain, so the listener correlates on the id (first path segment) and
+    // the callback's path names the variant.
+    let (_findings, sent) = drive(&base_request(true), &opts, |_req| {
+        Some(resp(200, "text/html", "saved"))
+    });
+    for token in &tokens {
+        let needle = format!("http://203.0.113.7:8081/abcd1234/{token}/");
+        assert!(
+            sent.iter()
+                .any(|p| String::from_utf8_lossy(p).contains(&needle)),
+            "a probe should carry {needle}"
+        );
+        assert!(
+            !sent
+                .iter()
+                .any(|p| String::from_utf8_lossy(p).contains(&format!("{token}.203.0.113.7"))),
+            "path mode must not use a subdomain label for {token}"
+        );
+    }
+}
+
+#[test]
 fn xxe_documents_carry_the_entity_and_await_a_callback() {
     let opts = Options {
         techniques: vec![Technique::XxeUpload],
-        oast_host: Some("abcd.oast.example".into()),
+        oast: Some(OastTarget::Host("abcd.oast.example".into())),
         strength: Strength::High,
         ..Options::default()
     };

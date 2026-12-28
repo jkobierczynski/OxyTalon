@@ -55,6 +55,9 @@ pub struct OpenReq {
     pub cookies: Cookies,
     /// Only make the link: do not open it in a linked browser.
     pub link_only: bool,
+    /// Do not use a browser that is open: the client starts one, because it
+    /// must be isolated and those may not be.
+    pub new_browser: bool,
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize)]
@@ -488,7 +491,10 @@ impl Engine {
         let link = format!("http://oxytalon{OPEN_PATH}{id}");
         let mut opened = Value::Null;
         // The browser linked last is the one in use.
-        let last = self.linked_browsers().pop().filter(|_| !r.link_only);
+        let last = self
+            .linked_browsers()
+            .pop()
+            .filter(|_| !r.link_only && !r.new_browser);
         if let Some((number, name)) = last {
             match self
                 .ask_browser(number, PageAsk::Open { url: link.clone() })

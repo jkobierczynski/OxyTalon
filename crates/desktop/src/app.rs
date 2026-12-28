@@ -83,6 +83,7 @@ mod rule_dialog;
 mod saved_filters;
 mod scope;
 mod search;
+mod secrets;
 mod sent_by;
 mod sequencer;
 mod session_auth;
@@ -561,6 +562,7 @@ pub struct App {
     // Agent.
     agent: agent::AgentUi,
     lock: lock::LockUi,
+    secrets: secrets::SecretsUi,
     // Findings.
     findings: findings::FindingsUi,
     verify: verification::VerifyUi,
@@ -780,6 +782,7 @@ impl App {
             diff_title: String::new(),
             agent: agent::AgentUi::default(),
             lock: lock::LockUi::default(),
+            secrets: secrets::SecretsUi::default(),
             findings: findings::FindingsUi::default(),
             verify: verification::VerifyUi::default(),
             manual: None,
@@ -1002,6 +1005,7 @@ impl App {
         self.backend.list_extensions();
         self.ext_cells.clear();
         self.lock.ask_when_locked = true;
+        self.secrets = secrets::SecretsUi::default();
         self.backend.status();
         self.backend.proxy_status();
         // Whether recording is paused (top bar), and the project's History
@@ -1397,7 +1401,7 @@ impl App {
             Reply::OpenInBrowser(v) => self.opened_in_browser(&v),
             Reply::BrowserOpened(l) => {
                 self.log.info(format!(
-                    "opened {} (pid {}) with proxy {}{}{}; profile {}",
+                    "opened {} (pid {}) with proxy {}{}{}{}; profile {}",
                     l.browser.name,
                     l.pid,
                     l.proxy,
@@ -1411,8 +1415,15 @@ impl App {
                     } else {
                         ", without the DevTools link (is the oxytalon binary an older version?)"
                     },
+                    l.isolation
+                        .as_ref()
+                        .map(|by| format!(", isolated by {by}"))
+                        .unwrap_or_default(),
                     l.profile_dir.display()
                 ));
+                for n in &l.isolation_notes {
+                    self.log.info(format!("isolated browser: {n}"));
+                }
                 self.browsers.push(*l);
                 self.backend.proxy_status();
             }
@@ -2676,6 +2687,8 @@ impl App {
             ui.separator();
             self.pools_section(ui);
             ui.separator();
+            self.secrets_section(ui);
+            ui.separator();
             self.modules_section(ui);
             ui.separator();
             self.extensions_section(ui);
@@ -2779,6 +2792,7 @@ impl App {
             (!path.is_empty()).then(|| PathBuf::from(path)),
             url,
             self.project.as_ref(),
+            self.config.browser_isolated,
         );
     }
 
@@ -2788,10 +2802,25 @@ impl App {
             RichText::new(
                 "A Chromium-family browser with a throwaway profile, using this project's proxy and trusting this \
                  project's certificates in that profile only. Your own browsers, the system proxy and trust stores \
-                 are not changed; the profile is deleted when the browser exits.",
+                 are not changed; the profile is deleted when the browser exits. It is made for testing and is not a \
+                 hardened everyday browser: Safe Browsing and component updates are off, so a hostile page meets less \
+                 resistance than in your own browser.",
             )
             .weak(),
         );
+        let isolate = ui
+            .checkbox(
+                &mut self.config.browser_isolated,
+                "Isolated, for hostile targets",
+            )
+            .on_hover_text(
+                "Runs the browser in a sandbox of the operating system (Linux, with bubblewrap): no files but the \
+                 system's programs and its throwaway profile, no network but this project's proxy. Downloads are gone \
+                 when it closes. Where that cannot be done, the browser does not open.",
+            );
+        if isolate.changed() {
+            self.save_config();
+        }
         ui.horizontal(|ui| {
             let connected = self.conn == ConnState::Connected;
             let open = ui
@@ -2857,8 +2886,13 @@ impl App {
         for b in &self.browsers {
             ui.label(
                 RichText::new(format!(
-                    "● {} running · pid {} · proxy {} · profile {}",
+                    "● {}{} running · pid {} · proxy {} · profile {}",
                     b.browser.name,
+                    if b.isolation.is_some() {
+                        " (isolated)"
+                    } else {
+                        ""
+                    },
                     b.pid,
                     b.proxy,
                     b.profile_dir.display()

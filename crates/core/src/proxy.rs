@@ -36,6 +36,8 @@ pub struct BrowserLaunch {
     pub pid: u32,
     /// The client is linked to the browser over a DevTools pipe.
     pub linked: bool,
+    /// What isolates it on the client's machine; empty when nothing does.
+    pub isolation: String,
 }
 
 /// Longest field kept in the audit entry.
@@ -339,6 +341,7 @@ impl Engine {
             "url": field("url", &launch.url)?,
             "pid": launch.pid,
             "linked": launch.linked,
+            "isolation": field("isolation", &launch.isolation)?,
         });
         self.store()
             .append_audit(actor, "browser.launch", &args, "ok")?;

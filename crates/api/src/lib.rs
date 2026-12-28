@@ -891,6 +891,7 @@ impl OxyTalon for Service {
             url: r.url,
             pid: r.pid,
             linked: r.linked,
+            isolation: r.isolation,
         };
         blocking(&self.engine, move |e| {
             e.record_browser_launch(&actor, &launch)
@@ -4219,6 +4220,26 @@ impl OxyTalon for Service {
         let r = from_json(&req.into_inner().json, "message panes run")?;
         Ok(json_reply(
             &blocking(&self.engine, move |e| e.run_message_panes(&actor, r)).await?,
+        ))
+    }
+
+    async fn list_secrets(
+        &self,
+        _req: Request<pb::SecretsJsonRequest>,
+    ) -> Result<Response<pb::OrganizerJsonReply>, Status> {
+        let list = blocking(&self.engine, |e| e.stored_secrets()).await?;
+        Ok(json_reply(&serde_json::json!({ "secrets": list })))
+    }
+
+    async fn forget_secrets(
+        &self,
+        req: Request<pb::SecretsJsonRequest>,
+    ) -> Result<Response<pb::OrganizerJsonReply>, Status> {
+        let actor = self.actor(&req);
+        let r: oxytalon_core::secrets::ForgetReq =
+            from_json(&req.into_inner().json, "secrets to forget")?;
+        Ok(json_reply(
+            &blocking(&self.engine, move |e| e.forget_secrets(&actor, &r)).await?,
         ))
     }
 
