@@ -280,11 +280,27 @@ async fn a_late_hook_fails_open() {
     let (port, seen) = origin().await;
     let h = start_with_wait(Duration::ZERO).await;
     install(&h, "spinner", "", samples::spinning_hook());
-    let (status, _) = get(&h, port, "/late").await;
-    assert_eq!(status, "HTTP/1.1 200 OK");
-    let notes = hooks_at(&h, "/late").await;
-    assert!(notes[0].contains("no verdict within"), "{notes:?}");
-    assert_eq!(seen.lock().unwrap().len(), 1);
+    // The hook gets no time at all, but on a busy machine it can be done
+    // before anybody looks: then its fault is noted instead. Four calls (a
+    // request and a response each time) are not all that lucky, and one
+    // fewer than suspends it.
+    let mut notes = Vec::new();
+    for path in ["/late", "/later"] {
+        let (status, _) = get(&h, port, path).await;
+        assert_eq!(status, "HTTP/1.1 200 OK");
+        let new = hooks_at(&h, path).await;
+        assert_eq!(new.len(), 2, "{new:?}");
+        notes.extend(new);
+    }
+    assert!(
+        notes.iter().all(|n| n.contains("passed it unchanged")),
+        "{notes:?}"
+    );
+    assert!(
+        notes.iter().any(|n| n.contains("no verdict within")),
+        "{notes:?}"
+    );
+    assert_eq!(seen.lock().unwrap().len(), 2);
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
