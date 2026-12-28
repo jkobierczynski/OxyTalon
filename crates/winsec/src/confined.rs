@@ -53,12 +53,20 @@ use crate::win::{
 /// `SE_GROUP_LOGON_ID`: the group that stands for the logon session.
 const LOGON_ID: u32 = 0xC000_0000;
 
+/// What a job may take from its processes' windows.
+const UI: u32 = JOB_OBJECT_UILIMIT_DESKTOP
+    | JOB_OBJECT_UILIMIT_DISPLAYSETTINGS
+    | JOB_OBJECT_UILIMIT_EXITWINDOWS
+    | JOB_OBJECT_UILIMIT_GLOBALATOMS
+    | JOB_OBJECT_UILIMIT_READCLIPBOARD
+    | JOB_OBJECT_UILIMIT_SYSTEMPARAMETERS;
+
 /// Which of the holds to put on; everything but the tests uses all.
 #[derive(Clone, Copy, Debug)]
 pub struct Holds {
     pub restricted: bool,
     pub low: bool,
-    pub ui: bool,
+    pub ui: u32,
 }
 
 /// A token and a job for one confined launch.
@@ -124,7 +132,7 @@ impl Confined {
         Confined::with(Holds {
             restricted: true,
             low: true,
-            ui: true,
+            ui: UI,
         })
     }
 
@@ -296,7 +304,7 @@ impl Confined {
     }
 }
 
-fn job(ui: bool) -> io::Result<OwnedHandle> {
+fn job(ui: u32) -> io::Result<OwnedHandle> {
     // SAFETY: no attributes and no name are both documented.
     let h = unsafe { CreateJobObjectW(ptr::null(), ptr::null()) };
     if h.is_null() {
@@ -315,14 +323,9 @@ fn job(ui: bool) -> io::Result<OwnedHandle> {
             size_of::<JOBOBJECT_EXTENDED_LIMIT_INFORMATION>() as u32,
         )
     })?;
-    if ui {
+    if ui != 0 {
         let ui = JOBOBJECT_BASIC_UI_RESTRICTIONS {
-            UIRestrictionsClass: JOB_OBJECT_UILIMIT_DESKTOP
-                | JOB_OBJECT_UILIMIT_DISPLAYSETTINGS
-                | JOB_OBJECT_UILIMIT_EXITWINDOWS
-                | JOB_OBJECT_UILIMIT_GLOBALATOMS
-                | JOB_OBJECT_UILIMIT_READCLIPBOARD
-                | JOB_OBJECT_UILIMIT_SYSTEMPARAMETERS,
+            UIRestrictionsClass: ui,
         };
         // SAFETY: `ui` is a valid structure of the class and size given.
         check(unsafe {

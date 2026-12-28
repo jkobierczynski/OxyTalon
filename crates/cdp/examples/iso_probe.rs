@@ -12,14 +12,19 @@ fn main() {
     let home = std::path::PathBuf::from(std::env::var_os("USERPROFILE").unwrap());
     std::fs::write(home.join("secret.txt"), "TOPSECRET").unwrap();
     let rt = tokio::runtime::Runtime::new().unwrap();
-    for headless in [true, false] {
+    for headless in [false] {
         for (name, restricted, low, ui) in [
-            ("none", false, false, false),
-            ("job", false, false, true),
-            ("low", false, true, true),
-            ("restricted", true, false, true),
-            ("all", true, true, true),
-            ("all-noui", true, true, false),
+            ("job", false, false, 0),
+            ("low", false, true, 0),
+            ("low-handles", false, true, 1),
+            ("low-readclip", false, true, 2),
+            ("low-writeclip", false, true, 4),
+            ("low-sysparam", false, true, 8),
+            ("low-display", false, true, 16),
+            ("low-atoms", false, true, 32),
+            ("low-desktop", false, true, 64),
+            ("low-exit", false, true, 128),
+            ("low-most", false, true, 128 + 32 + 16 + 8 + 2),
         ] {
             println!("=== headless={headless} {name}");
             let c = oxytalon_winsec::Confined::with(oxytalon_winsec::Holds {
@@ -44,15 +49,13 @@ fn main() {
                 ("TEMP", Some(tmp.as_os_str())),
                 ("TMP", Some(tmp.as_os_str())),
             ];
-            let script = format!(
-                "type \"{}\" & echo x> \"{}\\made.txt\" && echo madeok & echo y> \"{}\\evil.txt\" && echo evilok",
-                home.join("secret.txt").display(),
-                dir.display(),
-                home.display()
-            );
+            let bat = dir.join("t.bat");
+            std::fs::write(&bat, format!(
+                "@echo off\r\ntype \"{0}\\secret.txt\"\r\necho x> \"{1}\\made.txt\" && echo madeok\r\necho y> \"{0}\\evil.txt\" && echo evilok\r\nwhoami /groups | findstr Label\r\n",
+                home.display(), dir.display())).unwrap();
             let p = c.spawn(
                 std::path::Path::new(r"C:\Windows\System32\cmd.exe"),
-                |_| vec!["/c".into(), script.into()],
+                |_| vec!["/c".into(), bat.clone().into()],
                 &env,
                 [null.as_handle(), w.as_handle(), w.as_handle()],
                 &[],
@@ -101,17 +104,17 @@ fn main() {
                 let v = conn.call_in(None, "Browser.getVersion", serde_json::json!({}), Duration::from_secs(25)).await;
                 println!("version {:?}", v.as_ref().map(|v| v["product"].clone()));
                 if v.is_err() { return; }
-                for url in ["data:text/html,<body>hello<script>document.body.append(6*7)</script>", "chrome://sandbox", "chrome://gpu",
+                for url in ["data:text/html,<body>hello<script>document.body.append(6*7)</script>", "chrome://sandbox",
                     &format!("file:///{}", home.join("secret.txt").display().to_string().replace('\\', "/")),
                     &format!("file:///{}", dir.join("Local State").display().to_string().replace('\\', "/"))] {
                     let t = conn.call_in(None, "Target.createTarget", serde_json::json!({"url": url}), Duration::from_secs(10)).await;
                     let Ok(t) = t else { println!("{url}: {t:?}"); continue };
                     let s = conn.call_in(None, "Target.attachToTarget", serde_json::json!({"targetId": t["targetId"], "flatten": true}), Duration::from_secs(10)).await.unwrap();
                     let s = s["sessionId"].as_str().unwrap().to_string();
-                    tokio::time::sleep(Duration::from_secs(3)).await;
+                    tokio::time::sleep(Duration::from_secs(1)).await;
                     let r = conn.call_in(Some(&s), "Runtime.evaluate", serde_json::json!({"expression":
                         "(function t(n){let s='';if(n.shadowRoot)s+=t(n.shadowRoot);for(const c of n.childNodes){if(c.nodeType==3)s+=c.data+' ';else if(c.nodeType==1&&!['STYLE','SCRIPT'].includes(c.tagName))s+=t(c)}return s})(document.documentElement).replace(/\\s+/g,' ')"}), Duration::from_secs(10)).await;
-                    let text = r.map(|r| r["result"]["value"].as_str().unwrap_or("?").chars().take(1500).collect::<String>());
+                    let text = r.map(|r| r["result"]["value"].as_str().unwrap_or("?").chars().take(900).collect::<String>());
                     println!("{} -> {text:?}", &url[..url.len().min(60)]);
                 }
             });

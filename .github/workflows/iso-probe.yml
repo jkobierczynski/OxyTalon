@@ -13,6 +13,21 @@ jobs:
       - run: rustup show active-toolchain || rustup toolchain install
       - uses: Swatinem/rust-cache@v2
       - run: cargo run -p oxytalon-cdp --example iso_probe
+      - name: another account
+        if: always()
+        shell: pwsh
+        run: |
+          $pw = "Aa1!" + [guid]::NewGuid().ToString("N").Substring(0,20)
+          net user oxybrowser $pw /add
+          $c = New-Object pscredential("oxybrowser", (ConvertTo-SecureString $pw -AsPlainText -Force))
+          "TOPSECRET" | Out-File "$env:USERPROFILE\secret.txt"
+          md C:\iso | Out-Null; icacls C:\iso /grant "oxybrowser:(OI)(CI)F" | Out-Null
+          $s = Get-Date
+          $p = Start-Process -Credential $c -WorkingDirectory C:\iso -FilePath cmd.exe -ArgumentList "/c type $env:USERPROFILE\secret.txt > C:\iso\o.txt 2>&1 & whoami /all >> C:\iso\o.txt" -PassThru -Wait
+          gc C:\iso\o.txt; (Get-Date) - $s
+          $p = Start-Process -Credential $c -WorkingDirectory C:\iso -FilePath "C:\Program Files\Google\Chrome\Application\chrome.exe" -ArgumentList '--headless','--user-data-dir=C:\iso\p','--dump-dom','--enable-logging=stderr','"data:text/html,<body><script>document.write(6*7)</script>"' -RedirectStandardOutput C:\iso\so.txt -RedirectStandardError C:\iso\se.txt -PassThru
+          if (-not $p.WaitForExit(40000)) { "still running" ; $p.Kill($true) }
+          gc C:\iso\so.txt; gc C:\iso\se.txt | select -first 12
   macos:
     runs-on: macos-latest
     timeout-minutes: 15
@@ -31,28 +46,3 @@ jobs:
           run sandbox-exec -f b.sb "$C" "${F[@]}" "$U"
           run sandbox-exec -f b.sb "$C" "${F[@]}" "file://$HOME/secret.txt"
           run sandbox-exec -f b.sb "$C" --no-sandbox "${F[@]}" "$U"
-  ubuntu:
-    runs-on: ubuntu-latest
-    timeout-minutes: 15
-    steps:
-      - run: |
-          sudo apt-get update -q >/dev/null; sudo apt-get install -y -q bubblewrap >/dev/null
-          sysctl kernel.apparmor_restrict_unprivileged_userns || true
-          ls /etc/apparmor.d | grep -i -E 'bwrap|chrome|userns' || true
-          C=$(readlink -f $(which google-chrome)); echo $C; google-chrome --version
-          D=$(dirname $C); mkdir -p /tmp/p
-          B=(bwrap --unshare-all --die-with-parent --new-session --clearenv --ro-bind /usr /usr --symlink usr/bin /bin --symlink usr/lib /lib --symlink usr/lib64 /lib64 --ro-bind-try /etc/fonts /etc/fonts --ro-bind-try /etc/ld.so.cache /etc/ld.so.cache --ro-bind-try /etc/alternatives /etc/alternatives --ro-bind-try /etc/ssl /etc/ssl --ro-bind $D $D --proc /proc --dev /dev --tmpfs /tmp --tmpfs /home --dir /home/u --setenv HOME /home/u --setenv PATH /usr/bin --bind /tmp/p /profile)
-          "${B[@]}" /usr/bin/id; echo rc $?
-          timeout 40 "${B[@]}" $D/chrome --headless --user-data-dir=/profile --no-first-run --enable-logging=stderr --dump-dom 'data:text/html,<body><script>document.write(6*7)</script>' 2>&1 | head -c 3000; echo
-          sudo dmesg | grep -i apparmor | tail -5 || true
-          echo "--- with the profile Ubuntu ships in apparmor-profiles"
-          sudo apt-get install -y -q apparmor-profiles >/dev/null; ls /usr/share/apparmor/extra-profiles | grep -i bwrap || true
-          if [ -f /usr/share/apparmor/extra-profiles/bwrap-userns-restrict ]; then cat /usr/share/apparmor/extra-profiles/bwrap-userns-restrict; sudo cp /usr/share/apparmor/extra-profiles/bwrap-userns-restrict /etc/apparmor.d/; sudo apparmor_parser -r /etc/apparmor.d/bwrap-userns-restrict; fi
-          "${B[@]}" /usr/bin/id; echo rc $?
-          timeout 40 "${B[@]}" $D/chrome --headless --user-data-dir=/profile --no-first-run --enable-logging=stderr --dump-dom 'data:text/html,<body><script>document.write(6*7)</script>' 2>&1 | head -c 3000; echo
-          sudo dmesg | grep -i apparmor | tail -5 || true
-          sudo rm -f /etc/apparmor.d/bwrap-userns-restrict; sudo aa-remove-unknown >/dev/null 2>&1 || true
-          echo "--- own profile: bwrap may, and everything it starts"
-          printf 'abi <abi/4.0>,\ninclude <tunables/global>\nprofile bwrap /usr/bin/bwrap flags=(unconfined) {\n  userns,\n}\n' | sudo tee /etc/apparmor.d/bwrap; sudo apparmor_parser -r /etc/apparmor.d/bwrap
-          "${B[@]}" /usr/bin/id; echo rc $?
-          timeout 40 "${B[@]}" $D/chrome --headless --user-data-dir=/profile --no-first-run --enable-logging=stderr --dump-dom 'data:text/html,<body><script>document.write(6*7)</script>' 2>&1 | head -c 3000; echo
