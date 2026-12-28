@@ -3,7 +3,7 @@
 //! project's files after it was forgotten.
 
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering::Relaxed};
 use std::sync::{Arc, Mutex, MutexGuard};
 
 use oxytalon_core::keychain::{Keychain, Refused};
@@ -1085,20 +1085,23 @@ fn a_reader_never_meets_half_a_change_of_key() {
     let e = lab.open();
     set_token(&e).unwrap();
     let done = AtomicBool::new(false);
+    let count = AtomicUsize::new(0);
     std::thread::scope(|s| {
         let reader = s.spawn(|| {
-            let mut n = 0;
             while !done.load(Relaxed) {
-                assert!(reads(&e), "after {n} reads");
-                n += 1;
+                assert!(reads(&e), "after {} reads", count.load(Relaxed));
+                count.fetch_add(1, Relaxed);
             }
-            n
         });
-        for _ in 0..40 {
+        // On a busy machine the reader can start late: go on until it has read
+        // while the key changed.
+        let mut changes = 0;
+        while !reader.is_finished() && (changes < 40 || count.load(Relaxed) < 40) {
             e.rotate_secret_key(&me()).unwrap();
+            changes += 1;
         }
         done.store(true, Relaxed);
-        assert!(reader.join().unwrap() > 0);
+        reader.join().unwrap();
     });
 }
 
