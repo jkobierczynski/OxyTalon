@@ -127,7 +127,7 @@ pub use search::{
     SearchHistoryEntry, SearchMarks, Span,
 };
 pub use sends::{MAX_SEND_FLOWS, NOT_SENDS, RUN_GAP_MS, SendFilter, SendPage, SendRun};
-pub use sessions::{SessionFlowLink, StoredProfile};
+pub use sessions::{PROFILE_DEFINITION, PROFILE_STATE, SessionFlowLink, StoredProfile};
 pub use sitemap::{SiteMapPage, SiteMapQuery, SiteNode, StatusCounts};
 pub use suppress::{
     STORM_PATHS, SUPPRESS_RULES_MAX, SUPPRESS_SETTING, SuppressAction, SuppressApplied,
@@ -232,6 +232,7 @@ BEGIN SELECT RAISE(ABORT, 'the audit log is append-only'); END;
     replay::CLOSED_MIGRATION,
     finding_base::MIGRATION,
     vault::MIGRATION,
+    vault::REST_MIGRATION,
 ];
 
 const GENESIS: &str = "0000000000000000000000000000000000000000000000000000000000000000";

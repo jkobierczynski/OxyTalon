@@ -860,13 +860,18 @@ impl State {
     }
 }
 
+/// Whether something an older version stored is not encrypted yet.
+fn plain_left(store: &Store) -> Result<bool, Error> {
+    Ok(store.plain_left() || crate::ca::to_move(store)?)
+}
+
 /// Encrypt every secret that an older version stored as it is: how many.
 fn encrypt_plain(store: &mut Store) -> Result<usize, Error> {
     let mut secrets = store.plain_secrets()?;
     let (more, settings) = crate::network::plain(store)?;
     secrets.extend(more);
     store.encrypt_plain(&secrets, &settings)?;
-    Ok(secrets.len())
+    Ok(secrets.len() + crate::ca::move_files(store)?)
 }
 
 /// Give a store that was just opened its key, and encrypt what an older
@@ -894,7 +899,7 @@ impl Engine {
         let (open, plain) = {
             let mut store = self.store();
             let open = self.keys.settle(&mut store, &rows, found)?;
-            (open, store.plain_left())
+            (open, plain_left(&store)?)
         };
         if !open || !plain {
             return Ok(open);
@@ -918,7 +923,7 @@ impl Engine {
         let net = crate::network::load(&self.store())?;
         self.net_tx.send_replace(Arc::new(net));
         self.replay_pool.clear();
-        Ok(())
+        self.load_session_tracking()
     }
 
     pub(crate) fn unlock_secrets(&self) -> Result<(), Error> {
@@ -930,7 +935,7 @@ impl Engine {
     /// back is used without a restart.
     pub(crate) fn tend_secrets(&self) {
         self.keys.look();
-        let due = self.keys.is_locked() || self.store().plain_left();
+        let due = self.keys.is_locked() || plain_left(&self.store()).unwrap_or(false);
         if !due || !self.keys.may_try() {
             return;
         }

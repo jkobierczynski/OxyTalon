@@ -455,7 +455,7 @@ fn piped_status_returns_when_it_starts_the_daemon() {
     assert_eq!(v["data"]["pid"], v2["data"]["pid"]);
 }
 
-/// Windows: the project directory, `run/`, `ca/` and the keys are
+/// Windows: the project directory, `run/` and what is in them are
 /// owner-only (this user and SYSTEM, protected DACL), read back from disk.
 #[cfg(windows)]
 #[test]
@@ -472,9 +472,6 @@ fn project_files_are_owner_only() {
     for (path, protected) in [
         (p.clone(), true),
         (p.join("run"), true),
-        (p.join("ca"), true),
-        (p.join("ca").join("ca.key.pem"), false),
-        (p.join("ca").join("leaf.key.pem"), false),
         (p.join("run").join("daemon.log"), false),
         (p.join(oxytalon_core::PROJECT_MARKER), false),
     ] {
@@ -504,11 +501,10 @@ fn existing_project_is_tightened_on_daemon_start() {
         &["--oneshot", "ca", "export", "--out", out.to_str().unwrap()],
     );
     assert_eq!(code, 0, "{v}");
-    // Let local users (BUILTIN\Users) read the project and the CA key.
+    // Let local users (BUILTIN\Users) read the project and its files.
     for (path, grant) in [
         (p.clone(), "*S-1-5-32-545:(OI)(CI)R"),
-        (p.join("ca"), "*S-1-5-32-545:(OI)(CI)R"),
-        (p.join("ca").join("ca.key.pem"), "*S-1-5-32-545:R"),
+        (p.join("run"), "*S-1-5-32-545:(OI)(CI)R"),
     ] {
         let st = Command::new("icacls")
             .arg(&path)
@@ -524,8 +520,7 @@ fn existing_project_is_tightened_on_daemon_start() {
     assert_eq!(oxy(&p, &["status"]).0, 0);
     for (path, protected) in [
         (p.clone(), true),
-        (p.join("ca"), true),
-        (p.join("ca").join("ca.key.pem"), false),
+        (p.join("run"), true),
         (p.join(oxytalon_core::PROJECT_MARKER), false),
     ] {
         let dacl = path_dacl(&path).unwrap();

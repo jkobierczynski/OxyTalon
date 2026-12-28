@@ -614,6 +614,13 @@ pub(crate) fn human_profile(p: &pb::SessionProfile) -> String {
             format!("  tracking {}", p.track_hosts.join(", "))
         }
     )];
+    if !p.locked.is_empty() {
+        out.push(format!(
+            "LOCKED: it can't be used, and its rules, macros, cookies and variables can't be shown: {}",
+            p.locked
+        ));
+        return out.join("\n");
+    }
     out.push("rules:".into());
     if p.rules.is_empty() {
         out.push("  none".into());

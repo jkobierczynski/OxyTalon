@@ -165,9 +165,9 @@ fn every_stored_secret_is_listed_and_no_value_is() {
 #[test]
 fn a_secret_is_in_no_file_and_in_no_audit_entry() {
     let lab = Lab::new();
-    // Variables are encrypted with a later change; until then they show that
-    // the test would see the others.
-    assert_eq!(lab.on_disk(), [VAR]);
+    // The test would see them: this is a name, which is no secret.
+    assert!(in_files(lab.dir.path(), "api.acme.test"));
+    assert_eq!(lab.on_disk(), Vec::<&str>::new());
 
     // A trial changes nothing.
     let trial = lab.forget(serde_json::json!({ "all": true, "dry_run": true }));
@@ -219,7 +219,7 @@ fn named_ones_and_one_kind_leave_the_others() {
     assert_eq!(lab.ids(), left);
 
     // The CA's keys are not forgotten, and say what to do instead.
-    drop(oxytalon_proxy::CertificateAuthority::load_or_create(&lab.dir.path().join("p")).unwrap());
+    lab.e.ca_info().unwrap();
     let r = lab.forget(serde_json::json!({ "kind": "ca" }));
     assert!(r.forgotten.is_empty());
     assert_eq!(r.kept.len(), 2);
@@ -291,15 +291,9 @@ fn a_text_is_told_to_be_a_stored_secret() {
     assert_eq!(names(OAST).len(), 2);
     assert!(names("admin").is_empty());
 
-    // What cannot be read is unknown, never "no".
-    let ca = lab.dir.path().join("p/ca/ca.key.pem");
-    let _ = std::fs::remove_file(&ca);
-    std::fs::create_dir_all(&ca).unwrap();
-    assert_eq!(
-        lab.e.stored_secret_of("anything at all"),
-        SecretMatch::Unknown
-    );
-    std::fs::remove_dir(&ca).unwrap();
+    // The CA's keys are known too.
+    let (_, ca_key) = lab.e.export_ca_key(&me()).unwrap();
+    assert_eq!(names(&ca_key), ["ca/project/ca_key"]);
 }
 
 /// A project whose key file is this test's own.
@@ -356,7 +350,13 @@ fn a_project_without_its_key_gives_nothing_away_and_takes_nothing_in() {
         assert!(away.problem.unwrap().contains("key file"));
 
         // Everything is still named, and nothing is said to be unknown to it.
-        assert_eq!(lab.ids(), ids);
+        // What is in a profile can only be named as a whole.
+        let named: Vec<_> = lab
+            .ids()
+            .iter()
+            .map(|i| i.replace("@state", "@var:csrf"))
+            .collect();
+        assert_eq!(named, ids);
         assert_eq!(lab.e.stored_secret_of(TOKEN), SecretMatch::Unknown);
 
         // No proxy rule turns into a direct connection.
@@ -465,6 +465,186 @@ fn an_older_project_is_encrypted_when_it_is_opened() {
     for v in planted {
         assert!(!in_files(&p, v), "{v} is still in a file");
     }
+}
+
+/// One line of a PEM key.
+fn line(pem: &str) -> String {
+    pem.lines().nth(1).unwrap().to_string()
+}
+
+/// A project with a profile that knows a variable, and a CA.
+fn with_login(p: &Path, key: &Path) -> (Arc<Engine>, String) {
+    oxytalon_core::create_project(p).unwrap();
+    let e = with_key(p, key);
+    e.change_session(&me(), "alice", SessionChange::Create)
+        .unwrap();
+    let set = SessionChange::SetVariable {
+        name: "csrf".into(),
+        value: Some(VAR.into()),
+    };
+    e.change_session(&me(), "alice", set).unwrap();
+    let (_, ca_key) = e.export_ca_key(&me()).unwrap();
+    (e, line(&ca_key))
+}
+
+#[test]
+fn the_keys_of_the_ca_are_in_no_file() {
+    let dir = tempfile::tempdir().unwrap();
+    let (p, key) = (dir.path().join("p"), dir.path().join("secret.key"));
+    let (e, ca_key) = with_login(&p, &key);
+    let ca = e.ca_info().unwrap();
+    assert!(!p.join("ca/ca.key.pem").exists());
+    assert!(!in_files(&p, &ca_key));
+
+    // The same one after a restart, and its replacement after another.
+    closed(e);
+    let e = with_key(&p, &key);
+    assert_eq!(e.ca_info().unwrap(), ca);
+    let new = e.regenerate_ca(&me()).unwrap();
+    assert_ne!(new.sha256, ca.sha256);
+    let (_, new_key) = e.export_ca_key(&me()).unwrap();
+    closed(e);
+    let e = with_key(&p, &key);
+    assert_eq!(e.ca_info().unwrap(), new);
+    assert!(!in_files(&p, &line(&new_key)));
+    let audit = serde_json::to_string(&e.audit(100).unwrap()).unwrap();
+    assert!(audit.contains("ca.create") && audit.contains("ca.regenerate"));
+    assert!(!audit.contains(&ca_key) && !audit.contains(&line(&new_key)));
+}
+
+#[test]
+fn a_ca_and_a_profile_that_cannot_be_read_are_neither_used_nor_replaced() {
+    let dir = tempfile::tempdir().unwrap();
+    let (p, key) = (dir.path().join("p"), dir.path().join("secret.key"));
+    let (e, _) = with_login(&p, &key);
+    let ca = e.ca_info().unwrap();
+    closed(e);
+
+    let e = with_key(&p, &dir.path().join("away.key"));
+    // Browsers trust the CA there is: no new one appears.
+    assert_eq!(e.ca_info().unwrap_err().code, ErrorCode::Conflict);
+    assert!(!p.join("ca").join("ca.key.pem").exists());
+    // The profile is listed as what it is, and gets nothing written over it.
+    let alice = e.get_session("alice").unwrap();
+    assert!(alice.locked.is_some());
+    assert_eq!(e.list_sessions().unwrap().len(), 1);
+    let set = SessionChange::SetVariable {
+        name: "csrf".into(),
+        value: Some("other".into()),
+    };
+    let refused = e.change_session(&me(), "alice", set).unwrap_err();
+    assert_eq!(refused.code, ErrorCode::Conflict, "{refused}");
+    closed(e);
+
+    // Back again, with everything in it.
+    let e = with_key(&p, &key);
+    assert_eq!(e.ca_info().unwrap(), ca);
+    let alice = e.get_session("alice").unwrap();
+    assert_eq!(alice.locked, None);
+    assert_eq!(alice.state.vars["csrf"].value, VAR);
+    closed(e);
+
+    // Lost for good: forgetting makes room for new ones.
+    let e = with_key(&p, &dir.path().join("away.key"));
+    let all = ForgetReq {
+        all: true,
+        ..Default::default()
+    };
+    let done = e.forget_secrets(&me(), &all).unwrap();
+    assert!(done.kept.is_empty(), "{:?}", done.kept);
+    assert!(e.stored_secrets().unwrap().is_empty());
+    assert_eq!(e.get_session("alice").unwrap().locked, None);
+    assert_ne!(e.ca_info().unwrap().sha256, ca.sha256);
+}
+
+#[test]
+fn a_ca_that_cannot_be_read_can_be_made_anew() {
+    let dir = tempfile::tempdir().unwrap();
+    let (p, key) = (dir.path().join("p"), dir.path().join("secret.key"));
+    let (e, _) = with_login(&p, &key);
+    let old = e.ca_info().unwrap();
+    closed(e);
+    let db = rusqlite::Connection::open(p.join("project.db")).unwrap();
+    let hit = db
+        .execute(
+            "UPDATE secrets SET sealed = zeroblob(length(sealed)) WHERE kind = 'ca'",
+            [],
+        )
+        .unwrap();
+    assert_eq!(hit, 2);
+    drop(db);
+
+    let e = with_key(&p, &key);
+    assert_eq!(e.ca_info().unwrap_err().code, ErrorCode::Conflict);
+    let new = e.regenerate_ca(&me()).unwrap();
+    assert_ne!(new.sha256, old.sha256);
+    assert_eq!(e.ca_info().unwrap(), new);
+    closed(e);
+    assert_eq!(with_key(&p, &key).ca_info().unwrap(), new);
+}
+
+#[test]
+fn an_older_projects_ca_is_moved_and_stays_the_same() {
+    let dir = tempfile::tempdir().unwrap();
+    let p = dir.path().join("p");
+    oxytalon_core::create_project(&p).unwrap();
+    let old = oxytalon_proxy::CertificateAuthority::load_or_create(&p).unwrap();
+    let e = open(&p);
+    assert_eq!(e.ca_info().unwrap(), old.info(), "browsers still trust it");
+    assert!(!p.join("ca").exists());
+    assert!(!in_files(&p, &line(&old.key_pem())));
+    closed(e);
+
+    // Copied back from somewhere: the same keys go, another CA's are shown
+    // and never used.
+    let put = |ca: &oxytalon_proxy::CertificateAuthority| {
+        std::fs::create_dir_all(p.join("ca")).unwrap();
+        std::fs::write(p.join("ca/ca.pem"), ca.cert_pem()).unwrap();
+        std::fs::write(p.join("ca/ca.key.pem"), ca.key_pem()).unwrap();
+        std::fs::write(p.join("ca/leaf.key.pem"), ca.parts().leaf_key_pem).unwrap();
+    };
+    put(&old);
+    let e = open(&p);
+    assert!(!p.join("ca").exists());
+    closed(e);
+    let other = oxytalon_proxy::CertificateAuthority::create().unwrap();
+    put(&other);
+    let e = open(&p);
+    assert_eq!(e.ca_info().unwrap(), old.info());
+    let id = "ca/project/file:ca.key.pem";
+    let list = e.stored_secrets().unwrap();
+    assert!(list.iter().any(|s| s.id == id && s.keep.is_none()));
+    let forget = ForgetReq {
+        ids: vec![id.into()],
+        ..Default::default()
+    };
+    assert_eq!(e.forget_secrets(&me(), &forget).unwrap().forgotten, [id]);
+    assert!(!p.join("ca/ca.key.pem").exists());
+    assert_eq!(e.ca_info().unwrap(), old.info());
+}
+
+#[test]
+fn an_older_projects_ca_works_until_its_key_is_there() {
+    let dir = tempfile::tempdir().unwrap();
+    let (p, key) = (dir.path().join("p"), dir.path().join("secret.key"));
+    oxytalon_core::create_project(&p).unwrap();
+    let e = with_key(&p, &key);
+    e.change_session(&me(), "alice", SessionChange::Create)
+        .unwrap();
+    set_token(&e).unwrap();
+    closed(e);
+    let old = oxytalon_proxy::CertificateAuthority::load_or_create(&p).unwrap();
+    // A project that opens with the key away: not moved, not refused.
+    std::fs::rename(&key, dir.path().join("aside")).unwrap();
+    let e = with_key(&p, &key);
+    assert_eq!(e.key_status().state, KeyState::Locked);
+    assert_eq!(e.ca_info().unwrap(), old.info());
+    assert!(p.join("ca/ca.key.pem").exists());
+    // The key comes back while it runs.
+    std::fs::rename(dir.path().join("aside"), &key).unwrap();
+    e.use_key_file(&key).unwrap();
+    assert_eq!(e.ca_info().unwrap(), old.info());
+    assert!(!p.join("ca").exists());
 }
 
 /// A keychain as a test wants it.

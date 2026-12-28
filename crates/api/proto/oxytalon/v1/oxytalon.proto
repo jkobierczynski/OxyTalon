@@ -1342,6 +1342,9 @@ message SessionProfile {
   // Where an agent may send something of the profile that did not come
   // from there, because a person sent it there or allowed it.
   repeated SessionSent sent = 19;
+  // Why the rules, macros, check, cookies and variables cannot be read
+  // (empty: they can). They are left out then, and the profile is refused.
+  string locked = 20;
 }
 message SessionSent {
   // `credential`, or a variable and where its value came from.

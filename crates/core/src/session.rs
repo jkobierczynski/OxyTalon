@@ -103,6 +103,10 @@ pub struct SessionProfile {
     pub secrets: Vec<String>,
     /// An issued access token is kept.
     pub has_token: bool,
+    /// Why its rules, macros, cookies and variables cannot be read. They are
+    /// left out here then, and the profile is not used.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub locked: Option<String>,
     pub created_ms: i64,
     pub updated_ms: i64,
 }
@@ -585,12 +589,24 @@ fn captured(raw: &[u8], capture_limit: usize) -> CapturedMessage {
     }
 }
 
+/// Refuse a profile that cannot be read whole: without its macros and
+/// cookies a request would be sent as somebody who is logged out.
+fn unlocked(p: &StoredProfile) -> Result<(), Error> {
+    match &p.locked {
+        Some(why) => Err(Error::new(
+            ErrorCode::Conflict,
+            format!("session profile {}: {why}", p.name),
+        )),
+        None => Ok(()),
+    }
+}
+
 impl Engine {
     fn sessions(&self) -> MutexGuard<'_, Sessions> {
         self.sessions.lock().unwrap_or_else(|p| p.into_inner())
     }
 
-    /// Load the tracked-host list (at open).
+    /// Load the tracked-host list (at open, and when a locked project opens).
     pub(crate) fn load_session_tracking(&self) -> Result<(), Error> {
         let profiles = self.store().session_profiles()?;
         let tracked = profiles
@@ -609,8 +625,10 @@ impl Engine {
         Ok(())
     }
 
-    fn live_of(&self, p: &StoredProfile) -> Arc<Live> {
-        self.sessions()
+    fn live_of(&self, p: &StoredProfile) -> Result<Arc<Live>, Error> {
+        unlocked(p)?;
+        Ok(self
+            .sessions()
             .live
             .entry(p.id)
             .or_insert_with(|| {
@@ -621,7 +639,7 @@ impl Engine {
                     token: tokio::sync::Mutex::new(()),
                 })
             })
-            .clone()
+            .clone())
     }
 
     fn view_of(&self, p: StoredProfile) -> Result<SessionProfile, Error> {
@@ -640,6 +658,7 @@ impl Engine {
             state,
             secrets,
             has_token,
+            locked: p.locked,
             created_ms: p.created_ms,
             updated_ms: p.updated_ms,
         })
@@ -665,6 +684,22 @@ impl Engine {
         if let Err(e) = self.store().save_session_state(live.id, &json) {
             tracing::warn!(profile = live.id, error = %e, "session state not stored");
         }
+    }
+
+    /// Drop a profile's encrypted cookies and variables, or its rules, macros
+    /// and check, without reading them.
+    pub(crate) fn forget_session_part(
+        &self,
+        actor: &Origin,
+        profile: &str,
+        part: &str,
+    ) -> Result<(), Error> {
+        let p = self.store().session_profile(profile)?;
+        self.store().forget_profile_part(actor, p.id, part)?;
+        self.sessions().live.remove(&p.id);
+        self.load_session_tracking()?;
+        self.session_changed(actor, &p.name);
+        Ok(())
     }
 
     fn session_changed(&self, actor: &Origin, name: &str) {
@@ -747,8 +782,8 @@ impl Engine {
         }
         self.resolve_session_change(&mut change)?;
         let stored = self.store().session_profile(profile)?;
+        let live = self.live_of(&stored)?;
         let mut config = parse_config(&stored)?;
-        let live = self.live_of(&stored);
         let mut state_changed = false;
         let now = now_ms();
         if matches!(actor, Origin::Agent(_)) && change.moves_values() {
@@ -1046,6 +1081,7 @@ impl Engine {
     /// Take a profile for a send or job.
     pub(crate) fn session_use(&self, sel: &SessionSel) -> Result<Arc<SessionUse>, Error> {
         let stored = self.store().session_profile(&sel.profile)?;
+        let live = self.live_of(&stored)?;
         let config = match &sel.snapshot {
             Some(c) => (**c).clone(),
             None => parse_config(&stored)?,
@@ -1054,7 +1090,7 @@ impl Engine {
             self.secrets_readable(stored.id, &stored.name)?;
         }
         Ok(Arc::new(SessionUse {
-            live: self.live_of(&stored),
+            live,
             name: stored.name,
             compiled: Compiled::new(config)?,
             job: std::sync::OnceLock::new(),
@@ -1081,6 +1117,7 @@ impl Engine {
     /// The stored definition of a profile (what an approval snapshots).
     pub(crate) fn session_config(&self, profile: &str) -> Result<(String, ProfileConfig), Error> {
         let stored = self.store().session_profile(profile)?;
+        unlocked(&stored)?;
         let c = parse_config(&stored)?;
         Ok((stored.name, c))
     }
@@ -1106,7 +1143,9 @@ impl Engine {
             let Ok(stored) = self.store().session_profile(&id.to_string()) else {
                 continue;
             };
-            let live = self.live_of(&stored);
+            let Ok(live) = self.live_of(&stored) else {
+                continue;
+            };
             let now = now_ms();
             let https = f.scheme == Scheme::Https;
             {

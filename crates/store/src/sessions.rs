@@ -2,14 +2,16 @@
 //! tracked hosts; JSON, audited on every change) and its live state (cookie
 //! jar, variables, request counter; JSON, written by traffic and not
 //! audited, like flows). The store does not interpret either: the engine
-//! does (`oxytalon-session`).
+//! does (`oxytalon-session`). It only knows which parts of them may hold a
+//! login ([`Half::parts`]): those are encrypted, apart from the rest.
 //!
 //! `session_flows` links the flows a profile's macros caused (and a first
 //! attempt that was retried) to the main request they were sent for.
 
 use oxytalon_model::{Error, ErrorCode, Origin};
-use rusqlite::{OptionalExtension, Row, params};
+use rusqlite::{Connection, OptionalExtension, Row, params};
 use serde::Serialize;
+use serde_json::{Map, Value};
 
 use crate::vault::{self, SecretId};
 use crate::{Store, append_audit_tx, db_err, now_ms};
@@ -49,13 +51,84 @@ CREATE TABLE profile_secrets (
 );
 "#;
 
+/// The name of a profile's encrypted rules, macros and check.
+pub const PROFILE_DEFINITION: &str = "@definition";
+/// The name of a profile's encrypted cookies and variables.
+pub const PROFILE_STATE: &str = "@state";
+
+/// One of a profile's two JSON columns.
+#[derive(Debug, Clone, Copy)]
+pub(crate) enum Half {
+    Definition,
+    State,
+}
+
+impl Half {
+    pub(crate) const BOTH: [Half; 2] = [Half::Definition, Half::State];
+
+    pub(crate) fn name(self) -> &'static str {
+        match self {
+            Half::Definition => PROFILE_DEFINITION,
+            Half::State => PROFILE_STATE,
+        }
+    }
+
+    pub(crate) fn column(self) -> &'static str {
+        match self {
+            Half::Definition => "config",
+            Half::State => "state",
+        }
+    }
+
+    /// The keys whose values are encrypted: a macro's requests log in, and
+    /// cookies and variables are the login.
+    fn parts(self) -> &'static [&'static str] {
+        match self {
+            Half::Definition => &["rules", "macros", "check"],
+            Half::State => &["jar", "vars"],
+        }
+    }
+
+    /// The encrypted parts of `v` as JSON, when there is anything in them.
+    pub(crate) fn secret(self, v: &Value) -> Option<String> {
+        let parts: Map<String, Value> = self
+            .parts()
+            .iter()
+            .filter_map(|k| Some(((*k).to_owned(), v.get(*k)?.clone())))
+            .collect();
+        (!parts.values().all(is_empty)).then(|| Value::Object(parts).to_string())
+    }
+
+    /// `v` without the encrypted parts.
+    pub(crate) fn rest(self, mut v: Value) -> Value {
+        if let Some(o) = v.as_object_mut() {
+            o.retain(|k, _| !self.parts().contains(&k.as_str()));
+        }
+        v
+    }
+}
+
+/// Whether there is no value in it at any depth.
+fn is_empty(v: &Value) -> bool {
+    match v {
+        Value::Null => true,
+        Value::Array(a) => a.iter().all(is_empty),
+        Value::Object(o) => o.values().all(is_empty),
+        _ => false,
+    }
+}
+
 /// A stored profile; `config` and `state` are the engine's JSON.
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct StoredProfile {
     pub id: i64,
     pub name: String,
-    pub config: serde_json::Value,
-    pub state: serde_json::Value,
+    pub config: Value,
+    pub state: Value,
+    /// Why the encrypted parts of `config` or `state` cannot be read. They
+    /// are missing then: **the profile must not be used, and what is stored
+    /// must not be replaced**.
+    pub locked: Option<String>,
     pub created_ms: i64,
     pub updated_ms: i64,
 }
@@ -78,7 +151,7 @@ pub struct SessionFlowLink {
 }
 
 fn profile(r: &Row<'_>) -> rusqlite::Result<StoredProfile> {
-    let json = |i: usize| -> rusqlite::Result<serde_json::Value> {
+    let json = |i: usize| -> rusqlite::Result<Value> {
         let t: String = r.get(i)?;
         serde_json::from_str(&t).map_err(|e| {
             rusqlite::Error::FromSqlConversionFailure(i, rusqlite::types::Type::Text, Box::new(e))
@@ -89,6 +162,7 @@ fn profile(r: &Row<'_>) -> rusqlite::Result<StoredProfile> {
         name: r.get(1)?,
         config: json(2)?,
         state: json(3)?,
+        locked: None,
         created_ms: r.get(4)?,
         updated_ms: r.get(5)?,
     })
@@ -116,15 +190,16 @@ impl Store {
         &mut self,
         actor: &Origin,
         name: &str,
-        config: &serde_json::Value,
-        state: &serde_json::Value,
+        config: &Value,
+        state: &Value,
     ) -> Result<StoredProfile, Error> {
         let now = now_ms();
-        let tx = self.conn.transaction().map_err(db_err)?;
+        self.key_for(&[(Half::Definition, config), (Half::State, state)])?;
+        let tx = self.conn.unchecked_transaction().map_err(db_err)?;
         tx.execute(
             "INSERT INTO session_profiles (name, config, state, created_ms, updated_ms)
-             VALUES (?1, ?2, ?3, ?4, ?4)",
-            params![name, config.to_string(), state.to_string(), now],
+             VALUES (?1, '{}', '{}', ?2, ?2)",
+            params![name, now],
         )
         .map_err(|e| match e {
             rusqlite::Error::SqliteFailure(f, _)
@@ -138,6 +213,8 @@ impl Store {
             e => db_err(e),
         })?;
         let id = tx.last_insert_rowid();
+        self.put_half(&tx, id, Half::Definition, config)?;
+        self.put_half(&tx, id, Half::State, state)?;
         append_audit_tx(
             &tx,
             actor,
@@ -155,14 +232,95 @@ impl Store {
             .conn
             .prepare(&format!("SELECT {COLS} FROM session_profiles ORDER BY id"))
             .map_err(db_err)?;
-        let rows = stmt.query_map([], profile).map_err(db_err)?;
-        rows.collect::<Result<_, _>>().map_err(db_err)
+        let rows = stmt
+            .query_map([], profile)
+            .map_err(db_err)?
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(db_err)?;
+        rows.into_iter().map(|p| self.whole(p)).collect()
+    }
+
+    /// Put the encrypted parts back.
+    fn whole(&self, mut p: StoredProfile) -> Result<StoredProfile, Error> {
+        let owner = p.id.to_string();
+        for half in Half::BOTH {
+            let json = match half {
+                Half::Definition => &mut p.config,
+                Half::State => &mut p.state,
+            };
+            let plain = half.secret(json).is_some();
+            let id = SecretId::new(vault::SESSION_PROFILE, &owner, half.name());
+            let read = match self.peek_sealed(&id) {
+                // Not encrypted yet, so not to be used either.
+                Ok(None) if plain => Err(vault::not_encrypted()),
+                other => other,
+            };
+            match read {
+                Ok(None) => {}
+                Ok(Some(text)) => {
+                    let parts: Map<String, Value> = serde_json::from_str(&text)
+                        .map_err(|e| Error::internal(format!("session profile {owner}: {e}")))?;
+                    if let Some(o) = json.as_object_mut() {
+                        o.extend(parts);
+                    }
+                }
+                Err(e) if e.code == ErrorCode::Conflict => {
+                    *json = half.rest(std::mem::take(json));
+                    p.locked = Some(e.message);
+                }
+                Err(e) => return Err(e),
+            }
+        }
+        Ok(p)
+    }
+
+    /// To call before the transaction that stores these halves.
+    fn key_for(&self, halves: &[(Half, &Value)]) -> Result<(), Error> {
+        if halves.iter().any(|(h, v)| h.secret(v).is_some()) {
+            self.make_key()?;
+        }
+        Ok(())
+    }
+
+    /// Store one half of a profile, with what may be secret in it encrypted.
+    fn put_half(&self, tx: &Connection, id: i64, half: Half, json: &Value) -> Result<(), Error> {
+        let owner = id.to_string();
+        let secret = SecretId::new(vault::SESSION_PROFILE, &owner, half.name());
+        let kept = match half.secret(json) {
+            Some(text) => {
+                vault::put(tx, &secret, &self.seal(&secret, &text)?, now_ms())?;
+                half.rest(json.clone())
+            }
+            None => {
+                vault::delete(tx, &secret)?;
+                json.clone()
+            }
+        };
+        tx.execute(
+            &format!(
+                "UPDATE session_profiles SET {} = ?2 WHERE id = ?1",
+                half.column()
+            ),
+            params![id, kept.to_string()],
+        )
+        .map(|_| ())
+        .map_err(db_err)
+    }
+
+    /// The profile, refused when a write would replace what cannot be read.
+    fn writable(&self, id: i64) -> Result<StoredProfile, Error> {
+        let p = self.session_profile(&id.to_string())?;
+        match p.locked {
+            Some(why) => Err(Error::new(ErrorCode::Conflict, why)),
+            None => Ok(p),
+        }
     }
 
     /// A profile by name or id.
     pub fn session_profile(&self, r: &str) -> Result<StoredProfile, Error> {
         let (cond, arg) = lookup(r);
-        self.conn
+        let p = self
+            .conn
             .query_row(
                 &format!("SELECT {COLS} FROM session_profiles WHERE {cond}"),
                 [arg],
@@ -170,7 +328,8 @@ impl Store {
             )
             .optional()
             .map_err(db_err)?
-            .ok_or_else(|| not_found(r))
+            .ok_or_else(|| not_found(r))?;
+        self.whole(p)
     }
 
     /// Replace a profile's definition (and, with `state`, its state too:
@@ -179,28 +338,26 @@ impl Store {
         &mut self,
         actor: &Origin,
         id: i64,
-        config: &serde_json::Value,
-        state: Option<&serde_json::Value>,
+        config: &Value,
+        state: Option<&Value>,
         action: &str,
-        args: &serde_json::Value,
+        args: &Value,
     ) -> Result<StoredProfile, Error> {
-        let tx = self.conn.transaction().map_err(db_err)?;
-        let n = tx
-            .execute(
-                "UPDATE session_profiles SET config = ?2, updated_ms = ?3 WHERE id = ?1",
-                params![id, config.to_string(), now_ms()],
-            )
-            .map_err(db_err)?;
-        if n == 0 {
-            return Err(not_found(&id.to_string()));
-        }
+        self.writable(id)?;
+        self.key_for(&[(Half::Definition, config)])?;
         if let Some(s) = state {
-            tx.execute(
-                "UPDATE session_profiles SET state = ?2 WHERE id = ?1",
-                params![id, s.to_string()],
-            )
-            .map_err(db_err)?;
+            self.key_for(&[(Half::State, s)])?;
         }
+        let tx = self.conn.unchecked_transaction().map_err(db_err)?;
+        self.put_half(&tx, id, Half::Definition, config)?;
+        if let Some(s) = state {
+            self.put_half(&tx, id, Half::State, s)?;
+        }
+        tx.execute(
+            "UPDATE session_profiles SET updated_ms = ?2 WHERE id = ?1",
+            params![id, now_ms()],
+        )
+        .map_err(db_err)?;
         append_audit_tx(&tx, actor, action, args, "ok")?;
         tx.commit().map_err(db_err)?;
         self.session_profile(&id.to_string())
@@ -208,14 +365,16 @@ impl Store {
 
     /// Write a profile's live state (jar, variables). Not audited: traffic
     /// changes it, like flows. A deleted profile is ignored.
-    pub fn save_session_state(&self, id: i64, state: &serde_json::Value) -> Result<(), Error> {
-        self.conn
-            .execute(
-                "UPDATE session_profiles SET state = ?2 WHERE id = ?1",
-                params![id, state.to_string()],
-            )
-            .map_err(db_err)?;
-        Ok(())
+    pub fn save_session_state(&self, id: i64, state: &Value) -> Result<(), Error> {
+        match self.writable(id) {
+            Ok(_) => {}
+            Err(e) if e.code == ErrorCode::NotFound => return Ok(()),
+            Err(e) => return Err(e),
+        }
+        self.key_for(&[(Half::State, state)])?;
+        let tx = self.conn.unchecked_transaction().map_err(db_err)?;
+        self.put_half(&tx, id, Half::State, state)?;
+        tx.commit().map_err(db_err)
     }
 
     /// Delete a profile. Flows and their links stay.
@@ -321,7 +480,35 @@ impl Store {
         ))
     }
 
-    /// The names of a profile's secrets and stored tokens, sorted.
+    /// Forget one encrypted part of a profile ([`PROFILE_DEFINITION`] or
+    /// [`PROFILE_STATE`]), also when it cannot be read.
+    pub fn forget_profile_part(&self, actor: &Origin, id: i64, name: &str) -> Result<(), Error> {
+        let half = Half::BOTH
+            .into_iter()
+            .find(|h| h.name() == name)
+            .ok_or_else(|| Error::invalid(format!("a session profile has no part {name:?}")))?;
+        let p = self.session_profile(&id.to_string())?;
+        let json = match half {
+            Half::Definition => p.config,
+            Half::State => p.state,
+        };
+        let tx = self.conn.unchecked_transaction().map_err(db_err)?;
+        // Without its encrypted parts nothing is left to encrypt.
+        self.put_half(&tx, id, half, &half.rest(json))?;
+        append_audit_tx(
+            &tx,
+            actor,
+            "session.forget",
+            &serde_json::json!({ "profile": p.name, "part": name }),
+            "ok",
+        )?;
+        tx.commit().map_err(db_err)?;
+        self.cut_log();
+        Ok(())
+    }
+
+    /// The names of a profile's secrets and stored tokens, sorted: not the
+    /// encrypted parts of its definition and state.
     pub fn profile_secret_names(&self, profile_id: i64) -> Result<Vec<String>, Error> {
         let owner = profile_id.to_string();
         Ok(self
@@ -329,6 +516,7 @@ impl Store {
             .into_iter()
             .filter(|r| r.kind == vault::SESSION_PROFILE && r.owner == owner)
             .map(|r| r.name)
+            .filter(|n| Half::BOTH.iter().all(|h| h.name() != n))
             .collect())
     }
 

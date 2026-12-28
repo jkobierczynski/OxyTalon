@@ -11,7 +11,7 @@
 //! **Certificate trust.** The browser gets
 //! `--ignore-certificate-errors-spki-list=<SHA-256 of the leaf key>`. Every
 //! leaf the proxy mints for this project carries the same key, stored in the
-//! project next to the CA key (`ca/leaf.key.pem`). Chromium skips its
+//! project encrypted, next to the CA key. Chromium skips its
 //! certificate checks for a connection only when a certificate the server
 //! sends has that key, and the TLS handshake proves the server holds it, so
 //! only OxyTalon's proxy can present such a certificate. The CA's own key is

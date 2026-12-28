@@ -260,6 +260,9 @@ pub(super) fn profile_json(p: &pb::SessionProfile, full: bool) -> Value {
         "cookies": p.cookies.len(),
         "variables": p.variables.iter().map(|v| v.name.clone()).collect::<Vec<_>>(),
     });
+    if !p.locked.is_empty() {
+        v["locked"] = json!(p.locked);
+    }
     if let Some(c) = &p.check {
         v["check"] = json!({
             "text": c.text,

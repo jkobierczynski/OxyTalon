@@ -8,18 +8,21 @@
 //! **A new place that stores a secret is added to [`Engine::held`]**, or
 //! nobody can see that it is there, and forgetting everything leaves it.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::fmt;
 use std::str::FromStr;
 use std::sync::Arc;
 use std::time::Duration;
 
 use oxytalon_model::{Error, ErrorCode, Origin};
+use oxytalon_proxy::ca::{KEY_FILES, remove_file};
 use oxytalon_session::credential::{ACCESS_TOKEN_KEY, ROTATED_REFRESH_KEY};
 use oxytalon_store::extensions::SettingValue;
-use oxytalon_store::vault::{self, SecretId, SecretRow};
+use oxytalon_store::vault::{self, PROJECT, SecretId, SecretRow};
+use oxytalon_store::{PROFILE_DEFINITION, PROFILE_STATE};
 use serde::{Deserialize, Serialize};
 
+use crate::ca::{CA_KEY, LEAF_KEY};
 use crate::session::SessionChange;
 use crate::{Engine, EventKind};
 
@@ -341,8 +344,11 @@ pub struct Kept {
     pub why: String,
 }
 
-/// The owner of what a project has only once.
-const PROJECT: &str = "project";
+const CA_KEY_WHAT: &str = "private key of the project's CA";
+const LEAF_KEY_WHAT: &str = "private key of the certificates the proxy shows";
+const KEEP_CA: &str = "the proxy cannot work without one: `oxytalon ca regenerate` makes a new one";
+/// Before the name of a file with a CA's key.
+const FILE: &str = "file:";
 const COOKIES: &str = "@cookies";
 /// Before a variable's name.
 const VARIABLE: &str = "@var:";
@@ -354,18 +360,31 @@ impl Engine {
     fn held(&self) -> Result<Vec<Held>, Error> {
         use SecretKind as K;
         let mut list = Vec::new();
+        let mut whole = HashSet::new();
         let profiles = self.list_sessions()?;
         for (row, value) in self.stored_rows()? {
             let kind: K = row.kind.parse()?;
+            let readable = !matches!(value, Value::Unreadable);
+            // What is in them is listed below, one by one, or if it cannot be
+            // read, here as a whole.
+            if matches!(&*row.name, PROFILE_DEFINITION | PROFILE_STATE) {
+                if readable {
+                    continue;
+                }
+                whole.insert((row.owner.clone(), row.name.clone()));
+            }
             let what = match (kind, row.name.as_str()) {
                 (K::UpstreamProxy, _) => "upstream proxy password",
                 (K::ClientCertificate, _) => "client certificate private key",
                 (K::SessionProfile, ACCESS_TOKEN_KEY) => "issued access token",
                 (K::SessionProfile, ROTATED_REFRESH_KEY) => "issued refresh token",
+                (K::SessionProfile, PROFILE_DEFINITION) => "macro requests, rules and check",
+                (K::SessionProfile, PROFILE_STATE) => "cookies and variables",
                 (K::SessionProfile, _) => "session profile secret",
                 (K::Oast, _) => "OAST server token",
                 (K::Extension, _) => "secret extension setting",
-                (K::Ca, _) => "private key",
+                (K::Ca, CA_KEY) => CA_KEY_WHAT,
+                (K::Ca, _) => LEAF_KEY_WHAT,
             };
             let profile = (kind == K::SessionProfile)
                 .then(|| profiles.iter().find(|p| p.id.to_string() == row.owner))
@@ -373,6 +392,9 @@ impl Engine {
             let mut h = Held::new(SecretRef::new(kind, row.owner, &row.name), what, value);
             h.entry.set_ms = (row.set_ms > 0).then_some(row.set_ms);
             h.entry.used_ms = row.used_ms;
+            if kind == K::Ca && readable {
+                h.entry.keep = Some(KEEP_CA.into());
+            }
             h.entry.owner_name = profile.map(|p| p.name.clone());
             if row.name == ACCESS_TOKEN_KEY {
                 h.entry.expires_ms = profile.and_then(|p| p.state.token.as_ref()?.expires_ms);
@@ -380,6 +402,7 @@ impl Engine {
             list.push(h);
         }
         for p in &profiles {
+            let whole = |part: &str| whole.contains(&(p.id.to_string(), part.to_string()));
             let mut push = |name: String, what: String, keep: Option<String>| {
                 let r = SecretRef::new(K::SessionProfile, p.id.to_string(), name);
                 let mut h = Held::new(r, &what, Value::Many);
@@ -387,16 +410,20 @@ impl Engine {
                 h.entry.keep = keep;
                 list.push(h);
             };
-            let cookies = p.state.jar.len();
-            if cookies > 0 {
-                push(COOKIES.into(), format!("{cookies} cookie(s)"), None);
-            }
-            // Not looked up: most hold an id or a name, not a secret.
-            for name in p.state.vars.keys() {
-                push(format!("{VARIABLE}{name}"), "variable".into(), None);
+            if !whole(PROFILE_STATE) {
+                let cookies = p.state.jar.len();
+                if cookies > 0 {
+                    push(COOKIES.into(), format!("{cookies} cookie(s)"), None);
+                }
+                // Not looked up: most hold an id or a name, not a secret.
+                for name in p.state.vars.keys() {
+                    push(format!("{VARIABLE}{name}"), "variable".into(), None);
+                }
             }
             // What a person typed into them cannot be told from the rest.
-            if !p.config.macros.is_empty() || !p.config.rules.is_empty() {
+            if !whole(PROFILE_DEFINITION)
+                && (!p.config.macros.is_empty() || !p.config.rules.is_empty())
+            {
                 push(
                     REQUESTS.into(),
                     "macro requests and rules, which may hold a login".into(),
@@ -407,30 +434,40 @@ impl Engine {
                 );
             }
         }
-        for (name, file) in [("ca_key", "ca.key.pem"), ("leaf_key", "leaf.key.pem")] {
+        list.extend(self.ca_files()?);
+        list.sort_by(|a, b| a.entry.secret.cmp(&b.entry.secret));
+        Ok(list)
+    }
+
+    /// The CA's keys in files: those of an older version until they are
+    /// moved, and any that lie there although the project's are in the store.
+    fn ca_files(&self) -> Result<Vec<Held>, Error> {
+        let stored = crate::ca::is_stored(&self.store())?;
+        let mut list = Vec::new();
+        for (file, name) in KEY_FILES.into_iter().zip([CA_KEY, LEAF_KEY]) {
             let path = self.project.join("ca").join(file);
-            let key = match std::fs::read_to_string(&path) {
-                Ok(k) => k,
+            let value = match std::fs::read_to_string(&path) {
+                Ok(k) => Value::Is(k),
                 Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
-                Err(e) => return Err(Error::internal(format!("{}: {e}", path.display()))),
+                Err(e) => {
+                    tracing::warn!("{}: {e}", path.display());
+                    Value::Unreadable
+                }
             };
-            let what = match name {
-                "ca_key" => "private key of the project's CA",
-                _ => "private key of the certificates the proxy shows",
+            let (name, what) = match (stored, name) {
+                (true, _) => (format!("{FILE}{file}"), "private key in a file, not in use"),
+                (false, CA_KEY) => (name.to_string(), CA_KEY_WHAT),
+                (false, _) => (name.to_string(), LEAF_KEY_WHAT),
             };
-            let mut h = Held::new(SecretRef::new(K::Ca, PROJECT, name), what, Value::Is(key));
+            let mut h = Held::new(SecretRef::new(SecretKind::Ca, PROJECT, name), what, value);
             h.entry.set_ms = std::fs::metadata(&path)
                 .and_then(|m| m.modified())
                 .ok()
                 .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
                 .and_then(|d| i64::try_from(d.as_millis()).ok());
-            h.entry.keep = Some(
-                "the proxy cannot work without one: `oxytalon ca regenerate` makes a new one"
-                    .into(),
-            );
+            h.entry.keep = (!stored).then(|| KEEP_CA.into());
             list.push(h);
         }
-        list.sort_by(|a, b| a.entry.secret.cmp(&b.entry.secret));
         Ok(list)
     }
 
@@ -574,6 +611,11 @@ impl Engine {
             SecretKind::UpstreamProxy => self.forget_proxy_password(actor, &r.owner),
             // A certificate without its key is of no use.
             SecretKind::ClientCertificate => self.remove_client_cert(actor, &r.owner).map(|_| ()),
+            SecretKind::SessionProfile
+                if matches!(&*r.name, PROFILE_DEFINITION | PROFILE_STATE) =>
+            {
+                self.forget_session_part(actor, &r.owner, &r.name)
+            }
             SecretKind::SessionProfile => {
                 let change = match r.name.as_str() {
                     // The two go together: an access token alone would be
@@ -601,7 +643,19 @@ impl Engine {
                 self.publish(actor, EventKind::ModulesChanged);
                 Ok(())
             }
-            SecretKind::Ca => Err(Error::invalid("the CA's keys are replaced, not forgotten")),
+            SecretKind::Ca => {
+                if let Some(file) = r.name.strip_prefix(FILE) {
+                    return remove_file(&self.project.join("ca").join(file), true);
+                }
+                let mut slot = self.ca.lock().unwrap_or_else(|p| p.into_inner());
+                let mut store = self.store();
+                // They go together, so the second one is gone already.
+                if crate::ca::is_stored(&store)? {
+                    crate::ca::forget(&mut store, actor)?;
+                    *slot = None;
+                }
+                Ok(())
+            }
         }
     }
 }
