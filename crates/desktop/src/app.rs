@@ -18,6 +18,7 @@ use crate::state::{
 };
 
 mod access;
+mod accounts;
 mod active;
 mod agent;
 mod api;
@@ -563,6 +564,7 @@ pub struct App {
     agent: agent::AgentUi,
     lock: lock::LockUi,
     secrets: secrets::SecretsUi,
+    accounts: accounts::AccountsUi,
     // Findings.
     findings: findings::FindingsUi,
     verify: verification::VerifyUi,
@@ -783,6 +785,7 @@ impl App {
             agent: agent::AgentUi::default(),
             lock: lock::LockUi::default(),
             secrets: secrets::SecretsUi::default(),
+            accounts: accounts::AccountsUi::default(),
             findings: findings::FindingsUi::default(),
             verify: verification::VerifyUi::default(),
             manual: None,
@@ -1006,6 +1009,7 @@ impl App {
         self.ext_cells.clear();
         self.lock.ask_when_locked = true;
         self.secrets = secrets::SecretsUi::default();
+        self.accounts = accounts::AccountsUi::default();
         self.backend.status();
         self.backend.proxy_status();
         // Whether recording is paused (top bar), and the project's History
@@ -2688,6 +2692,8 @@ impl App {
             self.pools_section(ui);
             ui.separator();
             self.secrets_section(ui);
+            ui.separator();
+            self.accounts_section(ui);
             ui.separator();
             self.modules_section(ui);
             ui.separator();

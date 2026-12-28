@@ -1584,6 +1584,8 @@ oxytalon accounts rm oxyagent                     # ends its connections too
 
 Setup also closes that account's network with the system's own firewall (nftables, pf or Windows Firewall; `--open-network` leaves it open). What the agent needs is reached through the project's entrance, to the hosts on its list only, by programs started with `oxytalon agent-run ADDRESS -- PROGRAM`. The list starts empty and is not the scope: targets are reached over MCP.
 
+In the desktop app, the Project view has the same list under **Accounts for AI agents**: allow and remove accounts, edit their hosts, and copy the start command and the MCP configuration. `setup`, `check` and `delete` are for the terminal.
+
 That account then gets one entrance to this project, which speaks MCP and nothing else. The operating system tells the daemon which account calls, so what the agent says about itself does not count, and it holds no key or password that could leak. For an agent in a container or on another computer there is the SSH key limited to the MCP server.
 
 The steps for Linux, macOS and Windows, and what this does not stop, are in [the documentation](https://jkobierczynski.github.io/OxyTalon/agents.html#agent-account).

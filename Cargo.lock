@@ -4087,6 +4087,7 @@ dependencies = [
  "content-type-core",
  "eframe",
  "egui",
+ "oxytalon-accounts",
  "oxytalon-api",
  "oxytalon-browser",
  "oxytalon-codec",

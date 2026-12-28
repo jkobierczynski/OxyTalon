@@ -423,6 +423,12 @@ oxytalon --project acme accounts rm ai           <span class="c"># shut it out; 
 <li>After <code>accounts rm</code>, jobs the agent started go on until they end or you cancel them on the Dashboard, and what waits for approval stays for you to decide. If you delete the account from the computer yourself, remove it here too.</li>
 <li>Only you can change this list, for each project apart, and each change is in the audit log.</li>
 </ul>
+<h4>In the desktop app</h4>
+<p>The Project view has a section <strong>Accounts for AI agents</strong> with the accounts this project lets in. There you allow and remove an account, edit the hosts it may reach, and copy the command that starts a program in it and its MCP configuration. Making and checking an account stays a command for the terminal, because it needs your administrator password; the section shows it with your project filled in.</p>
+<figure>
+<img src="screenshots/desktop/agent-accounts.png" alt="The accounts for AI agents in the Project view" style="max-width:100%;border:1px solid #2a3550;border-radius:8px">
+<figcaption>One account, let in as <code>agent:sandbox</code>, that may reach two hosts.</figcaption>
+</figure>
 <div class="note"><strong>What this does not stop.</strong> A host on the list can be used to send things out: whoever can write to a service you allow can receive data there. Services of the system that look up names do so for every account, so a little can leave in the names that are asked for; on macOS <code>ping</code> stays possible too. On Windows the AI's account can still connect to programs on this computer: if your proxy runs, it can send through it, within the scope and recorded, but not under the agent's name, so stop the proxy meanwhile. While <code>agent-run</code> runs, other accounts of this computer can use its port, for the same hosts. If you use <code>--open-network</code>, the AI can send requests outside OxyTalon, its scope and its records. The boundary is the one your operating system keeps between accounts, so a flaw in that is a flaw here.</div>
 
 <h4 id="agent-ssh">From a container or another computer: over SSH</h4>
