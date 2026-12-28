@@ -317,7 +317,18 @@ async fn a_callback_after_the_scan_still_raises_its_finding() {
     let start = Instant::now();
     let found = loop {
         let f = ssrf_findings(&engine);
-        if !f.is_empty() {
+        // The payload is linked to its finding just after that is stored.
+        let linked = engine
+            .oast_payloads(&OastPayloadFilter {
+                job_id: Some(done.id),
+                hit: true,
+                limit: 10,
+                ..Default::default()
+            })
+            .unwrap()
+            .iter()
+            .any(|p| p.payload.finding_id.is_some());
+        if !f.is_empty() && linked {
             break f;
         }
         assert!(start.elapsed() < Duration::from_secs(20), "no late finding");

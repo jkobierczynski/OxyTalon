@@ -48,16 +48,18 @@ jobs:
           fi
           /usr/sbin/sshd -V 2>&1 || true
           ssh -V
-      # The runner's second disk: every test makes projects, and each commit
-      # to their databases waits several times longer on the system disk.
-      - name: Temporary files on the fast disk (Windows)
+      # Every test makes projects, whose databases wait for the disk at each
+      # commit, so they go on the runner's second disk, not the system one.
+      - name: Temporary files on the second disk (Windows)
         if: runner.os == 'Windows'
         shell: bash
         run: |
           mkdir -p /d/t
           echo 'TMP=D:\t' >> "$GITHUB_ENV"
           echo 'TEMP=D:\t' >> "$GITHUB_ENV"
-      - run: cargo test --locked
+      # Two programs hold most of the tests: go on after a failure in one, so
+      # that a single run shows every failure.
+      - run: cargo test --locked --no-fail-fast
         env:
           # Most of the time tests wait for timers, sockets and browsers, not
           # for a processor, so twice the runner's cores run at once.
