@@ -1086,12 +1086,7 @@ impl Engine {
         flow: oxytalon_model::NewFlow,
         source: Option<&oxytalon_store::FlowSource>,
     ) -> Result<oxytalon_model::FlowId, Error> {
-        let id = self.store().insert_flow(&flow)?;
-        if let Some(source) = source
-            && let Err(e) = self.store().tag_flow(id.0, source)
-        {
-            tracing::warn!(flow = id.0, error = %e.message, "flow not tagged");
-        }
+        let id = self.store().insert_flow_from(&flow, source)?;
         self.pwnfox_highlight(id.0, &flow.hooks);
         self.collab_everywhere_link(id.0, &flow.hooks);
         let person = source.and_then(|s| s.person.as_deref());
