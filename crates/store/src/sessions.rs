@@ -237,6 +237,7 @@ impl Store {
             "ok",
         )?;
         tx.commit().map_err(db_err)?;
+        self.cut_log();
         Ok(p)
     }
 
@@ -280,6 +281,7 @@ impl Store {
             "ok",
         )?;
         tx.commit().map_err(db_err)?;
+        self.cut_log();
         Ok(existed)
     }
 
@@ -305,6 +307,7 @@ impl Store {
             ),
         }
         .map_err(db_err)?;
+        self.cut_log();
         Ok(())
     }
 

@@ -643,7 +643,9 @@ fn pct(s: &str) -> String {
 /// reported over the binding since the last drain.
 #[derive(Default)]
 struct Net {
-    inflight: HashMap<String, bool>,
+    /// Requests with no end yet: whether they count as work, and the loader
+    /// of the document that made them.
+    inflight: HashMap<String, (bool, String)>,
     last: Option<Instant>,
     signals: Vec<Signal>,
     /// The page shown: its frame and its address.
@@ -658,7 +660,7 @@ const MAX_LEFT: usize = 50;
 
 impl Net {
     fn busy(&self) -> usize {
-        self.inflight.values().filter(|c| **c).count()
+        self.inflight.values().filter(|(c, _)| *c).count()
     }
 
     /// A new page is loading. Requests of the page before it are gone, also
@@ -669,9 +671,20 @@ impl Net {
         self.last = Some(now);
     }
 
-    /// A frame shows another document.
+    /// A request was made.
+    fn started(&mut self, id: &str, loader: &str, counts: bool, now: Instant) {
+        self.last = Some(now);
+        self.inflight
+            .insert(id.to_string(), (counts, loader.to_string()));
+    }
+
+    /// A frame shows another document. When it is the page itself, requests of
+    /// the page it left are gone too: the browser does not always say how those
+    /// ended (its icon, when a page sends itself elsewhere at once).
     fn shows(&mut self, frame: &Value) {
         if frame["parentId"].is_null() {
+            let loader = frame["loaderId"].as_str().unwrap_or("");
+            self.inflight.retain(|_, (_, of)| of == loader);
             self.frame = frame["id"].as_str().unwrap_or("").to_string();
             self.page = address(&frame["url"], &frame["urlFragment"]);
         }
@@ -732,12 +745,12 @@ fn pump(page: Page, mut events: Events, net: Arc<Mutex<Net>>) {
         while let Some(Event { method, params, .. }) = events.recv().await {
             match method.as_str() {
                 "Network.requestWillBeSent" => {
-                    let id = params["requestId"].as_str().unwrap_or("").to_string();
+                    let id = params["requestId"].as_str().unwrap_or("");
+                    let loader = params["loaderId"].as_str().unwrap_or("");
                     let ty = params["type"].as_str().unwrap_or("Other");
                     let counts = !matches!(ty, "EventSource" | "WebSocket");
                     let mut n = net.lock().unwrap_or_else(|p| p.into_inner());
-                    n.last = Some(Instant::now());
-                    n.inflight.insert(id, counts);
+                    n.started(id, loader, counts, Instant::now());
                     n.asked(&params);
                 }
                 "Page.frameNavigated" => {
@@ -1699,7 +1712,9 @@ mod tests {
     #[tokio::test]
     async fn a_request_that_never_ended_does_not_hold_up_the_next_page() {
         let net = Mutex::new(Net::default());
-        net.lock().unwrap().inflight.insert("lost".into(), true);
+        net.lock()
+            .unwrap()
+            .started("lost", "before", true, Instant::now());
         let quiet = Duration::from_millis(50);
         let timeout = Duration::from_secs(20);
 
@@ -1707,6 +1722,26 @@ mod tests {
         net.lock().unwrap().new_page(started);
         settle(&net, started, quiet, timeout).await;
         assert!(started.elapsed() < Duration::from_secs(10));
+    }
+
+    #[test]
+    fn a_page_that_leaves_takes_its_requests_along() {
+        let mut net = Net::default();
+        let now = Instant::now();
+        net.started("first", "first", true, now);
+        net.shows(&json!({"id": "main", "loaderId": "first", "url": "http://a.test/"}));
+        assert_eq!(net.busy(), 1);
+        // The page sends itself elsewhere, and only then asks for its icon.
+        net.started("second", "second", true, now);
+        net.started("icon", "first", true, now);
+        // A frame in the page changes nothing for the page's own requests.
+        net.shows(
+            &json!({"id": "sub", "parentId": "main", "loaderId": "sub", "url": "http://a.test/f"}),
+        );
+        assert_eq!(net.busy(), 3);
+        net.shows(&json!({"id": "main", "loaderId": "second", "url": "http://a.test/b"}));
+        assert_eq!(net.busy(), 1);
+        assert!(net.inflight.contains_key("second"));
     }
 
     #[test]

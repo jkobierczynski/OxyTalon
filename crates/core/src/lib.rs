@@ -100,6 +100,7 @@ pub mod scan;
 mod scan_verify;
 pub mod script;
 pub mod search;
+pub mod secrets;
 pub mod sequencer;
 pub mod session;
 pub mod smuggle;
@@ -614,6 +615,9 @@ pub struct Engine {
     workflow_triggers: Mutex<workflow_triggers::Runtime>,
     /// The Highlighter's rules, compiled.
     highlight: Mutex<Arc<highlight::LiveRules>>,
+    /// How long a message waits for one extension hook; unset outside tests
+    /// ([`ext_hooks::HOOK_WAIT`]).
+    hook_wait: std::sync::OnceLock<std::time::Duration>,
     /// History logging settings, live, and what was not recorded.
     logging: logging::LoggingState,
     response_mods: response_mods::ModsState,
@@ -816,6 +820,7 @@ impl Engine {
             workflow_hooks: Mutex::new(Arc::new(Vec::new())),
             workflow_triggers: Mutex::new(workflow_triggers::Runtime::default()),
             highlight: Mutex::new(Arc::new(highlight::LiveRules::default())),
+            hook_wait: std::sync::OnceLock::new(),
             logging: logging::LoggingState::default(),
             response_mods: response_mods::ModsState::default(),
             connection: connection::ConnectionState::default(),
@@ -865,6 +870,7 @@ impl Engine {
         ext_updates::start(&engine);
         vuln_feed::start(&engine);
         search::start(&engine);
+        secrets::start(&engine);
         engine.store().append_audit(
             &Origin::System,
             "engine.start",

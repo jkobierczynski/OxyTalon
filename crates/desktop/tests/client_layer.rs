@@ -4049,6 +4049,66 @@ fn the_request_table_through_the_client_layer() {
     assert!(refused.unwrap_err().contains("no saved view named"));
 }
 
+/// The stored secrets through the client layer: listed by name (Project
+/// view), one forgotten, a second time refused.
+#[test]
+fn stored_secrets_through_the_client_layer() {
+    let dir = tempfile::tempdir().unwrap();
+    let project = oxytalon_core::create_project(&dir.path().join("p")).unwrap();
+    let backend = Backend::new(|| {}).unwrap();
+    let one = backend
+        .block_on(oxytalon_api::in_process(
+            &project,
+            SystemScopeSource::Fixed(SystemScope::Absent),
+        ))
+        .unwrap();
+    let mut c = one.client.clone();
+    backend
+        .block_on(async move {
+            c.create_session_profile(pb::CreateSessionProfileRequest {
+                name: "alice".into(),
+            })
+            .await?;
+            let set = pb::SetSessionSecret {
+                name: "token".into(),
+                value: Some("planted-session-token".into()),
+            };
+            c.update_session_profile(pb::UpdateSessionProfileRequest {
+                profile: "alice".into(),
+                change: Some(pb::update_session_profile_request::Change::SetSecret(set)),
+            })
+            .await
+        })
+        .unwrap();
+    backend.attach(one.client.clone());
+    let mut h = Harness {
+        backend,
+        history: History::default(),
+        queue: InterceptQueue::default(),
+    };
+    h.wait("connected", |_, m| {
+        matches!(m, Msg::Conn(ConnState::Connected)).then_some(())
+    });
+    let wait = Duration::from_secs(30);
+    let id = "session-profile/1/token";
+    let list = h
+        .backend
+        .list_secrets()
+        .recv_timeout(wait)
+        .unwrap()
+        .unwrap();
+    assert_eq!(list["secrets"][0]["id"], id, "{list}");
+    assert!(!list.to_string().contains("planted-session-token"));
+    let forget = || {
+        h.backend
+            .forget_secrets(serde_json::json!({ "ids": [id] }))
+            .recv_timeout(wait)
+            .unwrap()
+    };
+    assert_eq!(forget().unwrap()["forgotten"][0], id);
+    assert!(forget().unwrap_err().contains(id));
+}
+
 /// External tools through the client layer: saved and allowed (Proxy >
 /// Settings), then run on a message as Replay's right-click menu does.
 #[test]

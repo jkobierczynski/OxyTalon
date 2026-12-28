@@ -34,7 +34,9 @@ use oxytalon_replay::SendOptions;
 use oxytalon_store::{
     FindingFlow, FlowSource, JobProgress, JobRecord, JobResult, VerifyOutcome, now_ms,
 };
-use oxytalon_upload::{FindingKind, Obs, Options, Step, Technique, UploadFinding, UploadScan};
+use oxytalon_upload::{
+    FindingKind, OastTarget, Obs, Options, Step, Technique, UploadFinding, UploadScan,
+};
 
 use crate::Engine;
 use crate::active::{ActiveTarget, ActiveTargetSel, response_from_flow, target_for};
@@ -120,14 +122,14 @@ impl UploadSpec {
         Ok(out)
     }
 
-    /// Options for building the scans. `oast_host` here is a placeholder, so
-    /// the estimate counts the out-of-band variants; the run uses the real
-    /// callback host (or drops them when there is none).
-    fn options(&self, oast_host: Option<String>) -> Result<Options, Error> {
+    /// Options for building the scans. The `oast` target here is a placeholder
+    /// when estimating, so the count includes the out-of-band variants; the run
+    /// uses the real target (or drops them when there is none).
+    fn options(&self, oast: Option<OastTarget>) -> Result<Options, Error> {
         Ok(Options {
             field: self.field.clone(),
             techniques: self.chosen()?,
-            oast_host,
+            oast,
             strength: self.strength,
             max_probes: PER_TARGET_PROBES,
         })
@@ -178,9 +180,9 @@ struct Plan {
 
 impl Engine {
     fn plan_upload(&self, spec: &UploadSpec) -> Result<Plan, Error> {
-        // A placeholder host so the estimate includes the out-of-band variants;
-        // the run uses the real OAST host or drops them.
-        let opts = spec.options(Some("oast.invalid".into()))?;
+        // A placeholder target so the estimate includes the out-of-band
+        // variants; the run uses the real OAST target or drops them.
+        let opts = spec.options(Some(OastTarget::Host("oast.invalid".into())))?;
         let resolved = self.resolve_active_targets(&spec.targets)?;
         let mut targets = Vec::new();
         let mut skipped = 0usize;
@@ -322,26 +324,42 @@ async fn run_upload(
     t.flush(true);
 
     // Register one OAST probe, when any out-of-band technique may run and the
-    // project has a backend whose callback host carries a correlation id. Each
-    // variant uses its own token as a subdomain, so one backend probe catches
-    // all of them. A failure is not fatal: the out-of-band techniques are then
-    // dropped and only the response-judged ones run.
+    // project has a backend. A wildcard/subdomain backend carries the id in the
+    // callback host, so each variant uses its own token as a subdomain label; a
+    // path-mode self-hosted listener (no wildcard domain) carries the id in the
+    // URL path, so each variant's token is a path segment under the probe's
+    // correlation path. One backend probe catches every variant either way. A
+    // failure is not fatal: the out-of-band techniques are then dropped and only
+    // the response-judged ones run.
     let chosen = spec.chosen().unwrap_or_default();
     let may_oob = chosen.is_empty() || chosen.iter().any(|t| t.needs_oast());
     let mut oast_backend = None;
-    let mut oast_host = None;
+    let mut oast_target: Option<OastTarget> = None;
     if may_oob {
         match engine.oast().await {
             Ok(Some(backend)) => match backend.register().await {
-                Ok(probe) if probe.host_carries_id() => {
-                    oast_host = Some(probe.host.clone());
-                    oast_backend = Some((backend, probe));
-                }
-                Ok(_) => {
-                    tracing::info!(
-                        job = id,
-                        "upload: OAST backend host carries no id, skipping out-of-band techniques"
-                    );
+                Ok(probe) => {
+                    let target = if probe.host_carries_id() {
+                        Some(OastTarget::Host(probe.host.clone()))
+                    } else if probe.url.contains(&probe.id) {
+                        // Path mode: the probe host is the plain authority and
+                        // the id is a path segment. The listener correlates on
+                        // the first path segment, so each token goes under
+                        // `<authority>/<id>/`.
+                        Some(OastTarget::Path(format!("{}/{}", probe.host, probe.id)))
+                    } else {
+                        None
+                    };
+                    match target {
+                        Some(t) => {
+                            oast_target = Some(t);
+                            oast_backend = Some((backend, probe));
+                        }
+                        None => tracing::info!(
+                            job = id,
+                            "upload: OAST backend carries no id, skipping out-of-band techniques"
+                        ),
+                    }
                 }
                 Err(e) => tracing::warn!(job = id, "upload: OAST register failed: {}", e.message),
             },
@@ -350,7 +368,7 @@ async fn run_upload(
         }
     }
 
-    let opts = match spec.options(oast_host.clone()) {
+    let opts = match spec.options(oast_target) {
         Ok(o) => o,
         Err(e) => {
             t.request_stop(e.message);
@@ -621,7 +639,7 @@ async fn run_upload(
             "findings": findings,
             "awaiting_oob": awaiting.len() as u64,
             "oob_confirmed": confirmed,
-            "oast": oast_host,
+            "oast": oast_backend.as_ref().map(|(_, p)| p.url.clone()),
         }));
     }
     t.finish(&live, was_cancelled, None);

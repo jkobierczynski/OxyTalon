@@ -156,7 +156,7 @@ pub struct PreparedActive {
 
 /// How many requests one rule unit is expected to send, by scope — a rough
 /// estimate for the plan and the agent approval.
-fn est_requests(rule: &dyn ActiveRule, strength: av::Strength) -> u64 {
+pub(crate) fn est_requests(rule: &dyn ActiveRule, strength: av::Strength) -> u64 {
     if let Some(n) = rule.max_requests() {
         return n;
     }
@@ -1148,6 +1148,7 @@ impl Engine {
         job_id: i64,
         actor: &Origin,
         target: &ActiveTarget,
+        base: Option<oxytalon_store::FindingBase>,
         buffer: Vec<NewFlow>,
         rule_id: &str,
         findings: Vec<av::Finding>,
@@ -1260,6 +1261,7 @@ impl Engine {
                 port,
                 path: path.clone(),
                 source: oxytalon_store::OAST_SOURCE_ACTIVE.to_string(),
+                base: base.clone(),
             };
             let (new, first) = self.record_pending_finding(&pending)?;
             if let (Some(fid), Some(v)) = (first, v) {

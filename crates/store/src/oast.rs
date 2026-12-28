@@ -296,7 +296,9 @@ impl Store {
         )
         .map_err(db_err)?;
         append_audit_tx(&tx, actor, "oast.configure", audit_args, "ok")?;
-        tx.commit().map_err(db_err)
+        tx.commit().map_err(db_err)?;
+        self.cut_log();
+        Ok(())
     }
 }
 

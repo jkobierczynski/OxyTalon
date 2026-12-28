@@ -19,7 +19,7 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpListener;
 
 /// The browser to test with, or `None` (skip) when there is none.
-fn browser() -> Option<oxytalon_browser::Browser> {
+pub(crate) fn browser() -> Option<oxytalon_browser::Browser> {
     match oxytalon_browser::find(None) {
         Ok(b) => {
             eprintln!("testing with {} ({})", b.name, b.path.display());
@@ -37,13 +37,13 @@ fn browser() -> Option<oxytalon_browser::Browser> {
 
 /// The test's own temporary directory for the CLI (and so for browser
 /// profiles): a sweep here never touches anyone else's profiles.
-fn tmp_of(project: &Path) -> PathBuf {
+pub(crate) fn tmp_of(project: &Path) -> PathBuf {
     project.parent().unwrap().join("tmp")
 }
 
 /// Run the CLI with stdout as a pipe, failing if it does not return within
 /// `limit` (a browser holding the pipe would make it hang).
-fn oxy(project: &Path, args: &[&str], limit: Duration) -> (i32, serde_json::Value) {
+pub(crate) fn oxy(project: &Path, args: &[&str], limit: Duration) -> (i32, serde_json::Value) {
     let (tx, rx) = mpsc::channel();
     let tmp = tmp_of(project);
     std::fs::create_dir_all(&tmp).unwrap();
@@ -56,6 +56,8 @@ fn oxy(project: &Path, args: &[&str], limit: Duration) -> (i32, serde_json::Valu
         .arg("--no-start")
         .args(args)
         .env("OXYTALON_LOG", "warn")
+        // Must not reach an isolated browser (isolated_browser.rs).
+        .env("OXYTALON_TEST_SECRET", "s")
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
@@ -77,8 +79,8 @@ fn oxy(project: &Path, args: &[&str], limit: Duration) -> (i32, serde_json::Valu
     (out.status.code().unwrap_or(-1), json)
 }
 
-struct Origin2 {
-    port: u16,
+pub(crate) struct Origin2 {
+    pub(crate) port: u16,
     /// Request lines received.
     seen: Arc<Mutex<Vec<String>>>,
     /// Whole request heads received.
@@ -92,7 +94,7 @@ impl Origin2 {
         self.handshakes.load(std::sync::atomic::Ordering::SeqCst)
     }
 
-    fn saw(&self, path: &str) -> bool {
+    pub(crate) fn saw(&self, path: &str) -> bool {
         self.seen
             .lock()
             .unwrap()
@@ -112,7 +114,7 @@ impl Origin2 {
             .cloned()
     }
 
-    async fn wait_for(&self, path: &str) -> String {
+    pub(crate) async fn wait_for(&self, path: &str) -> String {
         let deadline = Instant::now() + Duration::from_secs(60);
         loop {
             if let Some(h) = self.head(path) {
@@ -137,7 +139,7 @@ async fn https_origin(key: Arc<rustls::sign::CertifiedKey>) -> Origin2 {
 /// [`https_origin`] with pages of its own: `page` gives the content type and
 /// body for a request target (`redirect` and where to), or `None` for the
 /// small page.
-async fn https_site(
+pub(crate) async fn https_site(
     key: Arc<rustls::sign::CertifiedKey>,
     page: impl Fn(&str) -> Option<(&'static str, String)> + Send + Sync + 'static,
 ) -> Origin2 {
@@ -257,14 +259,14 @@ async fn relay(
 }
 
 /// A certificate for 127.0.0.1 from a CA that nobody trusts.
-fn untrusted_leaf(dir: &Path) -> Arc<rustls::sign::CertifiedKey> {
+pub(crate) fn untrusted_leaf(dir: &Path) -> Arc<rustls::sign::CertifiedKey> {
     CertificateAuthority::load_or_create(dir)
         .unwrap()
         .leaf("127.0.0.1")
         .unwrap()
 }
 
-fn tempdir() -> tempfile::TempDir {
+pub(crate) fn tempdir() -> tempfile::TempDir {
     // Short: Unix socket paths are limited to about 100 bytes.
     if cfg!(unix) {
         tempfile::Builder::new().prefix("oxy").tempdir_in("/tmp")
@@ -276,7 +278,7 @@ fn tempdir() -> tempfile::TempDir {
 
 /// A project with an engagement allowing 127.0.0.1, served by an in-process
 /// engine on the project socket, proxy not started.
-async fn serve_project(dir: &Path) -> (PathBuf, Arc<Engine>) {
+pub(crate) async fn serve_project(dir: &Path) -> (PathBuf, Arc<Engine>) {
     let p = oxytalon_core::create_project(&dir.join("p")).unwrap();
     let engine = Engine::open(
         &p,
@@ -320,7 +322,7 @@ fn run_browser_directly(browser: &Path, profile: &Path, switches: &[String], url
     }
 }
 
-async fn blocking<T: Send + 'static>(f: impl FnOnce() -> T + Send + 'static) -> T {
+pub(crate) async fn blocking<T: Send + 'static>(f: impl FnOnce() -> T + Send + 'static) -> T {
     tokio::task::spawn_blocking(f).await.unwrap()
 }
 
@@ -549,7 +551,7 @@ fn went_through_the_link(head: &str) -> bool {
 }
 
 #[cfg(unix)]
-fn alive(pid: u32) -> bool {
+pub(crate) fn alive(pid: u32) -> bool {
     let out = Command::new("ps")
         .args(["-o", "stat=", "-p", &pid.to_string()])
         .output()
@@ -559,7 +561,7 @@ fn alive(pid: u32) -> bool {
 }
 
 #[cfg(windows)]
-fn alive(pid: u32) -> bool {
+pub(crate) fn alive(pid: u32) -> bool {
     let out = Command::new("tasklist")
         .args(["/NH", "/FO", "CSV", "/FI", &format!("PID eq {pid}")])
         .output()
@@ -568,7 +570,7 @@ fn alive(pid: u32) -> bool {
     String::from_utf8_lossy(&out.stdout).contains(&format!("\"{pid}\""))
 }
 
-fn stop(pid: u32) {
+pub(crate) fn stop(pid: u32) {
     assert!(alive(pid), "the browser {pid} had already gone");
     let out = if cfg!(windows) {
         Command::new("taskkill")
@@ -630,7 +632,7 @@ fn what_holds(profile: &Path) -> String {
 }
 
 #[cfg(unix)]
-async fn wait_until(what: &str, limit: Duration, done: impl Fn() -> bool) {
+pub(crate) async fn wait_until(what: &str, limit: Duration, done: impl Fn() -> bool) {
     let deadline = Instant::now() + limit;
     while !done() {
         assert!(Instant::now() < deadline, "{what}");
