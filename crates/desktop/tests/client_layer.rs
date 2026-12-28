@@ -4117,6 +4117,64 @@ fn stored_secrets_through_the_client_layer() {
     assert!(forget().unwrap_err().contains(id));
 }
 
+/// The accounts for AI agents through the client layer, as the Project view
+/// shows and changes them.
+#[test]
+fn agent_accounts_through_the_client_layer() {
+    use oxytalon_desktop::client::AccountCall;
+
+    let dir = tempfile::tempdir().unwrap();
+    let project = oxytalon_core::create_project(&dir.path().join("p")).unwrap();
+    let backend = Backend::new(|| {}).unwrap();
+    let one = backend
+        .block_on(oxytalon_api::in_process(
+            &project,
+            SystemScopeSource::Fixed(SystemScope::Absent),
+        ))
+        .unwrap();
+    backend.attach(one.client.clone());
+    let mut h = Harness {
+        backend,
+        history: History::default(),
+        queue: InterceptQueue::default(),
+    };
+    h.wait("connected", |_, m| {
+        matches!(m, Msg::Conn(ConnState::Connected)).then_some(())
+    });
+    let wait = Duration::from_secs(30);
+    let list = || {
+        h.backend
+            .list_accounts()
+            .recv_timeout(wait)
+            .unwrap()
+            .unwrap()
+    };
+    let change = |c| h.backend.change_account(c).recv_timeout(wait).unwrap();
+    assert!(list().is_empty());
+
+    let allow = |account: &str| AccountCall::Allow {
+        account: account.into(),
+        name: "sandbox".into(),
+    };
+    assert!(change(allow("no-such-account-here")).is_err());
+    // An account that every such system has.
+    let account = if cfg!(windows) { "Guest" } else { "nobody" };
+    let a = change(allow(account)).unwrap();
+    assert_eq!(a.name, "sandbox");
+    let hosts = |add: &[&str], remove: &[&str]| AccountCall::Hosts {
+        account: a.id.clone(),
+        add: add.iter().map(ToString::to_string).collect(),
+        remove: remove.iter().map(ToString::to_string).collect(),
+    };
+    assert!(change(hosts(&["*"], &[])).is_err());
+    change(hosts(&["api.example.com"], &[])).unwrap();
+    assert_eq!(list()[0].hosts, ["api.example.com:443"]);
+    change(hosts(&[], &["api.example.com:443"])).unwrap();
+    assert!(list()[0].hosts.is_empty());
+    change(AccountCall::Remove(a.id.clone())).unwrap();
+    assert!(list().is_empty());
+}
+
 /// External tools through the client layer: saved and allowed (Proxy >
 /// Settings), then run on a message as Replay's right-click menu does.
 #[test]

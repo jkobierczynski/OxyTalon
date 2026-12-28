@@ -273,7 +273,7 @@ impl App {
 }
 
 /// A button that acts on its second click.
-fn confirm_button(
+pub(super) fn confirm_button(
     ui: &mut egui::Ui,
     confirm: &mut Option<String>,
     id: &str,

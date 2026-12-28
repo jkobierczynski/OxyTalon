@@ -8,6 +8,7 @@
 //!   account, and what of that is wrong.
 //! - [`run`]: carrying a plan out with administrator rights, and starting a
 //!   process as another account.
+//! - [`start`]: how an agent is started there, and what it is configured with.
 //!
 //! All of it runs on the machine of the person who asks, with their rights:
 //! the daemon has none that could make an account.
@@ -17,6 +18,7 @@ pub mod network;
 pub mod plan;
 pub mod probe;
 pub mod run;
+pub mod start;
 
 pub use lookup::{ADMIN_ID, lookup, own_id, same_name};
 

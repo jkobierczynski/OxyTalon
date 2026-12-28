@@ -8,6 +8,7 @@ use std::process::ExitCode;
 use clap::Subcommand;
 use oxytalon_accounts::plan::{self, Os, Step};
 use oxytalon_accounts::probe::{self, Answer, Ask, Point, State};
+use oxytalon_accounts::start::{agent_program, mcp_config, start_command};
 use oxytalon_accounts::{DEFAULT_ACCOUNT, run};
 use oxytalon_api::{Client, pb};
 use oxytalon_model::Error;
@@ -154,40 +155,12 @@ pub(crate) fn probe() -> Result<(), Error> {
     Ok(())
 }
 
-/// The program an agent's account starts: its own copy when there is one.
-fn agent_program() -> String {
-    let copy = run::copy_path();
-    if copy.exists() {
-        copy.display().to_string()
-    } else {
-        // Not the caller's own path: the account may not reach it.
-        "oxytalon".into()
-    }
-}
-
-/// What goes in the configuration of the agent's MCP client.
-fn mcp_config(program: &str, address: &str) -> Value {
-    json!({ "mcpServers": { "oxytalon": {
-        "command": program,
-        "args": ["agent-connect", address],
-    } } })
-}
-
-/// How the agent is started from the owner's terminal.
-fn start_command(account: &str, program: &str, address: &str) -> String {
-    if cfg!(windows) {
-        format!("runas /user:{account} \"\\\"{program}\\\" agent-run {address} -- PROGRAM\"")
-    } else {
-        format!("sudo -H -u {account} -- {program} agent-run {address} -- PROGRAM")
-    }
-}
-
 /// Said after an account got its entrance.
 fn how_to_start(a: &pb::Account) -> String {
     format!(
         "Start the agent as that account, never as your own, with its program in the place of \
          PROGRAM:\n{}",
-        start_command(&a.account, &agent_program(), &a.address)
+        start_command(Os::here(), &a.account, &agent_program(), &a.address)
     )
 }
 
@@ -471,7 +444,12 @@ pub(crate) async fn accounts(
             v["steps"] = plan_json(&steps);
             v["check"] = json!(points);
             v["mcp_config"] = config.clone();
-            v["start"] = json!(start_command(&a.account, &agent_program(), &a.address));
+            v["start"] = json!(start_command(
+                Os::here(),
+                &a.account,
+                &agent_program(),
+                &a.address
+            ));
             out.ok(&v, || {
                 format!(
                     "{}\n\n{}\n\nMCP configuration for {}:\n{}\n\n{}",
@@ -591,7 +569,12 @@ pub(crate) async fn accounts(
             let config = mcp_config(&agent_program(), &a.address);
             let mut v = to_json(&a);
             v["mcp_config"] = config.clone();
-            v["start"] = json!(start_command(&a.account, &agent_program(), &a.address));
+            v["start"] = json!(start_command(
+                Os::here(),
+                &a.account,
+                &agent_program(),
+                &a.address
+            ));
             out.ok(&v, || {
                 format!(
                     "{}\n\nMCP configuration for {}:\n{}\n\nThat account needs an `oxytalon` it \
@@ -632,7 +615,7 @@ mod tests {
     #[test]
     fn a_windows_address_survives_the_configuration() {
         let address = r"\\.\pipe\oxytalon-account-S-1-5-21-1-ab";
-        let text = super::mcp_config("oxytalon", address).to_string();
+        let text = oxytalon_accounts::start::mcp_config("oxytalon", address).to_string();
         let v: serde_json::Value = serde_json::from_str(&text).unwrap();
         assert_eq!(v["mcpServers"]["oxytalon"]["args"][1], address);
     }

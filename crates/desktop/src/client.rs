@@ -253,6 +253,22 @@ impl Endpoint {
     }
 }
 
+/// A change of who may use the project ([`Backend::change_account`]).
+#[derive(Debug, Clone)]
+pub enum AccountCall {
+    Allow {
+        account: String,
+        /// Empty: the account's.
+        name: String,
+    },
+    Remove(String),
+    Hosts {
+        account: String,
+        add: Vec<String>,
+        remove: Vec<String>,
+    },
+}
+
 /// What a scope check is for.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum CheckFor {
@@ -2501,6 +2517,47 @@ impl Backend {
             }
             .into_inner();
             serde_json::from_str(&reply.json).map_err(|e| Status::internal(e.to_string()))
+        })
+    }
+
+    /// The accounts of the daemon's machine that may use this project.
+    pub fn list_accounts(&self) -> Receiver<Result<Vec<pb::Account>, String>> {
+        self.polled(move |mut c| async move {
+            let r = pb::ListAccountsRequest {};
+            Ok(c.list_accounts(r).await?.into_inner().accounts)
+        })
+    }
+
+    pub fn change_account(&self, call: AccountCall) -> Receiver<Result<pb::Account, String>> {
+        self.polled(move |mut c| async move {
+            let reply = match call {
+                AccountCall::Allow { account, name } => {
+                    let role = "agent".into();
+                    let r = pb::AllowAccountRequest {
+                        account,
+                        name,
+                        role,
+                    };
+                    c.allow_account(r).await?
+                }
+                AccountCall::Remove(account) => {
+                    c.remove_account(pb::RemoveAccountRequest { account })
+                        .await?
+                }
+                AccountCall::Hosts {
+                    account,
+                    add,
+                    remove,
+                } => {
+                    let r = pb::ChangeAccountHostsRequest {
+                        account,
+                        add,
+                        remove,
+                    };
+                    c.change_account_hosts(r).await?
+                }
+            };
+            Ok(reply.into_inner())
         })
     }
 
