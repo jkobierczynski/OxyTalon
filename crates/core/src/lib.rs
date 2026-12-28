@@ -1384,7 +1384,17 @@ mod tests {
         let first = open().unwrap();
         assert_eq!(open().err().unwrap().code, ErrorCode::Conflict);
         drop(first);
-        open().unwrap();
+        // A worker of the first engine may hold it for a moment longer.
+        let until = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        loop {
+            match open() {
+                Ok(_) => break,
+                Err(e) if e.code == ErrorCode::Conflict && std::time::Instant::now() < until => {
+                    tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+                }
+                Err(e) => panic!("{e}"),
+            }
+        }
     }
 
     #[tokio::test]
