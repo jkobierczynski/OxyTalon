@@ -18,7 +18,7 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 const AGENT: &str = "tester-bot";
 
 /// An MCP client speaking to `oxytalon mcp` over its stdio.
-struct Mcp {
+pub(crate) struct Mcp {
     child: Child,
     stdin: ChildStdin,
     lines: Receiver<Value>,
@@ -28,7 +28,7 @@ struct Mcp {
 }
 
 impl Mcp {
-    fn start(project: &Path, log: &Path) -> Self {
+    pub(crate) fn start(project: &Path, log: &Path) -> Self {
         let mut child = Command::new(env!("CARGO_BIN_EXE_oxytalon"))
             .arg("--project")
             .arg(project)
@@ -92,13 +92,13 @@ impl Mcp {
         }
     }
 
-    fn call(&mut self, method: &str, params: Value) -> Value {
+    pub(crate) fn call(&mut self, method: &str, params: Value) -> Value {
         let id = self.request(method, params);
         self.response(id)
     }
 
     /// Call a tool; returns (is_error, the JSON in its text content).
-    fn tool(&mut self, name: &str, args: Value) -> (bool, Value) {
+    pub(crate) fn tool(&mut self, name: &str, args: Value) -> (bool, Value) {
         let r = self.call(
             "tools/call",
             json!({ "name": name, "arguments": args, "_meta": { "progressToken": format!("p-{name}") } }),
@@ -213,7 +213,7 @@ async fn origin(received: Arc<Mutex<Vec<Vec<u8>>>>) -> u16 {
 
 /// Serve the engine's API and wait until its socket accepts connections,
 /// so `oxytalon mcp --no-start` doesn't exit for want of a daemon.
-async fn serve(engine: Arc<Engine>, project: &Path) {
+pub(crate) async fn serve(engine: Arc<Engine>, project: &Path) {
     tokio::spawn(oxytalon_api::serve_engine(engine));
     let deadline = Instant::now() + Duration::from_secs(10);
     while oxytalon_api::connect(project).await.is_err() {
@@ -4268,7 +4268,9 @@ async fn an_agent_keeps_notes_and_changes_them_only_with_approval() {
             json!({ "name": "note_picture_get", "arguments": { "id": picture } }),
         );
         let content = &r["result"]["content"];
-        assert_eq!(content[1], json!({ "type": "image", "data": DOT, "mimeType": "image/png" }), "{r}");
+        // A picture can hold text too, so what comes before it says whose it is.
+        assert!(content[1]["text"].as_str().unwrap().contains("external"), "{r}");
+        assert_eq!(content[2], json!({ "type": "image", "data": DOT, "mimeType": "image/png" }), "{r}");
         assert!(!content[0]["text"].as_str().unwrap().contains(DOT), "{r}");
         m.err("note_picture_get", json!({ "id": 99 }));
 

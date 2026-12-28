@@ -4195,6 +4195,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "oxytalon-injection"
+version = "0.9.1"
+dependencies = [
+ "base64 0.23.1",
+ "flate2",
+ "oxytalon-model",
+ "regex",
+]
+
+[[package]]
 name = "oxytalon-intruder"
 version = "0.9.1"
 dependencies = [
@@ -4235,6 +4245,7 @@ dependencies = [
  "oxytalon-api",
  "oxytalon-core",
  "oxytalon-highlight",
+ "oxytalon-injection",
  "oxytalon-model",
  "regex",
  "serde_json",
@@ -4347,6 +4358,7 @@ name = "oxytalon-scan"
 version = "0.9.1"
 dependencies = [
  "flate2",
+ "oxytalon-injection",
  "oxytalon-model",
  "oxytalon-store",
  "oxytalon-vuln",

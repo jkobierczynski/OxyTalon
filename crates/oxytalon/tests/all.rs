@@ -31,6 +31,7 @@ mod listeners;
 mod lock;
 mod logger;
 mod mcp;
+mod mcp_hostile;
 mod mine;
 mod notes;
 mod oast;
