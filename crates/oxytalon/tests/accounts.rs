@@ -678,6 +678,19 @@ fn network(lab: &Lab, name: &str, a: &Value) {
         from.extend(direct);
         assert_ne!(other(&curl, &from).code, 0);
         assert_eq!(never.load(Ordering::Relaxed), 0);
+
+        // UDP too, told by what arrives: a sender may hear of no error.
+        let udp = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
+        udp.set_read_timeout(Some(Duration::from_secs(3))).unwrap();
+        let to = udp.local_addr().unwrap().port();
+        let send = format!("echo hello > /dev/udp/127.0.0.1/{to}");
+        let bash = find("bash");
+        let mut b = [0; 16];
+        let own = Command::new(&bash).args(["-c", &send]).status().unwrap();
+        assert!(own.success());
+        assert_eq!(udp.recv(&mut b).unwrap(), 6);
+        other(&bash, &["-c", &send]);
+        assert!(udp.recv(&mut b).is_err(), "a UDP packet got out");
     }
 
     // Through agent-run: only once it is listed, and only that.

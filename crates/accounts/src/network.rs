@@ -295,7 +295,11 @@ pub fn reaches_out() -> bool {
         UdpSocket::bind(from)
             .is_ok_and(|s| s.send_to(b"", to).is_ok() || s.send_to(b"x", to).is_ok())
     };
-    if sends("0.0.0.0:0", "192.0.2.1:9") || sends("[::]:0", "[2001:db8::1]:9") {
+    // macOS says that a packet was sent also when its firewall dropped it, so
+    // there only the connection below tells.
+    if !cfg!(target_os = "macos")
+        && (sends("0.0.0.0:0", "192.0.2.1:9") || sends("[::]:0", "[2001:db8::1]:9"))
+    {
         return true;
     }
     // Refused at once by a firewall here; else nobody answers.
