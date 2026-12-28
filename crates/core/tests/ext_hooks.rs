@@ -280,10 +280,9 @@ async fn a_late_hook_fails_open() {
     let (port, seen) = origin().await;
     let h = start_with_wait(Duration::ZERO).await;
     install(&h, "spinner", "", samples::spinning_hook());
-    // The hook gets no time at all, but on a busy machine it can be done
-    // before anybody looks: then its fault is noted instead. Four calls (a
-    // request and a response each time) are not all that lucky, and one
-    // fewer than suspends it.
+    // The hook gets no time at all, so each of the four calls (a request and
+    // a response each time) is late, also one that is done before anybody
+    // looks. One more would suspend it.
     let mut notes = Vec::new();
     for path in ["/late", "/later"] {
         let (status, _) = get(&h, port, path).await;
@@ -297,7 +296,7 @@ async fn a_late_hook_fails_open() {
         "{notes:?}"
     );
     assert!(
-        notes.iter().any(|n| n.contains("no verdict within")),
+        notes.iter().all(|n| n.contains("no verdict within")),
         "{notes:?}"
     );
     assert_eq!(seen.lock().unwrap().len(), 2);
