@@ -103,6 +103,7 @@ fn spec(id: &str, url: &str) -> ExtCommandSpec {
         params: serde_json::to_string(url).unwrap(),
         resolved: None,
         tokens_approved: false,
+        origins: Default::default(),
     }
 }
 

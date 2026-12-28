@@ -1323,6 +1323,18 @@ message SessionProfile {
   repeated string resign_hosts = 17;
   // The session check (unset: none).
   SessionCheck check = 18;
+  // Where an agent may send something of the profile that did not come
+  // from there, because a person sent it there or allowed it.
+  repeated SessionSent sent = 19;
+}
+message SessionSent {
+  // `credential`, or a variable and where its value came from.
+  string what = 1;
+  // The site (its registered domain, or an address).
+  string to = 2;
+  // Who let it go: `user:NAME`, or `traffic` when the site had it already.
+  string by = 3;
+  int64 at_ms = 4;
 }
 // A request that tells whether a profile is still logged in, and the macro
 // that logs in again when it is not. It runs before every `every`-th
@@ -1409,6 +1421,8 @@ message UpdateSessionProfileRequest {
     SessionHosts set_resign_hosts = 15;
     SetSessionCheck set_check = 16;
     bool remove_check = 17;
+    // Empty `SessionProfile.sent`: a person is asked again.
+    bool forget_sent = 18;
   }
 }
 message RunSessionCheckRequest {

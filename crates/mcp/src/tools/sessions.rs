@@ -18,7 +18,7 @@ const UNTRUSTED: &str = "Cookie and variable values come from the target's respo
 const VALUE_MAX: usize = 512;
 
 /// The keys of session_update, one of which names the change.
-const CHANGES: [&str; 13] = [
+const CHANGES: [&str; 14] = [
     "add_rule",
     "remove_rule",
     "add_macro",
@@ -30,6 +30,7 @@ const CHANGES: [&str; 13] = [
     "use_jar",
     "remove_variable",
     "clear_token",
+    "forget_sent",
     "set_check",
     "remove_check",
 ];
@@ -125,6 +126,7 @@ pub(super) fn tools() -> Vec<Tool> {
                         "seed_jar_from_flow": { "type": "integer", "description": "A flow id: its request's cookies and its response's Set-Cookie go into the jar." },
                         "track_hosts": { "type": "array", "items": { "type": "string" }, "description": "host or *.domain; proxied traffic to them updates the jar. An empty list stops tracking." },
                         "use_jar": { "type": "boolean", "description": "Send the jar's cookies (on by default)." },
+                        "forget_sent": { "type": "boolean", "enum": [true], "description": "Forget which sites the profile's credential and variables may be sent to (session_get: sent); the next send there waits for a person." },
                         "clear_token": { "type": "boolean", "enum": [true], "description": "Forget the OAuth 2 tokens the profile's credential obtained; the next send gets new ones. (Credentials, signers and their secrets are set by a person, never by an agent.)" },
                         "set_check": {
                             "type": "object",
@@ -287,6 +289,12 @@ pub(super) fn profile_json(p: &pb::SessionProfile, full: bool) -> Value {
         }
     }
     if full {
+        v["sent"] = json!(
+            p.sent
+                .iter()
+                .map(|s| json!({ "what": s.what, "to": s.to, "by": s.by }))
+                .collect::<Vec<_>>()
+        );
         v["cookies"] =
             json!(p.cookies.iter().map(|c| json!({
             "name": c.name,
@@ -559,6 +567,12 @@ fn change(a: &Args<'_>) -> Result<Change, ToolError> {
                 return Err(ToolError::invalid("clear_token must be true"));
             }
             Change::ClearToken(true)
+        }
+        "forget_sent" => {
+            if !a.flag(key)? {
+                return Err(ToolError::invalid("forget_sent must be true"));
+            }
+            Change::ForgetSent(true)
         }
         "set_check" => {
             let c = object(a, key)?;

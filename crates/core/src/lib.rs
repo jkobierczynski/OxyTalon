@@ -87,6 +87,7 @@ pub mod pipes;
 pub mod playbook;
 pub mod pools;
 pub mod presets;
+mod profile_sends;
 pub mod proxy;
 pub mod pwnfox;
 pub mod reflections;

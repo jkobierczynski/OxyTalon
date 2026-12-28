@@ -1560,6 +1560,8 @@ async fn an_agent_builds_a_session_profile() {
                     },
                 )
                 .unwrap();
+            let g = m.ok("session_update", json!({ "profile": "agent-a", "forget_sent": true }));
+            assert_eq!(g["sent"], json!([]), "{g}");
             let g = m.ok("session_update", json!({ "profile": "agent-a", "clear_token": true }));
             assert_eq!(g["credential"]["type"], "bearer", "{g}");
             assert_eq!(g["secrets_set"], json!(["token"]), "{g}");
@@ -1568,9 +1570,18 @@ async fn an_agent_builds_a_session_profile() {
 
             // Sent with the profile: the macro first, then the request with
             // the token, the cookie and the credential.
+            // Nobody sent the credential there before, so a person is asked.
             received.lock().unwrap().clear();
-            let sent = m.ok("replay_send", json!({ "session": "act", "session_profile": "agent-a" }));
-            assert_eq!(sent["flow"]["status"], 200, "{sent}");
+            let args = json!({ "session": "act", "session_profile": "agent-a", "wait_s": 0 });
+            let held = m.ok("replay_send", args);
+            assert!(held["summary"].as_str().unwrap().contains("sends the credential"), "{held}");
+            assert!(received.lock().unwrap().is_empty());
+            let id = held["approval_id"].as_u64().unwrap().to_string();
+            let (code, v) = oxy(&pp, &dd, &["approvals", "approve", &id]);
+            assert_eq!(code, 0, "{v}");
+            let g = m.ok("session_get", json!({ "profile": "agent-a" }));
+            assert_eq!(g["sent"][0]["what"], "the credential", "{g}");
+            assert_eq!(g["sent"][0]["to"], "127.0.0.1", "{g}");
             let got = received.lock().unwrap().clone();
             assert_eq!(got.len(), 2, "{got:?}");
             assert!(got[0].starts_with(b"GET /form "));

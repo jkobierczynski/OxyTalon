@@ -8,6 +8,10 @@
 //! seen, waits for a person, in policy `auto` too. While something runs and
 //! nobody can be asked, such a send is refused.
 //!
+//! The same goes for a secret the project stores (a password, a key),
+//! wherever the agent has it from, unless the site it goes to has it. When
+//! the stored secrets cannot be read, nobody can say, and that counts as one.
+//!
 //! This recognises a value as it was captured, URL-encoded or in Base64. It
 //! does not see one cut into parts, glued to other letters or encoded in
 //! another way, nor one shorter than [`MIN`] characters.
@@ -23,10 +27,11 @@ use crate::Engine;
 use crate::active::ActiveTargetSel;
 use crate::agent::{Action, Approval};
 use crate::agent_names::{ADDRESS_KEYS, urls_in, walk};
+use crate::secrets::{MIN_MATCH, SecretLookup, SecretMatch};
 
 /// Shorter values are left alone: they are too often ordinary words, ids and
 /// dates.
-const MIN: usize = 16;
+pub(crate) const MIN: usize = 16;
 const MAX: usize = 4096;
 /// More values than this are not looked up one by one: a person decides.
 const MAX_VALUES: usize = 2000;
@@ -57,6 +62,9 @@ const FLOW_KEYS: [&str; 5] = ["flow", "flows", "flow_id", "flow_ids", "source_fl
 struct Piece {
     hosts: BTreeSet<String>,
     bytes: Vec<u8>,
+    /// Put in by a session profile and not by the agent: where a profile's
+    /// own secrets may go is judged in `profile_sends`.
+    profile: bool,
 }
 
 type Hosts = BTreeSet<String>;
@@ -80,12 +88,14 @@ impl Engine {
             pieces.push(Piece {
                 hosts: if own.is_empty() { all.clone() } else { own },
                 bytes: r.clone(),
+                profile: false,
             });
         }
         for r in &approval.extra_requests {
             pieces.push(Piece {
                 hosts: hosts_in(&r.target),
                 bytes: r.request.clone(),
+                profile: false,
             });
         }
         split_args(&approval.args, false, &all, &mut pieces);
@@ -95,6 +105,7 @@ impl Engine {
             pieces.push(Piece {
                 hosts: all.clone(),
                 bytes,
+                profile: false,
             });
         }
         if let Action::WorkflowRun(spec) = action {
@@ -118,13 +129,19 @@ impl Engine {
         let piece = Piece {
             hosts: Hosts::from([host.to_ascii_lowercase()]),
             bytes: raw.to_vec(),
+            profile: false,
         };
         refused(self.first_foreign(&[piece]))
     }
 
     /// As [`Engine::may_carry`], for the parameters of a tool a workflow
     /// starts.
-    pub(crate) fn may_carry_params(&self, actor: &Origin, params: &Value) -> Result<(), String> {
+    pub(crate) fn may_carry_params(
+        &self,
+        actor: &Origin,
+        params: &Value,
+        origins: &BTreeSet<String>,
+    ) -> Result<(), String> {
         if !matches!(actor, Origin::Agent(_)) {
             return Ok(());
         }
@@ -132,6 +149,7 @@ impl Engine {
         walk(params, false, &mut found);
         let mut all: Hosts = found.into_iter().map(|(h, _)| h).collect();
         self.flow_hosts(params, &mut all);
+        may_move(actor, origins, &all.iter().collect::<Vec<_>>())?;
         let mut pieces = Vec::new();
         split_args(params, false, &all, &mut pieces);
         let mut profiles = BTreeSet::new();
@@ -143,7 +161,7 @@ impl Engine {
     }
 
     /// The hosts of the flows a value names.
-    fn flow_hosts(&self, v: &Value, out: &mut Hosts) {
+    pub(crate) fn flow_hosts(&self, v: &Value, out: &mut Hosts) {
         let mut ids = BTreeSet::new();
         flows_in(v, false, &mut ids);
         let reader = self.reader();
@@ -164,6 +182,7 @@ impl Engine {
         out.push(Piece {
             hosts: hosts.clone(),
             bytes: parts.values.join("\n").into_bytes(),
+            profile: true,
         });
         for (domain, value) in parts.cookies {
             let to: Hosts = hosts
@@ -175,6 +194,7 @@ impl Engine {
                 out.push(Piece {
                     hosts: to,
                     bytes: value.into_bytes(),
+                    profile: true,
                 });
             }
         }
@@ -182,8 +202,14 @@ impl Engine {
 
     fn first_foreign(&self, pieces: &[Piece]) -> Result<Option<String>, Error> {
         let mut seen = BTreeSet::new();
+        let stored = self.secret_lookup();
         for p in pieces {
             let sites: BTreeSet<String> = p.hosts.iter().map(|h| site_of(h)).collect();
+            if !p.profile
+                && let Some(why) = self.stored_in(&stored, &p.bytes, &sites)?
+            {
+                return Ok(Some(why));
+            }
             let Some(values) = values_in(&p.bytes) else {
                 return Ok(Some("carries too many values to check for tokens".into()));
             };
@@ -199,6 +225,34 @@ impl Engine {
             }
         }
         Ok(None)
+    }
+
+    /// The stored secret some bytes hold that one of `sites` has not seen.
+    fn stored_in(
+        &self,
+        stored: &SecretLookup,
+        bytes: &[u8],
+        sites: &BTreeSet<String>,
+    ) -> Result<Option<String>, Error> {
+        let found = stored.within(&readings(bytes), |value| {
+            for site in sites {
+                if !self.seen_by(site, value)? {
+                    return Ok(false);
+                }
+            }
+            Ok(!sites.is_empty())
+        })?;
+        Ok(match found {
+            SecretMatch::No => None,
+            SecretMatch::Yes(names) => {
+                let to = sites.first().map_or("another site", |s| s.as_str());
+                let name = names.first().map(ToString::to_string).unwrap_or_default();
+                Some(format!("carries the stored secret {name} to {to}"))
+            }
+            SecretMatch::Unknown => {
+                Some("cannot be checked: the project's stored secrets cannot be read".into())
+            }
+        })
     }
 
     /// Where a value was captured as a credential, when one of `sites` has
@@ -250,6 +304,26 @@ impl Engine {
         Ok(None)
     }
 
+    /// Whether traffic that reached `site` had `value` in it.
+    pub(crate) fn seen_by(&self, site: &str, value: &str) -> Result<bool, Error> {
+        for form in forms(value) {
+            let mut seen = false;
+            let mut start = form.len().saturating_sub(INDEXED);
+            while !form.is_char_boundary(start) {
+                start += 1;
+            }
+            self.reader()
+                .flows_holding(&form[start..], |_, host, real| {
+                    seen = real && site_of(host) == site;
+                    !seen
+                })?;
+            if seen {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
+
     fn is_credential_in(&self, id: i64, value: &str) -> Result<bool, Error> {
         let limits = self.decode_limits();
         let reader = self.reader();
@@ -274,6 +348,30 @@ impl Engine {
     }
 }
 
+/// Refuse an agent's send of something made from another site's answers,
+/// whatever it looks like by now: a script can turn a token into anything.
+/// `to` is where it goes; none is a place that is not known.
+pub(crate) fn may_move<H: AsRef<str>>(
+    actor: &Origin,
+    origins: &BTreeSet<String>,
+    to: &[H],
+) -> Result<(), String> {
+    if !matches!(actor, Origin::Agent(_)) {
+        return Ok(());
+    }
+    for from in origins.iter().map(|o| site_of(o)) {
+        let other = to.iter().map(|t| site_of(t.as_ref())).find(|t| *t != from);
+        if other.is_some() || to.is_empty() {
+            let other = other.as_deref().unwrap_or("a place that is not known");
+            return Err(format!(
+                "not sent: it is made from an answer of {from} and goes to {other}, \
+                 which an agent may not do unasked"
+            ));
+        }
+    }
+    Ok(())
+}
+
 fn refused(r: Result<Option<String>, Error>) -> Result<(), String> {
     match r {
         Ok(None) => Ok(()),
@@ -285,7 +383,7 @@ fn refused(r: Result<Option<String>, Error>) -> Result<(), String> {
 }
 
 /// What agents send that an approval does not list in full.
-fn unlisted(action: &Action) -> Vec<u8> {
+pub(crate) fn unlisted(action: &Action) -> Vec<u8> {
     let mut out = Vec::new();
     let mut add = |b: &[u8]| {
         out.extend_from_slice(b);
@@ -376,6 +474,7 @@ fn split_args(v: &Value, address: bool, all: &Hosts, out: &mut Vec<Piece>) {
                 // to the outer one too.
                 hosts: if own.len() == 1 { own } else { all.clone() },
                 bytes: s.clone().into_bytes(),
+                profile: false,
             });
         }
         Value::Array(l) => l.iter().for_each(|v| split_args(v, address, all, out)),
@@ -387,6 +486,7 @@ fn split_args(v: &Value, address: bool, all: &Hosts, out: &mut Vec<Piece>) {
                     out.push(Piece {
                         hosts: all.clone(),
                         bytes: k.clone().into_bytes(),
+                        profile: false,
                     });
                 }
             }
@@ -408,7 +508,7 @@ fn flows_in(v: &Value, flow: bool, out: &mut BTreeSet<i64>) {
     }
 }
 
-fn profiles_in(v: &Value, named: bool, out: &mut BTreeSet<String>) {
+pub(crate) fn profiles_in(v: &Value, named: bool, out: &mut BTreeSet<String>) {
     match v {
         Value::String(s) if named => {
             out.insert(s.clone());
@@ -427,7 +527,7 @@ fn profiles_in(v: &Value, named: bool, out: &mut BTreeSet<String>) {
 
 /// The site a host belongs to: its registrable domain by a rule of thumb
 /// (two labels, three below `co.uk` and the like), an address as it is.
-fn site_of(host: &str) -> String {
+pub(crate) fn site_of(host: &str) -> String {
     const SECOND: [&str; 12] = [
         "co", "com", "org", "net", "gov", "edu", "ac", "gob", "or", "ne", "go", "gouv",
     ];
@@ -492,6 +592,55 @@ fn collect(bytes: &[u8], depth: u32, out: &mut BTreeSet<String>) {
     }
 }
 
+/// Some bytes as they are and with their encodings undone, to look for a
+/// value of any form in.
+fn readings(bytes: &[u8]) -> Vec<Vec<u8>> {
+    let mut out = vec![bytes.to_vec()];
+    let mut from = 0;
+    for _ in 0..3 {
+        let upto = out.len();
+        for i in from..upto {
+            let mut plain = Vec::new();
+            if out[i].contains(&b'%') || out[i].contains(&b'+') {
+                let text = String::from_utf8_lossy(&out[i]);
+                let undone = oxytalon_active::encode::url_decode(&text);
+                if undone.as_bytes() != out[i] {
+                    plain.push(undone.into_bytes());
+                }
+            }
+            let mut inner = Vec::new();
+            for run in out[i].split(|b| !token_byte(*b)) {
+                let run = std::str::from_utf8(run).unwrap_or_default();
+                let bare = run.trim_end_matches('=');
+                let value = bare.rsplit_once('=').map_or("", |(_, v)| v);
+                let path = bare.contains('/').then(|| bare.split(['/', '.']));
+                for part in [bare, value].into_iter().chain(path.into_iter().flatten()) {
+                    if let Some(p) = printable_base64(part, MIN_MATCH) {
+                        inner.extend_from_slice(&p);
+                        inner.push(b'\n');
+                    }
+                }
+            }
+            if !inner.is_empty() {
+                plain.push(inner);
+            }
+            out.extend(plain);
+        }
+        from = upto;
+    }
+    out
+}
+
+/// Whether bytes in lower case hold a value. A short one has to stand on
+/// its own: inside a longer word it is chance.
+pub(crate) fn holds(hay: &[u8], value: &str) -> bool {
+    if value.len() < MIN {
+        contains(hay, value)
+    } else {
+        find(hay, value.to_ascii_lowercase().as_bytes()).is_some()
+    }
+}
+
 fn add_value(s: &str, out: &mut BTreeSet<String>) {
     let s = s.trim_matches(['.', '/', '=', '%', '~', '+']);
     let has = |f: fn(&u8) -> bool| s.as_bytes().iter().any(f);
@@ -503,12 +652,16 @@ fn add_value(s: &str, out: &mut BTreeSet<String>) {
 
 /// Base64 that holds printable text.
 fn from_base64(s: &str) -> Option<Vec<u8>> {
+    printable_base64(s, MIN)
+}
+
+fn printable_base64(s: &str, min: usize) -> Option<Vec<u8>> {
     let s = s.trim_end_matches('=').replace('-', "+").replace('_', "/");
     let plain = base64::engine::general_purpose::STANDARD_NO_PAD
         .decode(s)
         .ok()?;
     let printable = |b: &u8| matches!(b, b' '..=b'~' | b'\r' | b'\n' | b'\t');
-    (plain.len() >= MIN && plain.iter().all(printable)).then_some(plain)
+    (plain.len() >= min && plain.iter().all(printable)).then_some(plain)
 }
 
 /// How a value can stand in captured bytes.
@@ -644,6 +797,27 @@ mod tests {
         );
         let many: String = (0..3000).map(|i| format!("value-number-{i:08} ")).collect();
         assert!(values_in(many.as_bytes()).is_none());
+    }
+
+    #[test]
+    fn a_stored_value_is_found_whatever_its_letters() {
+        let secret = "p@ss w0rd!";
+        let b64 = |s: &str| base64::engine::general_purpose::STANDARD.encode(s);
+        let twice = b64(&b64(&format!("me:{secret}")));
+        for text in [
+            format!("{{\"q\":\"{secret}\"}}"),
+            "GET /?q=p%40ss+w0rd%21 HTTP/1.1".to_string(),
+            "GET /?q=p%2540ss%2520w0rd%2521 HTTP/1.1".to_string(),
+            format!("Authorization: Basic {}", b64(&format!("me:{secret}"))),
+            format!("GET /x/{}.gif HTTP/1.1", b64(secret)),
+            format!("d={twice}"),
+        ] {
+            let found = readings(text.as_bytes())
+                .iter()
+                .any(|r| holds(&r.to_ascii_lowercase(), secret));
+            assert!(found, "{text}");
+        }
+        assert!(!holds(b"the hunter2xx case", "hunter2x"));
     }
 
     #[test]

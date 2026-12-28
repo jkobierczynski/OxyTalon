@@ -725,6 +725,23 @@ impl App {
         if p.variables.is_empty() {
             ui.label(RichText::new("No values yet: run a macro or send with the profile.").weak());
         }
+        if !p.sent.is_empty() {
+            let mut forget = false;
+            ui.horizontal(|ui| {
+                ui.label("Agents may send");
+                forget = ui
+                    .button("Forget all")
+                    .on_hover_text("An agent's next send to these sites waits for a person again")
+                    .clicked();
+            });
+            for s in &p.sent {
+                ui.label(format!("{} to {}", s.what, s.to))
+                    .on_hover_text(format!("{}, {} UTC", s.by, state::clock(s.at_ms)));
+            }
+            if forget {
+                self.update_selected(Change::ForgetSent(true));
+            }
+        }
         let mut set = None;
         ui.horizontal(|ui| {
             let s = &mut self.profiles;

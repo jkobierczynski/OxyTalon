@@ -13,6 +13,7 @@ mod active_rules;
 mod active_ssrf;
 mod agent_imports;
 mod agent_names;
+mod agent_profiles;
 mod agent_tokens;
 mod api_authz;
 mod api_coverage;

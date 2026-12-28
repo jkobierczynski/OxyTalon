@@ -543,6 +543,7 @@ impl Stage for Gate {
                     let raw = msg.raw();
                     let p = engine.session_prepare_proxied(
                         u,
+                        &g.actor,
                         &raw,
                         &msg.host,
                         msg.scheme == Scheme::Https,

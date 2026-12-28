@@ -5248,6 +5248,7 @@ impl OxyTalon for Service {
                 params: r.params,
                 resolved: None,
                 tokens_approved: false,
+                origins: Default::default(),
             }));
         match self.perform(&actor, action).await? {
             Outcome::ExtensionCommand(x) => Ok(Response::new(convert::command_run_to_pb(*x))),
