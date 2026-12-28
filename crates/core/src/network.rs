@@ -245,6 +245,30 @@ impl NetworkSettings {
         })
     }
 
+    /// The passwords and private keys in these settings: the proxy's URL or
+    /// the destination each belongs to, and the value.
+    pub(crate) fn proxy_passwords(&self) -> Vec<(String, String)> {
+        let mut list: Vec<(String, String)> = self
+            .upstream_rules
+            .iter()
+            .filter_map(|r| r.proxy.as_ref())
+            .filter_map(|p| Some((p.url(), p.password.clone()?)))
+            .collect();
+        list.sort();
+        list.dedup();
+        list
+    }
+
+    pub(crate) fn client_keys(&self) -> Vec<(String, String)> {
+        self.certs
+            .iter()
+            .map(|c| {
+                let key = String::from_utf8_lossy(&c.key_pem).into_owned();
+                (c.dest.to_string(), key)
+            })
+            .collect()
+    }
+
     /// The connector's view of these settings.
     pub fn net_config(&self) -> NetConfig {
         NetConfig {
@@ -519,11 +543,29 @@ impl Engine {
                 action,
                 &serde_json::json!({ "host": dest, "sha256": sha256 }),
             )?;
+            store.cut_log();
             NetworkSettings::load(&store)?
         };
         self.net_tx.send_replace(Arc::new(settings.net_config()));
         self.replay_pool.clear();
         Ok(settings)
+    }
+
+    /// Forget the password of the upstream proxy at `url` (as shown, without
+    /// it) in every rule that names it. The rules stay, so a proxy that asks
+    /// for one refuses: nothing goes around it.
+    pub(crate) fn forget_proxy_password(&self, actor: &Origin, url: &str) -> Result<(), Error> {
+        crate::agent::human_only(actor, "change upstream proxies")?;
+        self.write_upstream(actor, |current| {
+            let mut rules = current.to_vec();
+            for p in rules.iter_mut().filter_map(|r| r.proxy.as_mut()) {
+                if p.url() == url {
+                    p.password = None;
+                }
+            }
+            Ok(rules)
+        })
+        .map(|_| ())
     }
 
     /// Replace the upstream proxy rules (person-only, audited
@@ -535,10 +577,19 @@ impl Engine {
         rules: Vec<UpstreamInput>,
     ) -> Result<NetworkSettings, Error> {
         crate::agent::human_only(actor, "change upstream proxies")?;
+        self.write_upstream(actor, |current| check_upstream(rules, current))
+    }
+
+    /// Replace the rules by what `change` makes of the current ones.
+    fn write_upstream(
+        &self,
+        actor: &Origin,
+        change: impl FnOnce(&[UpstreamRule]) -> Result<Vec<UpstreamRule>, Error>,
+    ) -> Result<NetworkSettings, Error> {
         let settings = {
             let mut store = self.store();
             let current = NetworkSettings::load(&store)?;
-            let rules = check_upstream(rules, &current.upstream_rules)?;
+            let rules = change(&current.upstream_rules)?;
             let stored: Vec<StoredRule> = rules.iter().map(StoredRule::from_rule).collect();
             let v = serde_json::to_value(&stored).map_err(|e| Error::internal(e.to_string()))?;
             let shown: Vec<UpstreamView> = rules.iter().map(view).collect();
@@ -549,6 +600,7 @@ impl Engine {
                 "network.upstream.set",
                 &serde_json::json!({ "rules": shown }),
             )?;
+            store.cut_log();
             NetworkSettings::load(&store)?
         };
         self.net_tx.send_replace(Arc::new(settings.net_config()));

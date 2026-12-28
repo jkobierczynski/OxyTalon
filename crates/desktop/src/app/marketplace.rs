@@ -226,7 +226,7 @@ fn change_label(x: &Value, version: &str) -> String {
 }
 
 /// `2026-12-22` (UTC) of a time in ms.
-fn day(ms: &Value) -> String {
+pub(super) fn day(ms: &Value) -> String {
     let Some(ms) = ms.as_i64().filter(|m| *m > 0) else {
         return "-".into();
     };

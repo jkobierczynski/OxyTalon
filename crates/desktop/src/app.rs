@@ -83,6 +83,7 @@ mod rule_dialog;
 mod saved_filters;
 mod scope;
 mod search;
+mod secrets;
 mod sent_by;
 mod sequencer;
 mod session_auth;
@@ -561,6 +562,7 @@ pub struct App {
     // Agent.
     agent: agent::AgentUi,
     lock: lock::LockUi,
+    secrets: secrets::SecretsUi,
     // Findings.
     findings: findings::FindingsUi,
     verify: verification::VerifyUi,
@@ -780,6 +782,7 @@ impl App {
             diff_title: String::new(),
             agent: agent::AgentUi::default(),
             lock: lock::LockUi::default(),
+            secrets: secrets::SecretsUi::default(),
             findings: findings::FindingsUi::default(),
             verify: verification::VerifyUi::default(),
             manual: None,
@@ -1002,6 +1005,7 @@ impl App {
         self.backend.list_extensions();
         self.ext_cells.clear();
         self.lock.ask_when_locked = true;
+        self.secrets = secrets::SecretsUi::default();
         self.backend.status();
         self.backend.proxy_status();
         // Whether recording is paused (top bar), and the project's History
@@ -2682,6 +2686,8 @@ impl App {
             self.browser_section(ui);
             ui.separator();
             self.pools_section(ui);
+            ui.separator();
+            self.secrets_section(ui);
             ui.separator();
             self.modules_section(ui);
             ui.separator();

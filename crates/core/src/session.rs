@@ -974,6 +974,8 @@ impl Engine {
             action,
             &args,
         )?;
+        // What was replaced may hold a cookie, a variable or a macro's login.
+        self.store().cut_log();
         {
             let mut s = self.sessions();
             s.tracked.retain(|(id, _)| *id != p.id);

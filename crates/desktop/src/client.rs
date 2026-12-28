@@ -2504,6 +2504,29 @@ impl Backend {
         })
     }
 
+    /// The stored secrets, by name.
+    pub fn list_secrets(&self) -> Receiver<Result<serde_json::Value, String>> {
+        self.polled(move |mut c| async move {
+            let r = pb::SecretsJsonRequest { json: "{}".into() };
+            let reply = c.list_secrets(r).await?.into_inner();
+            serde_json::from_str(&reply.json).map_err(|e| Status::internal(e.to_string()))
+        })
+    }
+
+    /// Forget stored secrets (`{"ids": [...]}`, `{"kind"}` or `{"all"}`).
+    pub fn forget_secrets(
+        &self,
+        req: serde_json::Value,
+    ) -> Receiver<Result<serde_json::Value, String>> {
+        self.polled(move |mut c| async move {
+            let r = pb::SecretsJsonRequest {
+                json: req.to_string(),
+            };
+            let reply = c.forget_secrets(r).await?.into_inner();
+            serde_json::from_str(&reply.json).map_err(|e| Status::internal(e.to_string()))
+        })
+    }
+
     /// An external-tools call, polled by the caller.
     pub fn pipes_json(
         &self,

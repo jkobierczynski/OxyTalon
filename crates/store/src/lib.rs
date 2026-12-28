@@ -41,6 +41,7 @@ pub mod registries;
 mod replay;
 pub mod rules;
 pub mod search;
+mod secrets;
 mod sends;
 mod sessions;
 mod settings;
@@ -124,6 +125,7 @@ pub use search::{
     AlertSelection, SavedSearch, SearchAlert, SearchDoc, SearchFlow, SearchGroup,
     SearchHistoryEntry, SearchMarks, Span,
 };
+pub use secrets::{ExtensionSecret, ProfileSecret};
 pub use sends::{MAX_SEND_FLOWS, NOT_SENDS, RUN_GAP_MS, SendFilter, SendPage, SendRun};
 pub use sessions::{SessionFlowLink, StoredProfile};
 pub use sitemap::{SiteMapPage, SiteMapQuery, SiteNode, StatusCounts};
@@ -260,6 +262,8 @@ pub struct Store {
     decode_limits: oxytalon_http::DecodeLimits,
     /// The suppression rules as last read (the stored text and compiled).
     suppress_cache: Option<(String, std::sync::Arc<suppress::CompiledSuppress>)>,
+    /// The write-ahead log still has to be cut (`secrets.rs`).
+    log_due: std::cell::Cell<bool>,
 }
 
 pub(crate) fn db_err(e: rusqlite::Error) -> Error {
@@ -311,14 +315,16 @@ impl Store {
     fn open_db(dir: &Path) -> Result<Self, Error> {
         let conn = Connection::open(dir.join(DB_FILE)).map_err(db_err)?;
         conn.execute_batch(
-            "PRAGMA journal_mode=WAL; PRAGMA foreign_keys=ON; PRAGMA busy_timeout=5000;",
+            "PRAGMA journal_mode=WAL; PRAGMA foreign_keys=ON; PRAGMA secure_delete=ON;",
         )
+        .and_then(|()| conn.busy_timeout(secrets::BUSY_WAIT))
         .map_err(db_err)?;
         let mut store = Self {
             dir: dir.to_path_buf(),
             conn,
             decode_limits: oxytalon_http::DecodeLimits::default(),
             suppress_cache: None,
+            log_due: std::cell::Cell::new(false),
         };
         store.migrate()?;
         Ok(store)

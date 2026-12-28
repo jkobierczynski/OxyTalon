@@ -727,6 +727,19 @@ oxytalon session signer resign api api.acme.test                   # also re-sig
 - **Signers** sign last, after the credential: an **HMAC** (SHA-256 or SHA-512) over a canonical string you describe, or **AWS Signature Version 4** (checked against the AWS test suite, session tokens included). The proxy can sign browser requests to listed hosts again after match-and-replace and Intercept edits, so a signed API stays testable by hand.
 - **Secrets** (`token`, `api_key`, `password`, `client_secret`, `refresh_token`, `signing_key`, `aws_secret_key`, `aws_session_token`) live in their own table. Only a person sets them; they are never shown, returned to an agent or written to the audit log (which records the name only).
 
+#### Stored secrets
+
+```
+oxytalon secrets list                                    # every secret the project stores, by name
+oxytalon secrets forget session-profile/3/token          # as the list names it
+oxytalon secrets forget --kind upstream-proxy            # every one of a kind
+oxytalon secrets forget --all --dry-run                  # then --yes to do it
+```
+
+The list covers proxy passwords, client certificate keys, session credentials, tokens, cookies and variables, the OAST server's token, extension secrets and the CA's keys, with when each was set and when it expires, where that is known. It never shows a value; the desktop has it in the Project view (**Stored secrets**) and agents can read it (`secrets_list`), but only a person can forget one. What uses a forgotten secret stays and needs a new one; a client certificate goes with its key. The CA's keys are replaced with `oxytalon ca regenerate`, and requests copied into a login macro go when the macro is removed.
+
+A secret that is replaced or forgotten is overwritten in the project's files. That does not reach copies made earlier: backups, snapshots of the disk, and what an SSD keeps of old blocks. Change the password or token at its source when a copy may have it. Traffic in History that carried a secret stays as it was recorded. The secrets in a project are not encrypted yet, so treat a copy of a project as a copy of its secrets.
+
 #### Session check and re-login
 
 A **session check** is a request that tells whether the profile is still logged in, and the macro that logs in again when it is not:
