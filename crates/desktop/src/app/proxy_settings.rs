@@ -447,6 +447,8 @@ pub(crate) struct CaUi {
     import_key: String,
     /// Regenerate was clicked once; the second click does it.
     regen_armed: bool,
+    /// The same for the export with the private key.
+    export_armed: bool,
 }
 
 pub(crate) fn hex(b: &[u8]) -> String {
@@ -1506,18 +1508,30 @@ impl App {
         ui.horizontal(|ui| {
             ui.label("Key (PKCS#8)");
             ui.add(egui::TextEdit::singleline(&mut ca.export_key).desired_width(w));
+            let label = if ca.export_armed {
+                "Click again to export the key"
+            } else {
+                "Export…"
+            };
             if ui
-                .button("Export")
+                .button(label)
                 .on_hover_text(
-                    "Write the certificate and its private key to these files on this machine \
+                    "Who has the key can read and change the traffic of every browser that \
+                     trusts this CA. Write the certificate and its private key to these files on this machine \
                      (the key file must not exist yet; it is created owner-only)",
                 )
                 .clicked()
                 && !ca.export_cert.trim().is_empty()
                 && !ca.export_key.trim().is_empty()
             {
-                self.backend
-                    .export_ca_key(ca.export_cert.trim().into(), ca.export_key.trim().into());
+                if ca.export_armed {
+                    self.backend
+                        .export_ca_key(ca.export_cert.trim().into(), ca.export_key.trim().into());
+                }
+                ca.export_armed = !ca.export_armed;
+            }
+            if ca.export_armed && ui.button("Cancel").clicked() {
+                ca.export_armed = false;
             }
         });
         ui.add_space(crate::panes::z(6.0));

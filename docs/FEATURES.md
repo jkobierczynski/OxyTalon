@@ -425,7 +425,7 @@ The desktop's **Proxy > Settings** tab (and the same calls from the CLI and the 
 | --- | --- | --- |
 | Interception rules | `oxytalon intercept rules list\|add\|skip\|edit\|rm\|move\|reset\|on-start\|edits` | Two ordered tables (requests, responses) of `{field, condition, and/or, negate}` rows decide what intercept holds. Defaults skip static files and hold a response only when its request was held. `on-start restore` brings intercept back as it was last set. Edited messages get their `Content-Length` and head ending fixed unless switched off. |
 | Proxy listeners | `oxytalon proxy listeners list\|add\|edit\|rm\|start\|stop` | Up to 16 named listeners, each with its own address, remote access, HTTP/1.1-only switch and CA page; saved rows start with the daemon. |
-| CA certificate | `oxytalon ca show\|export [--key-out]\|import\|regenerate --yes` | Export the project CA with its key, bring your own CA, or make a new one; a running proxy signs with the new CA at once. Local browsers can fetch the certificate from `http://oxytalon/`. |
+| CA certificate | `oxytalon ca show\|export [--key-out FILE --yes]\|import\|regenerate --yes` | Export the project CA with its key, bring your own CA, or make a new one; a running proxy signs with the new CA at once. Local browsers can fetch the certificate from `http://oxytalon/`. |
 | History logging | `oxytalon proxy logging show\|set\|pause\|resume\|reset` | Pause recording, drop out-of-scope flows, store only heads (or nothing) for static assets, and set the capture limit. `Proxy-Connection` and `Proxy-Authorization` never leave the proxy. |
 | Response modification | `oxytalon proxy response-mods list\|enable\|disable\|filter\|reset` | Unhide hidden fields, enable disabled ones, remove `maxlength`, client-side validation, CSS or objects; the risky ones (remove JavaScript, strip `Secure` from cookies) need confirming. The original response stays on the flow. |
 | HTTP version and connections | `oxytalon proxy connection show\|set\|reset` | Force HTTP/1.0 or `Connection: close` towards the server or the client. |
@@ -772,6 +772,28 @@ oxytalon secrets rotate-key         # a new key for this project; everything is 
 - **Not encrypted:** recorded traffic, and what you copy into notes or Replay sessions. A copy of a project still gives away the credentials that its traffic carried.
 - **Not protected against programs of your own account**: they can read the key file or ask the keychain as you can. A passphrase keeps the key from them only while the project is locked. Give an AI agent with a shell an account of its own.
 - **Projects from before** are moved when you first open them, and their database is rebuilt once so that no old text stays in it. An older OxyTalon can't open the project afterwards. The CA stays the same one: its key files in `ca/` are overwritten and removed. Backups you made before, and old blocks of an SSD, can still hold the secrets as they were.
+
+#### Credentials in exports
+
+What OxyTalon writes for use elsewhere has its credentials hidden: `password=[redacted, 12 chars]`. One switch includes them, `--include-credentials` on the command line and **Include credentials** in the desktop app, where it is off again after an export and whenever the app starts. Afterwards you are told how many were hidden.
+
+| Hidden unless you include them | |
+| --- | --- |
+| Exports | `search export`, `notes export`, `organizer export`, `logger export` and their windows in the desktop app |
+| Flows on the command line | `flows query`, `flows show`, `flows grep` |
+| Copying and saving a flow in the desktop app | **Copy as curl command**, **Copy as**, **Save raw to file…** |
+| Findings | `findings proof`, `findings attachment`, **How to reproduce** |
+| Agents | `finding_proof`, `organizer_export` (`include_credentials`) |
+
+Reports always hide them. A credential is recognised because the project stores it (also URL-encoded, in Base64, JSON or HTML), because a name says so (`Cookie`, `Authorization`, `X-Api-Key`, `password=`, `"access_token":`), or because it looks like one (a JWT, a cloud key, a private key).
+
+- **This prevents accidents, it is no guarantee.** A credential that the project doesn't store, under an ordinary name, that looks like ordinary text is not found. Stored ones shorter than 8 characters are only found by their name. Read what you share.
+- **Pictures** can't be searched, so exports with pictures and screenshots of findings say that you have to look at them.
+- **`flows show --raw`** gives exactly the captured bytes, credentials included.
+- A compressed body (gzip) that has a credential in it is written decoded, because nothing can be hidden in it otherwise.
+- While the project's secrets can't be read, stored ones are only hidden when their name or form gives them away; you are told so.
+- **The CA's private key** leaves the project only with a second confirmation: `ca export --key-out FILE --yes`, or a second click.
+- The screens of the desktop app, `flows tail`, `search find` and what agents read of flows show credentials as they are: they are there to work with.
 
 #### Session check and re-login
 
@@ -1432,7 +1454,7 @@ Every finding has a **tier**, the machine's evidence for it, kept apart from the
 ```
 oxytalon findings list --tier confirmed,likely | --hide-refuted
 oxytalon findings show 12                            # tier, why, and every verification
-oxytalon findings proof 12 [--format curl] [--redact]   # how to reproduce it by hand
+oxytalon findings proof 12 [--format curl] [--include-credentials]   # how to reproduce it by hand
 oxytalon findings suppress similar 12 --save         # a rule for findings like this one
 oxytalon findings suppress add ID --check 'passive/*' --host cdn.acme.test --action hide
 oxytalon findings suppress list | test | disable ID | export | import FILE
@@ -1477,7 +1499,7 @@ oxytalon organizer compare 4 5 [--detail]                         # the Comparer
 oxytalon organizer export orders -o orders.md                     # or --format json; --no-exchanges; --max-body N
 ```
 
-Saving the same flow, finding or result again adds to its item instead of making another. Every item that shows a flow is linked to its endpoint (`scheme://host[:port]/path`). Exports hold each item's metadata, links, tags, notes and (unless `--no-exchanges`) its request and response, bodies decoded and cut at 16 KiB by default; Markdown fences and escapes target text. Exports contain raw evidence (cookies, tokens) as captured: the redacted client document is `oxytalon report`.
+Saving the same flow, finding or result again adds to its item instead of making another. Every item that shows a flow is linked to its endpoint (`scheme://host[:port]/path`). Exports hold each item's metadata, links, tags, notes and (unless `--no-exchanges`) its request and response, bodies decoded and cut at 16 KiB by default; Markdown fences and escapes target text. Credentials are hidden unless you add `--include-credentials` ([what that covers](#credentials-in-exports)).
 
 Saving and annotating send nothing and are audited (`organizer.save`, `organizer.update`, `organizer.collection.*`; a note's text is not copied into the audit log). Agents use nine MCP tools; their deletes are held for approval under `ask`.
 

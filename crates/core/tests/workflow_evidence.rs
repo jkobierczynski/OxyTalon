@@ -175,6 +175,7 @@ async fn a_finding_step_records_steps_proof_verification_and_a_screenshot() {
         let a = e
             .finding_attachment_json(&oxytalon_core::reproduce::FindingAttachmentReq {
                 id: shots[0],
+                include_credentials: false,
             })
             .unwrap();
         assert_eq!(a["attachment"]["media_type"], "image/png");

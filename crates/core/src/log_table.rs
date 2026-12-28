@@ -16,6 +16,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 
 use crate::flow_search::{SearchPart, regex_error};
+use crate::hide::Hider;
 use crate::{Engine, agent};
 
 const SETTING: &str = "logger.views";
@@ -194,6 +195,8 @@ pub struct ExportReq {
     /// Rows at most (0: 10,000; at most 100,000).
     pub max: usize,
     pub oldest_first: bool,
+    /// Write credentials as they are instead of hiding them.
+    pub include_credentials: bool,
 }
 
 /// The views a project has until a person changes them.
@@ -487,7 +490,12 @@ impl Columns {
         self.0.iter().map(|c| c.title.as_str()).collect()
     }
 
-    fn row(&self, f: &FlowSummary, texts: &[(SearchPart, Vec<u8>)]) -> Vec<Value> {
+    fn row(
+        &self,
+        f: &FlowSummary,
+        texts: &[(SearchPart, Vec<u8>)],
+        hide: Option<&Hider>,
+    ) -> Vec<Value> {
         self.0
             .iter()
             .map(|c| match &c.source {
@@ -496,11 +504,15 @@ impl Columns {
                 Source::Regex { re, parts, group } => texts
                     .iter()
                     .filter(|(p, _)| parts.contains(p))
-                    .find_map(|(_, t)| re.captures(t)?.get(*group))
-                    .map_or(Value::Null, |m| {
-                        let v = m.as_bytes();
-                        let v = String::from_utf8_lossy(&v[..v.len().min(MAX_VALUE)]);
-                        json!(v)
+                    .find_map(|(_, t)| Some((t, re.captures(t)?.get(*group)?)))
+                    .map_or(Value::Null, |(t, m)| {
+                        let to = m.end().min(m.start() + MAX_VALUE);
+                        let v = match hide {
+                            // What is around it says what it is.
+                            Some(h) => h.part(t, m.start(), to),
+                            None => t[m.start()..to].to_vec(),
+                        };
+                        json!(String::from_utf8_lossy(&v))
                     }),
             })
             .collect()
@@ -825,6 +837,7 @@ impl Engine {
         limit: usize,
         after: Option<i64>,
         oldest_first: bool,
+        hide: Option<&Hider>,
     ) -> Result<(Vec<Row>, Option<i64>), Error> {
         let parts = t.compiled.parts();
         let max = if parts.is_empty() {
@@ -841,13 +854,16 @@ impl Engine {
             ..Default::default()
         })?;
         let mut rows = Vec::with_capacity(page.flows.len());
-        for f in page.flows {
+        for mut f in page.flows {
             let texts = if parts.is_empty() {
                 Vec::new()
             } else {
                 self.log_texts(f.id, &parts)?
             };
-            let cells = t.compiled.row(&f, &texts);
+            if let Some(h) = hide {
+                h.flow(&mut f);
+            }
+            let cells = t.compiled.row(&f, &texts, hide);
             rows.push((f, cells));
         }
         Ok((rows, page.next_after))
@@ -857,7 +873,7 @@ impl Engine {
     pub fn logger_table(&self, r: TableReq) -> Result<Value, Error> {
         let t = self.log_table(r.view.as_deref(), &r.query, r.columns)?;
         let limit = if r.limit == 0 { DEFAULT_ROWS } else { r.limit };
-        let (rows, next) = self.log_page(&t, limit, r.after, r.oldest_first)?;
+        let (rows, next) = self.log_page(&t, limit, r.after, r.oldest_first, None)?;
         let columns: Vec<Value> = t
             .compiled
             .titles()
@@ -884,7 +900,8 @@ impl Engine {
         }))
     }
 
-    /// The request table as CSV or JSON lines. A read.
+    /// The request table as CSV or JSON lines, credentials hidden unless
+    /// they are asked for. A read.
     pub fn logger_export(&self, r: ExportReq) -> Result<Value, Error> {
         let t = self.log_table(r.view.as_deref(), &r.query, r.columns)?;
         let max = match r.max {
@@ -892,6 +909,7 @@ impl Engine {
             n => n.min(MAX_EXPORT),
         };
         let titles = t.compiled.titles();
+        let hider = (!r.include_credentials).then(|| self.hider());
         let mut out = String::new();
         if r.format == ExportFormat::Csv {
             let head: Vec<Value> = titles.iter().map(|t| json!(t)).collect();
@@ -899,7 +917,8 @@ impl Engine {
         }
         let (mut after, mut count, mut complete) = (None, 0, false);
         while count < max && out.len() < MAX_EXPORT_BYTES {
-            let (rows, next) = self.log_page(&t, max - count, after, r.oldest_first)?;
+            let (rows, next) =
+                self.log_page(&t, max - count, after, r.oldest_first, hider.as_ref())?;
             count += rows.len();
             for (_, cells) in rows {
                 match r.format {
@@ -918,7 +937,12 @@ impl Engine {
             }
             after = next;
         }
-        Ok(json!({"content": out, "rows": count, "complete": complete}))
+        Ok(json!({
+            "content": out,
+            "rows": count,
+            "complete": complete,
+            "hidden": hider.map(|h| h.said()),
+        }))
     }
 }
 

@@ -592,9 +592,16 @@ async fn findings_checks_rescan_and_reports_from_the_cli() {
                 .starts_with("curl "),
             "{v}"
         );
-        let (code, v) = oxy(p, &["findings", "proof", &csp.to_string(), "--redact"]);
-        assert_eq!(code, 0, "{v}");
         assert_eq!(v["data"]["request"]["redacted"], true, "{v}");
+        let all = [
+            "findings",
+            "proof",
+            &csp.to_string(),
+            "--include-credentials",
+        ];
+        let (code, v) = oxy(p, &all);
+        assert_eq!(code, 0, "{v}");
+        assert!(v["data"]["request"]["redacted"].is_null(), "{v}");
         let (code, _) = oxy(p, &["findings", "proof", "999999"]);
         assert_eq!(code, 3, "unknown finding");
 

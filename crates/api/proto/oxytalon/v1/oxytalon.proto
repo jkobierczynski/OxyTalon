@@ -3751,7 +3751,11 @@ message CaInfo {
   bool imported = 5;
   bytes leaf_spki_sha256 = 6;
 }
-message ExportCaKeyRequest {}
+message ExportCaKeyRequest {
+  // A person confirmed it: without this it is INVALID_ARGUMENT. Who has the
+  // key can read and change the traffic of every browser that trusts the CA.
+  bool confirm = 1;
+}
 message ExportCaKeyReply {
   string cert_pem = 1;
   string key_pem = 2;
@@ -3904,11 +3908,21 @@ message QueryFlowsRequest {
   // List by id all the same and only fill FlowSummary.sort_key: for a
   // client that adds new flows to a sorted list.
   bool by_id = 7;
+  // Hide credentials (in URLs, headers, comments): for what is written to a
+  // terminal or a file.
+  bool hide_credentials = 8;
 }
 message QueryFlowsReply {
   repeated FlowSummary flows = 1;
   // Set when the page is full: pass it as after_id for the next page.
   optional int64 next_after_id = 2;
+  // Set when credentials were to be hidden.
+  optional HiddenCredentials hidden = 3;
+}
+message HiddenCredentials {
+  uint64 credentials = 1;
+  // What a person has to know, such as that stored secrets could not be read.
+  repeated string notes = 2;
 }
 // Text fields are cut to 2048 bytes; `truncated` says whether any was.
 message FlowSummary {
@@ -4074,6 +4088,9 @@ message GetFlowRequest {
   // Also return each body decoded (`FlowMessage.decoded_body`, sliced the
   // same way) and what was undone (`FlowMessage.decoding`).
   bool decoded = 4;
+  // Hide credentials. A body in a content coding is then given decoded, and
+  // offsets and lengths are those of what is left.
+  bool hide_credentials = 5;
 }
 message SearchFlowBodiesRequest {
   // Flows to search, in this order (at most 200).
@@ -4107,6 +4124,8 @@ message SearchFlowBodiesRequest {
   uint32 max_match_bytes = 13;
   // Also return this capture group of a regex match (0: none).
   uint32 group = 14;
+  // Hide credentials in what is returned. They are searched all the same.
+  bool hide_credentials = 15;
 }
 message BodyMatch {
   int64 flow_id = 1;
@@ -4142,6 +4161,8 @@ message SearchFlowBodiesReply {
   repeated FlowBodyHits flows = 5;
   // The filter selected more flows than max_flows.
   bool flows_limited = 6;
+  // Set when credentials were to be hidden.
+  optional HiddenCredentials hidden = 7;
 }
 message ReindexFlowsRequest {
   // Flows per call. 0 means 500; at most 5000.
@@ -4217,7 +4238,11 @@ message SiteNode {
   // A flow query selecting this node's flows (for QueryFlows).
   string query = 19;
 }
-message GetFlowReply { Flow flow = 1; }
+message GetFlowReply {
+  Flow flow = 1;
+  // Set when credentials were to be hidden.
+  optional HiddenCredentials hidden = 2;
+}
 message Flow {
   int64 id = 1;
   string origin = 2;
@@ -5415,6 +5440,8 @@ message OrganizerExportRequest { string spec_json = 1; }
 message OrganizerExportReply {
   string content = 1;
   uint64 items = 2;
+  // Set unless the spec's include_credentials asked for them.
+  optional HiddenCredentials hidden = 3;
 }
 message LoggerTimelineRequest { string filter_json = 1; }
 message LoggerTraceRequest {

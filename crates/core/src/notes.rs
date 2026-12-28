@@ -80,6 +80,8 @@ pub struct ExportNotes {
     /// pictures into: they become images of the Markdown text. Without one
     /// they are written out in words, as every other reference.
     pub pictures: Option<String>,
+    /// Write credentials as they are instead of hiding them.
+    pub include_credentials: bool,
 }
 
 /// A file the client writes into the pictures' directory.
@@ -92,6 +94,9 @@ pub struct ExportedPicture {
 #[derive(Debug, Clone, Serialize)]
 pub struct NotesExport {
     pub content: String,
+    /// Absent when they were asked for.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub hidden: Option<crate::hide::Hidden>,
     pub notes: usize,
     pub pictures: Vec<ExportedPicture>,
 }
@@ -271,7 +276,8 @@ impl Engine {
     }
 
     /// The notes a filter selects as one Markdown text, each reference
-    /// written out, so that it reads without the project.
+    /// written out, so that it reads without the project. Credentials are
+    /// hidden unless they are asked for; pictures are as they are.
     pub fn export_notes(&self, x: &ExportNotes) -> Result<NotesExport, Error> {
         if let Some(d) = &x.pictures
             && (d.is_empty()
@@ -330,8 +336,22 @@ impl Engine {
                 ));
             }
         }
+        drop(store);
+        let hidden = (!x.include_credentials).then(|| {
+            let h = self.hider();
+            out = h.text(&out);
+            let mut said = h.said();
+            if !pictures.is_empty() {
+                said.notes.push(
+                    "credentials that a picture shows cannot be hidden: look at the pictures before you share them"
+                        .into(),
+                );
+            }
+            said
+        });
         Ok(NotesExport {
             content: out,
+            hidden,
             notes: list.len(),
             pictures,
         })

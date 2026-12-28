@@ -154,12 +154,23 @@ async fn the_request_table_from_the_cli() {
     assert_eq!(out["data"]["is_default"], false, "{out}");
     let file = dir.path().join("log.csv");
     let file = file.to_str().unwrap();
-    let (code, out) = run(v(&["logger", "export", "--view", "json-ok", "--out", file])).await;
-    assert_eq!((code, &out["data"]["rows"]), (0, &1.into()), "{out}");
-    assert_eq!(
-        std::fs::read_to_string(file).unwrap(),
-        "Status,Token\r\n200,abc\r\n"
-    );
+    let export = v(&["logger", "export", "--view", "json-ok", "--out", file]);
+    for (more, token) in [
+        (None, "\"[redacted, 3 chars]\""),
+        (Some("--include-credentials"), "abc"),
+    ] {
+        let args = export
+            .iter()
+            .cloned()
+            .chain(more.map(String::from))
+            .collect();
+        let (code, out) = run(args).await;
+        assert_eq!((code, &out["data"]["rows"]), (0, &1.into()), "{out}");
+        assert_eq!(
+            std::fs::read_to_string(file).unwrap(),
+            format!("Status,Token\r\n200,{token}\r\n")
+        );
+    }
 
     // The browser's request is no send; one from Replay is, also when scope
     // refused it. The run's query finds it, and who sent it narrows.

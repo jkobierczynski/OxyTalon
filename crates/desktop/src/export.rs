@@ -194,6 +194,7 @@ mod tests {
 
     fn whole(version: &str, head: &str, body: &[u8], dechunked: Option<&[u8]>) -> WholeFlow {
         WholeFlow {
+            hidden: None,
             flow: pb::Flow {
                 scheme: "https".into(),
                 host: "lab.test".into(),

@@ -46,6 +46,7 @@ mod findings;
 mod flow_view;
 pub mod fuzzer;
 mod grpc_view;
+pub(crate) mod hidden;
 mod highlighter;
 mod history;
 mod history_filter;
@@ -3805,9 +3806,11 @@ impl App {
                     self.hist.copy = Some(url);
                 }
             }
-            MessageAction::CopyCurl => self
-                .backend
-                .flow_copy(vec![id], crate::client::CopyAs::Curl),
+            MessageAction::CopyCurl => self.backend.flow_copy(
+                vec![id],
+                crate::client::CopyAs::Curl,
+                self.hist.copy_credentials,
+            ),
         }
     }
 

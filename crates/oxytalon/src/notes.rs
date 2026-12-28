@@ -10,6 +10,7 @@ use oxytalon_api::{Client, notebook, pb};
 use oxytalon_model::{Error, ErrorCode};
 use serde_json::{Map, Value, json};
 
+use super::hidden::{Credentials, told_json};
 use super::{Output, clip, st};
 
 #[derive(Args, Clone, Default)]
@@ -117,6 +118,8 @@ pub(crate) enum NotesCmd {
         /// The file to write on this machine; `-` for stdout.
         #[arg(long, value_name = "FILE")]
         out: PathBuf,
+        #[command(flatten)]
+        credentials: Credentials,
     },
 }
 
@@ -389,13 +392,21 @@ pub(crate) async fn notes(cmd: NotesCmd, c: &mut Client, out: &Output) -> Result
             let v = read(c.delete_note(req(&json!({ "id": id }))).await)?;
             out.ok(&v, || format!("deleted note {}", row(&v).trim_start()));
         }
-        NotesCmd::Export { filter, out: file } => {
+        NotesCmd::Export {
+            filter,
+            out: file,
+            credentials,
+        } => {
+            let mut spec = filter.json();
+            spec["include_credentials"] = json!(credentials.include);
             if is_stdio(&file) {
-                let v = read(c.export_notes(req(&filter.json())).await)?;
+                let v = read(c.export_notes(req(&spec)).await)?;
+                told_json(&v);
                 print!("{}", text(&v["content"]));
                 return Ok(());
             }
-            let v = notebook::export(c, filter.json(), &file).await?;
+            let v = notebook::export(c, spec, &file).await?;
+            told_json(&v);
             out.ok(&v, || {
                 let done = format!("exported {} notes to {}", v["notes"], file.display());
                 match v["directory"].as_str() {

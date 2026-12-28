@@ -6,6 +6,7 @@ use oxytalon_api::{Client, pb};
 use oxytalon_model::Error;
 use serde_json::{Value, json};
 
+use super::hidden::{Credentials, told_json};
 use super::{Output, st};
 
 pub(crate) async fn proof(
@@ -13,17 +14,19 @@ pub(crate) async fn proof(
     out: &Output,
     id: i64,
     format: &str,
-    redact: bool,
+    credentials: Credentials,
 ) -> Result<(), Error> {
     let r = c
         .get_finding_proof(pb::FindingsJsonRequest {
-            json: json!({ "finding_id": id, "redact": redact }).to_string(),
+            json: json!({ "finding_id": id, "include_credentials": credentials.include })
+                .to_string(),
         })
         .await
         .map_err(st)?
         .into_inner();
     let v: Value =
         serde_json::from_str(&r.json).map_err(|e| Error::internal(format!("bad reply: {e}")))?;
+    told_json(&v);
     match format {
         "raw" | "curl" => {
             let key = if format == "raw" { "raw" } else { "curl" };
@@ -79,7 +82,7 @@ fn text(v: &Value) -> String {
             q["method"].as_str().unwrap_or(""),
             q["url"].as_str().unwrap_or(""),
             if q["redacted"].as_bool() == Some(true) {
-                "; credentials redacted"
+                "; credentials hidden, --include-credentials shows them"
             } else {
                 ""
             },
@@ -186,16 +189,20 @@ pub(crate) async fn attachment(
     out: &Output,
     id: i64,
     file: &str,
+    credentials: Credentials,
 ) -> Result<(), Error> {
     let r = c
         .get_finding_attachment(pb::FindingsJsonRequest {
-            json: json!({ "id": id }).to_string(),
+            json: json!({ "id": id, "include_credentials": credentials.include }).to_string(),
         })
         .await
         .map_err(st)?
         .into_inner();
     let v: Value =
         serde_json::from_str(&r.json).map_err(|e| Error::internal(format!("bad reply: {e}")))?;
+    for n in v["notes"].as_array().into_iter().flatten() {
+        eprintln!("note: {}", n.as_str().unwrap_or_default());
+    }
     let bytes =
         oxytalon_codec::text::base64_decode(v["data"].as_str().unwrap_or("").as_bytes(), false)
             .map_err(|e| Error::internal(format!("bad attachment data: {e:?}")))?

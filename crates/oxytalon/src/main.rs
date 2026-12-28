@@ -39,6 +39,7 @@ mod ext;
 mod fuzz;
 mod grep;
 mod grpc;
+mod hidden;
 mod highlight;
 mod import;
 mod intercept_rules;
@@ -80,6 +81,8 @@ mod vuln_feed;
 mod wordlists;
 mod workflow;
 mod ws;
+
+use hidden::Credentials;
 
 #[derive(Parser)]
 #[command(
@@ -785,10 +788,8 @@ enum FindingsCmd {
         /// curl command) or `json`.
         #[arg(long, default_value = "text", value_parser = ["text", "raw", "curl", "json"])]
         format: String,
-        /// Hide credentials (cookie values, Authorization, recognised
-        /// secrets), for sharing.
-        #[arg(long)]
-        redact: bool,
+        #[command(flatten)]
+        credentials: Credentials,
     },
     /// The attachments of a finding (screenshots a workflow stored).
     Attachments { id: i64 },
@@ -798,6 +799,8 @@ enum FindingsCmd {
         id: i64,
         #[arg(long)]
         out: String,
+        #[command(flatten)]
+        credentials: Credentials,
     },
 }
 
@@ -1358,12 +1361,15 @@ enum FlowsCmd {
         /// response header, req:NAME for a request header. Repeatable (8).
         #[arg(long = "header", value_name = "NAME")]
         headers: Vec<String>,
+        #[command(flatten)]
+        credentials: Credentials,
     },
     /// Show one flow. Heads and bodies are cut at --max-bytes.
     Show {
         id: i64,
         /// Write exactly the captured bytes of one message (head and body) to
-        /// stdout, uncut, for piping into other tools.
+        /// stdout, uncut, for piping into other tools. Nothing is hidden in
+        /// them.
         #[arg(long, value_enum)]
         raw: Option<RawPart>,
         /// Cap per head and body in the normal view (at most 524288).
@@ -1374,6 +1380,8 @@ enum FlowsCmd {
         /// the original head followed by the decoded body.
         #[arg(long)]
         decoded: bool,
+        #[command(flatten)]
+        credentials: Credentials,
     },
     /// Find text or a regex in stored flows' heads and bodies and print
     /// each match with the bytes around it (bodies decoded unless --raw):
@@ -1524,9 +1532,14 @@ enum CaCmd {
         #[arg(long)]
         out: Option<PathBuf>,
         /// Also export the CA private key (PKCS#8 PEM) to this new file,
-        /// created owner-only. Audited (by certificate hash).
+        /// created owner-only. Audited (by certificate hash). Needs --yes:
+        /// who has the key can read and change the traffic of every browser
+        /// that trusts the CA.
         #[arg(long, value_name = "FILE")]
         key_out: Option<PathBuf>,
+        /// Confirm the export of the private key.
+        #[arg(long, requires = "key_out")]
+        yes: bool,
     },
     /// Use an existing CA instead of the project's own. Managed browsers
     /// must be relaunched afterwards (the leaf key changes too).
@@ -2590,12 +2603,22 @@ waiting for the browser to exit..."
                 .into_inner();
             out.ok(&ca_info_json(&i), || ca_info_text(&i));
         }
-        Command::Ca(CaCmd::Export { out: file, key_out }) => {
+        Command::Ca(CaCmd::Export {
+            out: file,
+            key_out,
+            yes,
+        }) => {
+            if key_out.is_some() && !yes {
+                return Err(Error::invalid(
+                    "who has the CA's private key can read and change the traffic of every \
+                     browser that trusts it: add --yes to export it",
+                ));
+            }
             let mut c = client().await?;
             let pem = match &key_out {
                 Some(key_path) => {
                     let r = c
-                        .export_ca_key(pb::ExportCaKeyRequest {})
+                        .export_ca_key(pb::ExportCaKeyRequest { confirm: yes })
                         .await
                         .map_err(st)?
                         .into_inner();
@@ -2717,6 +2740,7 @@ waiting for the browser to exit..."
             oldest_first,
             sort,
             headers,
+            credentials,
         }) => {
             let mut c = client().await?;
             let r = c
@@ -2728,10 +2752,12 @@ waiting for the browser to exit..."
                     headers,
                     sort,
                     by_id: false,
+                    hide_credentials: !credentials.include,
                 })
                 .await
                 .map_err(st)?
                 .into_inner();
+            hidden::told(r.hidden.as_ref());
             out.ok(&r, || human_flows(&r));
         }
         Command::Flows(FlowsCmd::Show {
@@ -2748,20 +2774,22 @@ waiting for the browser to exit..."
             raw: None,
             max_bytes,
             decoded,
+            credentials,
         }) => {
             let mut c = client().await?;
-            let f = c
+            let r = c
                 .get_flow(pb::GetFlowRequest {
                     id,
                     max_bytes,
                     offset: 0,
                     decoded,
+                    hide_credentials: !credentials.include,
                 })
                 .await
                 .map_err(st)?
-                .into_inner()
-                .flow
-                .unwrap_or_default();
+                .into_inner();
+            hidden::told(r.hidden.as_ref());
+            let f = r.flow.unwrap_or_default();
             out.ok(&f, || human_flow(&f));
         }
         Command::Flows(FlowsCmd::Mark {
@@ -3609,8 +3637,16 @@ async fn findings(cmd: FindingsCmd, c: &mut Client, out: &Output) -> Result<(), 
             retest::retest(c, out, ids, filter, opts).await?;
         }
         FindingsCmd::Attachments { id } => proof::attachments(c, out, id).await?,
-        FindingsCmd::Attachment { id, out: file } => proof::attachment(c, out, id, &file).await?,
-        FindingsCmd::Proof { id, format, redact } => {
+        FindingsCmd::Attachment {
+            id,
+            out: file,
+            credentials,
+        } => proof::attachment(c, out, id, &file, credentials).await?,
+        FindingsCmd::Proof {
+            id,
+            format,
+            credentials,
+        } => {
             let out = if format == "json" {
                 &Output {
                     json: true,
@@ -3619,7 +3655,7 @@ async fn findings(cmd: FindingsCmd, c: &mut Client, out: &Output) -> Result<(), 
             } else {
                 out
             };
-            proof::proof(c, out, id, &format, redact).await?;
+            proof::proof(c, out, id, &format, credentials).await?;
         }
     }
     Ok(())
@@ -5002,6 +5038,7 @@ async fn write_raw(c: &mut Client, id: i64, part: RawPart, decoded: bool) -> Res
                     offset,
                     // Decoding is only needed for the body.
                     decoded: decoded && body,
+                    hide_credentials: false,
                 })
                 .await
                 .map_err(st)?
@@ -5723,6 +5760,7 @@ mod tests {
     #[test]
     fn human_flow_views() {
         let r = pb::QueryFlowsReply {
+            hidden: None,
             flows: vec![pb::FlowSummary {
                 id: 7,
                 scheme: "https".into(),

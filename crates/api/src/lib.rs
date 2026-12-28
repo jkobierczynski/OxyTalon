@@ -861,7 +861,9 @@ impl OxyTalon for Service {
         req: Request<pb::ExportCaKeyRequest>,
     ) -> Result<Response<pb::ExportCaKeyReply>, Status> {
         let actor = self.actor(&req);
-        let (cert_pem, key_pem) = blocking(&self.engine, move |e| e.export_ca_key(&actor)).await?;
+        let confirmed = req.into_inner().confirm;
+        let (cert_pem, key_pem) =
+            blocking(&self.engine, move |e| e.export_ca_key(&actor, confirmed)).await?;
         Ok(Response::new(pb::ExportCaKeyReply { cert_pem, key_pem }))
     }
 
@@ -1058,8 +1060,8 @@ impl OxyTalon for Service {
         req: Request<pb::QueryFlowsRequest>,
     ) -> Result<Response<pb::QueryFlowsReply>, Status> {
         let r = req.into_inner();
-        let page = blocking(&self.engine, move |e| {
-            e.list_flows(&oxytalon_core::FlowListing {
+        let (page, hidden) = blocking(&self.engine, move |e| {
+            let mut page = e.list_flows(&oxytalon_core::FlowListing {
                 query: &r.query,
                 limit: r.limit as usize,
                 after: r.after_id,
@@ -1067,10 +1069,14 @@ impl OxyTalon for Service {
                 headers: &r.headers,
                 sort: &r.sort,
                 by_id: r.by_id,
-            })
+            })?;
+            let hidden = r.hide_credentials.then(|| e.hide_in_flows(&mut page.flows));
+            Ok((page, hidden))
         })
         .await?;
-        Ok(Response::new(convert::flow_page_to_pb(page)))
+        let mut reply = convert::flow_page_to_pb(page);
+        reply.hidden = hidden.map(convert::hidden_to_pb);
+        Ok(Response::new(reply))
     }
 
     async fn get_flow(
@@ -1078,12 +1084,18 @@ impl OxyTalon for Service {
         req: Request<pb::GetFlowRequest>,
     ) -> Result<Response<pb::GetFlowReply>, Status> {
         let r = req.into_inner();
-        let flow = blocking(&self.engine, move |e| {
-            e.get_flow_view(r.id, r.max_bytes as usize, r.offset, r.decoded)
+        let (flow, hidden) = blocking(&self.engine, move |e| {
+            let max = r.max_bytes as usize;
+            if r.hide_credentials {
+                let (f, h) = e.get_flow_hidden(r.id, max, r.offset, r.decoded)?;
+                return Ok((f, Some(h)));
+            }
+            Ok((e.get_flow_view(r.id, max, r.offset, r.decoded)?, None))
         })
         .await?;
         Ok(Response::new(pb::GetFlowReply {
             flow: Some(convert::flow_detail_to_pb(flow)),
+            hidden: hidden.map(convert::hidden_to_pb),
         }))
     }
 
@@ -3400,10 +3412,12 @@ impl OxyTalon for Service {
     ) -> Result<Response<pb::OrganizerExportReply>, Status> {
         let spec: oxytalon_core::organizer::ExportSpec =
             from_json(&req.into_inner().spec_json, "export")?;
-        let (content, items) = blocking(&self.engine, move |e| e.organizer_export(&spec)).await?;
+        let (content, items, hidden) =
+            blocking(&self.engine, move |e| e.organizer_export(&spec)).await?;
         Ok(Response::new(pb::OrganizerExportReply {
             content,
             items: items as u64,
+            hidden: hidden.map(convert::hidden_to_pb),
         }))
     }
 
@@ -6152,6 +6166,7 @@ mod tests {
                 max_bytes: 0,
                 offset: 0,
                 decoded: false,
+                hide_credentials: false,
             })
             .await
             .unwrap()
@@ -6171,6 +6186,7 @@ mod tests {
                 max_bytes: 1 << 30,
                 offset: body.data.len() as u64,
                 decoded: false,
+                hide_credentials: false,
             })
             .await
             .unwrap()

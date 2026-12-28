@@ -88,7 +88,7 @@ oxytalon intercept rules edits --content-length off --newlines on</pre>
 <h2 id="ca">25.2 The project CA</h2>
 <p>Each project has its own CA (<a href="index.html#start">chapter 4</a>). You can export it together with its key, use a CA you already have, or start over:</p>
 <pre>oxytalon ca show                                     <span class="c"># subject, SHA-256, validity, generated or imported</span>
-oxytalon ca export --out ca.pem --key-out ca.key     <span class="c"># the key file is created new and owner-only</span>
+oxytalon ca export --out ca.pem --key-out ca.key --yes   <span class="c"># the key file is created new and owner-only</span>
 oxytalon ca import --cert corp-ca.pem --key corp-ca.key
 oxytalon ca regenerate --yes</pre>
 <ul>
@@ -212,6 +212,16 @@ oxytalon pipe run jq --flow 42 --response</pre>
 <h2 id="settings-desktop">25.12 Desktop and agents</h2>
 <p><strong>Proxy &gt; Settings</strong> has a section for each of the above: interception rules (also <strong>Rules…</strong> on the Intercept toolbar), edited messages in the queue, the CA certificate (export with key, import from files, regenerate with a second click), proxy listeners (edit as a draft, save, start and stop per row), history logging, response modification (risky rows in amber, confirmed on save), HTTP version and connections, PwnFox containers, network settings (hostname overrides, upstream proxies, TLS pass-through, client certificates), external tools and defaults for new projects. Above them, <strong>Start proxy</strong> / <strong>Stop proxy</strong>.</p>
 <p>Agents can read every setting (<code>intercept_rules_list</code>, <code>ca_info</code>, <code>proxy_listeners_list</code>, <code>proxy_logging_show</code>, <code>response_mods_show</code>, <code>proxy_connection_show</code>, <code>project_defaults_show</code>, <code>network_settings</code>, <code>rule_presets_list</code>, <code>proxy_pwnfox_show</code>, <code>pipes_list</code>) and change interception rules with approval (<code>intercept_rules_set</code>); everything else here is for people only.</p>
+
+<h2 id="hidden">25.13 Credentials in exports</h2>
+<p>What OxyTalon writes for use elsewhere has its credentials hidden, as <code>password=[redacted, 12 chars]</code>: the exports of search, notes, Organizer and Logger, <code>flows query</code>, <code>show</code> and <code>grep</code>, <code>findings proof</code> and <code>attachment</code>, and what you copy or save from History. <code>--include-credentials</code>, or <strong>Include credentials</strong> in the desktop app, includes them. Reports always hide them.</p>
+<ul>
+<li>A credential is recognised because the project stores it (also URL-encoded, in Base64, JSON or HTML), because a name says so (<code>Cookie</code>, <code>Authorization</code>, <code>X-Api-Key</code>, <code>password=</code>), or because it looks like one (a JWT, a cloud key, a private key).</li>
+<li><strong>This prevents accidents, it is no guarantee.</strong> A credential the project doesn't store, under an ordinary name, that looks like ordinary text is not found; a stored one shorter than 8 characters only by its name. Read what you share.</li>
+<li>Pictures can't be searched: exports with pictures say that you have to look at them. <code>flows show --raw</code> gives exactly the captured bytes. A gzip body with a credential in it is written decoded.</li>
+<li>The screens of the desktop app, <code>flows tail</code>, <code>search find</code> and what agents read of flows show credentials as they are.</li>
+<li>The CA's private key leaves the project only with a second confirmation (<code>--yes</code>, or a second click).</li>
+</ul>
 
 <div class="pager"><a href="logger.html">← Logger</a><a href="tools.html">Next: Transform tags &amp; Auth workbench →</a></div>
 </main>

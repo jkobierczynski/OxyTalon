@@ -295,6 +295,74 @@ impl SecretLookup {
     }
 }
 
+/// Finds the stored secrets in bytes; see [`Engine::secret_finder`].
+pub(crate) struct SecretFinder {
+    re: Option<regex::bytes::Regex>,
+    /// Every stored secret could be read.
+    pub(crate) complete: bool,
+}
+
+impl SecretFinder {
+    pub(crate) fn new(values: Vec<String>, complete: bool) -> Self {
+        let mut forms: Vec<String> = values
+            .iter()
+            .filter(|v| v.len() >= MIN_MATCH)
+            .flat_map(|v| written(v))
+            .collect();
+        // The longest first: one value may begin another.
+        forms.sort_by(|a, b| b.len().cmp(&a.len()).then_with(|| a.cmp(b)));
+        forms.dedup();
+        if forms.is_empty() {
+            return Self { re: None, complete };
+        }
+        let any: Vec<String> = forms.iter().map(|f| regex::escape(f)).collect();
+        let re = regex::bytes::RegexBuilder::new(&any.join("|"))
+            .size_limit(256 << 20)
+            .build();
+        if let Err(e) = &re {
+            tracing::warn!("stored secrets cannot be looked for: {e}");
+        }
+        Self {
+            complete: complete && re.is_ok(),
+            re: re.ok(),
+        }
+    }
+
+    pub(crate) fn ranges(&self, bytes: &[u8]) -> Vec<std::ops::Range<usize>> {
+        let Some(re) = &self.re else {
+            return Vec::new();
+        };
+        re.find_iter(bytes).map(|m| m.range()).collect()
+    }
+}
+
+/// The ways a value is written in a message or a report: as it is, encoded
+/// for a URL, inside JSON or HTML, and in Base64.
+fn written(v: &str) -> Vec<String> {
+    use base64::Engine as _;
+    use base64::engine::general_purpose::{STANDARD_NO_PAD, URL_SAFE_NO_PAD};
+    let url = oxytalon_active::encode::form_encode(v);
+    let json = serde_json::Value::from(v).to_string();
+    let html = v
+        .replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
+        .replace('"', "&quot;");
+    let mut all = vec![
+        url.replace('+', "%20"),
+        url,
+        json[1..json.len() - 1].to_string(),
+        html.replace('\'', "&#39;"),
+        html,
+        STANDARD_NO_PAD.encode(v),
+        URL_SAFE_NO_PAD.encode(v),
+        v.to_string(),
+    ];
+    all.sort();
+    all.dedup();
+    all
+}
+
 const PEM: &str = "-----BEGIN";
 
 /// An extension's setting is stored as JSON; what it stands for is compared.
@@ -532,6 +600,45 @@ impl Engine {
             }
         };
         SecretLookup { values }
+    }
+
+    /// What finds the project's stored secrets in a text, for
+    /// [`crate::hide`]: credentials, and the cookies, variables and macro
+    /// logins of session profiles.
+    pub(crate) fn secret_finder(&self) -> SecretFinder {
+        let held = match self.held() {
+            Ok(list) => list,
+            Err(e) => {
+                tracing::warn!("stored secrets cannot be read: {e}");
+                return SecretFinder {
+                    re: None,
+                    complete: false,
+                };
+            }
+        };
+        let mut complete = true;
+        let mut values = Vec::new();
+        for h in held {
+            match h.value {
+                Value::Is(v) => values.push(v),
+                Value::Unreadable => complete = false,
+                Value::Many => {}
+            }
+        }
+        for p in self.list_sessions().unwrap_or_default() {
+            let cookies = p.state.jar.cookies.into_iter().map(|c| (c.name, c.value));
+            let vars = p.state.vars.into_iter().map(|(name, v)| (name, v.value));
+            values.extend(
+                cookies
+                    .chain(vars)
+                    .filter(|(name, v)| crate::hide::like_credential(name, v))
+                    .map(|(_, v)| v),
+            );
+            for step in p.config.macros.iter().flat_map(|m| &m.steps) {
+                values.extend(crate::hide::named_values(&step.request));
+            }
+        }
+        SecretFinder::new(values, complete)
     }
 
     /// Whether `value` is, whole, a stored secret. For several texts use

@@ -130,7 +130,13 @@ async fn a_running_proxy_signs_with_an_imported_and_then_a_regenerated_ca() {
     assert_eq!(chain[1], fresh.cert_der().as_ref());
 
     // The export hands back the CA in use with its key.
-    let (cert_pem, key_pem) = e.export_ca_key(&me()).unwrap();
+    let e1 = e.export_ca_key(&me(), false).unwrap_err();
+    assert_eq!(
+        e1.code,
+        ErrorCode::InvalidArgument,
+        "not without a confirmation"
+    );
+    let (cert_pem, key_pem) = e.export_ca_key(&me(), true).unwrap();
     assert_eq!(cert_pem, fresh.cert_pem());
     assert!(key_pem.starts_with("-----BEGIN PRIVATE KEY-----"));
 
@@ -157,7 +163,7 @@ async fn agents_cannot_touch_the_ca_and_bad_imports_change_nothing() {
     let before = e.ca_info().unwrap();
     let (cert, key) = outside_ca();
     for err in [
-        e.export_ca_key(&agent()).map(|_| ()).unwrap_err(),
+        e.export_ca_key(&agent(), true).map(|_| ()).unwrap_err(),
         e.import_ca(&agent(), &cert, &key).map(|_| ()).unwrap_err(),
         e.regenerate_ca(&agent()).map(|_| ()).unwrap_err(),
     ] {

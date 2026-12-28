@@ -5,6 +5,7 @@ use clap::Args;
 use oxytalon_api::{Client, pb};
 use oxytalon_model::Error;
 
+use super::hidden::Credentials;
 use super::{Output, st};
 
 #[derive(Args)]
@@ -54,6 +55,8 @@ pub(crate) struct GrepArgs {
     /// Bytes of each match (default 4096, at most 65536).
     #[arg(long, default_value_t = 0, hide_default_value = true)]
     max_match_bytes: u32,
+    #[command(flatten)]
+    credentials: Credentials,
 }
 
 pub(crate) async fn grep(a: GrepArgs, c: &mut Client, out: &Output) -> Result<(), Error> {
@@ -79,10 +82,12 @@ pub(crate) async fn grep(a: GrepArgs, c: &mut Client, out: &Output) -> Result<()
             skip: a.skip,
             max_match_bytes: a.max_match_bytes,
             group,
+            hide_credentials: !a.credentials.include,
         })
         .await
         .map_err(st)?
         .into_inner();
+    super::hidden::told(r.hidden.as_ref());
     out.ok(&r, || human(&r, group > 0));
     Ok(())
 }

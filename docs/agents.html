@@ -269,7 +269,7 @@ mcp_servers:
 <tr><td><code>finding_add</code></td><td>change</td><td>Record a finding the scanners did not raise, from a flow that shows it: title, severity, evidence quoted from the flow, steps. An agent can call it at most <code>likely</code>; confirming is for a person. Sends nothing.</td></tr>
 <tr><td><code>finding_edit</code></td><td>change</td><td>Change a finding written by hand (not a scanner's). Always asks a person.</td></tr>
 <tr><td><code>findings_diff</code></td><td>read</td><td>Scan-to-scan diff: which findings the later scan saw again (still present), which are new, which the later scan did not see again (not_seen: not a sign it was fixed, the later scan may not have reached it; left open so the retest is on you)…</td></tr>
-<tr><td><code>finding_proof</code></td><td>read</td><td>How to reproduce a finding by hand: the request (raw and curl), what the response must show, the control, the last verification; <code>redact</code> hides credentials. Sends nothing.</td></tr>
+<tr><td><code>finding_proof</code></td><td>read</td><td>How to reproduce a finding by hand: the request (raw and curl), what the response must show, the control, the last verification; credentials are hidden unless <code>include_credentials</code> asks for them. Sends nothing.</td></tr>
 <tr><td><code>retest_start</code></td><td><strong>send</strong></td><td>A <code>retest</code> job over findings by id or filter: each proof re-run with fresh canaries and controls, or an active finding with no proof re-checked by re-running the rule that found it, or the request resent and checked; still present, not reproduced or inconclusive. <code>mark_fixed</code> and <code>allow_unsafe</code> are named in the approval.</td></tr>
 <tr><td><code>suppress_rules_list</code></td><td>read</td><td>The project's suppression rules, in order (the first match wins).</td></tr>
 <tr><td><code>suppress_rules_test</code></td><td>read</td><td>What the saved rules, or rules given, match among stored findings; saves nothing.</td></tr>
@@ -289,7 +289,7 @@ mcp_servers:
 <tr><td><code>organizer_get</code></td><td>read</td><td>One item with its full note log</td></tr>
 <tr><td><code>organizer_overview</code></td><td>read</td><td>Collections, tags and linked values, each with its item count</td></tr>
 <tr><td><code>organizer_compare</code></td><td>read</td><td>The Comparer on saved items: each item's response against the first item's</td></tr>
-<tr><td><code>organizer_export</code></td><td>read</td><td>A collection (or filtered items) as Markdown or JSON, cut at 16&nbsp;KiB for the agent</td></tr>
+<tr><td><code>organizer_export</code></td><td>read</td><td>A collection (or filtered items) as Markdown or JSON, cut at 16&nbsp;KiB for the agent; credentials are hidden unless <code>include_credentials</code> asks for them</td></tr>
 <tr><th colspan="3">Notes</th></tr>
 <tr><td><code>notes_list</code></td><td>read</td><td>Notes, last changed first, by folder, text or what they mention (<code>flow:12</code>)</td></tr>
 <tr><td><code>note_get</code></td><td>read</td><td>One note with its revision, what it refers to and which notes refer to it</td></tr>

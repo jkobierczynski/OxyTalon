@@ -79,6 +79,7 @@ impl Default for NewColumn {
 struct ExportForm {
     path: String,
     jsonl: bool,
+    credentials: bool,
 }
 
 #[derive(Default)]
@@ -393,7 +394,11 @@ impl App {
                             } else {
                                 " (more match than an export holds)"
                             };
-                            (true, format!("Wrote {} rows to {path}{more}.", v["rows"]))
+                            let hidden = super::hidden::said_json(&v);
+                            (
+                                true,
+                                format!("Wrote {} rows to {path}{more}{hidden}.", v["rows"]),
+                            )
                         }
                         Err(e) => {
                             let why = format!("{path}: {e}");
@@ -503,6 +508,7 @@ impl App {
                 t.export = Some(ExportForm {
                     path: path.display().to_string(),
                     jsonl: false,
+                    credentials: false,
                 });
             }
             if ui.button("Reload").clicked() {
@@ -724,6 +730,7 @@ impl App {
                         .desired_width(crate::panes::z(360.0)),
                 );
             });
+            super::hidden::switch(ui, &mut form.credentials);
             ui.label(RichText::new("On this machine; an existing file is replaced.").weak());
             if let Some((false, e)) = &t.status {
                 ui.label(RichText::new(e).color(RED));
@@ -756,6 +763,7 @@ impl App {
                     "columns": t.columns,
                     "format": if form.jsonl { "jsonl" } else { "csv" },
                     "max": EXPORT_MAX,
+                    "include_credentials": form.credentials,
                 });
                 t.status = None;
                 self.log_table_ask(Ask::Export, LoggerCall::Export, req);

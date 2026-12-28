@@ -246,6 +246,7 @@ struct CollectForm {
 struct ExportForm {
     folder: String,
     path: String,
+    credentials: bool,
 }
 
 /// What is asked once per thing shown: its marks (a flow's) and its notes.
@@ -512,9 +513,10 @@ impl App {
                         None => String::new(),
                     };
                     format!(
-                        "{} notes written to {}{pictures}",
+                        "{} notes written to {}{pictures}{}",
                         v["notes"],
-                        path.display()
+                        path.display(),
+                        super::hidden::said_json(&v)
                     )
                 }
                 Err(e) => format!("no notes written to {}: {e}", path.display()),
@@ -646,6 +648,7 @@ impl App {
             {
                 self.notes.export = Some(ExportForm {
                     folder: String::new(),
+                    credentials: false,
                     path: crate::config::default_export_path("notes.md")
                         .display()
                         .to_string(),
@@ -1226,6 +1229,7 @@ impl App {
                     ui.add(egui::TextEdit::singleline(&mut f.path).desired_width(z(360.0)));
                     ui.end_row();
                 });
+                super::hidden::switch(ui, &mut f.credentials);
                 ui.label(
                     RichText::new(
                         "On this machine; an existing file is replaced. Pictures go in a \
@@ -1249,10 +1253,8 @@ impl App {
             if go == Some(true) {
                 let folder = Some(f.folder.trim()).filter(|f| !f.is_empty());
                 let path = PathBuf::from(f.path.trim());
-                self.notes.export_rx = Some((
-                    path.clone(),
-                    self.backend.export_notes(json!({ "folder": folder }), path),
-                ));
+                let spec = json!({ "folder": folder, "include_credentials": f.credentials });
+                self.notes.export_rx = Some((path.clone(), self.backend.export_notes(spec, path)));
             }
             if go.is_some() {
                 self.notes.export = None;

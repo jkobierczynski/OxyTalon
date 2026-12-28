@@ -785,7 +785,7 @@ async fn an_agent_works_under_supervision() {
         assert_eq!(m.err("retest_start", json!({}))["code"], "invalid_argument");
 
         // --- Proof: how to reproduce a finding, nothing sent.
-        let pr = m.ok("finding_proof", json!({ "finding_id": fid, "redact": true }));
+        let pr = m.ok("finding_proof", json!({ "finding_id": fid }));
         assert_eq!(pr["finding_id"], fid, "{pr}");
         assert!(pr["look_for"].is_string(), "{pr}");
         assert_eq!(pr["request"]["redacted"], true, "{pr}");
@@ -2467,7 +2467,12 @@ async fn a_person_and_an_agent_organize_evidence() {
         let md = oxy_raw(&p, &d, &["organizer", "export", "orders"]);
         let md = String::from_utf8(md).unwrap();
         assert!(md.starts_with("# orders\n"), "{md}");
-        assert!(md.contains("Cookie: user=bob"), "{md}");
+        assert!(md.contains("Cookie: user=[redacted, 3 chars]"), "{md}");
+        let v = m.ok("organizer_export", json!({ "collection": "orders" }));
+        let md = v["content"].as_str().unwrap();
+        assert!(!md.contains("user=bob") && v["credentials_hidden"].as_u64() > Some(0), "{v}");
+        let all = json!({ "collection": "orders", "include_credentials": true });
+        assert!(m.ok("organizer_export", all)["content"].as_str().unwrap().contains("user=bob"));
         let file = d.join("orders.json");
         let v = ok(&[
             "organizer", "export", "orders", "--format", "json", "-o", file.to_str().unwrap(),

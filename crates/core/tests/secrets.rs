@@ -292,7 +292,7 @@ fn a_text_is_told_to_be_a_stored_secret() {
     assert!(names("admin").is_empty());
 
     // The CA's keys are known too.
-    let (_, ca_key) = lab.e.export_ca_key(&me()).unwrap();
+    let (_, ca_key) = lab.e.export_ca_key(&me(), true).unwrap();
     assert_eq!(names(&ca_key), ["ca/project/ca_key"]);
 }
 
@@ -483,7 +483,7 @@ fn with_login(p: &Path, key: &Path) -> (Arc<Engine>, String) {
         value: Some(VAR.into()),
     };
     e.change_session(&me(), "alice", set).unwrap();
-    let (_, ca_key) = e.export_ca_key(&me()).unwrap();
+    let (_, ca_key) = e.export_ca_key(&me(), true).unwrap();
     (e, line(&ca_key))
 }
 
@@ -502,7 +502,7 @@ fn the_keys_of_the_ca_are_in_no_file() {
     assert_eq!(e.ca_info().unwrap(), ca);
     let new = e.regenerate_ca(&me()).unwrap();
     assert_ne!(new.sha256, ca.sha256);
-    let (_, new_key) = e.export_ca_key(&me()).unwrap();
+    let (_, new_key) = e.export_ca_key(&me(), true).unwrap();
     closed(e);
     let e = with_key(&p, &key);
     assert_eq!(e.ca_info().unwrap(), new);
@@ -1100,4 +1100,299 @@ fn a_reader_never_meets_half_a_change_of_key() {
         done.store(true, Relaxed);
         assert!(reader.join().unwrap() > 0);
     });
+}
+
+const COOKIE: &str = "planted-cookie-9f3c";
+const LOGIN: &str = "planted-login-4711";
+
+/// Every stored secret, in traffic, in a note, in a finding and in an
+/// Organizer item, each under a name that says nothing. No export has one,
+/// and each has all of them when they are asked for.
+#[tokio::test]
+async fn no_export_has_a_stored_secret_unless_it_is_asked_for() {
+    use base64::Engine as _;
+    use oxytalon_core::agent::{Action, Outcome, Performed};
+    use oxytalon_core::jobs::JobSource;
+    use oxytalon_model::{CapturedMessage, HttpVersion, NewFlow, Scheme};
+    use serde_json::{Value, json};
+
+    fn from<T: serde::de::DeserializeOwned>(v: Value) -> T {
+        serde_json::from_value(v).unwrap()
+    }
+
+    let lab = Lab::new();
+    let e = &lab.e;
+    // One that is no word, as a session's id is: words are left alone.
+    let code = "planted-variable-c0de";
+    let set = SessionChange::SetVariable {
+        name: "id".into(),
+        value: Some(code.into()),
+    };
+    e.change_session(&me(), "alice", set).unwrap();
+    let login = SessionChange::AddMacro {
+        name: "login".into(),
+        trigger: oxytalon_session::Trigger::Manual,
+        steps: vec![JobSource::Raw {
+            url: "https://app.acme.test/login".into(),
+            request: format!(
+                "POST /login HTTP/1.1\r\nHost: app.acme.test\r\n\
+                 Content-Type: application/x-www-form-urlencoded\r\n\
+                 Content-Length: 40\r\n\r\nuser=a&password={LOGIN}"
+            )
+            .into_bytes(),
+            sni: None,
+            http_version: None,
+        }],
+        extract: Vec::new(),
+    };
+    e.change_session(&me(), "alice", login).unwrap();
+    let (_, ca_key) = e.export_ca_key(&me(), true).unwrap();
+    let ca_line = line(&ca_key);
+
+    let message = |head: String, body: Vec<u8>| CapturedMessage {
+        head: head.into_bytes(),
+        body,
+        body_truncated: false,
+        trailers: Vec::new(),
+    };
+    let flow = |target: String, head: String, body: String, answer: Vec<u8>| NewFlow {
+        origin: Origin::Proxy,
+        scheme: Scheme::Https,
+        host: "app.acme.test".into(),
+        port: 443,
+        ip: Some("93.184.216.34".parse().unwrap()),
+        http_version: HttpVersion::Http11,
+        method: "POST".into(),
+        request: message(
+            format!("POST {target} HTTP/1.1\r\nHost: app.acme.test\r\n{head}\r\n"),
+            body.into_bytes(),
+        ),
+        target,
+        response: Some(message(
+            "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Encoding: gzip\r\n\r\n".into(),
+            answer,
+        )),
+        status: Some(200),
+        started_ms: 1_798_000_000_000,
+        ttfb_ms: Some(1),
+        duration_ms: Some(2),
+        tls: None,
+        error: None,
+        original_request: None,
+        original_response: None,
+        hooks: Vec::new(),
+    };
+    let gzip = |s: &str| oxytalon_http::stored::gzip(s.as_bytes());
+    // The jar takes its cookie from traffic.
+    let seed = flow(
+        "/".into(),
+        format!("Cookie: a={COOKIE}\r\n"),
+        String::new(),
+        gzip("hi"),
+    );
+    let seed = e.record_flow(seed).unwrap().0;
+    e.change_session(&me(), "alice", SessionChange::SeedJar(seed))
+        .unwrap();
+
+    let short = [PROXY, TOKEN, OAST, code, COOKIE, LOGIN];
+    let all = [&short[..], &[&lab.key_line, &ca_line]].concat();
+    let pairs = short
+        .iter()
+        .enumerate()
+        .map(|(i, v)| format!("p{i}={v}"))
+        .collect::<Vec<_>>()
+        .join("&");
+    let text = format!(
+        "{}\n{}\n{ca_key}",
+        short.map(|v| format!("found {v} here")).join("\n"),
+        lab.key
+    );
+    let id = e
+        .record_flow(flow(
+            format!("/x?{pairs}"),
+            format!("X-Note: {}\r\n", short.join(" ")),
+            text.clone(),
+            gzip(&format!("<title>{TOKEN}</title>{text}")),
+        ))
+        .unwrap()
+        .0;
+    let note =
+        json!({ "title": format!("About {TOKEN}"), "body": format!("{text}\n[[flow:{id}]]") });
+    e.add_note(&me(), &from(note)).unwrap();
+    let finding = json!({
+        "flow": id, "title": "By hand", "severity": "high",
+        "description": text, "evidence": format!("found {TOKEN} here"),
+        "steps": short,
+    });
+    let done = e
+        .perform(&me(), Action::FindingAdd(Box::new(from(finding))))
+        .await
+        .unwrap();
+    let Performed::Done(Outcome::Finding(f)) = done else {
+        panic!("a finding");
+    };
+    let attachment = {
+        let mut s = oxytalon_store::Store::open(&lab.dir.path().join("p")).unwrap();
+        s.add_finding_attachment(&oxytalon_store::attachments::NewAttachment {
+            finding_id: f.id,
+            kind: "file",
+            media_type: "text/plain",
+            bytes: text.as_bytes(),
+            caption: "",
+            flow_id: None,
+            actor: &me(),
+        })
+        .unwrap()
+        .id
+    };
+    let item = json!({ "flow_id": id, "note": text, "title": format!("item {TOKEN}") });
+    e.organizer_save(&me(), &from(item)).unwrap();
+
+    let b64 = |s: &str| {
+        let bytes = base64::engine::general_purpose::STANDARD.decode(s).unwrap();
+        String::from_utf8_lossy(&bytes).into_owned()
+    };
+    let exports = |include: bool| -> Vec<(&str, String)> {
+        let content = |v: Value| v["content"].as_str().unwrap().to_string();
+        let mut out = Vec::new();
+        for search in [
+            json!({ "text": "planted" }),
+            json!({ "text": "[a-z]+-[a-z]+-[a-z0-9]+", "mode": "regex", "group": true }),
+            json!({ "text": "", "kinds": ["header", "parameter", "cookie"] }),
+        ] {
+            let r = json!({ "search": search, "include_credentials": include });
+            out.push(("search", content(e.search_export(&from(r)).unwrap())));
+        }
+        let r = json!({
+            "search": { "text": "BEGIN PRIVATE KEY", "kinds": ["request"] },
+            "messages": true, "include_credentials": include,
+        });
+        let csv = content(e.search_export(&from(r)).unwrap());
+        let row: Vec<&str> = csv.lines().nth(1).unwrap().rsplit(',').collect();
+        out.push(("search, request", b64(row[1])));
+        out.push(("search, response", b64(row[0])));
+
+        let r = json!({ "include_credentials": include });
+        out.push(("notes", e.export_notes(&from(r)).unwrap().content));
+        for format in ["csv", "jsonl"] {
+            let r = json!({
+                "format": format, "include_credentials": include,
+                "columns": ["url", "title", "req:X-Note",
+                    { "title": "T", "part": "response.body", "regex": "found (.*) here", "group": 1 }],
+            });
+            out.push(("logger", content(e.logger_export(from(r)).unwrap())));
+        }
+        for format in ["json", "markdown"] {
+            let r = json!({ "format": format, "include_credentials": include });
+            out.push(("organizer", e.organizer_export(&from(r)).unwrap().0));
+        }
+        let r = json!({ "finding_id": f.id, "include_credentials": include });
+        out.push(("proof", e.finding_proof_json(&from(r)).unwrap().to_string()));
+        let r = json!({ "id": attachment, "include_credentials": include });
+        let a = e.finding_attachment_json(&from(r)).unwrap();
+        out.push(("attachment", b64(a["data"].as_str().unwrap())));
+
+        let mut spec = oxytalon_core::flow_search::SearchSpec {
+            ids: vec![id],
+            pattern: "[a-z]+ed-[a-z]+-".into(),
+            regex: true,
+            hide_credentials: !include,
+            ..Default::default()
+        };
+        for context in [4, 0] {
+            spec.context_bytes = context;
+            let r = e.search_flows(&spec).unwrap();
+            let bytes: Vec<u8> = r
+                .matches
+                .iter()
+                .flat_map(|m| [&m.before[..], &m.matched, &m.after, b"\n"].concat())
+                .collect();
+            out.push(("grep", String::from_utf8_lossy(&bytes).into_owned()));
+            out.push(("grep", r.flows[0].url.clone()));
+        }
+        let mut page = e.query_flows("", 0, None, false).unwrap();
+        let d = if include {
+            e.get_flow_view(id, 1 << 20, 0, true).unwrap()
+        } else {
+            e.hide_in_flows(&mut page.flows);
+            e.get_flow_hidden(id, 1 << 20, 0, true).unwrap().0
+        };
+        out.push(("flows", serde_json::to_string(&page.flows).unwrap()));
+        let r = d.response.unwrap();
+        for part in [
+            d.flow.target.as_bytes(),
+            &d.request.head.data,
+            &d.request.body.data,
+            &r.body.data,
+            &r.decoded_body.unwrap().data,
+        ] {
+            out.push(("flow", String::from_utf8_lossy(part).into_owned()));
+        }
+        out
+    };
+
+    for (what, text) in exports(false) {
+        for v in &all {
+            assert!(!text.contains(v), "{what} has {v}: {text}");
+        }
+    }
+    let shown = exports(true);
+    for v in &all {
+        assert!(shown.iter().any(|(_, t)| t.contains(v)), "{v} was planted");
+    }
+    for what in [
+        "search",
+        "search, request",
+        "notes",
+        "logger",
+        "organizer",
+        "proof",
+        "attachment",
+        "grep",
+        "flows",
+        "flow",
+    ] {
+        let has = |(w, t): &(&str, String)| *w == what && t.contains("planted-");
+        assert!(shown.iter().any(has), "{what} has them when asked");
+    }
+
+    // Reports hide them always, and no list or log has one either.
+    use oxytalon_scan::report::Format;
+    // (The log has the title of a note as a person typed it.)
+    let mut log = e.audit(1000).unwrap();
+    log.retain(|a| a.action != "note.create");
+    let mut rest = vec![
+        serde_json::to_string(&e.stored_secrets().unwrap()).unwrap(),
+        serde_json::to_string(&log).unwrap(),
+        serde_json::to_string(&e.status().unwrap()).unwrap(),
+    ];
+    for format in [Format::Markdown, Format::Html, Format::Json, Format::Sarif] {
+        let r = e
+            .report(
+                &me(),
+                format,
+                &Default::default(),
+                oxytalon_model::Tier::Refuted,
+            )
+            .unwrap();
+        assert!(r.findings > 0);
+        rest.push(r.content);
+    }
+    for text in rest {
+        for v in &all {
+            assert!(!text.contains(v), "{v} is in {text}");
+        }
+    }
+}
+
+#[test]
+fn an_export_says_when_stored_secrets_could_not_be_read() {
+    let lab = Lab::new();
+    let p = lab.dir.path().join("p");
+    let Lab { dir, keys, e, .. } = lab;
+    closed(e);
+    let e = with_key(&p, &keys.path().join("none.key"));
+    let hidden = e.hide_in_flows(&mut []);
+    assert!(hidden.notes[0].contains("cannot be read"), "{hidden:?}");
+    drop((e, dir));
 }

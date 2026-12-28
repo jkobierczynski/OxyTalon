@@ -307,6 +307,7 @@ pub fn flow_page_to_pb(p: FlowPage) -> pb::QueryFlowsReply {
     pb::QueryFlowsReply {
         flows: p.flows.into_iter().map(flow_summary_to_pb).collect(),
         next_after_id: p.next_after,
+        hidden: None,
     }
 }
 
@@ -690,6 +691,7 @@ pub fn flow_search_from_pb(
         case_sensitive: r.case_sensitive,
         parts,
         raw: r.raw,
+        hide_credentials: r.hide_credentials,
         context_bytes: r.context_bytes as usize,
         context_lines: r.context_lines as usize,
         max_matches: r.max_matches as usize,
@@ -697,6 +699,13 @@ pub fn flow_search_from_pb(
         max_match_bytes: r.max_match_bytes as usize,
         group: r.group as usize,
     })
+}
+
+pub fn hidden_to_pb(h: oxytalon_core::hide::Hidden) -> pb::HiddenCredentials {
+    pb::HiddenCredentials {
+        credentials: h.credentials,
+        notes: h.notes,
+    }
 }
 
 pub fn flow_search_to_pb(r: oxytalon_core::flow_search::SearchResult) -> pb::SearchFlowBodiesReply {
@@ -734,6 +743,7 @@ pub fn flow_search_to_pb(r: oxytalon_core::flow_search::SearchResult) -> pb::Sea
             })
             .collect(),
         flows_limited: r.flows_limited,
+        hidden: r.hidden.map(hidden_to_pb),
     }
 }
 
