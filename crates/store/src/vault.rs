@@ -14,6 +14,7 @@ use oxytalon_model::{Error, ErrorCode, Origin};
 use rusqlite::{Connection, OptionalExtension, Transaction, params};
 
 use crate::sessions::Half;
+use crate::versions::setting_changed;
 use crate::{Store, append_audit_tx, db_err, now_ms};
 
 /// Kinds of secrets, as stored.
@@ -525,7 +526,9 @@ impl Store {
         }
         write_setting(&tx, key, value)?;
         append_audit_tx(&tx, actor, action, args, "ok")?;
+        let change = setting_changed(&tx, actor, key)?;
         tx.commit().map_err(db_err)?;
+        self.tell(change);
         self.cut_log();
         Ok(())
     }

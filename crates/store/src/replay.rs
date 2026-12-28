@@ -6,6 +6,7 @@ use oxytalon_model::{Error, ErrorCode, HttpVersion, Origin, ReplaySettings, Sche
 use rusqlite::{OptionalExtension, Row, params};
 use serde::Serialize;
 
+use crate::versions::changed;
 use crate::{Store, append_audit_tx, db_err, now_ms};
 
 pub(crate) const MIGRATION: &str = r#"
@@ -342,7 +343,9 @@ impl Store {
             }),
             "ok",
         )?;
+        let change = changed(&tx, actor, "replay.sessions")?;
         tx.commit().map_err(db_err)?;
+        self.tell([change]);
         self.replay_session(&SessionRef::Id(id))
     }
 
@@ -417,14 +420,14 @@ impl Store {
         }
         let before = self.replay_session(r)?;
         let tx = self.conn.transaction().map_err(db_err)?;
-        let mut changed = Vec::new();
+        let mut parts = Vec::new();
         if let Some(n) = &u.name {
             tx.execute(
                 "UPDATE replay_sessions SET name = ?1 WHERE id = ?2",
                 params![n, before.id],
             )
             .map_err(|e| name_taken(e, n))?;
-            changed.push("name");
+            parts.push("name");
         }
         if let Some(req) = &u.request {
             tx.execute(
@@ -432,7 +435,7 @@ impl Store {
                 params![req, before.id],
             )
             .map_err(db_err)?;
-            changed.push("request");
+            parts.push("request");
         }
         if let Some(t) = &u.target {
             tx.execute(
@@ -448,7 +451,7 @@ impl Store {
                 ],
             )
             .map_err(db_err)?;
-            changed.push("target");
+            parts.push("target");
         }
         if let Some(settings) = &u.settings {
             if let Some(s) = settings {
@@ -463,7 +466,7 @@ impl Store {
                 params![text, before.id],
             )
             .map_err(db_err)?;
-            changed.push("settings");
+            parts.push("settings");
         }
         if let Some(c) = &u.collection {
             tx.execute(
@@ -471,7 +474,7 @@ impl Store {
                 params![crate::notes::replay_collection(c)?, before.id],
             )
             .map_err(db_err)?;
-            changed.push("collection");
+            parts.push("collection");
         }
         if let Some(n) = &u.note {
             let n = n.trim();
@@ -486,7 +489,7 @@ impl Store {
                 params![n, before.id],
             )
             .map_err(db_err)?;
-            changed.push("note");
+            parts.push("note");
         }
         tx.execute(
             "UPDATE replay_sessions SET updated_ms = ?1 WHERE id = ?2",
@@ -501,7 +504,7 @@ impl Store {
                 "session_id": before.id,
                 "name": u.name.as_deref().unwrap_or(&before.name),
                 "previous_name": u.name.as_ref().map(|_| &before.name),
-                "changed": changed,
+                "changed": parts,
                 "target": u.target.as_ref().map(target_url),
                 "request_len": u.request.as_ref().map(Vec::len),
                 "settings": u.settings.as_ref().map(|s| match s {
@@ -511,7 +514,18 @@ impl Store {
             }),
             "ok",
         )?;
+        // Where it is listed is no part of what somebody edits.
+        let list = u.name.is_some() || u.collection.is_some();
+        let own = parts.iter().any(|p| *p != "collection");
+        let mut changes = Vec::new();
+        if own {
+            changes.push(changed(&tx, actor, format!("replay:{}", before.id))?);
+        }
+        if list {
+            changes.push(changed(&tx, actor, "replay.sessions")?);
+        }
         tx.commit().map_err(db_err)?;
+        self.tell(changes);
         self.replay_session(&SessionRef::Id(before.id))
     }
 
@@ -553,7 +567,12 @@ impl Store {
             &serde_json::json!({ "session_id": s.id, "name": s.name, "sends": s.send_count }),
             "ok",
         )?;
+        let changes = [
+            changed(&tx, actor, format!("replay:{}", s.id))?,
+            changed(&tx, actor, "replay.sessions")?,
+        ];
         tx.commit().map_err(db_err)?;
+        self.tell(changes);
         Ok(s)
     }
 
@@ -638,7 +657,9 @@ impl Store {
             }),
             "ok",
         )?;
+        let change = changed(&tx, actor, "replay.sessions")?;
         tx.commit().map_err(db_err)?;
+        self.tell([change]);
         self.replay_session(&SessionRef::Id(old.id))
     }
 

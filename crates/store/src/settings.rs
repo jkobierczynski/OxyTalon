@@ -4,7 +4,7 @@
 use oxytalon_model::{Error, Origin};
 use rusqlite::{OptionalExtension, params};
 
-use crate::{Store, append_audit_tx, db_err};
+use crate::{Store, append_audit_tx, db_err, versions::setting_changed};
 
 impl Store {
     /// The JSON value stored under `key`, if any.
@@ -39,7 +39,9 @@ impl Store {
             .execute("DELETE FROM settings WHERE key = ?1", params![key])
             .map_err(db_err)?;
         append_audit_tx(&tx, actor, action, args, "ok")?;
+        let change = setting_changed(&tx, actor, key)?;
         tx.commit().map_err(db_err)?;
+        self.tell(change);
         Ok(gone > 0)
     }
 
@@ -60,7 +62,10 @@ impl Store {
         )
         .map_err(db_err)?;
         append_audit_tx(&tx, actor, action, args, "ok")?;
-        tx.commit().map_err(db_err)
+        let change = setting_changed(&tx, actor, key)?;
+        tx.commit().map_err(db_err)?;
+        self.tell(change);
+        Ok(())
     }
 }
 

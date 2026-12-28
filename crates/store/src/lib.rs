@@ -50,6 +50,7 @@ pub mod sitemap;
 mod sources;
 pub mod suppress;
 pub mod vault;
+pub mod versions;
 mod workflows;
 pub mod ws;
 
@@ -135,6 +136,7 @@ pub use suppress::{
     STORM_PATHS, SUPPRESS_RULES_MAX, SUPPRESS_SETTING, SuppressAction, SuppressApplied,
     SuppressRule, SuppressTest,
 };
+pub use versions::Change;
 pub use workflows::StoredWorkflow;
 
 pub const DB_FILE: &str = "project.db";
@@ -236,6 +238,7 @@ BEGIN SELECT RAISE(ABORT, 'the audit log is append-only'); END;
     vault::MIGRATION,
     vault::REST_MIGRATION,
     people::MIGRATION,
+    versions::MIGRATION,
 ];
 
 const GENESIS: &str = "0000000000000000000000000000000000000000000000000000000000000000";
@@ -273,6 +276,8 @@ pub struct Store {
     vault: Option<std::sync::Arc<dyn vault::Vault>>,
     /// Secrets an older version stored could not be encrypted yet.
     plain_left: std::cell::Cell<bool>,
+    /// Told of every change of what people edit (`versions.rs`).
+    on_change: Option<versions::OnChange>,
 }
 
 pub(crate) fn db_err(e: rusqlite::Error) -> Error {
@@ -336,6 +341,7 @@ impl Store {
             log_due: std::cell::Cell::new(false),
             vault: None,
             plain_left: std::cell::Cell::new(false),
+            on_change: None,
         };
         store.migrate()?;
         Ok(store)
@@ -425,7 +431,9 @@ impl Store {
             &serde_json::json!({ "id": id, "name": name, "scope": scope }),
             "ok",
         )?;
+        let change = versions::changed(&tx, actor, versions::WORKING_SCOPE)?;
         tx.commit().map_err(db_err)?;
+        self.tell([change]);
         Ok(Engagement {
             id,
             created_ms: now,
@@ -477,7 +485,10 @@ impl Store {
             &serde_json::json!({ "scope": scope }),
             "ok",
         )?;
-        tx.commit().map_err(db_err)
+        let change = versions::changed(&tx, actor, versions::WORKING_SCOPE)?;
+        tx.commit().map_err(db_err)?;
+        self.tell([change]);
+        Ok(())
     }
 
     pub fn append_audit(
