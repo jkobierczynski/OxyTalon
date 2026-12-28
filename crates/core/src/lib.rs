@@ -16,6 +16,7 @@ use serde::Serialize;
 use tokio::sync::{broadcast, watch};
 
 pub mod access;
+pub mod accounts;
 pub mod active;
 mod active_forms;
 pub mod agent;
@@ -89,6 +90,7 @@ pub mod pipes;
 pub mod playbook;
 pub mod pools;
 pub mod presets;
+mod profile_sends;
 pub mod proxy;
 pub mod pwnfox;
 pub mod reflections;
@@ -180,12 +182,14 @@ pub fn init_project(
     choice: &modules::ModuleChoice,
     use_defaults: bool,
 ) -> Result<(PathBuf, Option<defaults::Applied>), Error> {
-    #[cfg(windows)]
     if !dir.join(PROJECT_MARKER).exists() {
         // Owner-only before anything is written into it.
         std::fs::create_dir_all(dir)
             .map_err(|e| Error::internal(format!("cannot create {}: {e}", dir.display())))?;
+        #[cfg(windows)]
         restrict_dir(dir)?;
+        #[cfg(unix)]
+        tighten_project(dir);
     }
     let mut store = Store::create(dir)?;
     modules::write_initial_choice(&mut store, choice)?;
@@ -632,6 +636,8 @@ pub struct Engine {
     connection: connection::ConnectionState,
     /// PwnFox container colours, live.
     pwnfox: pwnfox::PwnFoxState,
+    /// Other accounts that may use the project, live.
+    accounts: accounts::AccountsState,
     request_sources: request_source::Sources,
     /// Linked browsers that answer questions about their pages.
     browsers: Mutex<page_state::Browsers>,
@@ -729,6 +735,32 @@ fn tighten_project(project: &Path) {
     }
 }
 
+/// Unix: make the project directory owner-only (mode 0700). The database and
+/// the bodies in it are readable by whoever can enter it, and home
+/// directories often let every account in. A failure is logged, not fatal.
+/// A directory that everybody shares on purpose (sticky, as `/tmp` is) stays
+/// as it is.
+#[cfg(unix)]
+fn tighten_project(project: &Path) {
+    use std::os::unix::fs::PermissionsExt;
+    let mode = match std::fs::metadata(project) {
+        Ok(m) => m.permissions().mode(),
+        Err(_) => return,
+    };
+    if mode & 0o077 == 0 {
+        return;
+    }
+    let path = project.display();
+    if mode & 0o1000 != 0 {
+        tracing::warn!(%path, "other accounts can read this project: its directory is shared");
+        return;
+    }
+    match std::fs::set_permissions(project, std::fs::Permissions::from_mode(0o700)) {
+        Ok(()) => tracing::info!(%path, before = format!("{:o}", mode & 0o7777), "made owner-only"),
+        Err(e) => tracing::warn!(%path, error = %e, "cannot make owner-only"),
+    }
+}
+
 /// Take the project's engine lock, or fail if another engine holds it.
 fn lock_project(project: &Path) -> Result<std::fs::File, Error> {
     let path = lock_path(project);
@@ -773,7 +805,6 @@ impl Engine {
         let mut store = Store::open(project)?;
         store.set_decode_limits(oxytalon_proxy::ProxyConfig::default().decode);
         let lock = lock_project(project)?;
-        #[cfg(windows)]
         tighten_project(project);
         let keys = keys::ProjectVault::new();
         keys::open(&keys, &mut store)?;
@@ -835,6 +866,7 @@ impl Engine {
             response_mods: response_mods::ModsState::default(),
             connection: connection::ConnectionState::default(),
             pwnfox: pwnfox::PwnFoxState::default(),
+            accounts: accounts::AccountsState::default(),
             request_sources: request_source::Sources::default(),
             browsers: Default::default(),
             opens: Default::default(),
@@ -870,6 +902,7 @@ impl Engine {
         engine.load_response_mods()?;
         engine.load_connection()?;
         engine.load_pwnfox()?;
+        engine.load_accounts()?;
         engine.load_collab_everywhere()?;
         engine.sync_extensions();
         scan::start(&engine)?;

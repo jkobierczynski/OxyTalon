@@ -57,6 +57,10 @@ pub(crate) enum SessionCmd {
     /// The OAuth 2 token the profile holds.
     #[command(subcommand)]
     Token(TokenCmd),
+    /// Where an agent may send the profile's credential and variables,
+    /// because a person did or allowed it (`session show` lists them).
+    #[command(subcommand)]
+    Sent(SentCmd),
 }
 
 #[derive(Subcommand)]
@@ -237,6 +241,12 @@ pub(crate) enum TokenCmd {
     /// Get a token now and show its details (never the token).
     Fetch { profile: String },
     /// Forget the issued tokens; the next send gets new ones.
+    Clear { profile: String },
+}
+
+#[derive(Subcommand)]
+pub(crate) enum SentCmd {
+    /// Forget them all: an agent's next send to such a site asks again.
     Clear { profile: String },
 }
 
@@ -651,6 +661,15 @@ pub(crate) fn human_profile(p: &pb::SessionProfile) -> String {
         out.push(format!("  {line}"));
     }
     out.extend(human_credential(p));
+    for s in &p.sent {
+        out.push(format!(
+            "agents may send {} to {}  ({}, {})",
+            s.what,
+            s.to,
+            s.by,
+            when(s.at_ms)
+        ));
+    }
     out.join("\n")
 }
 
@@ -1216,6 +1235,10 @@ pub(crate) async fn session(cmd: SessionCmd, c: &mut Client, out: &Output) -> Re
         SessionCmd::Token(TokenCmd::Clear { profile }) => {
             let p = update(c, profile, Change::ClearToken(true)).await?;
             out.ok(&p, || format!("{} forgot its tokens", p.name));
+        }
+        SessionCmd::Sent(SentCmd::Clear { profile }) => {
+            let p = update(c, profile, Change::ForgetSent(true)).await?;
+            out.ok(&p, || format!("{}: agents ask again", p.name));
         }
     }
     Ok(())

@@ -22,6 +22,7 @@ use tokio_stream::Stream;
 use tonic::{Request, Response, Status};
 
 pub mod convert;
+pub mod doors;
 mod keys;
 pub mod notebook;
 pub mod remote;
@@ -227,6 +228,8 @@ pub fn from_status(s: &Status) -> Error {
 struct Service {
     engine: Arc<Engine>,
     shutdown: Arc<Notify>,
+    /// Entrances of other accounts.
+    doors: Arc<doors::Doors>,
 }
 
 impl Service {
@@ -1827,6 +1830,54 @@ impl OxyTalon for Service {
         })
         .await?;
         Ok(Response::new(convert::agent_policy_to_pb(v)))
+    }
+
+    async fn list_accounts(
+        &self,
+        _req: Request<pb::ListAccountsRequest>,
+    ) -> Result<Response<pb::Accounts>, Status> {
+        let project = self.engine.status().map_err(to_status)?.project;
+        let doors = self.doors.clone();
+        let accounts = blocking(&self.engine, move |e| {
+            let list = e.accounts();
+            Ok(list.iter().map(|a| doors.to_pb(&project, a)).collect())
+        })
+        .await?;
+        Ok(Response::new(pb::Accounts { accounts }))
+    }
+
+    async fn allow_account(
+        &self,
+        req: Request<pb::AllowAccountRequest>,
+    ) -> Result<Response<pb::Account>, Status> {
+        let actor = self.actor(&req);
+        let r = req.into_inner();
+        let role = oxytalon_core::accounts::Role::parse(&r.role).map_err(to_status)?;
+        let a = blocking(&self.engine, move |e| {
+            e.allow_account(&actor, &r.account, role, &r.name)
+        })
+        .await?;
+        self.doors.settled(&a).await;
+        let project = self.engine.status().map_err(to_status)?.project;
+        let doors = self.doors.clone();
+        let p = blocking(&self.engine, move |_| Ok(doors.to_pb(&project, &a))).await?;
+        Ok(Response::new(p))
+    }
+
+    async fn remove_account(
+        &self,
+        req: Request<pb::RemoveAccountRequest>,
+    ) -> Result<Response<pb::Account>, Status> {
+        let actor = self.actor(&req);
+        let r = req.into_inner();
+        let a = blocking(&self.engine, move |e| e.remove_account(&actor, &r.account)).await?;
+        Ok(Response::new(pb::Account {
+            account: a.account,
+            id: a.id,
+            role: a.role.as_str().into(),
+            name: a.name,
+            ..Default::default()
+        }))
     }
 
     async fn stop_agents(
@@ -5271,6 +5322,7 @@ impl OxyTalon for Service {
                 params: r.params,
                 resolved: None,
                 tokens_approved: false,
+                origins: Default::default(),
             }));
         match self.perform(&actor, action).await? {
             Outcome::ExtensionCommand(x) => Ok(Response::new(convert::command_run_to_pb(*x))),
@@ -5440,6 +5492,16 @@ impl OxyTalon for Service {
 /// Run a daemon for `project` until Ctrl-C, SIGTERM (Ctrl-Break or console
 /// close on Windows) or a Shutdown call.
 pub async fn serve(project: &Path, system: SystemScopeSource) -> Result<(), Error> {
+    serve_with(project, system, None).await
+}
+
+/// [`serve`], with entrances for the agents' accounts the project lists (see
+/// [`doors`]), each connection served by `agents`.
+pub async fn serve_with(
+    project: &Path,
+    system: SystemScopeSource,
+    agents: Option<doors::ServeAgent>,
+) -> Result<(), Error> {
     use oxytalon_net::Resolver;
 
     let project = std::fs::canonicalize(project)
@@ -5448,7 +5510,7 @@ pub async fn serve(project: &Path, system: SystemScopeSource) -> Result<(), Erro
     // Takes the project lock: from here on no other engine can run, so a
     // socket file left behind by a crash is safe to remove.
     let engine = Engine::open(&project, system, Resolver::System, "daemon")?;
-    serve_engine(engine).await
+    serve_engine_with(engine, agents).await
 }
 
 /// Serve an already open engine on its project's socket (named pipe on
@@ -5468,6 +5530,14 @@ fn proxy_status_reply(engine: &Engine) -> pb::ProxyStatusReply {
 }
 
 pub async fn serve_engine(engine: Arc<Engine>) -> Result<(), Error> {
+    serve_engine_with(engine, None).await
+}
+
+/// [`serve_engine`] with [`serve_with`]'s entrances.
+pub async fn serve_engine_with(
+    engine: Arc<Engine>,
+    agents: Option<doors::ServeAgent>,
+) -> Result<(), Error> {
     let project = engine.status()?.project;
     let listener = transport::bind(&project)?;
     // Saved proxy listeners marked to start with the daemon.
@@ -5477,15 +5547,26 @@ pub async fn serve_engine(engine: Arc<Engine>) -> Result<(), Error> {
     let service = Service {
         engine: engine.clone(),
         shutdown: shutdown.clone(),
+        doors: Arc::default(),
     };
+    let mut entrances = tokio::task::JoinSet::new();
+    if let Some(agents) = agents {
+        let doors = service.doors.clone();
+        entrances.spawn(doors.run(engine.clone(), project.clone(), agents));
+    }
     tracing::info!(endpoint = %transport::describe(&project), "daemon listening");
 
     let stop = {
         let engine = engine.clone();
         async move {
-            tokio::select! {
-                _ = shutdown.notified() => return,
-                _ = signal::stop() => {}
+            let by_call = tokio::select! {
+                _ = shutdown.notified() => true,
+                _ = signal::stop() => false,
+            };
+            // Their calls would keep the server from ending.
+            entrances.shutdown().await;
+            if by_call {
+                return;
             }
             engine.drain_intercept(&Origin::System).await;
             engine.close_oast().await;
@@ -5529,6 +5610,7 @@ pub async fn in_process_with(
     let service = Service {
         engine: engine.clone(),
         shutdown: Arc::new(Notify::new()),
+        doors: Arc::default(),
     };
     let server = tokio::spawn(
         tonic::transport::Server::builder()
@@ -5666,15 +5748,44 @@ pub async fn connect_remote(r: &remote::Remote, keys: Keys) -> Result<Client, Er
 /// control channel for ssh clients whose `-W` cannot reach a Unix socket
 /// (OpenSSH before 9.4). Fails with `NotFound` (exit 3) when no daemon runs.
 pub async fn bridge_stdio(project: &Path) -> Result<(), Error> {
-    let mut stream = transport::dial(project).await.map_err(|e| {
+    let stream = transport::dial(project).await.map_err(|e| {
         Error::new(
             ErrorCode::NotFound,
             format!("no daemon is running for this project ({e})"),
         )
     })?;
-    let mut stdio = tokio::io::join(tokio::io::stdin(), tokio::io::stdout());
-    match tokio::io::copy_bidirectional(&mut stdio, &mut stream).await {
-        Ok(_) => Ok(()),
+    join_stdio(stream, b"").await
+}
+
+/// Join this process's standard input and output to `stream`. The end of the
+/// input is passed on, after `end`, and the rest of the answers still come;
+/// the end of `stream` ends it, also while the input is open.
+async fn join_stdio(
+    stream: impl tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin,
+    end: &[u8],
+) -> Result<(), Error> {
+    let (mut from, mut to) = tokio::io::split(stream);
+    let send = async {
+        tokio::io::copy(&mut tokio::io::stdin(), &mut to).await?;
+        tokio::io::AsyncWriteExt::write_all(&mut to, end).await?;
+        tokio::io::AsyncWriteExt::shutdown(&mut to).await?;
+        std::io::Result::Ok(())
+    };
+    let receive = async {
+        let mut out = tokio::io::stdout();
+        tokio::io::copy(&mut from, &mut out).await?;
+        tokio::io::AsyncWriteExt::flush(&mut out).await
+    };
+    tokio::pin!(receive);
+    let done = tokio::select! {
+        r = &mut receive => r,
+        r = send => match r {
+            Ok(()) => receive.await,
+            Err(e) => Err(e),
+        },
+    };
+    match done {
+        Ok(()) => Ok(()),
         // The client or the daemon went away: the end of the connection.
         Err(e)
             if matches!(
@@ -5686,7 +5797,7 @@ pub async fn bridge_stdio(project: &Path) -> Result<(), Error> {
         {
             Ok(())
         }
-        Err(e) => Err(Error::internal(format!("bridge: {e}"))),
+        Err(e) => Err(Error::internal(format!("connection: {e}"))),
     }
 }
 

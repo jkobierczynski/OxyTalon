@@ -409,6 +409,14 @@ service OxyTalon {
   // The kill switch: refuse every agent call and reject everything pending.
   rpc StopAgents(StopAgentsRequest) returns (AgentPolicy);
   rpc ResumeAgents(ResumeAgentsRequest) returns (AgentPolicy);
+  // Other accounts of the daemon's machine that may use this project, each
+  // through an entrance of its own where the operating system says who is
+  // calling (setting access.accounts). Changing the list is for people,
+  // audited access.account.allow and access.account.remove.
+  rpc ListAccounts(ListAccountsRequest) returns (Accounts);
+  rpc AllowAccount(AllowAccountRequest) returns (Account);
+  // Ends the account's open connections too.
+  rpc RemoveAccount(RemoveAccountRequest) returns (Account);
   // Newest first; request bytes are left out (see GetApproval).
   rpc ListApprovals(ListApprovalsRequest) returns (ListApprovalsReply);
   rpc GetApproval(GetApprovalRequest) returns (Approval);
@@ -1331,6 +1339,18 @@ message SessionProfile {
   repeated string resign_hosts = 17;
   // The session check (unset: none).
   SessionCheck check = 18;
+  // Where an agent may send something of the profile that did not come
+  // from there, because a person sent it there or allowed it.
+  repeated SessionSent sent = 19;
+}
+message SessionSent {
+  // `credential`, or a variable and where its value came from.
+  string what = 1;
+  // The site (its registered domain, or an address).
+  string to = 2;
+  // Who let it go: `user:NAME`, or `traffic` when the site had it already.
+  string by = 3;
+  int64 at_ms = 4;
 }
 // A request that tells whether a profile is still logged in, and the macro
 // that logs in again when it is not. It runs before every `every`-th
@@ -1417,6 +1437,8 @@ message UpdateSessionProfileRequest {
     SessionHosts set_resign_hosts = 15;
     SetSessionCheck set_check = 16;
     bool remove_check = 17;
+    // Empty `SessionProfile.sent`: a person is asked again.
+    bool forget_sent = 18;
   }
 }
 message RunSessionCheckRequest {
@@ -5643,4 +5665,33 @@ message StartUploadScanRequest {
   optional string session_profile = 12;
   // Check and describe it (id 0, state "preview"); send nothing.
   bool dry_run = 13;
+}
+
+message ListAccountsRequest {}
+message AllowAccountRequest {
+  // A user account of the daemon's machine, not the daemon's own.
+  string account = 1;
+  // What it may be: "agent" (default) gets MCP only, under the agent policy.
+  string role = 2;
+  // Its name in flows and the audit log; default: the account's.
+  string name = 3;
+}
+message RemoveAccountRequest {
+  // The account's name or id.
+  string account = 1;
+}
+message Account {
+  string account = 1;
+  // User id, or SID on Windows.
+  string id = 2;
+  string role = 3;
+  string name = 4;
+  // Where the account connects (`oxytalon agent-connect ADDRESS`).
+  string address = 5;
+  uint32 connections = 6;
+  // Why there is no entrance; empty when there is one.
+  string problem = 7;
+}
+message Accounts {
+  repeated Account accounts = 1;
 }

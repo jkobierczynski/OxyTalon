@@ -2947,6 +2947,17 @@ pub fn session_to_pb(p: oxytalon_core::session::SessionProfile) -> pb::SessionPr
                 source: v.source,
             })
             .collect(),
+        sent: p
+            .state
+            .sent
+            .into_iter()
+            .map(|s| pb::SessionSent {
+                what: s.what.to_string(),
+                to: s.to,
+                by: s.by,
+                at_ms: s.at_ms,
+            })
+            .collect(),
         requests: p.state.requests,
         created_ms: p.created_ms,
         updated_ms: p.updated_ms,
@@ -3038,6 +3049,8 @@ pub fn session_change_from_pb(
             value: s.value,
         },
         Some(C::ClearToken(true)) => SessionChange::ClearToken,
+        Some(C::ForgetSent(true)) => SessionChange::ForgetSent,
+        Some(C::ForgetSent(false)) => return Err(Error::invalid("forget_sent must be true")),
         Some(C::ClearToken(false)) => return Err(Error::invalid("clear_token must be true")),
         Some(C::SetSigner(sg)) if sg.json.trim().is_empty() => SessionChange::SetSigner(None),
         Some(C::SetSigner(sg)) => SessionChange::SetSigner(Some(

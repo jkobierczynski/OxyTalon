@@ -21,9 +21,13 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use oxytalon_api::Client;
+use oxytalon_api::doors::{AgentConnection, END, ServeAgent};
 use serde_json::{Value, json};
-use tokio::io::{AsyncBufRead, AsyncBufReadExt, AsyncWrite, AsyncWriteExt};
-use tokio::sync::mpsc;
+use tokio::io::{
+    AsyncBufRead, AsyncBufReadExt, AsyncReadExt, AsyncWrite, AsyncWriteExt, BufReader,
+};
+use tokio::sync::{OwnedSemaphorePermit, Semaphore, mpsc};
+use tokio::task::JoinSet;
 
 mod guard;
 pub mod jsonrpc;
@@ -64,6 +68,11 @@ pub struct Options {
     pub agent_name: Option<String>,
     /// The longest a tool call waits for an approval.
     pub approval_wait: Duration,
+    /// Whether `api_import` may open a file by its path, with this
+    /// process's rights. Only right where those are the client's too.
+    pub local_files: bool,
+    /// The longest message read, in bytes; a longer one ends the connection.
+    pub max_message: usize,
 }
 
 impl Default for Options {
@@ -71,6 +80,8 @@ impl Default for Options {
         Self {
             agent_name: None,
             approval_wait: DEFAULT_APPROVAL_WAIT,
+            local_files: true,
+            max_message: 64 << 20,
         }
     }
 }
@@ -115,6 +126,7 @@ pub struct Ctx {
     progress_token: Option<Value>,
     out: mpsc::UnboundedSender<Value>,
     max_wait: Duration,
+    local_files: bool,
 }
 
 impl Ctx {
@@ -277,6 +289,7 @@ impl Server {
                     progress_token: None,
                     out,
                     max_wait: self.opts.approval_wait,
+                    local_files: self.opts.local_files,
                 };
                 let mut list: Vec<Value> =
                     tools::tools().iter().map(tools::Tool::to_json).collect();
@@ -336,6 +349,7 @@ impl Server {
                         .cloned(),
                     out,
                     max_wait: self.opts.approval_wait,
+                    local_files: self.opts.local_files,
                 };
                 let (mut value, is_error) = match tools::call(&ctx, name, args).await {
                     Ok(v) => (v, false),
@@ -372,52 +386,106 @@ impl Server {
     }
 }
 
-/// Serve newline-delimited JSON-RPC on `input`/`output` until `input` ends.
+/// Requests of one connection worked on at a time; further ones are read when
+/// an answer has been written.
+const MAX_RUNNING: usize = 64;
+
+/// An answer, and its share of [`MAX_RUNNING`] until it is written.
+type Answer = (Value, OwnedSemaphorePermit);
+
+/// Write answers and progress notifications until nobody can send more.
+async fn write_out<W: AsyncWrite + Unpin>(
+    mut output: W,
+    mut progress: mpsc::UnboundedReceiver<Value>,
+    mut answers: mpsc::UnboundedReceiver<Answer>,
+) -> std::io::Result<()> {
+    loop {
+        // Progress first: what a call reported comes before its answer.
+        let (msg, _permit) = tokio::select! {
+            biased;
+            Some(m) = progress.recv() => (m, None),
+            Some((m, permit)) = answers.recv() => (m, Some(permit)),
+            else => return Ok(()),
+        };
+        let mut line = serde_json::to_vec(&msg).unwrap_or_default();
+        line.push(b'\n');
+        output.write_all(&line).await?;
+        output.flush().await?;
+    }
+}
+
+/// The next line, or `None` at the end. One longer than `max` is an error.
+async fn read_message<R: AsyncBufRead + Unpin>(
+    input: &mut R,
+    max: usize,
+) -> std::io::Result<Option<String>> {
+    let mut line = Vec::new();
+    let n = input
+        .take(max as u64 + 1)
+        .read_until(b'\n', &mut line)
+        .await?;
+    if n == 0 {
+        return Ok(None);
+    }
+    if n > max {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidData,
+            format!("a message is longer than {max} bytes"),
+        ));
+    }
+    String::from_utf8(line)
+        .map(Some)
+        .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))
+}
+
+/// Serve newline-delimited JSON-RPC on `input`/`output` until `input` ends or
+/// says so ([`END`]).
 /// Requests run concurrently (a call waiting for an approval does not block
 /// others); `notifications/cancelled` stops the named request, which then
-/// gets no response.
-pub async fn serve<R, W>(server: Arc<Server>, input: R, output: W) -> std::io::Result<()>
+/// gets no response. Dropping the future stops everything it started and
+/// closes both ends.
+pub async fn serve<R, W>(server: Arc<Server>, mut input: R, output: W) -> std::io::Result<()>
 where
     R: AsyncBufRead + Unpin,
     W: AsyncWrite + Unpin + Send + 'static,
 {
-    let (tx, mut rx) = mpsc::unbounded_channel::<Value>();
-    let writer = tokio::spawn(async move {
-        let mut output = output;
-        while let Some(msg) = rx.recv().await {
-            let mut line = serde_json::to_vec(&msg).unwrap_or_default();
-            line.push(b'\n');
-            output.write_all(&line).await?;
-            output.flush().await?;
-        }
-        Ok::<_, std::io::Error>(())
-    });
+    let (tx, progress) = mpsc::unbounded_channel::<Value>();
+    // Bounded by the permits.
+    let (answer, answers) = mpsc::unbounded_channel::<Answer>();
+    let slots = Arc::new(Semaphore::new(MAX_RUNNING));
+    let mut writer = JoinSet::new();
+    writer.spawn(write_out(output, progress, answers));
+    let mut tasks = JoinSet::new();
     let running: Arc<Mutex<HashMap<String, tokio::task::AbortHandle>>> = Arc::default();
-    let mut lines = input.lines();
-    while let Some(line) = lines.next_line().await? {
+    while let Some(line) = read_message(&mut input, server.opts.max_message).await? {
+        while tasks.try_join_next().is_some() {}
         if line.trim().is_empty() {
             continue;
         }
+        if line.trim() == END {
+            break;
+        }
         match jsonrpc::parse(&line) {
             Incoming::Request { id, method, params } => {
+                let permit = slot(&slots).await?;
                 let key = jsonrpc::id_key(&id);
                 let (server, tx2, running2) = (server.clone(), tx.clone(), running.clone());
-                let k2 = key.clone();
+                let (k2, answer) = (key.clone(), answer.clone());
                 // Registered under the lock, so the task (which removes
                 // itself under the same lock) cannot finish first.
                 let mut r = running.lock().unwrap_or_else(|p| p.into_inner());
-                let task = tokio::spawn(async move {
-                    let resp = server.handle(id, &method, params, tx2.clone()).await;
+                let task = tasks.spawn(async move {
+                    let resp = server.handle(id, &method, params, tx2).await;
                     // Removed first: a cancel that arrives now finds nothing to stop.
                     let live = running2
                         .lock()
                         .map(|mut r| r.remove(&k2).is_some())
                         .unwrap_or(true);
                     if live {
-                        let _ = tx2.send(resp);
+                        let _ = answer.send((resp, permit));
                     }
                 });
-                r.insert(key, task.abort_handle());
+                r.insert(key, task);
                 drop(r);
             }
             Incoming::Notification { method, params } => {
@@ -434,23 +502,52 @@ where
             }
             Incoming::Response => {}
             Incoming::Invalid(err) => {
-                let _ = tx.send(err);
+                let permit = slot(&slots).await?;
+                let _ = answer.send((err, permit));
             }
         }
     }
     // Input closed: stop what is running and flush what was written.
-    if let Ok(mut r) = running.lock() {
-        for (_, h) in r.drain() {
-            h.abort();
-        }
+    tasks.shutdown().await;
+    drop((tx, answer));
+    match writer.join_next().await {
+        Some(r) => r.map_err(std::io::Error::other)?,
+        None => Ok(()),
     }
-    drop(tx);
-    writer.await.map_err(std::io::Error::other)?
+}
+
+async fn slot(slots: &Arc<Semaphore>) -> std::io::Result<OwnedSemaphorePermit> {
+    let s = slots.clone().acquire_owned().await;
+    s.map_err(std::io::Error::other)
+}
+
+/// Serves the agents' accounts of a project (`oxytalon_api::doors`). It runs
+/// in the daemon, with the rights of the project's owner, so no tool may
+/// open a file here on the agent's word.
+pub fn serve_agents() -> ServeAgent {
+    Arc::new(|c: AgentConnection| {
+        Box::pin(async move {
+            let opts = Options {
+                agent_name: Some(c.name),
+                local_files: false,
+                max_message: 16 << 20,
+                ..Options::default()
+            };
+            let (input, output) = tokio::io::split(c.stream);
+            let r = match Server::new(c.client, opts) {
+                Ok(s) => serve(Arc::new(s), BufReader::new(input), output).await,
+                Err(e) => Err(std::io::Error::other(e.message)),
+            };
+            if let Err(e) = r {
+                tracing::info!(error = %e, "an agent's connection ended");
+            }
+        })
+    })
 }
 
 /// Serve on this process's stdin and stdout.
 pub async fn serve_stdio(server: Arc<Server>) -> std::io::Result<()> {
-    let input = tokio::io::BufReader::new(tokio::io::stdin());
+    let input = BufReader::new(tokio::io::stdin());
     serve(server, input, tokio::io::stdout()).await
 }
 

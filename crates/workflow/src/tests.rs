@@ -526,6 +526,7 @@ fn offline_runs_transform_a_payload_and_refuse_sends() {
 
 fn done(output: Result<&str, &str>, flows: &[i64]) -> Result<CommandDone, HostError> {
     Ok(CommandDone {
+        hosts: Vec::new(),
         output: output.map(str::to_string).map_err(str::to_string),
         sends: flows.len() as u32,
         flow_ids: flows.to_vec(),
@@ -1773,4 +1774,52 @@ fn the_catalogue_type_lattice_matches_assignability() {
     assert!(!row("string").assignable_to.contains(&"url".to_string()));
     // json is the top type.
     assert!(row("json").assignable_to == vec!["json".to_string()]);
+}
+
+fn origins(list: &[&str]) -> run::Origins {
+    list.iter().map(|h| h.to_string()).collect()
+}
+
+#[test]
+fn a_request_knows_whose_answers_it_is_made_from() {
+    let c = wf(r#"{"name":"x","max_sends":5,"steps":[
+        {"op":"send","target":"https://login.test","request":"GET / HTTP/1.1\r\n\r\n","into":"page"},
+        {"op":"extract","from":"page","json":"user.name","into":"name"},
+        {"op":"set","var":"text","value":"hello {{name}}"},
+        {"op":"set","var":"fixed","value":"hello"},
+        {"op":"send","target":"https://app.test","request":"GET /?q={{text}} HTTP/1.1\r\n\r\n","into":"b"},
+        {"op":"send","target":"https://app.test","request":"GET /?q={{fixed}} HTTP/1.1\r\n\r\n","into":"c"},
+        {"op":"set","var":"text","value":"{{fixed}}"},
+        {"op":"send","target":"https://app.test","request":"GET /?q={{text}} HTTP/1.1\r\n\r\n","into":"d"}
+    ]}"#);
+    let mut host = FakeHost {
+        answers: (1..=4).map(|n| ok(RESP, n)).collect(),
+        ..FakeHost::default()
+    };
+    let r = run_with(&c, RunInput::default(), &mut host);
+    assert_eq!(r.status, RunStatus::Completed, "{r:?}");
+    let from: Vec<&run::Origins> = host.sent.iter().map(|s| &s.origins).collect();
+    assert_eq!(from[0], &origins(&[]));
+    assert_eq!(from[1], &origins(&["login.test"]));
+    assert_eq!(from[2], &origins(&[]), "fixed text is nobody's");
+    assert_eq!(from[3], &origins(&[]), "a new value has a new history");
+}
+
+#[test]
+fn list_items_keep_the_history_of_their_list() {
+    let c = wf(r#"{"name":"x","max_sends":5,"steps":[
+        {"op":"each","id":"loop","list":"{{response.header.content-type}}","var":"item","done":"end"},
+        {"id":"go","op":"send","target":"https://app.test","request":"GET /{{item}} HTTP/1.1\r\n\r\n","into":"b","next":"loop"},
+        {"id":"end","op":"stop"}
+    ]}"#);
+    let mut host = FakeHost {
+        answers: (1..=2).map(|n| ok(RESP, n)).collect(),
+        ..FakeHost::default()
+    };
+    let r = run_with(&c, input(), &mut host);
+    assert_eq!(r.status, RunStatus::Completed, "{r:?}");
+    assert_eq!(host.sent.len(), 1);
+    for s in &host.sent {
+        assert_eq!(s.origins, origins(&["app.test"]));
+    }
 }

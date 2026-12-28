@@ -22,6 +22,7 @@ use tokio_stream::StreamExt;
 use oxytalon_model::target;
 
 mod access;
+mod accounts;
 mod active;
 mod api;
 mod auth;
@@ -316,6 +317,14 @@ enum Command {
         #[arg(long, default_value_t = 60)]
         approval_wait: u64,
     },
+    /// Let an AI agent in another account of this machine use the project,
+    /// over MCP only.
+    #[command(subcommand)]
+    Accounts(accounts::AccountsCmd),
+    /// For the agent's account: reach a project over MCP on stdin/stdout, at
+    /// the address `oxytalon accounts allow` showed its owner. Needs no
+    /// project and no rights of its own.
+    AgentConnect { address: String },
     /// The approval queue: agent actions waiting for a person.
     #[command(subcommand)]
     Approvals(ApprovalsCmd),
@@ -1705,7 +1714,7 @@ fn project_label(cli: &Cli) -> String {
 /// analyses do not).
 fn uses_project(cmd: &Command) -> bool {
     !match cmd {
-        Command::Decode(_) | Command::Encode(_) => true,
+        Command::Decode(_) | Command::Encode(_) | Command::AgentConnect { .. } => true,
         Command::Sequencer(c) => c.is_local(),
         Command::Compare(c) => c.is_local(),
         Command::Ext(c) => c.is_local(),
@@ -1816,6 +1825,7 @@ fn cli_main() -> ExitCode {
             | Command::Transform(transform::TransformCmd::Expand { raw: true, .. })
             // stdout carries the MCP protocol only.
             | Command::Mcp { .. }
+            | Command::AgentConnect { .. }
             // stdout carries the daemon's bytes only.
             | Command::Bridge
     ) || matches!(&cli.command, Command::Report { out, .. } if out.as_os_str() == "-")
@@ -1852,7 +1862,10 @@ fn cli_main() -> ExitCode {
         Command::Browser {
             unlock_stdin: true, ..
         } => lock::init_with_token(),
-        c => lock::init(cli.passphrase_stdin, matches!(c, Command::Mcp { .. })),
+        c => lock::init(
+            cli.passphrase_stdin,
+            matches!(c, Command::Mcp { .. } | Command::AgentConnect { .. }),
+        ),
     };
     if let Err(e) = ready {
         out.err(&e);
@@ -1907,6 +1920,12 @@ async fn run(cli: Cli, out: &Output) -> Result<ExitCode, Error> {
     let cli = match cli.command {
         Command::Decode(a) => return codec_cmd(a, oxytalon_codec::Dir::Decode, out),
         Command::Encode(a) => return codec_cmd(a, oxytalon_codec::Dir::Encode, out),
+        Command::AgentConnect { address } => {
+            oxytalon_api::doors::connect_stdio(&address).await?;
+            // Not by returning: a read of the standard input that is still
+            // waiting would keep the process.
+            std::process::exit(0);
+        }
         Command::Sequencer(cmd) if cmd.is_local() => {
             sequencer::analyze_local(cmd, out)?;
             return Ok(ExitCode::SUCCESS);
@@ -2084,8 +2103,8 @@ async fn dispatch(cli: Cli, out: &Output, oneshot: Option<Client>) -> Result<Exi
     }
     match cli.command {
         // Run in `run`, before any project is touched.
-        Command::Decode(_) | Command::Encode(_) => {
-            return Err(Error::internal("decode and encode run without a daemon"));
+        Command::Decode(_) | Command::Encode(_) | Command::AgentConnect { .. } => {
+            return Err(Error::internal("this command runs without a daemon"));
         }
         Command::Bridge => {
             oxytalon_api::bridge_stdio(&project).await?;
@@ -2149,7 +2168,8 @@ async fn dispatch(cli: Cli, out: &Output, oneshot: Option<Client>) -> Result<Exi
             });
         }
         Command::Daemon => {
-            oxytalon_api::serve(&project, system_scope()).await?;
+            let agents = oxytalon_mcp::serve_agents();
+            oxytalon_api::serve_with(&project, system_scope(), Some(agents)).await?;
         }
         Command::Status => {
             let s = client()
@@ -2160,6 +2180,7 @@ async fn dispatch(cli: Cli, out: &Output, oneshot: Option<Client>) -> Result<Exi
                 .into_inner();
             out.ok(&s, || human_status(&s));
         }
+        Command::Accounts(cmd) => accounts::accounts(cmd, &mut client().await?, out).await?,
         Command::Lock(cmd) => lock::lock(cmd, &mut client().await?, out).await?,
         Command::Stop => match oxytalon_api::connect_with(&project, lock::keys()).await {
             Ok(mut c) => {
@@ -2791,6 +2812,7 @@ waiting for the browser to exit..."
                 oxytalon_mcp::Options {
                     agent_name,
                     approval_wait: Duration::from_secs(approval_wait),
+                    ..Default::default()
                 },
             )?;
             tracing::info!("MCP server on stdio");

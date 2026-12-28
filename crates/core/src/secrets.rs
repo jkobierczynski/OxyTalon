@@ -257,7 +257,42 @@ impl SecretLookup {
             None => SecretMatch::No,
         }
     }
+
+    /// Whether one of `texts` has a stored secret in it, but for those
+    /// `known` says the receiver has anyway. It answers with names; only
+    /// `known` sees a value.
+    pub(crate) fn within(
+        &self,
+        texts: &[Vec<u8>],
+        mut known: impl FnMut(&str) -> Result<bool, Error>,
+    ) -> Result<SecretMatch, Error> {
+        let Some(values) = &self.values else {
+            return Ok(SecretMatch::Unknown);
+        };
+        let texts: Vec<Vec<u8>> = texts.iter().map(|t| t.to_ascii_lowercase()).collect();
+        let mut keys: Option<Vec<Vec<u8>>> = None;
+        for (value, refs) in values {
+            let texts = if value.contains(PEM) {
+                keys.get_or_insert_with(|| {
+                    let bare = |t: &Vec<u8>| {
+                        let mut t = t.clone();
+                        t.retain(|b| !b.is_ascii_whitespace());
+                        t
+                    };
+                    texts.iter().map(bare).collect()
+                })
+            } else {
+                &texts
+            };
+            if texts.iter().any(|t| crate::agent_tokens::holds(t, value)) && !known(value)? {
+                return Ok(SecretMatch::Yes(refs.clone()));
+            }
+        }
+        Ok(SecretMatch::No)
+    }
 }
+
+const PEM: &str = "-----BEGIN";
 
 /// An extension's setting is stored as JSON; what it stands for is compared.
 fn setting_text(json: String) -> String {
