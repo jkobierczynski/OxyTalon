@@ -212,6 +212,9 @@ $i.EnvironmentVariables.Remove('OXYTALON_AGENT_PASSWORD')
 $i.RedirectStandardInput = $true
 $i.RedirectStandardOutput = $true
 $i.RedirectStandardError = $true
+# Else the program's input starts with a byte order mark where the code page
+# is UTF-8, and the first request is no JSON.
+[Console]::InputEncoding = New-Object System.Text.UTF8Encoding $false
 $p = [System.Diagnostics.Process]::Start($i)
 $err = $p.StandardError.ReadToEndAsync()
 try { $p.StandardInput.Write([IO.File]::ReadAllText($env:RA_INPUT)); $p.StandardInput.Flush() } catch {}
