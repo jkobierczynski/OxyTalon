@@ -29,7 +29,7 @@
 //! rules, see [`cookies`]), then extraction rules set variables. A rule
 //! that finds nothing leaves its variable as it was.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use oxytalon_model::{Error, HttpVersion, Scheme};
 use regex::bytes::Regex;
@@ -769,6 +769,56 @@ pub struct Variable {
     /// What set it: `set by user:alice`, `flow 12 (form:csrf)`.
     #[serde(default)]
     pub source: String,
+    #[serde(default)]
+    pub from: Came,
+}
+
+/// Where a variable's value came from, for what an agent may do with it.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Came {
+    /// Stored before this was kept.
+    #[default]
+    Unknown,
+    Person,
+    Agent,
+    /// An answer of this host.
+    Host(String),
+}
+
+/// Something of a profile that a person sent to a site, or allowed an agent
+/// to send there.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Sent {
+    pub what: Carried,
+    pub to: String,
+    /// The person.
+    pub by: String,
+    pub at_ms: i64,
+}
+
+/// What of a profile a request carries.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Carried {
+    /// The credential, or a signature made with the signer's keys.
+    Credential,
+    /// A variable, and the site whose answer gave its value (none: a person
+    /// set it, or that is not known).
+    Variable { name: String, site: Option<String> },
+}
+
+impl std::fmt::Display for Carried {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Credential => f.write_str("the credential"),
+            Self::Variable {
+                name,
+                site: Some(s),
+            } => write!(f, "the variable {name} from {s}"),
+            Self::Variable { name, site: None } => write!(f, "the variable {name}"),
+        }
+    }
 }
 
 /// A profile's live state: changed by traffic, not audited (like flows).
@@ -784,10 +834,17 @@ pub struct ProfileState {
     /// The OAuth 2 token's details (the token itself is kept as a secret).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub token: Option<TokenMeta>,
+    /// Where a person let what the profile holds go.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub sent: Vec<Sent>,
+    /// A person took that back: only `sent` counts from then on, not what a
+    /// site is seen to have already.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub sent_only: bool,
 }
 
 impl ProfileState {
-    pub fn set_var(&mut self, name: &str, value: &str, source: String, now_ms: i64) {
+    pub fn set_var(&mut self, name: &str, value: &str, source: String, from: Came, now_ms: i64) {
         let mut v = value.to_string();
         if v.len() > VALUE_MAX {
             let mut end = VALUE_MAX;
@@ -802,6 +859,7 @@ impl ProfileState {
                 value: v,
                 updated_ms: now_ms,
                 source,
+                from,
             },
         );
     }
@@ -833,6 +891,10 @@ pub struct Prepared {
     pub bytes: Vec<u8>,
     /// What changed, for the flow's hook notes.
     pub notes: Vec<String>,
+    /// The variables whose values went in.
+    pub variables: BTreeSet<String>,
+    /// The credential's value or a signature went in.
+    pub credential: bool,
 }
 
 impl Compiled {
@@ -947,6 +1009,7 @@ impl Compiled {
                         None => p.notes.push(format!("signed: {}", sg.describe())),
                     }
                     p.bytes = e.bytes;
+                    p.credential = true;
                 }
                 None => p.notes.push(format!("signer ({}): no keys", sg.kind())),
             }
@@ -964,8 +1027,11 @@ impl Compiled {
         auth: Option<Option<&str>>,
     ) -> Prepared {
         let mut notes = Vec::new();
-        let lookup = |n: &str| state.vars.get(n).map(|v| v.value.clone());
-        let (e, unknown) = inject::placeholders(raw, &lookup);
+        let (e, unknown) =
+            inject::placeholders(raw, &|n| state.vars.get(n).map(|v| v.value.clone()));
+        let mut variables = self.variables_for(raw);
+        variables.retain(|n| state.vars.contains_key(n));
+        let mut credential = false;
         if e.count > 0 {
             notes.push(format!("{} placeholder(s) replaced", e.count));
         }
@@ -1036,11 +1102,36 @@ impl Compiled {
                         None => notes.push(format!("credential: {}", c.describe())),
                     }
                     bytes = e.bytes;
+                    credential = true;
                 }
                 None => notes.push(format!("credential ({}): no value yet", c.describe())),
             }
         }
-        Prepared { bytes, notes }
+        Prepared {
+            bytes,
+            notes,
+            variables,
+            credential,
+        }
+    }
+
+    /// The variables a request with this profile takes: those it names and
+    /// those of the injection rules.
+    pub fn variables_for(&self, raw: &[u8]) -> BTreeSet<String> {
+        let named = std::cell::RefCell::new(BTreeSet::new());
+        let _ = inject::placeholders(raw, &|n| {
+            named.borrow_mut().insert(n.to_string());
+            None
+        });
+        let mut out = named.into_inner();
+        out.extend(
+            self.config
+                .rules
+                .iter()
+                .filter(|r| r.enabled && r.kind == RuleKind::Inject)
+                .map(|r| r.variable.clone()),
+        );
+        out
     }
 
     /// Update the jar from a response's `Set-Cookie` headers. `request` is
@@ -1301,7 +1392,7 @@ mod tests {
             found,
             [("csrf".into(), "T1".into(), "csrf=form:csrf".into())]
         );
-        st.set_var("csrf", "T1", "test".into(), now);
+        st.set_var("csrf", "T1", "test".into(), Came::Person, now);
 
         let req = b"POST /my-account/change-email HTTP/1.1\r\nHost: lab.test\r\nContent-Type: application/x-www-form-urlencoded\r\nContent-Length: 30\r\n\r\nemail=a%40b.test&csrf=OLDTOKEN";
         let p = c.prepare(req, "fallback", true, &st, now);
@@ -1370,7 +1461,7 @@ mod tests {
             .unwrap();
         let c = Compiled::new(cfg.clone()).unwrap();
         let mut st = ProfileState::default();
-        st.set_var("t", "from-rule", "x".into(), 0);
+        st.set_var("t", "from-rule", "x".into(), Came::Person, 0);
         let req = b"GET / HTTP/1.1\r\nHost: h\r\n\r\n";
         let p = c.prepare_auth(req, "h", true, &st, 0, Some("TOK"), None);
         assert_eq!(

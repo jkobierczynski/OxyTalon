@@ -355,6 +355,7 @@ async fn sessions_from_the_cli() {
         let (code, v) = oxy(&pp, &["session", "token", "fetch", "lab"]);
         assert_eq!(code, 2, "a bearer credential has no token endpoint: {v}");
         ok(&["session", "token", "clear", "lab"]);
+        ok(&["session", "sent", "clear", "lab"]);
         let v = ok(&["session", "credential", "rm", "lab"]);
         assert_eq!(
             v["data"]["credential_json"].as_str().unwrap_or_default(),

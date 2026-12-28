@@ -26,7 +26,7 @@ use crate::agent_names::{ADDRESS_KEYS, urls_in, walk};
 
 /// Shorter values are left alone: they are too often ordinary words, ids and
 /// dates.
-const MIN: usize = 16;
+pub(crate) const MIN: usize = 16;
 const MAX: usize = 4096;
 /// More values than this are not looked up one by one: a person decides.
 const MAX_VALUES: usize = 2000;
@@ -149,7 +149,7 @@ impl Engine {
     }
 
     /// The hosts of the flows a value names.
-    fn flow_hosts(&self, v: &Value, out: &mut Hosts) {
+    pub(crate) fn flow_hosts(&self, v: &Value, out: &mut Hosts) {
         let mut ids = BTreeSet::new();
         flows_in(v, false, &mut ids);
         let reader = self.reader();
@@ -256,6 +256,26 @@ impl Engine {
         Ok(None)
     }
 
+    /// Whether traffic that reached `site` had `value` in it.
+    pub(crate) fn seen_by(&self, site: &str, value: &str) -> Result<bool, Error> {
+        for form in forms(value) {
+            let mut seen = false;
+            let mut start = form.len().saturating_sub(INDEXED);
+            while !form.is_char_boundary(start) {
+                start += 1;
+            }
+            self.reader()
+                .flows_holding(&form[start..], |_, host, real| {
+                    seen = real && site_of(host) == site;
+                    !seen
+                })?;
+            if seen {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
+
     fn is_credential_in(&self, id: i64, value: &str) -> Result<bool, Error> {
         let limits = self.decode_limits();
         let reader = self.reader();
@@ -315,7 +335,7 @@ fn refused(r: Result<Option<String>, Error>) -> Result<(), String> {
 }
 
 /// What agents send that an approval does not list in full.
-fn unlisted(action: &Action) -> Vec<u8> {
+pub(crate) fn unlisted(action: &Action) -> Vec<u8> {
     let mut out = Vec::new();
     let mut add = |b: &[u8]| {
         out.extend_from_slice(b);
@@ -438,7 +458,7 @@ fn flows_in(v: &Value, flow: bool, out: &mut BTreeSet<i64>) {
     }
 }
 
-fn profiles_in(v: &Value, named: bool, out: &mut BTreeSet<String>) {
+pub(crate) fn profiles_in(v: &Value, named: bool, out: &mut BTreeSet<String>) {
     match v {
         Value::String(s) if named => {
             out.insert(s.clone());
@@ -457,7 +477,7 @@ fn profiles_in(v: &Value, named: bool, out: &mut BTreeSet<String>) {
 
 /// The site a host belongs to: its registrable domain by a rule of thumb
 /// (two labels, three below `co.uk` and the like), an address as it is.
-fn site_of(host: &str) -> String {
+pub(crate) fn site_of(host: &str) -> String {
     const SECOND: [&str; 12] = [
         "co", "com", "org", "net", "gov", "edu", "ac", "gob", "or", "ne", "go", "gouv",
     ];
