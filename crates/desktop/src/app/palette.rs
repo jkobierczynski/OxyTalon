@@ -1190,9 +1190,11 @@ impl App {
             FlowCmd::Message(
                 a @ (MessageAction::BrowserRequest | MessageAction::BrowserResponse),
             ) => self.open_flow_message(id, a),
-            FlowCmd::Message(MessageAction::CopyCurl) => self
-                .backend
-                .flow_copy(vec![id], crate::client::CopyAs::Curl),
+            FlowCmd::Message(MessageAction::CopyCurl) => self.backend.flow_copy(
+                vec![id],
+                crate::client::CopyAs::Curl,
+                self.hist.copy_credentials,
+            ),
             FlowCmd::Stepper => self.stepper_from_flows(&[id]),
             FlowCmd::Access => self.open_access_flow(id),
             FlowCmd::Smuggle => self.open_smuggle_flow(id),

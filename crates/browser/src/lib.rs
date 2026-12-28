@@ -11,7 +11,7 @@
 //! **Certificate trust.** The browser gets
 //! `--ignore-certificate-errors-spki-list=<SHA-256 of the leaf key>`. Every
 //! leaf the proxy mints for this project carries the same key, stored in the
-//! project next to the CA key (`ca/leaf.key.pem`). Chromium skips its
+//! project encrypted, next to the CA key. Chromium skips its
 //! certificate checks for a connection only when a certificate the server
 //! sends has that key, and the TLS handshake proves the server holds it, so
 //! only OxyTalon's proxy can present such a certificate. The CA's own key is
@@ -32,6 +32,10 @@
 //! closes, so the process that opened a linked browser stays until the
 //! browser has exited; [`holder`] is that process for clients that do not
 //! want to.
+//!
+//! **Isolation.** A managed browser is quiet, not hardened. For a target
+//! that may attack it, [`Options::isolated`] puts the operating system's own
+//! sandbox around the whole browser ([`isolate`]), or starts nothing.
 
 use std::ffi::OsString;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
@@ -53,7 +57,7 @@ mod state;
 
 /// Browser discovery, profiles and the command line live in `oxytalon-cdp`,
 /// shared with the daemon's headless browser; re-exported here.
-pub use oxytalon_cdp::{args, base64, discover, profile};
+pub use oxytalon_cdp::{args, base64, discover, isolate, profile};
 
 pub use discover::{BROWSER_ENV, Browser, find};
 use profile::Profile;
@@ -93,6 +97,12 @@ pub struct Options {
     /// Switches that make the browser print one page and exit
     /// ([`args::is_one_shot`]) turn it off.
     pub link: bool,
+    /// Put the operating system's sandbox around the browser ([`isolate`]);
+    /// where that cannot be done nothing is started. Not with `detach`: the
+    /// way to the proxy lives in this process.
+    pub isolated: bool,
+    /// The `oxytalon` program, which an isolated browser needs a part of.
+    pub helper: Option<PathBuf>,
 }
 
 /// What was launched.
@@ -112,6 +122,13 @@ pub struct Launched {
     pub pid: u32,
     /// Whether OxyTalon is linked to it ([`Options::link`]).
     pub linked: bool,
+    /// What isolates it ([`Options::isolated`]); `None` for an ordinary
+    /// managed browser.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub isolation: Option<String>,
+    /// What the isolation does not keep out here.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub isolation_notes: Vec<String>,
     /// Profiles of earlier launches removed before this one.
     pub stale_profiles_removed: usize,
 }
@@ -161,6 +178,8 @@ pub struct Running {
     launched: Launched,
     started: Started,
     profile: Profile,
+    /// The browser is killed when this is dropped.
+    _isolation: Option<isolate::Isolation>,
     /// The ssh forward to a remote proxy; stopped after the browser exits.
     forward: Option<oxytalon_api::remote::Forward>,
 }
@@ -230,6 +249,16 @@ pub async fn open(client: &mut Client, opts: &Options) -> Result<Running, Error>
              it through a holder",
         ));
     }
+    if opts.isolated {
+        isolate::check_extra(&opts.extra_args)?;
+        if opts.detach {
+            return Err(Error::invalid(
+                "an isolated browser reaches the proxy through the process that opened it: \
+                 wait for it (--wait), or leave its link on",
+            ));
+        }
+        isolate::check(&browser.path)?;
+    }
     let (reported, proxy_started) = ensure_proxy(client).await?;
     let (proxy, forward) = match &opts.remote {
         Some(r) => {
@@ -257,7 +286,9 @@ pub async fn open(client: &mut Client, opts: &Options) -> Result<Running, Error>
     let extra = opts.extra_args.clone();
     let b = browser.clone();
     let u = url.clone();
-    let (profile, argv, swept) = tokio::task::spawn_blocking(move || {
+    let isolated = opts.isolated;
+    let helper = opts.helper.clone();
+    let (profile, isolation, argv, swept) = tokio::task::spawn_blocking(move || {
         let root = profile::root_for(&b.path);
         let swept = profile::sweep(&root, profile::SWEEP_MIN_AGE).len();
         let profile = Profile::create(&root).map_err(|e| {
@@ -266,22 +297,51 @@ pub async fn open(client: &mut Client, opts: &Options) -> Result<Running, Error>
                 root.display()
             ))
         })?;
+        let isolation = if isolated {
+            let built = isolate::prepare(&isolate::Spec {
+                browser: &b.path,
+                profile: profile.dir(),
+                proxy,
+                headless: args::is_headless(&extra),
+                helper: helper.as_deref(),
+            });
+            match built {
+                Ok(i) => Some(i),
+                Err(e) => {
+                    let _ = profile.remove();
+                    return Err(e);
+                }
+            }
+        } else {
+            None
+        };
         let argv = args::build(&args::Launch {
-            profile: profile.dir(),
-            proxy,
+            // An isolated browser finds both somewhere else.
+            profile: isolation
+                .as_ref()
+                .map_or(profile.dir(), |i| i.profile.as_path()),
+            proxy: isolation.as_ref().map_or(proxy, |i| i.proxy),
             leaf_spki_sha256: &key,
             url: &u,
             extra: &extra,
             linked: link,
         });
-        Ok::<_, Error>((profile, argv, swept))
+        Ok::<_, Error>((profile, isolation, argv, swept))
     })
     .await
     .map_err(|e| Error::internal(e.to_string()))??;
 
     let b = browser.path.clone();
     let started = if link {
-        start_linked(&b, argv, client, &url).await
+        start_linked(&b, argv, isolation.as_ref(), client, &url).await
+    } else if let Some(i) = &isolation {
+        let (program, argv) = i.command.line(argv);
+        i.start(move || spawn::spawn(&program, &argv))
+            .await
+            .and_then(|s| {
+                s.map(Started::Plain)
+                    .map_err(|e| Error::internal(format!("cannot start {}: {e}", b.display())))
+            })
     } else {
         tokio::task::spawn_blocking(move || {
             if detach {
@@ -298,8 +358,10 @@ pub async fn open(client: &mut Client, opts: &Options) -> Result<Running, Error>
     let mut started = match started {
         Ok(s) => s,
         Err(e) => {
+            let isolated = isolation.is_some();
+            drop(isolation);
             let _ = tokio::task::spawn_blocking(move || profile.remove()).await;
-            return Err(e);
+            return Err(if isolated { isolate::explain(e) } else { e });
         }
     };
 
@@ -312,6 +374,8 @@ pub async fn open(client: &mut Client, opts: &Options) -> Result<Running, Error>
         url,
         pid: started.pid(),
         linked: link,
+        isolation: isolation.as_ref().map(|i| i.by.to_string()),
+        isolation_notes: isolation.as_ref().map_or(Vec::new(), |i| i.notes.clone()),
         stale_profiles_removed: swept,
     };
     // A launch that cannot be recorded does not stay running.
@@ -323,6 +387,7 @@ pub async fn open(client: &mut Client, opts: &Options) -> Result<Running, Error>
             url: launched.url.clone(),
             pid: launched.pid,
             linked: launched.linked,
+            isolation: launched.isolation.clone().unwrap_or_default(),
         })
         .await;
     if let Err(s) = recorded {
@@ -345,6 +410,7 @@ pub async fn open(client: &mut Client, opts: &Options) -> Result<Running, Error>
         launched,
         started,
         profile,
+        _isolation: isolation,
         forward,
     })
 }
@@ -353,10 +419,11 @@ pub async fn open(client: &mut Client, opts: &Options) -> Result<Running, Error>
 async fn start_linked(
     browser: &std::path::Path,
     argv: Vec<OsString>,
+    isolation: Option<&isolate::Isolation>,
     client: &Client,
     url: &str,
 ) -> Result<Started, Error> {
-    let mut piped = oxytalon_cdp::Piped::launch(browser, argv, START_TIMEOUT).await?;
+    let mut piped = oxytalon_cdp::Piped::launch_in(isolation, browser, argv, START_TIMEOUT).await?;
     let events = piped
         .take_events()
         .ok_or_else(|| Error::internal("the browser has no event stream"))?;

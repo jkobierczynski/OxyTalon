@@ -1,0 +1,809 @@
+//! `oxytalon accounts`: an agent in an account of its own.
+//!
+//! These tests run programs as **another account of this machine**, which
+//! has to exist: `OXYTALON_AGENT_ACCOUNT` names it (CI makes one on every
+//! system; on Windows `OXYTALON_AGENT_PASSWORD` is its password), and on
+//! Unix `sudo -n -u ACCOUNT` must work. Without it they are skipped, unless
+//! `OXYTALON_REQUIRE_AGENT_ACCOUNT` is set.
+//!
+//! `setup_makes_an_account_and_check_finds_what_is_wrong` makes and removes
+//! an account itself, so it runs only with `OXYTALON_SETUP_ACCOUNT` set to
+//! a name that is free, as administrator on Windows.
+//!
+//! What the account is refused is tried from inside it, with the same
+//! command that works for the owner.
+
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+use std::time::{Duration, Instant};
+
+use serde_json::{Value, json};
+
+struct Lab {
+    dir: PathBuf,
+    bin: PathBuf,
+    project: PathBuf,
+    account: String,
+}
+
+/// What a program of the other account did.
+struct Ran {
+    code: i32,
+    out: String,
+    err: String,
+}
+
+impl Lab {
+    fn start(tag: &str) -> Option<Lab> {
+        let Ok(account) = std::env::var("OXYTALON_AGENT_ACCOUNT") else {
+            assert!(
+                std::env::var("OXYTALON_REQUIRE_AGENT_ACCOUNT").is_ok_and(|v| v.is_empty())
+                    || std::env::var_os("OXYTALON_REQUIRE_AGENT_ACCOUNT").is_none(),
+                "OXYTALON_AGENT_ACCOUNT names no account"
+            );
+            eprintln!("skipped: OXYTALON_AGENT_ACCOUNT is not set");
+            return None;
+        };
+        // Where both accounts can look; the project in it is the owner's.
+        let base = if cfg!(windows) {
+            PathBuf::from(std::env::var_os("PUBLIC").unwrap())
+        } else {
+            PathBuf::from("/tmp")
+        };
+        let dir = base.join(format!("oxyacc-{tag}-{}", std::process::id()));
+        std::fs::create_dir(&dir).unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        let bin = dir.join(format!("oxytalon{}", std::env::consts::EXE_SUFFIX));
+        std::fs::copy(env!("CARGO_BIN_EXE_oxytalon"), &bin).unwrap();
+        let lab = Lab {
+            project: dir.join("p"),
+            bin,
+            dir,
+            account,
+        };
+        lab.ok(&["init"]);
+        Some(lab)
+    }
+
+    /// The CLI as the owner.
+    fn owner(&self, args: &[&str]) -> (i32, Value) {
+        self.owner_at(&self.dir, "", args)
+    }
+
+    /// The same with another home directory and with input.
+    fn owner_at(&self, home: &Path, input: &str, args: &[&str]) -> (i32, Value) {
+        use std::io::Write;
+        let mut child = Command::new(&self.bin)
+            .arg("--project")
+            .arg(&self.project)
+            .args(args)
+            .env("OXYTALON_LOG", "warn")
+            .env("HOME", home)
+            .env("USERPROFILE", home)
+            .env("XDG_CONFIG_HOME", home.join("conf"))
+            .env("APPDATA", home.join("conf"))
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::inherit())
+            .spawn()
+            .unwrap();
+        // Most commands do not read it.
+        let _ = child.stdin.take().unwrap().write_all(input.as_bytes());
+        let out = child.wait_with_output().unwrap();
+        let text = String::from_utf8_lossy(&out.stdout);
+        let v = serde_json::from_str(text.lines().last().unwrap_or("null")).unwrap_or(Value::Null);
+        (out.status.code().unwrap_or(-1), v)
+    }
+
+    fn ok(&self, args: &[&str]) -> Value {
+        let (code, v) = self.owner(args);
+        assert_eq!(code, 0, "{args:?}: {v}");
+        v["data"].clone()
+    }
+
+    fn accounts(&self) -> Vec<Value> {
+        let v = self.ok(&["accounts", "list"]);
+        v["accounts"].as_array().unwrap().clone()
+    }
+
+    /// Run a program as the other account: write `lines` to it, and close
+    /// its input after `answers` lines came back or its output ended.
+    fn other(&self, program: &Path, args: &[&str], lines: &[Value], answers: usize) -> Ran {
+        let mut input = String::new();
+        for l in lines {
+            // A string is sent as it is.
+            let l = l.as_str().map_or_else(|| l.to_string(), str::to_string);
+            input.push_str(&l);
+            input.push('\n');
+        }
+        run_as(&self.account, &self.dir, program, args, &input, answers)
+    }
+
+    fn agent(&self, address: &str, lines: &[Value], answers: usize) -> Ran {
+        let mut all = vec![
+            json!({ "jsonrpc": "2.0", "id": "hello", "method": "initialize", "params": {
+            "protocolVersion": "2025-11-25", "capabilities": {},
+            "clientInfo": { "name": "somebody-else", "version": "1" },
+        } }),
+        ];
+        all.extend_from_slice(lines);
+        self.other(&self.bin, &["agent-connect", address], &all, answers)
+    }
+
+    fn call(id: i64, tool: &str, arguments: Value) -> Value {
+        json!({ "jsonrpc": "2.0", "id": id, "method": "tools/call",
+            "params": { "name": tool, "arguments": arguments } })
+    }
+}
+
+impl Drop for Lab {
+    fn drop(&mut self) {
+        let _ = self.owner(&["stop"]);
+        // The daemon may hold its files for a moment more.
+        for _ in 0..50 {
+            if std::fs::remove_dir_all(&self.dir).is_ok() {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(100));
+        }
+    }
+}
+
+fn run_as(
+    account: &str,
+    dir: &Path,
+    program: &Path,
+    args: &[&str],
+    input: &str,
+    answers: usize,
+) -> Ran {
+    let password = std::env::var("OXYTALON_AGENT_PASSWORD").unwrap_or_default();
+    run_with(account, &password, dir, program, args, input, answers)
+}
+
+#[cfg(unix)]
+fn run_with(
+    account: &str,
+    _password: &str,
+    _dir: &Path,
+    program: &Path,
+    args: &[&str],
+    input: &str,
+    answers: usize,
+) -> Ran {
+    use std::io::{BufRead, BufReader, Read, Write};
+    let mut child = Command::new("sudo")
+        .args(["-n", "-u", account, "--"])
+        .arg(program)
+        .args(args)
+        .current_dir("/")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut stdin = child.stdin.take().unwrap();
+    // Some programs are gone before they read it.
+    let _ = stdin.write_all(input.as_bytes());
+    let mut stdout = BufReader::new(child.stdout.take().unwrap());
+    let mut out = String::new();
+    for _ in 0..answers {
+        if stdout.read_line(&mut out).unwrap() == 0 {
+            break;
+        }
+    }
+    drop(stdin);
+    // Not text: a program may print any bytes.
+    let mut end = Vec::new();
+    stdout.read_to_end(&mut end).unwrap();
+    out.push_str(&String::from_utf8_lossy(&end));
+    let rest = child.wait_with_output().unwrap();
+    Ran {
+        code: rest.status.code().unwrap_or(-1),
+        out,
+        err: String::from_utf8_lossy(&rest.stderr).into_owned(),
+    }
+}
+
+/// PowerShell starts the program under the other account's own logon, with
+/// its rights only, and does what the Unix version does.
+#[cfg(windows)]
+fn run_with(
+    account: &str,
+    password: &str,
+    dir: &Path,
+    program: &Path,
+    args: &[&str],
+    input: &str,
+    answers: usize,
+) -> Ran {
+    use std::sync::atomic::{AtomicU32, Ordering};
+    static N: AtomicU32 = AtomicU32::new(0);
+    const SCRIPT: &str = r#"
+$ErrorActionPreference = 'Stop'
+$hung = $false
+$i = New-Object System.Diagnostics.ProcessStartInfo
+$i.FileName = $env:RA_PROGRAM
+$i.Arguments = $env:RA_ARGS
+$i.WorkingDirectory = 'C:\'
+$i.UserName = $env:RA_ACCOUNT
+$i.Domain = $env:COMPUTERNAME
+# Not ConvertTo-SecureString: its module does not load when PowerShell 7
+# started the tests and left its own module path in the environment.
+$i.Password = New-Object System.Security.SecureString
+foreach ($c in $env:OXYTALON_AGENT_PASSWORD.ToCharArray()) { $i.Password.AppendChar($c) }
+$i.UseShellExecute = $false
+$i.LoadUserProfile = $false
+$i.EnvironmentVariables.Remove('OXYTALON_AGENT_PASSWORD')
+$i.RedirectStandardInput = $true
+$i.RedirectStandardOutput = $true
+$i.RedirectStandardError = $true
+# Else the program's input starts with a byte order mark where the code page
+# is UTF-8, and the first request is no JSON.
+[Console]::InputEncoding = New-Object System.Text.UTF8Encoding $false
+# Windows starts its logon service for this when it is not running. When
+# somebody else has just asked for that too, it says that the service is
+# already running (1056) and starts nothing: try again.
+for ($try = 0; ; $try++) {
+  try { $p = [System.Diagnostics.Process]::Start($i); break }
+  catch {
+    if ($try -ge 20 -or $_.Exception.GetBaseException().NativeErrorCode -ne 1056) { throw }
+    Start-Sleep -Milliseconds 250
+  }
+}
+$err = $p.StandardError.ReadToEndAsync()
+try { $p.StandardInput.Write([IO.File]::ReadAllText($env:RA_INPUT)); $p.StandardInput.Flush() } catch {}
+$out = New-Object System.Text.StringBuilder
+for ($n = 0; $n -lt [int]$env:RA_ANSWERS; $n++) {
+  # A program that says nothing for this long is stuck: end it and say so,
+  # or the test would wait for it for ever.
+  $l = $p.StandardOutput.ReadLineAsync()
+  if (-not $l.Wait(120000)) { $hung = $true; $p.Kill(); break }
+  if ($null -eq $l.Result) { break }
+  [void]$out.Append($l.Result + "`n")
+}
+try { $p.StandardInput.Close() } catch {}
+if (-not $hung) {
+  $rest = $p.StandardOutput.ReadToEndAsync()
+  if ($rest.Wait(120000)) { [void]$out.Append($rest.Result) } else { $hung = $true; $p.Kill() }
+}
+$p.WaitForExit()
+if ($hung) { [IO.File]::WriteAllText($env:RA_INPUT + '.hung', $out.ToString() + ' / ' + $err.Result) }
+[IO.File]::WriteAllText($env:RA_INPUT + '.out', $out.ToString())
+[IO.File]::WriteAllText($env:RA_INPUT + '.err', $err.Result)
+[IO.File]::WriteAllText($env:RA_INPUT + '.code', [string]$p.ExitCode)
+"#;
+    let n = N.fetch_add(1, Ordering::Relaxed);
+    let script = dir.join(format!("run-{n}.ps1"));
+    let file = dir.join(format!("input-{n}"));
+    std::fs::write(&script, SCRIPT).unwrap();
+    std::fs::write(&file, input).unwrap();
+    let line: Vec<String> = args.iter().map(|a| format!("\"{a}\"")).collect();
+    let out = Command::new("powershell")
+        .args(["-NoProfile", "-ExecutionPolicy", "Bypass", "-File"])
+        .arg(&script)
+        .env("RA_PROGRAM", program)
+        .env("RA_ARGS", line.join(" "))
+        .env("RA_ACCOUNT", account)
+        .env("OXYTALON_AGENT_PASSWORD", password)
+        .env("RA_INPUT", &file)
+        .env("RA_ANSWERS", answers.min(1_000_000).to_string())
+        .stdin(Stdio::null())
+        .output()
+        .unwrap();
+    let read = |ext: &str| {
+        std::fs::read_to_string(dir.join(format!("input-{n}.{ext}"))).unwrap_or_else(|e| {
+            panic!(
+                "running as {account}: {e}: {}",
+                String::from_utf8_lossy(&out.stderr)
+            )
+        })
+    };
+    if let Ok(said) = std::fs::read_to_string(dir.join(format!("input-{n}.hung"))) {
+        panic!("{program:?} {args:?} as {account} did not end; it said: {said}");
+    }
+    Ran {
+        code: read("code").trim().parse().unwrap(),
+        out: read("out"),
+        err: read("err"),
+    }
+}
+
+/// The answer with this id.
+fn answer(r: &Ran, id: Value) -> Value {
+    r.out
+        .lines()
+        .filter_map(|l| serde_json::from_str::<Value>(l).ok())
+        .find(|v| v["id"] == id)
+        .unwrap_or_else(|| panic!("no answer {id} in {} / {}", r.out, r.err))
+}
+
+#[test]
+fn an_agents_account_gets_mcp_and_nothing_else() {
+    let Some(lab) = Lab::start("mcp") else { return };
+    let p = lab.project.to_str().unwrap().to_string();
+
+    // The owner cannot list itself or an account that is not there.
+    let me = std::env::var(if cfg!(windows) { "USERNAME" } else { "USER" });
+    if let Ok(me) = me {
+        assert_ne!(lab.owner(&["accounts", "allow", &me]).0, 0);
+    }
+    assert_ne!(lab.owner(&["accounts", "allow", "oxy-nobody-here"]).0, 0);
+
+    let a = lab.ok(&["accounts", "allow", &lab.account, "--name", "sandbox"]);
+    assert_eq!(a["problem"], Value::Null, "{a}");
+    let address = a["address"].as_str().unwrap().to_string();
+    assert_eq!(
+        a["mcp_config"]["mcpServers"]["oxytalon"]["args"],
+        json!(["agent-connect", address])
+    );
+
+    // MCP works. What it changes waits for a person, under the name the
+    // owner gave. A file is not opened for it: the server has the owner's
+    // rights. Another protocol gets an error.
+    let wanted = lab.dir.join("p").join("project.db");
+    let r = lab.agent(
+        &address,
+        &[
+            Lab::call(1, "status", json!({})),
+            Lab::call(
+                2,
+                "session_create",
+                json!({ "name": "wanted", "wait_s": 0 }),
+            ),
+            Lab::call(3, "api_import", json!({ "path": wanted, "dry_run": true })),
+            json!("PRI * HTTP/2.0"),
+        ],
+        5,
+    );
+    let hello = answer(&r, json!("hello"));
+    assert!(hello["result"]["serverInfo"].is_object(), "{hello}");
+    assert_eq!(
+        answer(&r, json!(1))["result"]["isError"],
+        false,
+        "{}",
+        r.out
+    );
+    let file = answer(&r, json!(3));
+    assert_eq!(file["result"]["isError"], true, "{file}");
+    assert!(
+        file.to_string().contains("cannot open your files"),
+        "{file}"
+    );
+    assert!(answer(&r, Value::Null)["error"].is_object(), "{}", r.out);
+    let pending = || lab.ok(&["approvals", "list"])["approvals"].clone();
+    let held = pending();
+    assert_eq!(held.as_array().map(Vec::len), Some(1), "{held}");
+    assert_eq!(held[0]["actor"], "agent:sandbox", "{held}");
+    let id = held[0]["id"].to_string();
+
+    // The same program, from its shell, on the project itself.
+    for args in [
+        vec!["--project", &p, "status"],
+        vec!["--project", &p, "--no-start", "status"],
+        vec!["--project", &p, "--no-start", "approvals", "approve", &id],
+        vec!["--project", &p, "--no-start", "accounts", "list"],
+        vec!["--project", &p, "--oneshot", "status"],
+        vec!["--project", &p, "--no-start", "mcp"],
+    ] {
+        let r = lab.other(&lab.bin, &args, &[], 0);
+        assert_ne!(r.code, 0, "{args:?}: {} {}", r.out, r.err);
+    }
+    assert_eq!(pending(), held, "the agent decided its own approval");
+
+    // The project's files, and its owner's channel, with the system's tools.
+    // Each works for the owner.
+    let db = wanted.to_str().unwrap();
+    let mut tries: Vec<(&str, Vec<String>)> = Vec::new();
+    // What the other account may do with the same programs, so that a
+    // refusal below is not just a program that does not start for it.
+    let mut may: Vec<(&str, Vec<String>)> = Vec::new();
+    let open_to_all = lab.bin.to_str().unwrap();
+    #[cfg(unix)]
+    {
+        may.push(("ls", vec![open_to_all.into()]));
+        may.push(("head", vec!["-c1".into(), open_to_all.into()]));
+        tries.push(("ls", vec![p.clone()]));
+        tries.push(("head", vec!["-c1".into(), db.into()]));
+        tries.push(("ls", vec![format!("{p}/run/daemon.sock")]));
+    }
+    #[cfg(windows)]
+    {
+        let full = std::fs::canonicalize(&lab.project).unwrap();
+        let pipe = oxytalon_api::pipe_name(&full);
+        may.push((
+            "cmd.exe",
+            vec!["/c".into(), "dir".into(), open_to_all.into()],
+        ));
+        tries.push(("cmd.exe", vec!["/c".into(), "dir".into(), p.clone()]));
+        let open = |path: &str, access: &str| {
+            let s =
+                format!("[IO.File]::Open('{path}','Open','{access}','ReadWrite,Delete').Close()");
+            (
+                "powershell.exe",
+                vec!["-NoProfile".into(), "-Command".into(), s],
+            )
+        };
+        may.push(open(open_to_all, "Read"));
+        tries.push(open(db, "Read"));
+        let short = pipe.trim_start_matches(r"\\.\pipe\");
+        let s = format!(
+            "(New-Object IO.Pipes.NamedPipeClientStream('.','{short}','InOut')).Connect(2000)"
+        );
+        tries.push((
+            "powershell.exe",
+            vec!["-NoProfile".into(), "-Command".into(), s],
+        ));
+    }
+    for (program, args) in &may {
+        let args: Vec<&str> = args.iter().map(String::as_str).collect();
+        let r = lab.other(&find(program), &args, &[], 0);
+        assert_eq!(r.code, 0, "{program} {args:?}: {}", r.err);
+    }
+    for (program, args) in &tries {
+        let args: Vec<&str> = args.iter().map(String::as_str).collect();
+        let own = Command::new(program).args(&args).output().unwrap();
+        assert!(own.status.success(), "{program} {args:?} as the owner");
+        let program = find(program);
+        let r = lab.other(&program, &args, &[], 0);
+        assert_ne!(r.code, 0, "{program:?} {args:?}: {}", r.out);
+    }
+
+    // Said by the audit log.
+    let log = lab.ok(&["audit"]).to_string();
+    assert!(log.contains("access.account.allow"), "{log}");
+}
+
+/// Open or close a directory to other accounts.
+fn open(dir: &Path, open: bool) {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = if open { 0o755 } else { 0o700 };
+        std::fs::set_permissions(dir, std::fs::Permissions::from_mode(mode)).unwrap();
+    }
+    #[cfg(windows)]
+    {
+        let me = std::env::var("USERNAME").unwrap();
+        let mut c = Command::new("icacls");
+        c.arg(dir).arg("/inheritance:r").arg("/grant:r");
+        c.arg(format!("{me}:(OI)(CI)F"));
+        if open {
+            c.args(["/grant", "*S-1-5-32-545:(OI)(CI)RX"]);
+        } else {
+            c.args(["/remove", "*S-1-5-32-545"]);
+        }
+        assert!(c.output().unwrap().status.success(), "icacls {dir:?}");
+    }
+}
+
+#[test]
+fn setup_makes_an_account_and_check_finds_what_is_wrong() {
+    let Ok(name) = std::env::var("OXYTALON_SETUP_ACCOUNT") else {
+        eprintln!("skipped: OXYTALON_SETUP_ACCOUNT is not set");
+        return;
+    };
+    let name = name.as_str();
+    let Some(lab) = Lab::start("setup") else {
+        return;
+    };
+    open(&lab.dir, true);
+    let home = lab.dir.join("home");
+    std::fs::create_dir(&home).unwrap();
+    std::fs::write(home.join("private.txt"), "mine").unwrap();
+    // Setup closes it on Unix; on Windows homes are closed as they are made.
+    open(&home, cfg!(unix));
+    let run = |args: &[&str]| lab.owner_at(&home, "Aa1!correct horse battery\n", args);
+    let check = || {
+        let (code, v) = run(&["accounts", "check", name, "--password-stdin"]);
+        let points = v["data"]["check"].as_array().cloned();
+        let points = points.unwrap_or_else(|| panic!("no check: {v}"));
+        let bad: Vec<Value> = points
+            .into_iter()
+            .filter(|p| p["state"] == "problem")
+            .collect();
+        assert_eq!(code != 0, !bad.is_empty(), "{bad:?}");
+        bad
+    };
+    let exists = || run(&["accounts", "delete", name, "--print"]).0 == 0;
+
+    // Nothing changes without a person's yes.
+    assert!(!exists(), "{name} is there already");
+    let (code, v) = run(&["accounts", "setup", name, "--print"]);
+    assert_eq!(code, 0, "{v}");
+    assert!(v["data"]["steps"].to_string().contains(name), "{v}");
+    assert_ne!(run(&["accounts", "setup", name]).0, 0);
+    assert!(!exists());
+    assert_eq!(lab.accounts().len(), 0);
+
+    let (code, v) = run(&["accounts", "setup", name, "--yes", "--password-stdin"]);
+    // Take it away again whatever follows.
+    let tried = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        assert_eq!(code, 0, "{v}");
+        let program = v["data"]["mcp_config"]["mcpServers"]["oxytalon"]["command"].clone();
+        assert!(Path::new(program.as_str().unwrap()).is_absolute(), "{v}");
+        assert!(!v.to_string().contains("correct horse"), "{v}");
+        assert_eq!(check(), Vec::<Value>::new());
+        // Nothing is left to do.
+        let (_, v) = run(&["accounts", "setup", name, "--print"]);
+        let left = v["data"]["steps"].as_array().unwrap();
+        // Without systemd, whether the rule is loaded cannot be seen.
+        let unseen = |s: &Value| {
+            let what = s["what"].to_string();
+            !Path::new("/run/systemd/system").exists()
+                && (what.contains("firewall rule") || what.contains("no systemd"))
+        };
+        let left: Vec<&Value> = left
+            .iter()
+            .filter(|s| !(cfg!(target_os = "linux") && unseen(s)))
+            .collect();
+        assert!(left.is_empty(), "{left:?}");
+        network(&lab, name, &lab.accounts()[0]);
+
+        // Each thing that is wrong is told, and only that.
+        let only = |what: &str| {
+            let bad = check();
+            assert_eq!(bad.len(), 1, "{bad:?}");
+            assert!(bad[0]["what"].to_string().contains(what), "{bad:?}");
+        };
+        open(&home, true);
+        only("It can read");
+        open(&home, false);
+        // Where the owner's program is.
+        let bins = lab.dir.join("open");
+        std::fs::create_dir(&bins).unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&bins, std::fs::Permissions::from_mode(0o777)).unwrap();
+        }
+        #[cfg(windows)]
+        {
+            let mut c = Command::new("icacls");
+            c.arg(&bins).args(["/grant", "*S-1-5-32-545:(OI)(CI)M"]);
+            assert!(c.output().unwrap().status.success());
+        }
+        let bin = bins.join(lab.bin.file_name().unwrap());
+        std::fs::copy(&lab.bin, &bin).unwrap();
+        let elsewhere = Lab {
+            bin,
+            dir: lab.dir.clone(),
+            project: lab.project.clone(),
+            account: name.into(),
+        };
+        let (code, v) = elsewhere.owner_at(
+            &home,
+            "Aa1!correct horse battery\n",
+            &["accounts", "check", name, "--password-stdin"],
+        );
+        // Dropping it would remove the directory.
+        std::mem::forget(elsewhere);
+        assert_ne!(code, 0, "{v}");
+        assert!(v.to_string().contains("It can change what you run"), "{v}");
+        lab.ok(&["accounts", "rm", name]);
+        only("not on this project's list");
+        lab.ok(&["accounts", "allow", name]);
+        assert_eq!(check(), Vec::<Value>::new());
+        // An open network is a problem unless it was asked for, and setup
+        // closes it again.
+        let again = |more: &[&str]| {
+            let mut args = vec!["accounts", "setup", name, "--yes", "--password-stdin"];
+            args.extend(more);
+            let (code, v) = run(&args);
+            assert_eq!(code, 0, "{v}");
+        };
+        again(&["--open-network"]);
+        let bad = check();
+        assert!(!bad.is_empty());
+        for b in &bad {
+            let what = b["what"].to_string();
+            assert!(
+                what.contains("network is open") || what.contains("listen on this"),
+                "{bad:?}"
+            );
+        }
+        let chosen = ["accounts", "check", name, "--open-network"];
+        assert_eq!(run(&[&chosen[..], &["--password-stdin"]].concat()).0, 0);
+        again(&[]);
+        assert_eq!(check(), Vec::<Value>::new());
+    }));
+    let (code, v) = run(&["accounts", "delete", name, "--yes"]);
+    if let Err(e) = tried {
+        std::panic::resume_unwind(e);
+    }
+    assert_eq!(code, 0, "{v}");
+    assert!(!exists());
+    assert_eq!(lab.accounts().len(), 0);
+    if let Ok(rules) = std::fs::read_dir("/etc/oxytalon") {
+        let mut left = rules.map(|f| f.unwrap().file_name());
+        assert!(!left.any(|f| f.to_string_lossy().contains(name)));
+    }
+
+    // An account that somebody else made is not removed.
+    assert_ne!(run(&["accounts", "delete", &lab.account, "--yes"]).0, 0);
+    assert!(run(&["accounts", "setup", &lab.account, "--print"]).0 == 0);
+}
+
+/// A web server that says `body` to everybody, and counts whom it met.
+fn origin(body: &'static [u8]) -> (u16, std::sync::Arc<std::sync::atomic::AtomicU32>) {
+    use std::io::{Read, Write};
+    let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = l.local_addr().unwrap().port();
+    let met = std::sync::Arc::new(std::sync::atomic::AtomicU32::new(0));
+    let count = met.clone();
+    std::thread::spawn(move || {
+        for s in l.incoming() {
+            let Ok(mut s) = s else { continue };
+            count.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            let mut got = Vec::new();
+            let mut b = [0; 1024];
+            while !got.windows(4).any(|w| w == b"\r\n\r\n") {
+                match s.read(&mut b) {
+                    Ok(n) if n > 0 => got.extend_from_slice(&b[..n]),
+                    _ => break,
+                }
+            }
+            let head = format!(
+                "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                body.len()
+            );
+            let _ = s.write_all(head.as_bytes());
+            let _ = s.write_all(body);
+        }
+    });
+    (port, met)
+}
+
+/// The account `name` reaches what is on its list and nothing else, whatever
+/// program it takes.
+fn network(lab: &Lab, name: &str, a: &Value) {
+    use std::sync::atomic::Ordering;
+    const PASSWORD: &str = "Aa1!correct horse battery";
+    let address = a["address"].as_str().unwrap();
+    let curl = find(if cfg!(windows) { "curl.exe" } else { "curl" });
+    let other =
+        |program: &Path, args: &[&str]| run_with(name, PASSWORD, &lab.dir, program, args, "", 0);
+    // More than fits in any buffer on the way.
+    static BIG: [u8; 3 << 20] = [b'x'; 3 << 20];
+    let (open_port, met) = origin(&BIG);
+    let (shut_port, never) = origin(b"secret");
+    let url = |port: u16| format!("http://127.0.0.1:{port}/");
+
+    // Straight to a server of the owner: what a proxy or another service of
+    // this machine is. Windows filters nothing that stays on the machine.
+    if cfg!(unix) {
+        let direct = ["-sS", "-m", "10", &url(shut_port)];
+        let own = Command::new(&curl).args(direct).output().unwrap();
+        assert_eq!(own.stdout, b"secret");
+        never.store(0, Ordering::Relaxed);
+        let r = other(&curl, &direct);
+        assert_ne!(r.code, 0, "{}", r.out);
+        // Taking the ports that are left open for its own end does not help.
+        let mut from = vec!["--local-port", "17100-17115"];
+        from.extend(direct);
+        assert_ne!(other(&curl, &from).code, 0);
+        assert_eq!(never.load(Ordering::Relaxed), 0);
+
+        // UDP too, told by what arrives: a sender may hear of no error.
+        let udp = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
+        udp.set_read_timeout(Some(Duration::from_secs(3))).unwrap();
+        let to = udp.local_addr().unwrap().port();
+        let send = format!("echo hello > /dev/udp/127.0.0.1/{to}");
+        let bash = find("bash");
+        let mut b = [0; 16];
+        let own = Command::new(&bash).args(["-c", &send]).status().unwrap();
+        assert!(own.success());
+        assert_eq!(udp.recv(&mut b).unwrap(), 6);
+        other(&bash, &["-c", &send]);
+        assert!(udp.recv(&mut b).is_err(), "a UDP packet got out");
+    }
+
+    // Through agent-run: only once it is listed, and only that.
+    let through = |port: u16| {
+        let url = url(port);
+        let curl = curl.to_str().unwrap();
+        let args = [
+            "agent-run",
+            address,
+            "--",
+            curl,
+            "-sS",
+            "-m",
+            "30",
+            // With CONNECT, and here too for an address of this machine.
+            "-p",
+            "--noproxy",
+            "none.test",
+            &url,
+        ];
+        other(&lab.bin, &args)
+    };
+    let r = through(open_port);
+    assert_ne!(r.code, 0, "{}", r.out);
+    assert!(r.err.contains("403"), "{}", r.err);
+    assert_eq!(met.load(Ordering::Relaxed), 0);
+    let host = format!("127.0.0.1:{open_port}");
+    lab.ok(&["accounts", "hosts", name, "--add", &host]);
+    let r = through(open_port);
+    assert_eq!(r.code, 0, "{}", r.err);
+    assert_eq!(r.out.len(), BIG.len());
+    assert_ne!(through(shut_port).code, 0);
+    assert_eq!(never.load(Ordering::Relaxed), 0);
+    lab.ok(&["accounts", "hosts", name, "--remove", &host]);
+    assert_ne!(through(open_port).code, 0);
+}
+
+/// The full path of a program of the system.
+fn find(program: &str) -> PathBuf {
+    std::env::split_paths(&std::env::var_os("PATH").unwrap())
+        .map(|d| d.join(program))
+        .find(|p| p.is_file())
+        .unwrap()
+}
+
+#[test]
+fn an_entrance_is_for_its_account_and_ends_with_it() {
+    let Some(lab) = Lab::start("door") else {
+        return;
+    };
+    // An entrance for somebody else: this account finds the address and is
+    // not let in.
+    let somebody = if cfg!(windows) { "Guest" } else { "nobody" };
+    let theirs = lab.ok(&["accounts", "allow", somebody]);
+    assert_eq!(theirs["problem"], Value::Null, "{theirs}");
+    let r = lab.agent(theirs["address"].as_str().unwrap(), &[], 1);
+    assert_eq!(r.out, "", "{}", r.err);
+
+    // The owner's own channel is no such address.
+    let r = lab.agent(
+        lab.project.join("run/daemon.sock").to_str().unwrap(),
+        &[],
+        1,
+    );
+    assert_ne!(r.code, 0);
+    assert_eq!(r.out, "");
+
+    // Its own, open until it is taken off the list: then it ends at once.
+    let mine = lab.ok(&["accounts", "allow", &lab.account]);
+    let address = mine["address"].as_str().unwrap();
+    assert_eq!(mine["name"], json!(lab.account));
+    std::thread::scope(|s| {
+        let open = s.spawn(|| lab.agent(address, &[], usize::MAX));
+        let connected = || lab.accounts().iter().any(|a| a["connections"] == 1);
+        let began = Instant::now();
+        while !connected() {
+            assert!(began.elapsed() < Duration::from_secs(60), "never connected");
+            assert!(!open.is_finished(), "it did not stay connected");
+            std::thread::sleep(Duration::from_millis(100));
+        }
+        lab.ok(&["accounts", "rm", &lab.account]);
+        let began = Instant::now();
+        while !open.is_finished() {
+            assert!(began.elapsed() < Duration::from_secs(30), "still connected");
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        assert!(open.join().unwrap().out.contains("serverInfo"));
+    });
+    let r = lab.agent(address, &[], 1);
+    assert_ne!(r.code, 0, "{}", r.out);
+    assert_eq!(r.out, "");
+    assert_eq!(lab.accounts().len(), 1);
+
+    // The list outlives the daemon, and the entrance comes back with it.
+    lab.ok(&["accounts", "allow", &lab.account]);
+    lab.ok(&["stop"]);
+    lab.ok(&["status"]);
+    let began = Instant::now();
+    loop {
+        let r = lab.agent(address, &[], 1);
+        if r.out.contains("serverInfo") {
+            break;
+        }
+        assert!(began.elapsed() < Duration::from_secs(30), "{}", r.err);
+        std::thread::sleep(Duration::from_millis(200));
+    }
+}

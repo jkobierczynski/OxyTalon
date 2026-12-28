@@ -178,6 +178,9 @@ async fn http_1_0_is_forced_on_both_sides_with_bodies_dechunked() {
             .starts_with("POST /p HTTP/1.1\r\n")
     );
     drop(c);
+    // A flow is stored after its answer has gone out, and the newest one is
+    // looked at below.
+    newest(&e, "path=/p", 2).await;
     assert!(e.proxy_connection().unwrap().is_default);
 
     let v = e

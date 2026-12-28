@@ -372,6 +372,12 @@ impl App {
                 self.backend.delete_session(p.name.clone());
             }
         });
+        if !p.locked.is_empty() {
+            // What it holds is not here to show, and nothing can change it.
+            ui.separator();
+            ui.label(RichText::new(locked_text(&p.locked)).color(AMBER));
+            return;
+        }
         ui.separator();
         self.session_credential(ui, &p);
         ui.separator();
@@ -725,6 +731,23 @@ impl App {
         if p.variables.is_empty() {
             ui.label(RichText::new("No values yet: run a macro or send with the profile.").weak());
         }
+        if !p.sent.is_empty() {
+            let mut forget = false;
+            ui.horizontal(|ui| {
+                ui.label("Agents may send");
+                forget = ui
+                    .button("Forget all")
+                    .on_hover_text("An agent's next send to these sites waits for a person again")
+                    .clicked();
+            });
+            for s in &p.sent {
+                ui.label(format!("{} to {}", s.what, s.to))
+                    .on_hover_text(format!("{}, {} UTC", s.by, state::clock(s.at_ms)));
+            }
+            if forget {
+                self.update_selected(Change::ForgetSent(true));
+            }
+        }
         let mut set = None;
         ui.horizontal(|ui| {
             let s = &mut self.profiles;
@@ -834,6 +857,13 @@ impl App {
             self.update_selected(Change::SetTrackHosts(pb::SessionHosts { hosts }));
         }
     }
+}
+
+/// What a profile that cannot be decrypted shows in the place of its parts.
+fn locked_text(why: &str) -> String {
+    format!(
+        "This profile can't be used now, and its rules, macros, cookies and variables can't be shown: {why}. See Stored secrets in the Project view."
+    )
 }
 
 fn clip(s: &str, n: usize) -> String {

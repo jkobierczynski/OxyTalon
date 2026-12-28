@@ -40,6 +40,7 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
 use crate::agent::human_only;
+use crate::agent_tokens::may_move;
 use crate::ext_hooks::{HookCfg, HookSlot, ServicesFn};
 use crate::ext_install::requires_of;
 use crate::ext_rules::{ExtActiveRule, RuleSlot};
@@ -266,7 +267,9 @@ impl Engine {
         if let Some(d) = &rt.data {
             return Ok(d.clone());
         }
-        let d = Arc::new(Mutex::new(Store::open(&self.project)?));
+        let mut store = Store::open(&self.project)?;
+        store.set_vault(self.keys.clone());
+        let d = Arc::new(Mutex::new(store));
         rt.data = Some(d.clone());
         Ok(d)
     }
@@ -944,6 +947,10 @@ pub struct ExtCommandSpec {
     /// [`crate::workflows::WorkflowRunSpec::tokens_approved`]).
     #[serde(skip)]
     pub tokens_approved: bool,
+    /// The hosts whose answers the parameters were made from, when a
+    /// workflow step gives them.
+    #[serde(skip)]
+    pub origins: std::collections::BTreeSet<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -988,6 +995,8 @@ struct EngineSender {
     ext: String,
     command: String,
     tokens_approved: bool,
+    /// Of the parameters, and of every answer it got: it keeps them.
+    origins: std::collections::BTreeSet<String>,
     /// The workflow run (a job) this command is a step of.
     job: Option<i64>,
     flows: Arc<Mutex<Vec<i64>>>,
@@ -1016,8 +1025,10 @@ impl Sender for EngineSender {
         if !self.tokens_approved {
             self.engine
                 .may_carry(&self.actor, &target.host, raw)
+                .and_then(|()| may_move(&self.actor, &self.origins, &[&target.host]))
                 .map_err(|why| format!("{why} (a person can run this command)"))?;
         }
+        self.origins.insert(target.host.to_ascii_lowercase());
         let opts = oxytalon_replay::SendOptions::new(self.actor.clone());
         let engine = self.engine.clone();
         let raw = raw.to_vec();
@@ -1161,6 +1172,7 @@ impl Engine {
                     ext: spec.id.clone(),
                     command: spec.command.clone(),
                     tokens_approved: spec.tokens_approved,
+                    origins: spec.origins.clone(),
                     job,
                     flows: flows.clone(),
                 }),

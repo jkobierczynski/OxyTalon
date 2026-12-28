@@ -12,7 +12,7 @@ use std::time::{Duration, Instant};
 use oxytalon_api::pb;
 use oxytalon_core::SystemScopeSource;
 use oxytalon_desktop::bytes::ByteBuffer;
-use oxytalon_desktop::client::{Backend, ConnState, DomKind, FlowPurpose, Msg, Reply};
+use oxytalon_desktop::client::{Backend, ConnState, CopyAs, DomKind, FlowPurpose, Msg, Reply};
 use oxytalon_desktop::state::{History, InterceptQueue};
 use oxytalon_model::scope::SystemScope;
 
@@ -3825,18 +3825,31 @@ fn finding_verification_through_the_client_layer() {
         matches!(m, Msg::Conn(ConnState::Connected)).then_some(())
     });
 
-    // How to reproduce: the request that showed it, credentials hidden on
-    // request.
-    let p = answer(h.backend.findings_json(
-        FindingsCall::Proof,
-        serde_json::json!({ "finding_id": id, "redact": true }),
-    ));
+    // How to reproduce: the request that showed it, credentials hidden
+    // unless they are asked for.
+    let p = answer(
+        h.backend
+            .findings_json(FindingsCall::Proof, serde_json::json!({ "finding_id": id })),
+    );
     assert_eq!(p["kind"], "evidence", "{p}");
     assert_eq!(p["request"]["method"], "GET");
     let raw = p["request"]["raw"].as_str().unwrap();
     assert!(raw.starts_with("GET /page?q=1"), "{raw}");
     assert!(!raw.contains("secret"), "{raw}");
     assert!(p["request"]["curl"].as_str().unwrap().contains("curl"));
+
+    // So with a copied command: it says so, and has them when asked.
+    let flow = p["request"]["flow_id"].as_i64().unwrap();
+    for include in [false, true] {
+        h.backend.flow_copy(vec![flow], CopyAs::Curl, include);
+        let (text, what) = h.reply("copied", |r| match r {
+            Reply::Copy(text, what) => Some((text.clone(), what.clone())),
+            _ => None,
+        });
+        assert!(text.starts_with("curl"), "{text}");
+        assert_eq!(text.contains("secret"), include, "{text}");
+        assert_eq!(what.contains("hidden"), !include, "{what}");
+    }
 
     // Suppress similar: a rule for the check on the host, nothing saved.
     let s = answer(h.backend.findings_json(
@@ -4047,6 +4060,146 @@ fn the_request_table_through_the_client_layer() {
         .recv_timeout(Duration::from_secs(30))
         .unwrap();
     assert!(refused.unwrap_err().contains("no saved view named"));
+}
+
+/// The stored secrets through the client layer: listed by name (Project
+/// view), one forgotten, a second time refused.
+#[test]
+fn stored_secrets_through_the_client_layer() {
+    let dir = tempfile::tempdir().unwrap();
+    let project = oxytalon_core::create_project(&dir.path().join("p")).unwrap();
+    let backend = Backend::new(|| {}).unwrap();
+    let one = backend
+        .block_on(oxytalon_api::in_process(
+            &project,
+            SystemScopeSource::Fixed(SystemScope::Absent),
+        ))
+        .unwrap();
+    let mut c = one.client.clone();
+    backend
+        .block_on(async move {
+            c.create_session_profile(pb::CreateSessionProfileRequest {
+                name: "alice".into(),
+            })
+            .await?;
+            let set = pb::SetSessionSecret {
+                name: "token".into(),
+                value: Some("planted-session-token".into()),
+            };
+            c.update_session_profile(pb::UpdateSessionProfileRequest {
+                profile: "alice".into(),
+                change: Some(pb::update_session_profile_request::Change::SetSecret(set)),
+            })
+            .await
+        })
+        .unwrap();
+    backend.attach(one.client.clone());
+    let mut h = Harness {
+        backend,
+        history: History::default(),
+        queue: InterceptQueue::default(),
+    };
+    h.wait("connected", |_, m| {
+        matches!(m, Msg::Conn(ConnState::Connected)).then_some(())
+    });
+    let wait = Duration::from_secs(30);
+    let id = "session-profile/1/token";
+    let list = h
+        .backend
+        .list_secrets()
+        .recv_timeout(wait)
+        .unwrap()
+        .unwrap();
+    assert_eq!(list["secrets"][0]["id"], id, "{list}");
+    assert!(!list.to_string().contains("planted-session-token"));
+    let keep = |holder: &str| {
+        let r = h.backend.move_secret_key(holder, None);
+        r.recv_timeout(wait).unwrap()
+    };
+    assert_eq!(keep("key-file").unwrap()["holder"], "key-file");
+    assert!(keep("pocket").is_err());
+    let open = |p: Option<&str>| {
+        let r = h.backend.open_secret_key(p.map(str::to_string));
+        r.recv_timeout(wait).unwrap()
+    };
+    assert_eq!(open(None).unwrap()["state"], "open");
+    let rotated = h.backend.rotate_secret_key().recv_timeout(wait).unwrap();
+    // The token and the profile itself.
+    assert_eq!(rotated.unwrap()["secrets"], 2);
+    let long = "a long enough passphrase";
+    let r = h.backend.move_secret_key("passphrase", Some(long.into()));
+    let r = r.recv_timeout(wait).unwrap().unwrap();
+    assert_eq!(
+        (&r["holder"], &r["state"]),
+        (&"passphrase".into(), &"open".into())
+    );
+    assert!(!r.to_string().contains(long));
+    let forget = || {
+        h.backend
+            .forget_secrets(serde_json::json!({ "ids": [id] }))
+            .recv_timeout(wait)
+            .unwrap()
+    };
+    assert_eq!(forget().unwrap()["forgotten"][0], id);
+    assert!(forget().unwrap_err().contains(id));
+}
+
+/// The accounts for AI agents through the client layer, as the Project view
+/// shows and changes them.
+#[test]
+fn agent_accounts_through_the_client_layer() {
+    use oxytalon_desktop::client::AccountCall;
+
+    let dir = tempfile::tempdir().unwrap();
+    let project = oxytalon_core::create_project(&dir.path().join("p")).unwrap();
+    let backend = Backend::new(|| {}).unwrap();
+    let one = backend
+        .block_on(oxytalon_api::in_process(
+            &project,
+            SystemScopeSource::Fixed(SystemScope::Absent),
+        ))
+        .unwrap();
+    backend.attach(one.client.clone());
+    let mut h = Harness {
+        backend,
+        history: History::default(),
+        queue: InterceptQueue::default(),
+    };
+    h.wait("connected", |_, m| {
+        matches!(m, Msg::Conn(ConnState::Connected)).then_some(())
+    });
+    let wait = Duration::from_secs(30);
+    let list = || {
+        h.backend
+            .list_accounts()
+            .recv_timeout(wait)
+            .unwrap()
+            .unwrap()
+    };
+    let change = |c| h.backend.change_account(c).recv_timeout(wait).unwrap();
+    assert!(list().is_empty());
+
+    let allow = |account: &str| AccountCall::Allow {
+        account: account.into(),
+        name: "sandbox".into(),
+    };
+    assert!(change(allow("no-such-account-here")).is_err());
+    // An account that every such system has.
+    let account = if cfg!(windows) { "Guest" } else { "nobody" };
+    let a = change(allow(account)).unwrap();
+    assert_eq!(a.name, "sandbox");
+    let hosts = |add: &[&str], remove: &[&str]| AccountCall::Hosts {
+        account: a.id.clone(),
+        add: add.iter().map(ToString::to_string).collect(),
+        remove: remove.iter().map(ToString::to_string).collect(),
+    };
+    assert!(change(hosts(&["*"], &[])).is_err());
+    change(hosts(&["api.example.com"], &[])).unwrap();
+    assert_eq!(list()[0].hosts, ["api.example.com:443"]);
+    change(hosts(&[], &["api.example.com:443"])).unwrap();
+    assert!(list()[0].hosts.is_empty());
+    change(AccountCall::Remove(a.id.clone())).unwrap();
+    assert!(list().is_empty());
 }
 
 /// External tools through the client layer: saved and allowed (Proxy >

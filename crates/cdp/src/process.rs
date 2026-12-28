@@ -205,8 +205,13 @@ mod tests {
     fn programs_are_started_without_a_console_window() {
         // These start programs on Unix only.
         const UNIX_ONLY: &[&str] = &[
+            "accounts/src/lookup.rs",
+            // On the terminal of whoever runs it, which is what it is for.
+            "oxytalon/src/agent_run.rs",
             "browser/src/holder.rs",
+            "cdp/src/isolate/linux.rs",
             "cdp/src/profile.rs",
+            "core/src/keychain/macos.rs",
             "oxytalon/src/lock.rs",
             "oxytalon/src/main.rs",
             // Its Windows part is a test, with a console of its own.

@@ -212,15 +212,22 @@ async fn organize_compare_export_and_delete() {
         format,
         ..Default::default()
     };
-    let (md, n) = e.organizer_export(&spec(ExportFormat::Markdown)).unwrap();
+    let (md, n, hidden) = e.organizer_export(&spec(ExportFormat::Markdown)).unwrap();
     assert_eq!(n, 2);
     assert!(md.starts_with("# orders idor\n"), "{md}");
     assert!(md.contains("- **Status:** in_progress"), "{md}");
     assert!(md.contains("- **Identity:** bob"), "{md}");
-    assert!(md.contains("Cookie: user=bob"), "{md}");
+    assert!(md.contains("Cookie: user=[redacted, 3 chars]"), "{md}");
+    assert!(hidden.unwrap().credentials > 0);
+    let whole = ExportSpec {
+        include_credentials: true,
+        ..spec(ExportFormat::Markdown)
+    };
+    let (whole, _, hidden) = e.organizer_export(&whole).unwrap();
+    assert!(whole.contains("Cookie: user=bob") && hidden.is_none());
     assert!(md.contains("```http\nHTTP/1.1 200 OK"), "{md}");
     assert!(md.contains("broken object level authorization"), "{md}");
-    let (json, _) = e.organizer_export(&spec(ExportFormat::Json)).unwrap();
+    let (json, _, _) = e.organizer_export(&spec(ExportFormat::Json)).unwrap();
     let v: serde_json::Value = serde_json::from_str(&json).unwrap();
     assert_eq!(v["collection"]["name"], "orders idor");
     assert_eq!(v["items"].as_array().unwrap().len(), 2);
@@ -233,7 +240,7 @@ async fn organize_compare_export_and_delete() {
             .unwrap()
             .contains("\"owner\":\"alice\"")
     );
-    let (bare, _) = e
+    let (bare, _, _) = e
         .organizer_export(&ExportSpec {
             no_exchanges: true,
             ..spec(ExportFormat::Json)

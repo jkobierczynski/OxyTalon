@@ -150,6 +150,34 @@ pub fn techniques() -> Vec<TechniqueInfo> {
         .collect()
 }
 
+/// Where out-of-band callbacks land, and how a per-variant token is woven in so
+/// one backend probe catches every variant.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum OastTarget {
+    /// A wildcard/subdomain backend (the id is in the callback host): each
+    /// variant's token is a subdomain label, `<token>.<host>`, so the callback
+    /// host names the variant. `host` is the probe host, which already carries
+    /// the correlation id.
+    Host(String),
+    /// A path-mode self-hosted listener (no wildcard domain; the id is in the
+    /// URL path): each variant's token is a path segment under the correlation
+    /// path, `<authority>/<id>/<token>`. The listener correlates on the first
+    /// path segment (the probe id) and the token names the variant. `prefix` is
+    /// `<authority>/<id>` with no scheme (the payload builders add `http://`).
+    Path(String),
+}
+
+impl OastTarget {
+    /// The host-and-path a variant's payload points at for `token`; the payload
+    /// builders prepend `http://` and append `/`.
+    fn oob(&self, token: &str) -> String {
+        match self {
+            OastTarget::Host(host) => format!("{token}.{host}"),
+            OastTarget::Path(prefix) => format!("{prefix}/{token}"),
+        }
+    }
+}
+
 /// What to scan and how hard.
 #[derive(Clone)]
 pub struct Options {
@@ -157,10 +185,11 @@ pub struct Options {
     pub field: Option<String>,
     /// Techniques to run; empty = all.
     pub techniques: Vec<Technique>,
-    /// The OAST host callbacks land on. Each OAST variant uses its own token as a
-    /// subdomain label (`<token>.<host>`), so a callback names the variant. When
-    /// `None`, the OAST techniques are skipped (nothing to confirm them).
-    pub oast_host: Option<String>,
+    /// Where OAST callbacks land and how each variant's token is encoded (a
+    /// subdomain with a wildcard backend, a path segment with a path-mode
+    /// self-hosted listener). When `None`, the OAST techniques are skipped
+    /// (nothing to confirm them).
+    pub oast: Option<OastTarget>,
     pub strength: Strength,
     /// Hard cap on probes emitted (uploads + retrievals).
     pub max_probes: usize,
@@ -171,7 +200,7 @@ impl Default for Options {
         Options {
             field: None,
             techniques: Vec::new(),
-            oast_host: None,
+            oast: None,
             strength: Strength::Medium,
             max_probes: 300,
         }
@@ -185,11 +214,20 @@ impl Options {
         } else {
             self.techniques.clone()
         };
-        // Drop OAST techniques when there is no OAST host to confirm them.
+        // Drop OAST techniques when there is no OAST target to confirm them.
         chosen
             .into_iter()
-            .filter(|t| self.oast_host.is_some() || !t.needs_oast())
+            .filter(|t| self.oast.is_some() || !t.needs_oast())
             .collect()
+    }
+
+    /// The out-of-band target for one variant's `token`. Empty when no OAST
+    /// target is set (the OAST techniques are filtered out by [`enabled`] then).
+    fn oob(&self, token: &str) -> String {
+        match &self.oast {
+            Some(t) => t.oob(token),
+            None => token.to_string(),
+        }
     }
 }
 
@@ -398,12 +436,11 @@ impl UploadScan {
                 Technique::ExtensionBypass => {
                     let langs = s.pick([1usize, 1, 3, LANGS.len()]).min(LANGS.len());
                     let exts = s.pick([2usize, 4, 8, usize::MAX]);
-                    let host = opts.oast_host.as_deref().unwrap_or_default();
                     for lang in &LANGS[..langs] {
                         let take = exts.min(lang.exts.len());
                         for ext in &lang.exts[..take] {
                             let marker = token();
-                            let oob = format!("{marker}.{host}");
+                            let oob = opts.oob(&marker);
                             let filename = format!("{marker}.{ext}");
                             let stem = filename.clone();
                             self.variants.push(Variant {
@@ -424,10 +461,9 @@ impl UploadScan {
                 }
                 Technique::ContentTypeBypass => {
                     let n = s.pick([1usize, 2, 3, DISGUISES.len()]).min(DISGUISES.len());
-                    let host = opts.oast_host.as_deref().unwrap_or_default();
                     for d in &DISGUISES[..n] {
                         let marker = token();
-                        let oob = format!("{marker}.{host}");
+                        let oob = opts.oob(&marker);
                         let filename = format!("{marker}.php");
                         self.variants.push(Variant {
                             technique: t,
@@ -476,7 +512,6 @@ impl UploadScan {
                     }
                 }
                 Technique::XxeUpload => {
-                    let host = opts.oast_host.as_deref().unwrap_or_default();
                     enum Xkind {
                         Svg,
                         Xml,
@@ -490,7 +525,7 @@ impl UploadScan {
                     };
                     for k in kinds {
                         let marker = token();
-                        let oob = format!("{marker}.{host}");
+                        let oob = opts.oob(&marker);
                         let (ext, ct, body): (&str, &str, Vec<u8>) = match k {
                             Xkind::Svg => ("svg", "image/svg+xml", payloads::svg_xxe(&oob)),
                             Xkind::Xml => ("xml", "application/xml", payloads::xml_xxe(&oob)),
@@ -525,9 +560,8 @@ impl UploadScan {
                     if self.url_part.is_none() {
                         continue;
                     }
-                    let host = opts.oast_host.as_deref().unwrap_or_default();
                     let marker = token();
-                    let oob = format!("{marker}.{host}");
+                    let oob = opts.oob(&marker);
                     self.variants.push(Variant {
                         technique: t,
                         label: "ssrf url field".into(),

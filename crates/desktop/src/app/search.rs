@@ -617,6 +617,7 @@ struct ExportForm {
     spec: Spec,
     path: String,
     messages: bool,
+    credentials: bool,
 }
 
 pub(super) struct SearchUi {
@@ -892,7 +893,11 @@ impl App {
                             } else {
                                 " (more match than an export holds)"
                             };
-                            (true, format!("Wrote {} rows to {path}{more}", v["rows"]))
+                            let hidden = super::hidden::said_json(&v);
+                            (
+                                true,
+                                format!("Wrote {} rows to {path}{more}{hidden}", v["rows"]),
+                            )
                         }
                         Err(e) => {
                             let why = format!("{path}: {e}");
@@ -1169,6 +1174,7 @@ impl App {
                     spec: run.spec.clone(),
                     path: path.display().to_string(),
                     messages: false,
+                    credentials: false,
                 });
             }
         });
@@ -1677,6 +1683,7 @@ impl App {
                 &mut form.messages,
                 "With the whole request and response, in Base64",
             );
+            super::hidden::switch(ui, &mut form.credentials);
             ui.label(RichText::new("On this machine; an existing file is replaced.").weak());
             if let Some((false, e)) = &s.status {
                 ui.colored_label(RED, e);
@@ -1705,7 +1712,11 @@ impl App {
                 s.calls.retain(|(c, _)| *c != SearchCall::Export);
             }
             Some(true) => {
-                let req = json!({ "search": form.spec.json(), "messages": form.messages });
+                let req = json!({
+                    "search": form.spec.json(),
+                    "messages": form.messages,
+                    "include_credentials": form.credentials,
+                });
                 s.status = None;
                 self.search_call(SearchCall::Export, req);
             }

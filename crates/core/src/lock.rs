@@ -46,7 +46,7 @@ pub const MAX_PASSPHRASE: usize = 1024;
 /// PBKDF2-HMAC-SHA256 rounds of a new lock.
 pub const ROUNDS: u32 = 600_000;
 /// A file asking for more is not one of ours; it would only stall the daemon.
-const MAX_ROUNDS: u32 = 20_000_000;
+pub(crate) const MAX_ROUNDS: u32 = 20_000_000;
 /// How long a token works after its last use.
 pub const TOKEN_IDLE: Duration = Duration::from_secs(60 * 60);
 const MAX_TOKENS: usize = 256;
@@ -380,7 +380,7 @@ pub struct LockView {
     pub notice: Option<LockNotice>,
 }
 
-fn check_passphrase(p: &str) -> Result<(), Error> {
+pub(crate) fn check_passphrase(p: &str) -> Result<(), Error> {
     if p.chars().count() < MIN_PASSPHRASE {
         return Err(Error::invalid(format!(
             "a passphrase has at least {MIN_PASSPHRASE} characters"

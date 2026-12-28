@@ -18,7 +18,7 @@ use crate::{Engine, EventKind};
 /// The most PEM text a CA import takes, certificate and key each.
 const MAX_CA_PEM: usize = 64 * 1024;
 
-fn hex(b: &[u8]) -> String {
+pub(crate) fn hex(b: &[u8]) -> String {
     b.iter().map(|b| format!("{b:02x}")).collect()
 }
 
@@ -36,6 +36,8 @@ pub struct BrowserLaunch {
     pub pid: u32,
     /// The client is linked to the browser over a DevTools pipe.
     pub linked: bool,
+    /// What isolates it on the client's machine; empty when nothing does.
+    pub isolation: String,
 }
 
 /// Longest field kept in the audit entry.
@@ -98,9 +100,7 @@ impl Engine {
         if let Some(ca) = ca.as_ref() {
             return Ok(ca.clone());
         }
-        let created = Arc::new(CaHandle::new(Arc::new(
-            CertificateAuthority::load_or_create(&self.project)?,
-        )));
+        let created = Arc::new(CaHandle::new(Arc::new(crate::ca::load(&mut self.store())?)));
         *ca = Some(created.clone());
         Ok(created)
     }
@@ -118,8 +118,18 @@ impl Engine {
     /// The CA certificate and its private key (PKCS#8 PEM), to reuse the CA
     /// elsewhere. Person-only; audited `ca.export_key` with the
     /// certificate's SHA-256, never the key.
-    pub fn export_ca_key(&self, actor: &Origin) -> Result<(String, String), Error> {
+    pub fn export_ca_key(
+        &self,
+        actor: &Origin,
+        confirmed: bool,
+    ) -> Result<(String, String), Error> {
         crate::agent::human_only(actor, "export the CA private key")?;
+        if !confirmed {
+            return Err(Error::invalid(
+                "who has the CA's private key can read and change the traffic of every browser \
+                 that trusts it: confirm the export",
+            ));
+        }
         let ca = self.ca()?;
         self.store().append_audit(
             actor,
@@ -146,9 +156,11 @@ impl Engine {
                 "CA import: at most {MAX_CA_PEM} bytes of PEM each"
             )));
         }
-        self.swap_ca(actor, "ca.import", |project| {
-            CertificateAuthority::import(project, cert_pem, key_pem)
-        })
+        self.swap_ca(
+            actor,
+            "ca.import",
+            CertificateAuthority::from_outside(cert_pem, key_pem)?,
+        )
     }
 
     /// Throw away the project CA and leaf key and make new ones. Clients
@@ -156,33 +168,37 @@ impl Engine {
     /// Person-only; audited `ca.regenerate`.
     pub fn regenerate_ca(&self, actor: &Origin) -> Result<CaInfo, Error> {
         crate::agent::human_only(actor, "regenerate the CA")?;
-        self.swap_ca(actor, "ca.regenerate", CertificateAuthority::regenerate)
+        self.swap_ca(actor, "ca.regenerate", CertificateAuthority::create()?)
     }
 
     fn swap_ca(
         &self,
         actor: &Origin,
         action: &str,
-        make: impl FnOnce(&std::path::Path) -> Result<CertificateAuthority, Error>,
+        ca: CertificateAuthority,
     ) -> Result<CaInfo, Error> {
-        let handle = self.ca_handle()?;
-        // One change at a time: the slot's lock is held across the files.
-        let slot = self.ca.lock().unwrap_or_else(|p| p.into_inner());
-        let old = handle.get().cert_sha256();
-        let ca = Arc::new(make(&self.project)?);
+        // One that cannot be read can be replaced.
+        let _ = self.ca_handle();
+        // One change at a time: the slot's lock is held until it is stored.
+        let mut slot = self.ca.lock().unwrap_or_else(|p| p.into_inner());
         let info = ca.info();
-        handle.set(ca);
-        self.store().append_audit(
-            actor,
-            action,
-            &serde_json::json!({
-                "old_sha256": hex(&old),
-                "sha256": hex(&info.sha256),
-                "subject": info.subject,
-                "leaf_spki_sha256": hex(&info.leaf_spki_sha256),
-            }),
-            "ok",
-        )?;
+        let args = serde_json::json!({
+            "old_sha256": slot.as_ref().map(|h| hex(&h.get().cert_sha256())),
+            "sha256": hex(&info.sha256),
+            "subject": info.subject,
+            "leaf_spki_sha256": hex(&info.leaf_spki_sha256),
+        });
+        {
+            let mut store = self.store();
+            crate::ca::save(&mut store, actor, &ca, action, &args)?;
+            // One an older version left is out of use now.
+            oxytalon_proxy::ca::remove_files(&self.project)?;
+        }
+        let ca = Arc::new(ca);
+        match slot.as_ref() {
+            Some(handle) => handle.set(ca),
+            None => *slot = Some(Arc::new(CaHandle::new(ca))),
+        }
         drop(slot);
         self.publish(actor, EventKind::CaChanged);
         Ok(info)
@@ -339,6 +355,7 @@ impl Engine {
             "url": field("url", &launch.url)?,
             "pid": launch.pid,
             "linked": launch.linked,
+            "isolation": field("isolation", &launch.isolation)?,
         });
         self.store()
             .append_audit(actor, "browser.launch", &args, "ok")?;

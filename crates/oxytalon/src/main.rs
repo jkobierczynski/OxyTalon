@@ -13,6 +13,7 @@ use std::time::Duration;
 
 use clap::{Args, Parser, Subcommand};
 use oxytalon_api::{Client, pb};
+use oxytalon_browser::isolate;
 use oxytalon_model::text::{for_terminal, visible_line};
 use oxytalon_model::{Error, ErrorCode, HostPattern, Rule, Scope};
 use serde::Serialize;
@@ -21,7 +22,9 @@ use tokio_stream::StreamExt;
 use oxytalon_model::target;
 
 mod access;
+mod accounts;
 mod active;
+mod agent_run;
 mod api;
 mod auth;
 mod collab_everywhere;
@@ -36,6 +39,7 @@ mod ext;
 mod fuzz;
 mod grep;
 mod grpc;
+mod hidden;
 mod highlight;
 mod import;
 mod intercept_rules;
@@ -63,6 +67,7 @@ mod reflections;
 mod response_mods;
 mod retest;
 mod search;
+mod secrets;
 mod sequencer;
 mod session;
 mod smuggle;
@@ -76,6 +81,8 @@ mod vuln_feed;
 mod wordlists;
 mod workflow;
 mod ws;
+
+use hidden::Credentials;
 
 #[derive(Parser)]
 #[command(
@@ -220,6 +227,10 @@ enum Command {
     /// (no port is opened), so it knows which request came from where. A
     /// small background process holds the link and removes the profile when
     /// the browser exits.
+    ///
+    /// This is a browser for testing, not a hardened everyday one: Safe
+    /// Browsing and component updates are off. For a target that may attack
+    /// it, use --isolated.
     Browser {
         /// Browser executable (default: $OXYTALON_BROWSER, else Google Chrome,
         /// Chromium, Microsoft Edge or Brave from their standard locations).
@@ -258,6 +269,14 @@ enum Command {
         /// profile is then removed by a later `oxytalon browser`.
         #[arg(long)]
         no_link: bool,
+        /// For hostile targets (Linux, with bubblewrap): run the browser in
+        /// a sandbox of the operating system, besides its own. It then sees
+        /// no files but the system's programs and its throwaway profile,
+        /// reaches no network but this project's proxy, and its downloads
+        /// are gone when it closes. Where that cannot be done, nothing is
+        /// started.
+        #[arg(long)]
+        isolated: bool,
         /// Open the browser, print it as one line of JSON, and hold its link
         /// until it exits: what the command and the desktop app run in the
         /// background.
@@ -302,6 +321,27 @@ enum Command {
         #[arg(long, default_value_t = 60)]
         approval_wait: u64,
     },
+    /// Let an AI agent in another account of this machine use the project,
+    /// over MCP only.
+    #[command(subcommand)]
+    Accounts(accounts::AccountsCmd),
+    /// For the agent's account: reach a project over MCP on stdin/stdout, at
+    /// the address `oxytalon accounts allow` showed its owner. Needs no
+    /// project and no rights of its own.
+    AgentConnect { address: String },
+    /// For the agent's account: start the agent, or any program, with a proxy
+    /// that reaches the hosts the project's owner listed for the account
+    /// (`oxytalon accounts hosts`). The way out when setup closed its network.
+    AgentRun {
+        /// The address `oxytalon accounts allow` showed.
+        address: String,
+        /// The program and its arguments, after `--`.
+        #[arg(last = true, required = true)]
+        program: Vec<String>,
+    },
+    /// What `accounts check` runs as the agent's account.
+    #[command(hide = true)]
+    AgentProbe,
     /// The approval queue: agent actions waiting for a person.
     #[command(subcommand)]
     Approvals(ApprovalsCmd),
@@ -390,6 +430,10 @@ enum Command {
     /// import, export and run them on a flow.
     #[command(subcommand)]
     Panes(panes::PanesCmd),
+    /// The secrets this project stores (proxy passwords, client keys, session
+    /// tokens, cookies...): list them by name, and forget them.
+    #[command(subcommand)]
+    Secrets(secrets::SecretsCmd),
     /// Pipe a message or a selection through an external command-line tool
     /// and back (like Burp's Piper): saved tools, run on a flow, a file or
     /// stdin, and by a workflow's `pipe` step (person-only, off unless
@@ -744,10 +788,8 @@ enum FindingsCmd {
         /// curl command) or `json`.
         #[arg(long, default_value = "text", value_parser = ["text", "raw", "curl", "json"])]
         format: String,
-        /// Hide credentials (cookie values, Authorization, recognised
-        /// secrets), for sharing.
-        #[arg(long)]
-        redact: bool,
+        #[command(flatten)]
+        credentials: Credentials,
     },
     /// The attachments of a finding (screenshots a workflow stored).
     Attachments { id: i64 },
@@ -757,6 +799,8 @@ enum FindingsCmd {
         id: i64,
         #[arg(long)]
         out: String,
+        #[command(flatten)]
+        credentials: Credentials,
     },
 }
 
@@ -1317,12 +1361,15 @@ enum FlowsCmd {
         /// response header, req:NAME for a request header. Repeatable (8).
         #[arg(long = "header", value_name = "NAME")]
         headers: Vec<String>,
+        #[command(flatten)]
+        credentials: Credentials,
     },
     /// Show one flow. Heads and bodies are cut at --max-bytes.
     Show {
         id: i64,
         /// Write exactly the captured bytes of one message (head and body) to
-        /// stdout, uncut, for piping into other tools.
+        /// stdout, uncut, for piping into other tools. Nothing is hidden in
+        /// them.
         #[arg(long, value_enum)]
         raw: Option<RawPart>,
         /// Cap per head and body in the normal view (at most 524288).
@@ -1333,6 +1380,8 @@ enum FlowsCmd {
         /// the original head followed by the decoded body.
         #[arg(long)]
         decoded: bool,
+        #[command(flatten)]
+        credentials: Credentials,
     },
     /// Find text or a regex in stored flows' heads and bodies and print
     /// each match with the bytes around it (bodies decoded unless --raw):
@@ -1483,9 +1532,14 @@ enum CaCmd {
         #[arg(long)]
         out: Option<PathBuf>,
         /// Also export the CA private key (PKCS#8 PEM) to this new file,
-        /// created owner-only. Audited (by certificate hash).
+        /// created owner-only. Audited (by certificate hash). Needs --yes:
+        /// who has the key can read and change the traffic of every browser
+        /// that trusts the CA.
         #[arg(long, value_name = "FILE")]
         key_out: Option<PathBuf>,
+        /// Confirm the export of the private key.
+        #[arg(long, requires = "key_out")]
+        yes: bool,
     },
     /// Use an existing CA instead of the project's own. Managed browsers
     /// must be relaunched afterwards (the leaf key changes too).
@@ -1687,7 +1741,11 @@ fn project_label(cli: &Cli) -> String {
 /// analyses do not).
 fn uses_project(cmd: &Command) -> bool {
     !match cmd {
-        Command::Decode(_) | Command::Encode(_) => true,
+        Command::Decode(_)
+        | Command::Encode(_)
+        | Command::AgentConnect { .. }
+        | Command::AgentRun { .. }
+        | Command::AgentProbe => true,
         Command::Sequencer(c) => c.is_local(),
         Command::Compare(c) => c.is_local(),
         Command::Ext(c) => c.is_local(),
@@ -1725,6 +1783,11 @@ fn project_notice(cli: &Cli, from: ProjectFrom, interactive: bool) -> Option<Str
 const MAIN_STACK: usize = 16 << 20;
 
 fn main() -> ExitCode {
+    // Inside an isolated browser's sandbox: no project, no daemon, nothing
+    // but passing connections on.
+    if std::env::args_os().nth(1).as_deref() == Some(isolate::RELAY_COMMAND.as_ref()) {
+        return browser_relay();
+    }
     // Windows gives the main thread 1 MiB of stack, too little for clap's
     // derived parser over this many commands plus the command's future.
     std::thread::Builder::new()
@@ -1732,6 +1795,29 @@ fn main() -> ExitCode {
         .stack_size(MAIN_STACK)
         .spawn(cli_main)
         .map_or(ExitCode::FAILURE, |t| t.join().unwrap_or(ExitCode::FAILURE))
+}
+
+/// `oxytalon browser-relay LISTEN SOCKET BROWSER ARGS...`, which only
+/// [`isolate::prepare`] writes.
+fn browser_relay() -> ExitCode {
+    let args: Vec<_> = std::env::args_os().skip(2).collect();
+    let run = || match args.as_slice() {
+        [listen, socket, command @ ..] => {
+            let listen = listen
+                .to_str()
+                .and_then(|l| l.parse().ok())
+                .ok_or_else(|| Error::invalid("not an address to listen on"))?;
+            isolate::relay(listen, socket.as_ref(), command)
+        }
+        _ => Err(Error::invalid("used by `oxytalon browser --isolated` only")),
+    };
+    match run() {
+        Ok(code) => ExitCode::from(u8::try_from(code).unwrap_or(1)),
+        Err(e) => {
+            eprintln!("oxytalon: {}", e.message);
+            ExitCode::FAILURE
+        }
+    }
 }
 
 fn cli_main() -> ExitCode {
@@ -1770,6 +1856,9 @@ fn cli_main() -> ExitCode {
             | Command::Transform(transform::TransformCmd::Expand { raw: true, .. })
             // stdout carries the MCP protocol only.
             | Command::Mcp { .. }
+            | Command::AgentConnect { .. }
+            // It belongs to the program that is started.
+            | Command::AgentRun { .. }
             // stdout carries the daemon's bytes only.
             | Command::Bridge
     ) || matches!(&cli.command, Command::Report { out, .. } if out.as_os_str() == "-")
@@ -1806,7 +1895,10 @@ fn cli_main() -> ExitCode {
         Command::Browser {
             unlock_stdin: true, ..
         } => lock::init_with_token(),
-        c => lock::init(cli.passphrase_stdin, matches!(c, Command::Mcp { .. })),
+        c => lock::init(
+            cli.passphrase_stdin,
+            matches!(c, Command::Mcp { .. } | Command::AgentConnect { .. }),
+        ),
     };
     if let Err(e) = ready {
         out.err(&e);
@@ -1861,6 +1953,17 @@ async fn run(cli: Cli, out: &Output) -> Result<ExitCode, Error> {
     let cli = match cli.command {
         Command::Decode(a) => return codec_cmd(a, oxytalon_codec::Dir::Decode, out),
         Command::Encode(a) => return codec_cmd(a, oxytalon_codec::Dir::Encode, out),
+        Command::AgentConnect { address } => {
+            oxytalon_api::doors::connect_stdio(&address).await?;
+            // Not by returning: a read of the standard input that is still
+            // waiting would keep the process.
+            std::process::exit(0);
+        }
+        Command::AgentRun { address, program } => return agent_run::run(address, &program).await,
+        Command::AgentProbe => {
+            accounts::probe()?;
+            return Ok(ExitCode::SUCCESS);
+        }
         Command::Sequencer(cmd) if cmd.is_local() => {
             sequencer::analyze_local(cmd, out)?;
             return Ok(ExitCode::SUCCESS);
@@ -1926,6 +2029,8 @@ async fn run(cli: Cli, out: &Output) -> Result<ExitCode, Error> {
 /// How long `browser --hold` goes on trying to remove the profile of a
 /// browser that has exited.
 const HOLD_CLEANUP: std::time::Duration = std::time::Duration::from_secs(60);
+/// How long it looks whether a helper process writes the profile again.
+const HOLD_WATCH: std::time::Duration = std::time::Duration::from_secs(5);
 
 /// `browser --hold`: open a linked browser and stay until it exits. The two
 /// lines are what `oxytalon_browser::holder` reads. Whoever started this may
@@ -1948,16 +2053,14 @@ async fn hold_browser(c: &mut Client, opts: &oxytalon_browser::Options) -> Resul
         .await
         .map_err(|e| Error::internal(e.to_string()))??;
     say(serde_json::json!({ "launched": launched, "waited": true, "exited": exited }));
-    if !exited.profile_removed {
-        // Nobody waits for this process any more, so it can be patient with
-        // helper processes of a browser that was killed. A profile that
-        // stays even so goes with a later launch.
-        let _ = tokio::task::spawn_blocking(move || {
-            let dir = std::path::Path::new(&launched.profile_dir);
-            oxytalon_browser::profile::remove_retrying(dir, HOLD_CLEANUP)
-        })
-        .await;
-    }
+    // Nobody waits for this process any more, so it can be patient with helper
+    // processes of a browser that was killed. A profile that stays even so
+    // goes with a later launch.
+    let _ = tokio::task::spawn_blocking(move || {
+        let dir = std::path::Path::new(&launched.profile_dir);
+        oxytalon_browser::profile::remove_for_good(dir, HOLD_CLEANUP, HOLD_WATCH)
+    })
+    .await;
     Ok(ExitCode::SUCCESS)
 }
 
@@ -2038,8 +2141,12 @@ async fn dispatch(cli: Cli, out: &Output, oneshot: Option<Client>) -> Result<Exi
     }
     match cli.command {
         // Run in `run`, before any project is touched.
-        Command::Decode(_) | Command::Encode(_) => {
-            return Err(Error::internal("decode and encode run without a daemon"));
+        Command::Decode(_)
+        | Command::Encode(_)
+        | Command::AgentConnect { .. }
+        | Command::AgentRun { .. }
+        | Command::AgentProbe => {
+            return Err(Error::internal("this command runs without a daemon"));
         }
         Command::Bridge => {
             oxytalon_api::bridge_stdio(&project).await?;
@@ -2103,7 +2210,8 @@ async fn dispatch(cli: Cli, out: &Output, oneshot: Option<Client>) -> Result<Exi
             });
         }
         Command::Daemon => {
-            oxytalon_api::serve(&project, system_scope()).await?;
+            let agents = oxytalon_mcp::serve_agents();
+            oxytalon_api::serve_with(&project, system_scope(), Some(agents)).await?;
         }
         Command::Status => {
             let s = client()
@@ -2114,10 +2222,22 @@ async fn dispatch(cli: Cli, out: &Output, oneshot: Option<Client>) -> Result<Exi
                 .into_inner();
             out.ok(&s, || human_status(&s));
         }
+        Command::Accounts(cmd) => {
+            if cmd.is_for_this_machine() && (remote.is_some() || cli.oneshot) {
+                return Err(Error::invalid(
+                    "this changes or tries accounts of the machine that holds the project: run \
+                     it there, without --remote and --oneshot",
+                ));
+            }
+            return accounts::accounts(cmd, client, &project, out).await;
+        }
         Command::Lock(cmd) => lock::lock(cmd, &mut client().await?, out).await?,
         Command::Stop => match oxytalon_api::connect_with(&project, lock::keys()).await {
             Ok(mut c) => {
                 c.shutdown(pb::ShutdownRequest {}).await.map_err(st)?;
+                // An open connection keeps the daemon from ending.
+                drop(c);
+                wait_until_gone(&project).await;
                 out.ok(&serde_json::json!({ "stopped": true }), || {
                     "daemon stopped".into()
                 });
@@ -2257,6 +2377,7 @@ async fn dispatch(cli: Cli, out: &Output, oneshot: Option<Client>) -> Result<Exi
             print_link,
             wait,
             no_link,
+            isolated,
             hold,
             unlock_stdin: _,
             browser_args,
@@ -2279,6 +2400,8 @@ async fn dispatch(cli: Cli, out: &Output, oneshot: Option<Client>) -> Result<Exi
                     "cookies": if browser_session { "browser" } else { "request" },
                     // A remote project's browser is linked where it runs.
                     "link_only": print_link,
+                    // One that is open may not be isolated.
+                    "new_browser": isolated,
                 })
                 .to_string();
                 let r = c
@@ -2313,12 +2436,14 @@ async fn dispatch(cli: Cli, out: &Output, oneshot: Option<Client>) -> Result<Exi
                 daemon_is_local: remote.is_none(),
                 remote: remote.clone(),
                 link,
+                isolated,
+                helper: std::env::current_exe().ok(),
             };
             if hold {
                 return hold_browser(&mut c, &opts).await;
             }
             let summarize = |launched: &oxytalon_browser::Launched| {
-                format!(
+                let mut text = format!(
                     "{} ({})
 profile  {}
 proxy    {}{}
@@ -2333,7 +2458,14 @@ pid      {}",
                         ""
                     },
                     launched.pid,
-                )
+                );
+                if let Some(by) = &launched.isolation {
+                    text.push_str(&format!("\nisolated by {by}"));
+                }
+                for n in &launched.isolation_notes {
+                    text.push_str(&format!("\nnote: {n}"));
+                }
+                text
             };
             if !wait && link {
                 // Checked here first, for an error in this process's words.
@@ -2471,12 +2603,22 @@ waiting for the browser to exit..."
                 .into_inner();
             out.ok(&ca_info_json(&i), || ca_info_text(&i));
         }
-        Command::Ca(CaCmd::Export { out: file, key_out }) => {
+        Command::Ca(CaCmd::Export {
+            out: file,
+            key_out,
+            yes,
+        }) => {
+            if key_out.is_some() && !yes {
+                return Err(Error::invalid(
+                    "who has the CA's private key can read and change the traffic of every \
+                     browser that trusts it: add --yes to export it",
+                ));
+            }
             let mut c = client().await?;
             let pem = match &key_out {
                 Some(key_path) => {
                     let r = c
-                        .export_ca_key(pb::ExportCaKeyRequest {})
+                        .export_ca_key(pb::ExportCaKeyRequest { confirm: yes })
                         .await
                         .map_err(st)?
                         .into_inner();
@@ -2598,6 +2740,7 @@ waiting for the browser to exit..."
             oldest_first,
             sort,
             headers,
+            credentials,
         }) => {
             let mut c = client().await?;
             let r = c
@@ -2609,10 +2752,12 @@ waiting for the browser to exit..."
                     headers,
                     sort,
                     by_id: false,
+                    hide_credentials: !credentials.include,
                 })
                 .await
                 .map_err(st)?
                 .into_inner();
+            hidden::told(r.hidden.as_ref());
             out.ok(&r, || human_flows(&r));
         }
         Command::Flows(FlowsCmd::Show {
@@ -2629,20 +2774,22 @@ waiting for the browser to exit..."
             raw: None,
             max_bytes,
             decoded,
+            credentials,
         }) => {
             let mut c = client().await?;
-            let f = c
+            let r = c
                 .get_flow(pb::GetFlowRequest {
                     id,
                     max_bytes,
                     offset: 0,
                     decoded,
+                    hide_credentials: !credentials.include,
                 })
                 .await
                 .map_err(st)?
-                .into_inner()
-                .flow
-                .unwrap_or_default();
+                .into_inner();
+            hidden::told(r.hidden.as_ref());
+            let f = r.flow.unwrap_or_default();
             out.ok(&f, || human_flow(&f));
         }
         Command::Flows(FlowsCmd::Mark {
@@ -2733,6 +2880,7 @@ waiting for the browser to exit..."
                 oxytalon_mcp::Options {
                     agent_name,
                     approval_wait: Duration::from_secs(approval_wait),
+                    ..Default::default()
                 },
             )?;
             tracing::info!("MCP server on stdio");
@@ -2776,6 +2924,7 @@ waiting for the browser to exit..."
         Command::Discover(cmd) => discover::discover(cmd, &mut client().await?, out).await?,
         Command::Dom(cmd) => dom::dom(cmd, &mut client().await?, out).await?,
         Command::Panes(cmd) => panes::panes(cmd, &mut client().await?, out).await?,
+        Command::Secrets(cmd) => secrets::secrets(cmd, &mut client().await?, out).await?,
         Command::Pipe(cmd) => pipe::pipe(cmd, &mut client().await?, out).await?,
         Command::Console(cmd) => console::console(cmd, &mut client().await?, out).await?,
         Command::Search(cmd) => search::search(cmd, &mut client().await?, out).await?,
@@ -3488,8 +3637,16 @@ async fn findings(cmd: FindingsCmd, c: &mut Client, out: &Output) -> Result<(), 
             retest::retest(c, out, ids, filter, opts).await?;
         }
         FindingsCmd::Attachments { id } => proof::attachments(c, out, id).await?,
-        FindingsCmd::Attachment { id, out: file } => proof::attachment(c, out, id, &file).await?,
-        FindingsCmd::Proof { id, format, redact } => {
+        FindingsCmd::Attachment {
+            id,
+            out: file,
+            credentials,
+        } => proof::attachment(c, out, id, &file, credentials).await?,
+        FindingsCmd::Proof {
+            id,
+            format,
+            credentials,
+        } => {
             let out = if format == "json" {
                 &Output {
                     json: true,
@@ -3498,7 +3655,7 @@ async fn findings(cmd: FindingsCmd, c: &mut Client, out: &Output) -> Result<(), 
             } else {
                 out
             };
-            proof::proof(c, out, id, &format, redact).await?;
+            proof::proof(c, out, id, &format, credentials).await?;
         }
     }
     Ok(())
@@ -4881,6 +5038,7 @@ async fn write_raw(c: &mut Client, id: i64, part: RawPart, decoded: bool) -> Res
                     offset,
                     // Decoding is only needed for the body.
                     decoded: decoded && body,
+                    hide_credentials: false,
                 })
                 .await
                 .map_err(st)?
@@ -4991,6 +5149,20 @@ fn engagement_is(e: &pb::Engagement, want: &str) -> bool {
     e.name == want || want.parse::<i64>().is_ok_and(|id| id == e.id)
 }
 
+/// Wait until a daemon that was told to stop takes no more connections.
+/// Until then the next command could still reach it, and fail when it ends
+/// in the middle of the call. The wait has a limit, because somebody else may
+/// have started a new daemon meanwhile.
+async fn wait_until_gone(project: &Path) {
+    let until = tokio::time::Instant::now() + Duration::from_secs(5);
+    while tokio::time::Instant::now() < until {
+        if oxytalon_api::connect(project).await.is_err() {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+}
+
 async fn client(project: &Path, start: bool) -> Result<Client, Error> {
     match oxytalon_api::connect_with(project, lock::keys()).await {
         Ok(c) => return Ok(c),
@@ -5008,9 +5180,15 @@ async fn client(project: &Path, start: bool) -> Result<Client, Error> {
             ),
         ));
     }
-    start_daemon(project)?;
+    let mut daemon = start_daemon(project)?;
     let mut last = None;
-    for _ in 0..50 {
+    let started = std::time::Instant::now();
+    // A busy machine may take a while to get the daemon up. One that has ended
+    // is not waited for as long, but still a little: it ends when another
+    // command started the project's daemon at the same time, which then answers.
+    while started.elapsed() < DAEMON_START
+        && (started.elapsed() < DAEMON_ENDED || daemon.is_running())
+    {
         tokio::time::sleep(Duration::from_millis(100)).await;
         match oxytalon_api::connect_with(project, lock::keys()).await {
             Ok(mut c) => {
@@ -5033,6 +5211,31 @@ async fn client(project: &Path, start: bool) -> Result<Client, Error> {
     )))
 }
 
+/// How long a daemon may take to answer after it was started.
+const DAEMON_START: Duration = Duration::from_secs(20);
+/// How long to wait for an answer when the daemon started has ended.
+const DAEMON_ENDED: Duration = Duration::from_secs(5);
+
+/// A daemon this command started.
+#[cfg(unix)]
+struct Started(std::process::Child);
+#[cfg(windows)]
+struct Started;
+
+impl Started {
+    /// Whether it still runs, as far as this command can tell (on Windows it
+    /// keeps no handle on the process, so it cannot).
+    #[cfg(unix)]
+    fn is_running(&mut self) -> bool {
+        matches!(self.0.try_wait(), Ok(None))
+    }
+
+    #[cfg(windows)]
+    fn is_running(&mut self) -> bool {
+        true
+    }
+}
+
 /// Start a daemon for `project` in the background, logging to `run/daemon.log`.
 ///
 /// It inherits only its stdin (null) and the log, never this command's
@@ -5041,7 +5244,7 @@ async fn client(project: &Path, start: bool) -> Result<Client, Error> {
 /// daemon stops. On Unix std closes every other descriptor. On Windows std's
 /// `Command` passes every inheritable handle, so the daemon is started with
 /// `oxytalon_winsec::spawn_detached` (an explicit handle list).
-fn start_daemon(project: &Path) -> Result<(), Error> {
+fn start_daemon(project: &Path) -> Result<Started, Error> {
     let run_dir = project.join("run");
     std::fs::create_dir_all(&run_dir).map_err(|e| Error::internal(e.to_string()))?;
     #[cfg(windows)]
@@ -5074,14 +5277,16 @@ fn start_daemon(project: &Path) -> Result<(), Error> {
         )
         .map_err(|e| Error::internal(format!("cannot start daemon: {e}")))?;
     }
+    #[cfg(windows)]
+    let started = Started;
     #[cfg(unix)]
-    start_daemon_unix(project, &exe, log)?;
+    let started = start_daemon_unix(project, &exe, log)?;
     tracing::debug!("started daemon");
-    Ok(())
+    Ok(started)
 }
 
 #[cfg(unix)]
-fn start_daemon_unix(project: &Path, exe: &Path, log: std::fs::File) -> Result<(), Error> {
+fn start_daemon_unix(project: &Path, exe: &Path, log: std::fs::File) -> Result<Started, Error> {
     let mut cmd = std::process::Command::new(exe);
     cmd.arg("--project")
         .arg(project)
@@ -5096,8 +5301,8 @@ fn start_daemon_unix(project: &Path, exe: &Path, log: std::fs::File) -> Result<(
     // Own process group, so the daemon outlives this terminal's Ctrl-C.
     cmd.process_group(0);
     cmd.spawn()
-        .map_err(|e| Error::internal(format!("cannot start daemon: {e}")))?;
-    Ok(())
+        .map(Started)
+        .map_err(|e| Error::internal(format!("cannot start daemon: {e}")))
 }
 
 fn human_status(s: &pb::StatusReply) -> String {
@@ -5110,13 +5315,14 @@ fn human_status(s: &pb::StatusReply) -> String {
         None => "none (no traffic is allowed until one is opened)".into(),
     };
     format!(
-        "oxytalon {} daemon pid {}\nproject     {}\nengagement  {}\nproxy       {}\nlock        {}\n{}",
+        "oxytalon {} daemon pid {}\nproject     {}\nengagement  {}\nproxy       {}\nlock        {}\nsecrets     {}\n{}",
         s.version,
         s.pid,
         s.project,
         engagement,
         proxy,
         lock::summary(&s.lock.clone().unwrap_or_default()),
+        secrets::key_line(&s.keys.clone().unwrap_or_default()),
         human_scopes(&s.scope.clone().unwrap_or_default())
     )
 }
@@ -5554,6 +5760,7 @@ mod tests {
     #[test]
     fn human_flow_views() {
         let r = pb::QueryFlowsReply {
+            hidden: None,
             flows: vec![pb::FlowSummary {
                 id: 7,
                 scheme: "https".into(),

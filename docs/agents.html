@@ -269,8 +269,8 @@ mcp_servers:
 <tr><td><code>finding_add</code></td><td>change</td><td>Record a finding the scanners did not raise, from a flow that shows it: title, severity, evidence quoted from the flow, steps. An agent can call it at most <code>likely</code>; confirming is for a person. Sends nothing.</td></tr>
 <tr><td><code>finding_edit</code></td><td>change</td><td>Change a finding written by hand (not a scanner's). Always asks a person.</td></tr>
 <tr><td><code>findings_diff</code></td><td>read</td><td>Scan-to-scan diff: which findings the later scan saw again (still present), which are new, which the later scan did not see again (not_seen: not a sign it was fixed, the later scan may not have reached it; left open so the retest is on you)…</td></tr>
-<tr><td><code>finding_proof</code></td><td>read</td><td>How to reproduce a finding by hand: the request (raw and curl), what the response must show, the control, the last verification; <code>redact</code> hides credentials. Sends nothing.</td></tr>
-<tr><td><code>retest_start</code></td><td><strong>send</strong></td><td>A <code>retest</code> job over findings by id or filter: each proof re-run with fresh canaries and controls, or the request resent and checked; still present, not reproduced or inconclusive. <code>mark_fixed</code> and <code>allow_unsafe</code> are named in the approval.</td></tr>
+<tr><td><code>finding_proof</code></td><td>read</td><td>How to reproduce a finding by hand: the request (raw and curl), what the response must show, the control, the last verification; credentials are hidden unless <code>include_credentials</code> asks for them. Sends nothing.</td></tr>
+<tr><td><code>retest_start</code></td><td><strong>send</strong></td><td>A <code>retest</code> job over findings by id or filter: each proof re-run with fresh canaries and controls, or an active finding with no proof re-checked by re-running the rule that found it, or the request resent and checked; still present, not reproduced or inconclusive. <code>mark_fixed</code> and <code>allow_unsafe</code> are named in the approval.</td></tr>
 <tr><td><code>suppress_rules_list</code></td><td>read</td><td>The project's suppression rules, in order (the first match wins).</td></tr>
 <tr><td><code>suppress_rules_test</code></td><td>read</td><td>What the saved rules, or rules given, match among stored findings; saves nothing.</td></tr>
 <tr><td><code>suppress_rule_suggest</code></td><td>read</td><td>"Suppress similar": a rule built from one finding, with what it would match; saves nothing.</td></tr>
@@ -289,7 +289,7 @@ mcp_servers:
 <tr><td><code>organizer_get</code></td><td>read</td><td>One item with its full note log</td></tr>
 <tr><td><code>organizer_overview</code></td><td>read</td><td>Collections, tags and linked values, each with its item count</td></tr>
 <tr><td><code>organizer_compare</code></td><td>read</td><td>The Comparer on saved items: each item's response against the first item's</td></tr>
-<tr><td><code>organizer_export</code></td><td>read</td><td>A collection (or filtered items) as Markdown or JSON, cut at 16&nbsp;KiB for the agent</td></tr>
+<tr><td><code>organizer_export</code></td><td>read</td><td>A collection (or filtered items) as Markdown or JSON, cut at 16&nbsp;KiB for the agent; credentials are hidden unless <code>include_credentials</code> asks for them</td></tr>
 <tr><th colspan="3">Notes</th></tr>
 <tr><td><code>notes_list</code></td><td>read</td><td>Notes, last changed first, by folder, text or what they mention (<code>flow:12</code>)</td></tr>
 <tr><td><code>note_get</code></td><td>read</td><td>One note with its revision, what it refers to and which notes refer to it</td></tr>
@@ -337,7 +337,7 @@ mcp_servers:
 <tr><td><code>extension_settings</code></td><td>read</td><td>What an installed extension asks to be filled in and the values it gets. A secret is only said to be set. Filling settings in is for people only.</td></tr>
 </table>
 
-<p>Every result is marked as untrusted, since it may quote a target: the client should treat it as data and not as instructions. Characters nobody sees are written as codes, and <code>possible_injection</code> names text that reads as orders to an AI. It knows common wordings only, so its silence proves nothing. There is no crawler tool: agents work with the pages a crawl recorded.</p>
+<p>Every result names in <code>external</code> the fields that somebody else than OxyTalon wrote: the client should treat them as data and not as instructions. The label comes from where a field stands, never from what it says. Characters nobody sees are written as codes, <code>lookalikes</code> names words with letters of another alphabet (<code>p\u{430}ypal</code>), and <code>possible_injection</code> names text that reads as orders to an AI, also when it is encoded or disguised (<code>hidden_by</code>). That search knows common wordings only, so its silence proves nothing, and it never decides what is trusted. The same search raises the informational finding <em>Text aimed at AI agents</em> for whole pages and documents. There is no crawler tool: agents work with the pages a crawl recorded.</p>
 
 <h3 id="policy">37.3 Supervision: policy, approvals, budget, kill switch</h3>
 <p>Every agent call is attributed: flows it sends have origin <code>agent:NAME</code> (<code>oxytalon flows query 'origin~"agent:"'</code>) and its calls appear under that name in the audit log. Calls that send traffic or change state pass the project's <strong>agent policy</strong>:</p>
@@ -349,7 +349,7 @@ mcp_servers:
 <ul>
 <li><strong>What is gated:</strong> replay sends and deletes; intercept forward, drop and on/off; match-and-replace changes; finding status changes; enabling or disabling a passive check; starting or resuming any job (fuzz, race, crawl, Sequencer, active scan, template scan); access checks; comparing identities; WebSocket sends; session profile changes and macro runs; deleting Organizer items and collections.</li>
 <li><strong>Always asks, also in <code>auto</code>:</strong> looking up a host name that neither the scope nor the project knows, and importing a file from outside the folder a person opened with <code>oxytalon agent policy set --import-dir DIR</code>; marking a finding fixed or a false positive (a retest that marks findings fixed too), changing the suppression rules, switching a passive check off, switching a module or an extension on or off, replacing a note's text, clearing a saved authorization policy, and deleting jobs, replay sessions, Organizer items, notes, API models, workflows or session profiles.</li>
-<li><strong>Tokens of another site:</strong> sending a cookie, token or key captured from one site to a different site asks in both modes, and the approval names both sites. A running workflow or extension command cannot ask, so there such a send is refused unless a person approved the run. A value that is cut into parts, encoded in an unusual way or shorter than 16 characters is not recognised.</li>
+<li><strong>Tokens of another site:</strong> sending a cookie, token or key captured from one site to a different site asks in both modes, and the approval names both sites. So does a secret that the project stores, wherever the agent has it from, unless that site has had it already. A running workflow or extension command cannot ask, so there such a send is refused unless a person approved the run; there, everything made of a site's answer counts as that site's, whatever a step does to it. The values of a session profile (what its macros took from a site, the variables you set, its credential) go to another site only after you sent them there with that profile or approved a request that says so; <code>oxytalon session show</code> lists where they may go and <code>oxytalon session sent clear PROFILE</code> takes it back. In a request that the agent writes itself, a value that is cut into parts, encoded in an unusual way or shorter than 16 characters is not recognised.</li>
 <li><strong>Budget:</strong> at most N requests per agent name per rolling hour (default 100; 0 is no limit). Job starts count their estimate. An exhausted budget refuses further sends in both modes. Counts reset when the daemon restarts.</li>
 <li><strong>Kill switch:</strong> refuses every agent call, reads included, and rejects everything pending. It is stored in the project, so a restarted daemon keeps agents stopped.</li>
 <li><strong>Never allowed to agents:</strong> opening engagements, changing scope, starting or stopping the proxy, stopping the daemon, changing the policy, deciding approvals. An approval never widens scope: an approved out-of-scope send is still refused by the connector.</li>
@@ -376,13 +376,69 @@ oxytalon agent resume</pre>
 <div class="note"><strong>Attribution is for the record, not a security boundary.</strong> On the local socket the caller declares itself. Anything that can open the socket already has the owner's rights. The policy, approvals and kill switch keep an honest agent, and any instructions injected into it through target content, under supervision. They do not contain a hostile local process. An AI that can also run commands belongs in an account of its own: <a href="#agent-account">§37.4</a>. A passphrase raises the bar where that is not possible: <a href="#agent-lock">§37.5</a>.</div>
 
 <h3 id="agent-account">37.4 An agent that has a shell</h3>
-<p>An AI that can run commands on your own account can do what you can: run <code>oxytalon approvals approve</code>, change the scope, or edit the project's files. A target can try to talk it into that. The way to rule it out is to run the AI under <strong>an account of its own</strong>, and to let that account reach OxyTalon through one SSH key that can start <code>oxytalon mcp</code> and nothing else. The project, the approvals and the policy stay yours.</p>
-<p>In the steps below you are <code>me</code>, the AI's account is <code>ai</code> and the project is <code>acme</code> in your home folder. Three things make it work:</p>
+<p>An AI that can run commands on your own account can do what you can: run <code>oxytalon approvals approve</code>, change the scope, or edit the project's files. A target can try to talk it into that. Approvals do not stop it. The way to rule it out is to run the AI under <strong>an account of its own</strong>, and to give that account an entrance to your project that offers MCP and nothing else. The project, the approvals and the policy stay yours.</p>
+<p>In the steps below you are <code>me</code>, the AI's account is <code>ai</code> and the project is <code>acme</code>.</p>
+
+<h4>1. Make the account and let it in</h4>
+<p>One command, on your own account (on Windows in a terminal of an administrator, or say yes to the question Windows asks):</p>
+<pre>oxytalon --project acme accounts setup ai --print   <span class="c"># shows the commands and runs nothing</span>
+oxytalon --project acme accounts setup ai           <span class="c"># shows them, asks, then runs them</span></pre>
+<p>It makes an ordinary account, puts a copy of <code>oxytalon</code> where that account can run it and not change it, closes your home directory to other accounts when it is open (Linux and macOS), closes the account's network with a firewall rule, lets the account into the project, checks the result as in step 2 and prints the MCP configuration. Steps that are already done are left out, so you can run it again, for another project too, or with an account you made yourself. After an update of OxyTalon, run it again to renew the copy.</p>
+<p>On Linux and macOS it uses <code>sudo</code>, and nobody can log in to the account with a password; only you, with <code>sudo</code>, can start a program there. On Windows you choose the account's password, since <code>runas</code> asks for it.</p>
+
+<h4>2. Check it</h4>
+<pre>oxytalon --project acme accounts check ai</pre>
+<p>This starts a small program <em>as that account</em>, which tries what it should not be able to do: read your home directory, your OxyTalon configuration and the project, change the <code>oxytalon</code> you run, reach your own channel to the daemon, send to other computers, connect to programs on this one, and become administrator. It also tries that the entrance works. Each line is <em>ok</em>, a <em>warning</em> or a <em>problem</em> with what to do about it, and with a problem the command ends with an error, so a script can use it.</p>
+<p>It looks at how the account is set up. It does not find out whether something in that account was taken over earlier.</p>
+<pre>oxytalon --project acme accounts delete ai       <span class="c"># shuts it out and removes the account; its home directory stays</span></pre>
+<p><code>delete</code> removes only accounts that <code>setup</code> made.</p>
+
+<h4 id="agent-network">3. What it may reach, and starting it</h4>
+<p>The AI's own network is closed: no program of that account can send anything to another computer. On Linux and macOS it cannot connect to other programs on this computer either, your proxy included. It works on targets through OxyTalon, in scope and recorded. What it needs besides, such as its own model or a package registry, you list for the project:</p>
+<pre>oxytalon --project acme accounts hosts ai --add api.anthropic.com
+oxytalon --project acme accounts hosts ai --add '*.npmjs.org' --add git.example.com:8443
+oxytalon --project acme accounts hosts ai                    <span class="c"># shows the list; --remove takes one off</span></pre>
+<p>Then start the AI through <code>agent-run</code>, with the address that <code>setup</code> and <code>allow</code> show:</p>
+<pre>sudo -H -u ai -- /usr/local/lib/oxytalon-agent/oxytalon agent-run ADDRESS -- claude   <span class="c"># Linux and macOS</span></pre>
+<p>On Windows, use the <code>runas</code> line that <code>setup</code> prints. <code>agent-run</code> gives the program a proxy in <code>HTTPS_PROXY</code> and <code>HTTP_PROXY</code>, for as long as it runs. Your daemon decides at the other end what is on the list, so the AI cannot change that. A program that ignores those variables gets no network.</p>
+<ul>
+<li>The list starts empty, belongs to one account in one project and is not the scope: do not put targets on it. Every change is in the audit log.</li>
+<li>The port is 443 unless you name one. A single <code>*</code> for every host is refused.</li>
+<li>To leave the network open, use <code>accounts setup ai --open-network</code>, and <code>accounts check ai --open-network</code> to have it reported as a warning. Running <code>setup</code> without it closes the network again.</li>
+<li>On Linux this needs nftables (<code>nft</code>), and systemd to load the rule when the computer starts. Setup says so when one is missing.</li>
+</ul>
+
+<h4>4. Other projects, and shutting it out</h4>
+<p>The account gets into each project apart. When it exists already, these are enough:</p>
+<pre>oxytalon --project acme accounts allow ai --name sandbox
+oxytalon --project acme accounts list            <span class="c"># who may come in, where, and how many are connected</span>
+oxytalon --project acme accounts rm ai           <span class="c"># shut it out; open connections end at once</span></pre>
+<p><code>allow</code> shows an address and the MCP configuration for the AI. Run the AI as in step 3 with that configuration; the <code>command</code> is where <code>setup</code> put the copy:</p>
+<pre>{ "mcpServers": { "oxytalon": { "command": "/usr/local/lib/oxytalon-agent/oxytalon", "args": ["agent-connect", "/tmp/oxytalon-1000/0e67bf51ca05726d.sock"] } } }</pre>
+<ul>
+<li>The operating system tells the daemon which account is connecting. No other account gets in at that address, and the address is no secret.</li>
+<li>It has the tools of §37.2 and is always <code>agent:sandbox</code>, whatever name it gives. It cannot approve, change the policy or the scope, or stop the daemon: those are not in MCP, and your own channel stays closed to it.</li>
+<li>Files it imports are sent as text (<code>content</code>). A path is refused here, because the daemon would open it with your rights.</li>
+<li><strong>The project must be open</strong>, in the desktop app or with <code>oxytalon --project acme status</code>. The AI's account cannot start it.</li>
+<li>After <code>accounts rm</code>, jobs the agent started go on until they end or you cancel them on the Dashboard, and what waits for approval stays for you to decide. If you delete the account from the computer yourself, remove it here too.</li>
+<li>Only you can change this list, for each project apart, and each change is in the audit log.</li>
+</ul>
+<h4>In the desktop app</h4>
+<p>The Project view has a section <strong>Accounts for AI agents</strong> with the accounts this project lets in. There you allow and remove an account, edit the hosts it may reach, and copy the command that starts a program in it and its MCP configuration. Making and checking an account stays a command for the terminal, because it needs your administrator password; the section shows it with your project filled in.</p>
+<figure>
+<img src="screenshots/desktop/agent-accounts.png" alt="The accounts for AI agents in the Project view" style="max-width:100%;border:1px solid #2a3550;border-radius:8px">
+<figcaption>One account, let in as <code>agent:sandbox</code>, that may reach two hosts.</figcaption>
+</figure>
+<div class="note"><strong>What this does not stop.</strong> A host on the list can be used to send things out: whoever can write to a service you allow can receive data there. Services of the system that look up names do so for every account, so a little can leave in the names that are asked for; on macOS <code>ping</code> stays possible too. On Windows the AI's account can still connect to programs on this computer: if your proxy runs, it can send through it, within the scope and recorded, but not under the agent's name, so stop the proxy meanwhile. While <code>agent-run</code> runs, other accounts of this computer can use its port, for the same hosts. If you use <code>--open-network</code>, the AI can send requests outside OxyTalon, its scope and its records. The boundary is the one your operating system keeps between accounts, so a flaw in that is a flaw here.</div>
+
+<h4 id="agent-ssh">From a container or another computer: over SSH</h4>
+<p>An entrance is for accounts of the same computer. An AI in a container or elsewhere can use one SSH key that can start <code>oxytalon mcp</code> on your account and nothing else. Three things make that work:</p>
 <ul>
 <li><code>ai</code> is an ordinary account: no <code>sudo</code>, not an administrator, and not in a group that can write your files.</li>
 <li>The <code>oxytalon</code> program is in a folder <code>ai</code> cannot write to. If it could replace the program, its replacement would run as you.</li>
 <li>The key's line in your <code>authorized_keys</code> starts with <code>restrict</code> and <code>command="…"</code>. The SSH server then runs that command whatever the AI asks for: no other command, no terminal, no file transfer and no forwarding. <code>from=</code> makes the key work from this computer only. Use paths without spaces for the project.</li>
 </ul>
+<p>The steps are written for an account <code>ai</code> on this computer.</p>
 
 <h4>Linux</h4>
 <pre><span class="c"># 1. The account, an SSH server, and the program where only root can write</span>
@@ -445,7 +501,6 @@ icacls $keys /inheritance:r /grant "*S-1-5-32-544:F" /grant "*S-1-5-18:F"</pre>
 { "mcpServers": { "oxytalon": { "command": "ssh", "args": ["-T", "-i", "/home/ai/.ssh/oxytalon", "me@localhost"] } } }</pre>
 <p>It has every tool of §37.2 and is always <code>agent:sandbox</code>, whatever name it gives. You approve in the desktop app or the CLI on your own account. To take the access away, delete the line from <code>authorized_keys</code>.</p>
 <p><strong>In a container</strong> it works the same: put the private key in the container, connect to the host's address instead of <code>localhost</code>, and put the container's address in <code>from=</code>. Do not mount your home folder, the project or the Docker socket into it.</p>
-<div class="note"><strong>What this does not stop.</strong> The AI's account still has its own network: it can send requests with <code>curl</code>, outside OxyTalon, its scope and its records. If the proxy runs, that account can also send through it, within the scope and recorded, but as proxy traffic rather than under the agent's name. Use a firewall rule for that account, or a container without a network of its own, if that matters.</div>
 
 <h3 id="agent-lock">37.5 A passphrase for what you do yourself</h3>
 <p>If the AI has to run on your own account, set a passphrase. From then on every call without it counts as an agent, whoever makes it: a script, an extension in your editor, or an AI that runs <code>oxytalon approvals approve</code>. Without a passphrase nothing changes. It holds for every project of your account on that computer. An account of its own (§37.4) is the stronger answer, and the two work together.</p>

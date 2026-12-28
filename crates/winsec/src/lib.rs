@@ -1,7 +1,7 @@
 //! OxyTalon's Windows security calls, and the only crate allowed to use
 //! `unsafe` (approved by the maintainer on 2026-12-03; see AGENTS.md).
 //!
-//! On Windows it offers a safe API for four things the standard library and
+//! On Windows it offers a safe API for five things the standard library and
 //! tokio cannot do without `unsafe`:
 //!
 //! - **Owner-only named pipes** ([`create_pipe`]): every instance of the
@@ -18,6 +18,8 @@
 //!   `PROC_THREAD_ATTRIBUTE_HANDLE_LIST`. std's `Command` passes every
 //!   inheritable handle of this process, so a daemon started from a CLI
 //!   whose stdout is a pipe kept that pipe open.
+//! - **Credential Manager** ([`read_credential`], [`write_credential`]):
+//!   one entry of the current user, kept on this computer only.
 //!
 //! It also colours the desktop app's title bar ([`style_title_bars`]) with
 //! the app's theme: egui cannot reach the window's DWM attributes, and
@@ -40,9 +42,13 @@
 #![warn(clippy::undocumented_unsafe_blocks)]
 
 #[cfg(windows)]
+mod credential;
+#[cfg(windows)]
 mod title_bar;
 #[cfg(windows)]
 mod win;
+#[cfg(windows)]
+pub use credential::{delete_credential, has_no_credentials, read_credential, write_credential};
 #[cfg(windows)]
 pub use title_bar::style_title_bars;
 #[cfg(windows)]
@@ -80,6 +86,15 @@ pub fn owner_only_dacl(user: &str, container: bool) -> String {
 /// user cannot make a pipe owned by us.
 pub fn pipe_descriptor(user: &str) -> String {
     format!("O:{user}D:P(A;;FA;;;{user})(A;;FA;;;SY)")
+}
+
+/// The security descriptor of the pipe one other account may use (an
+/// agent's entrance): owned by `owner`, full access for `owner` and SYSTEM,
+/// read and write for `account`, nobody else. `account` cannot change the
+/// descriptor. It could add an instance of this pipe, which only it can
+/// open: it would be talking to itself.
+pub fn account_pipe_descriptor(owner: &str, account: &str) -> String {
+    format!("O:{owner}D:P(A;;FA;;;{owner})(A;;FA;;;SY)(A;;GRGW;;;{account})")
 }
 
 /// Whether `sddl` (a security descriptor string as Windows renders it, with
@@ -251,6 +266,18 @@ mod tests {
             pipe_descriptor(ME),
             "O:S-1-5-21-1-2-3-1001D:P(A;;FA;;;S-1-5-21-1-2-3-1001)(A;;FA;;;SY)"
         );
+    }
+
+    #[test]
+    fn an_accounts_pipe_lets_it_read_and_write_and_no_more() {
+        let other = "S-1-5-21-1-2-3-1002";
+        let sddl = account_pipe_descriptor(ME, other);
+        // Not FA: it cannot change who else may open the pipe.
+        assert_eq!(
+            sddl,
+            format!("O:{ME}D:P(A;;FA;;;{ME})(A;;FA;;;SY)(A;;GRGW;;;{other})")
+        );
+        assert!(!is_owner_only(&sddl, ME, true));
     }
 
     #[test]

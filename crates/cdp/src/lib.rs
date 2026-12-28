@@ -15,6 +15,9 @@
 //! ([`Network`]). The protocol pipe itself is a local channel to a child
 //! process, not a connection to a target.
 //!
+//! [`isolate`] puts a second sandbox, the operating system's, around the
+//! managed browser when a target may attack it.
+//!
 //! No `unsafe` here: placing the pipe on fds 3 and 4 is done by `/bin/sh`
 //! on Unix, and the Windows handle passing is in `oxytalon-winsec`.
 
@@ -22,6 +25,7 @@ pub mod args;
 mod conn;
 pub mod discover;
 pub mod framing;
+pub mod isolate;
 pub mod launch;
 mod piped;
 mod process;

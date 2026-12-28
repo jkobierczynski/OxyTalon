@@ -9,6 +9,11 @@
 //!   fresh canaries, values and controls, injected at the same insertion
 //!   point of the attack's request; an out-of-band proof asks a fresh
 //!   callback (when the `oast` module is on).
+//! - **rule** (active findings without a usable proof, including the
+//!   NoSQL and LDAP rules that attach none): the rule that raised it runs
+//!   again from the request it started from, kept with the finding; the
+//!   finding is still present when the rule raises the same alert at the
+//!   same insertion point again.
 //! - **passive**: the flow's request is sent again and the passive check
 //!   that raised it runs on each answer.
 //! - **evidence** (other sources): the request is sent again and the
@@ -33,10 +38,11 @@
 
 use std::collections::HashMap;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
 use oxytalon_active::verify::{Level, Next, Obs, Proof, ProofKind, Send, Verdict, Verifier};
-use oxytalon_active::{self as av, InsertionPoint, PointOptions};
+use oxytalon_active::{self as av, Cx, InsertionPoint, PointOptions, Probe, Strength};
 use oxytalon_model::{Error, FindingStatus, NewFlow, Origin};
 use oxytalon_replay::{SendOptions, Target};
 use oxytalon_scan::{Exchange, Message};
@@ -47,12 +53,15 @@ use oxytalon_store::{
 use serde::Serialize;
 
 use crate::Engine;
-use crate::active::VerifyLevel;
+use crate::active::{VerifyLevel, response_from_flow};
 use crate::jobs::{Control, LiveJob, Tracker, cancelled, progress_of, runnable};
 use crate::session::{SessionSel, SessionUse};
 
 pub const KIND: &str = "retest";
 const COMPONENT: &str = "verify";
+/// A finding to retest with what it carries: its stored proof and the
+/// request its rule started from (bytes and strength), both optional.
+type RetestRow = (Finding, Option<String>, Option<(Vec<u8>, String)>);
 const DEFAULT_RATE: f64 = 5.0;
 const DEFAULT_MAX_REQUESTS: u64 = 1_000;
 /// The most requests one retest sends.
@@ -150,6 +159,8 @@ impl RetestSpec {
 #[serde(rename_all = "snake_case")]
 pub enum Mode {
     Proof,
+    /// Re-run the active rule that raised it.
+    Rule,
     Passive,
     Evidence,
 }
@@ -177,6 +188,20 @@ pub struct RetestItem {
     evidence: Option<String>,
     #[serde(skip)]
     status: Option<FindingStatus>,
+    /// Rule mode: the request the rule started from and the strength it ran
+    /// at, plus the alert and parameter a re-raised finding must match.
+    #[serde(skip)]
+    base: Option<Vec<u8>>,
+    #[serde(skip)]
+    strength: Option<String>,
+    #[serde(skip)]
+    zap_alert: Option<String>,
+    #[serde(skip)]
+    param: Option<String>,
+    /// Evidence mode: the finding's evidence was redacted, so absence on a
+    /// resend cannot be trusted (inconclusive, not "not reproduced").
+    #[serde(skip)]
+    redacted: bool,
 }
 
 /// What a plan holds.
@@ -328,11 +353,12 @@ impl Engine {
             ids.dedup();
             let over = ids.len().saturating_sub(MAX_FINDINGS);
             ids.truncate(MAX_FINDINGS);
-            let mut v: Vec<(Finding, Option<String>)> = Vec::with_capacity(ids.len());
+            let mut v: Vec<RetestRow> = Vec::with_capacity(ids.len());
             for id in ids {
                 let f = store.finding(id)?.finding;
                 let proof = store.finding_proof(id)?;
-                v.push((f, proof));
+                let base = store.finding_base(id)?;
+                v.push((f, proof, base));
             }
             (v, over)
         };
@@ -345,9 +371,12 @@ impl Engine {
             ..Default::default()
         };
         let reader = self.reader();
+        // The active rules, to re-run one that raised a finding (Rule mode).
+        let rules = self.all_active_rules();
+        let opts_limits = self.decode_limits();
         let mut left = spec.cap();
         let mut items = Vec::with_capacity(findings.len());
-        for (f, proof_json) in findings.drain(..) {
+        for (f, proof_json, base) in findings.drain(..) {
             let mut item = RetestItem {
                 finding: f.id,
                 check: f.check_id.clone(),
@@ -361,6 +390,11 @@ impl Engine {
                 proof: None,
                 evidence: None,
                 status: Some(f.status),
+                base: None,
+                strength: None,
+                zap_alert: f.taxonomy.zap_alert.clone(),
+                param: f.param.clone(),
+                redacted: false,
             };
             let skip = |item: &mut RetestItem, why: String| item.skip = Some(why);
             if SKIP_SOURCES.contains(&f.source.as_str()) {
@@ -379,14 +413,17 @@ impl Engine {
                 items.push(item);
                 continue;
             };
-            match reader.flow(flow) {
-                Ok(fl) => item.method = Some(fl.method.clone()),
+            let fl = match reader.flow(flow) {
+                Ok(fl) => {
+                    item.method = Some(fl.method.clone());
+                    fl
+                }
                 Err(e) => {
                     skip(&mut item, format!("flow {flow}: {}", e.message));
                     items.push(item);
                     continue;
                 }
-            }
+            };
             let method = item.method.clone().unwrap_or_default();
             if !spec.allow_unsafe && !safe_method(&method) {
                 skip(
@@ -405,7 +442,32 @@ impl Engine {
                     p
                 })
                 .filter(|p| p.check().is_ok());
-            let (mode, planned) = if let Some(p) = proof {
+            let generic = proof
+                .as_ref()
+                .map(|p| matches!(p.kind, ProofKind::Generic))
+                .unwrap_or(false);
+            // An active finding whose rule we still have can be re-checked by
+            // running that rule again, from the request it started from. This
+            // covers the rules that attach no proof (NoSQL operators, the LDAP
+            // boolean path) and every one whose proof is only generic.
+            let rule = (f.source == oxytalon_store::SOURCE_ACTIVE)
+                .then(|| {
+                    rules
+                        .iter()
+                        .find(|r| r.id() == f.check_id && !r.needs_oast())
+                })
+                .flatten();
+            let (mode, planned) = if let (Some(p), false) = (proof.as_ref(), generic) {
+                let n = Verifier::planned(p, &opts) as u64;
+                item.proof = proof;
+                (Mode::Proof, n)
+            } else if let (Some(rule), Some((req, strength))) = (rule, base) {
+                let s = Strength::parse(&strength).unwrap_or(Strength::High);
+                let n = crate::active::est_requests(&**rule, s) + 1;
+                item.base = Some(req);
+                item.strength = Some(strength);
+                (Mode::Rule, n)
+            } else if let Some(p) = proof {
                 let n = Verifier::planned(&p, &opts) as u64;
                 item.proof = Some(p);
                 (Mode::Proof, n)
@@ -416,6 +478,19 @@ impl Engine {
                 items.push(item);
                 continue;
             } else if let Some(n) = needle(&f.evidence.excerpt) {
+                // Only trust evidence mode when the needle is still in the
+                // finding's own stored response; otherwise the resend would
+                // wrongly read as "not reproduced".
+                if !evidence_in_stored(&reader, &fl, &n, &opts_limits) {
+                    skip(
+                        &mut item,
+                        "its evidence is not in the stored response any more: run that scan again"
+                            .into(),
+                    );
+                    items.push(item);
+                    continue;
+                }
+                item.redacted = f.evidence.excerpt.contains("...[redacted");
                 item.evidence = Some(n);
                 (Mode::Evidence, spec.resends() as u64)
             } else {
@@ -882,6 +957,10 @@ async fn retest_one(
             )
             .await
         }
+        Some(Mode::Rule) => {
+            let base = item.base.as_deref().ok_or("no base request")?;
+            retest_rule(engine, sender, ctl, item, &target, base).await
+        }
         Some(Mode::Passive) | Some(Mode::Evidence) => {
             resend(engine, sender, ctl, item, &target, &raw).await
         }
@@ -951,10 +1030,18 @@ async fn resend(
             format!("{what} {hits} of {n} times"),
         )
     } else if hits == 0 {
-        (
-            VerifyOutcome::NotReproduced,
-            format!("not seen in {n} re-sends"),
-        )
+        if !passive && item.redacted {
+            (
+                VerifyOutcome::Inconclusive,
+                "the evidence was redacted, so it cannot be matched exactly on a resend"
+                    .to_string(),
+            )
+        } else {
+            (
+                VerifyOutcome::NotReproduced,
+                format!("not seen in {n} re-sends"),
+            )
+        }
     } else {
         (
             VerifyOutcome::Inconclusive,
@@ -1013,18 +1100,268 @@ fn evidence_hit(engine: &Engine, flow: &NewFlow, needle: &str) -> bool {
     let Some(resp) = flow.response.as_ref() else {
         return false;
     };
-    if needle.is_empty() {
-        return false;
-    }
     let res = oxytalon_http::decode_message(
         &resp.head,
         &resp.body,
         resp.body_truncated,
         &engine.decode_limits(),
     );
-    let n = needle.as_bytes();
-    let has = |h: &[u8]| h.windows(n.len()).any(|w| w == n);
-    has(&resp.head) || has(&res.body)
+    evidence_in(&resp.head, &res.body, needle)
+}
+
+/// Whether `needle` shows in the finding's own stored response (the
+/// plan-time check that evidence mode can say anything at all).
+fn evidence_in_stored(
+    reader: &oxytalon_store::FlowReader,
+    fl: &oxytalon_store::FlowRecord,
+    needle: &str,
+    limits: &oxytalon_http::DecodeLimits,
+) -> bool {
+    let Some(resp) = fl.response.as_ref() else {
+        return false;
+    };
+    let Ok(body) = reader.body(resp.body_hash.as_deref()) else {
+        return false;
+    };
+    let res = oxytalon_http::decode_message(&resp.head, &body, resp.body_truncated, limits);
+    evidence_in(&resp.head, &res.body, needle)
+}
+
+/// Whether `needle` shows in the response head or (decoded) body, matched
+/// leniently: white space is collapsed and HTML entities are decoded on both
+/// sides, so an excerpt laid out or entity-decoded when it was stored (JSON
+/// re-indented, `&lt;?php` shown as `<?php`) is still found.
+fn evidence_in(head: &[u8], body: &[u8], needle: &str) -> bool {
+    let n = norm_ws(needle);
+    if n.is_empty() {
+        return false;
+    }
+    let nd = norm_ws(&html_entities(needle));
+    let hay = [
+        norm_ws(&String::from_utf8_lossy(head)),
+        norm_ws(&String::from_utf8_lossy(body)),
+        norm_ws(&html_entities(&String::from_utf8_lossy(body))),
+    ];
+    hay.iter().any(|h| h.contains(&n) || h.contains(&nd))
+}
+
+/// Collapse runs of ASCII white space to one space and trim.
+fn norm_ws(s: &str) -> String {
+    s.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+/// Decode the few HTML entities that turn up in evidence excerpts.
+fn html_entities(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    let mut rest = s;
+    while let Some(i) = rest.find('&') {
+        out.push_str(&rest[..i]);
+        rest = &rest[i..];
+        let end = rest.find(';').filter(|&e| e <= 10);
+        match end.map(|e| (&rest[..=e], e)) {
+            Some((ent, e)) => {
+                let d = match ent {
+                    "&lt;" => Some('<'),
+                    "&gt;" => Some('>'),
+                    "&amp;" => Some('&'),
+                    "&quot;" => Some('"'),
+                    "&apos;" | "&#39;" | "&#x27;" => Some('\''),
+                    _ => ent
+                        .strip_prefix("&#x")
+                        .and_then(|h| u32::from_str_radix(h.trim_end_matches(';'), 16).ok())
+                        .or_else(|| {
+                            ent.strip_prefix("&#")
+                                .and_then(|d| d.trim_end_matches(';').parse().ok())
+                        })
+                        .and_then(char::from_u32),
+                };
+                match d {
+                    Some(c) => {
+                        out.push(c);
+                        rest = &rest[e + 1..];
+                    }
+                    None => {
+                        out.push('&');
+                        rest = &rest[1..];
+                    }
+                }
+            }
+            None => {
+                out.push('&');
+                rest = &rest[1..];
+            }
+        }
+    }
+    out.push_str(rest);
+    out
+}
+
+/// A `Judged` that leaves the tier untouched.
+fn inconclusive(note: &str, flows: Vec<i64>) -> Judged {
+    Judged {
+        outcome: VerifyOutcome::Inconclusive,
+        verifier: "retest:rule".into(),
+        note: note.into(),
+        flows,
+    }
+}
+
+/// A [`Probe`](av::Probe) that sends each of a rule's probes through the
+/// retest's [`Sender`] (scope, budget, rate and the kill switch), counts how
+/// they went and keeps the flow ids.
+struct RuleProbe<'a, 'b> {
+    sender: tokio::sync::Mutex<&'a mut Sender<'b>>,
+    ctl: &'a tokio::sync::watch::Receiver<Control>,
+    target: Target,
+    finding: i64,
+    limits: oxytalon_http::DecodeLimits,
+    answered: AtomicU64,
+    failed: AtomicU64,
+    refused: AtomicU64,
+    flows: std::sync::Mutex<Vec<i64>>,
+}
+
+impl av::Probe for RuleProbe<'_, '_> {
+    fn send<'s>(
+        &'s self,
+        raw: &'s [u8],
+    ) -> av::BoxFuture<'s, Result<av::Response, av::ProbeError>> {
+        Box::pin(async move {
+            let a = {
+                let mut g = self.sender.lock().await;
+                g.send(
+                    self.ctl,
+                    &self.target,
+                    raw,
+                    self.finding,
+                    "rule re-check",
+                    None,
+                )
+                .await
+                .map_err(av::ProbeError::Failed)?
+            };
+            if let Some(id) = a.flow_id {
+                self.flows.lock().unwrap().push(id);
+            }
+            if a.refused {
+                self.refused.fetch_add(1, Ordering::Relaxed);
+                return Err(av::ProbeError::OutOfScope("out of scope now".into()));
+            }
+            if a.flow.response.is_none() {
+                self.failed.fetch_add(1, Ordering::Relaxed);
+                return Err(av::ProbeError::Failed(
+                    a.flow.error.clone().unwrap_or_else(|| "no response".into()),
+                ));
+            }
+            self.answered.fetch_add(1, Ordering::Relaxed);
+            Ok(response_from_flow(&a.flow, &self.limits))
+        })
+    }
+
+    fn stopped(&self) -> bool {
+        false
+    }
+}
+
+/// Run again the active rule that raised a finding, from the request it
+/// started from (kept with the finding). The finding is still present when
+/// the rule raises the same alert at the same insertion point again.
+async fn retest_rule(
+    engine: &Arc<Engine>,
+    sender: &mut Sender<'_>,
+    ctl: &tokio::sync::watch::Receiver<Control>,
+    item: &RetestItem,
+    target: &Target,
+    base: &[u8],
+) -> Result<Judged, String> {
+    let rules = engine.all_active_rules();
+    let Some(rule) = rules.iter().find(|r| r.id() == item.check) else {
+        return Ok(inconclusive("the rule is not loaded any more", Vec::new()));
+    };
+    let strength = item
+        .strength
+        .as_deref()
+        .and_then(Strength::parse)
+        .unwrap_or(Strength::High);
+    // The insertion point the finding named, in the request it started from.
+    let point = match item.param.as_deref() {
+        Some(label) => match point_for(base, label) {
+            Some(p) => Some(p),
+            None => {
+                return Ok(inconclusive(
+                    &format!("the insertion point {label} is not in the request any more"),
+                    Vec::new(),
+                ));
+            }
+        },
+        None => None,
+    };
+    let probe = RuleProbe {
+        sender: tokio::sync::Mutex::new(sender),
+        ctl,
+        target: target.clone(),
+        finding: item.finding,
+        limits: engine.decode_limits(),
+        answered: AtomicU64::new(0),
+        failed: AtomicU64::new(0),
+        refused: AtomicU64::new(0),
+        flows: std::sync::Mutex::new(Vec::new()),
+    };
+    // Baseline: the request as it started, unchanged.
+    let baseline = match probe.send(base).await {
+        Ok(r) => r,
+        Err(e) => {
+            let flows = std::mem::take(&mut *probe.flows.lock().unwrap());
+            return Ok(inconclusive(
+                &format!("the baseline had no answer: {e}"),
+                flows,
+            ));
+        }
+    };
+    let cx = Cx::new(
+        &probe,
+        base.to_vec(),
+        baseline,
+        point,
+        strength,
+        av::Threshold::Low,
+    );
+    rule.scan(&cx).await;
+    let findings = cx.take_findings();
+    drop(cx);
+    let flows = std::mem::take(&mut *probe.flows.lock().unwrap());
+    let refused = probe.refused.load(Ordering::Relaxed);
+    let failed = probe.failed.load(Ordering::Relaxed);
+    let answered = probe.answered.load(Ordering::Relaxed);
+    // A re-raised finding of the same alert at the same parameter means it is
+    // still there.
+    let matched = findings.iter().find(|f| {
+        item.zap_alert
+            .as_deref()
+            .is_none_or(|z| z == f.alert.alert_ref)
+            && f.param == item.param
+    });
+    let verifier = "retest:rule".to_string();
+    if let Some(f) = matched {
+        return Ok(Judged {
+            outcome: VerifyOutcome::Reproduced,
+            verifier,
+            note: format!("the rule raised {} again", f.alert.name),
+            flows,
+        });
+    }
+    if refused > 0 && answered == 0 {
+        return Ok(inconclusive("the request is out of scope now", flows));
+    }
+    if failed > 0 && answered == 0 {
+        return Ok(inconclusive(&format!("no answer ({failed} failed)"), flows));
+    }
+    Ok(Judged {
+        outcome: VerifyOutcome::NotReproduced,
+        verifier,
+        note: format!("the rule found nothing again ({answered} requests)"),
+        flows,
+    })
 }
 
 /// Run a finding's proof again through its verifier, starting from the
@@ -1234,6 +1571,36 @@ mod tests {
         );
         assert_eq!(fill_oob("x@{oob}", url, host), "x@abc.oast.test");
         assert_eq!(fill_oob("none", url, host), "none");
+    }
+
+    #[test]
+    fn evidence_matches_leniently() {
+        let head = b"HTTP/1.1 200 OK\r\nContent-Type: text/html\r\n\r\n";
+        // Entity-decoded excerpt against a body that holds the raw bytes
+        // (e.g. a source-disclosure finding whose excerpt shows "<?php").
+        let body = b"<html><body><?php echo 1; ?></body></html>";
+        assert!(evidence_in(head, body, "<?php echo 1;"));
+        assert!(evidence_in(head, body, "&lt;?php echo 1;"));
+        // White space laid out differently (JSON re-indented) still matches.
+        let json = b"{\n  \"error\": \"bad\"\n}";
+        assert!(evidence_in(head, json, r#"{ "error": "bad" }"#));
+        // An excerpt that is simply gone is not matched.
+        assert!(!evidence_in(head, body, "nowhere to be seen"));
+        // The head is searched too.
+        assert!(evidence_in(head, body, "Content-Type: text/html"));
+        assert!(!evidence_in(head, body, ""));
+    }
+
+    #[test]
+    fn html_entities_decode_the_common_ones() {
+        assert_eq!(
+            html_entities("a &lt;b&gt; &amp; &quot;c&quot;"),
+            "a <b> & \"c\""
+        );
+        assert_eq!(html_entities("&#39;&#x27;"), "''");
+        assert_eq!(html_entities("&#60;tag&#62;"), "<tag>");
+        // A lone ampersand or an unknown entity is left as it is.
+        assert_eq!(html_entities("a & b &unknown;"), "a & b &unknown;");
     }
 
     #[test]

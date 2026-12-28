@@ -179,6 +179,22 @@ pub fn remove_retrying(dir: &Path, patience: Duration) -> std::io::Result<()> {
     }
 }
 
+/// [`remove_retrying`], then look for `watch` whether `dir` comes back, and
+/// remove it again. A helper process that outlives its browser for a moment
+/// can write its cache just after the removal, and makes the directory again
+/// for it; without [`MARKER`] no later [`sweep`] would take that one away.
+pub fn remove_for_good(dir: &Path, patience: Duration, watch: Duration) -> std::io::Result<()> {
+    remove_retrying(dir, patience)?;
+    let end = std::time::Instant::now() + watch;
+    while std::time::Instant::now() < end {
+        std::thread::sleep(Duration::from_millis(100));
+        if dir.exists() {
+            remove_retrying(dir, patience)?;
+        }
+    }
+    Ok(())
+}
+
 /// Where profiles go for `browser`: the system temp dir, except for a snap
 /// (Ubuntu's Chromium), which sees a private `/tmp`; there they go under
 /// `~/snap/<name>/common`, which both the snap and OxyTalon can see.
@@ -236,7 +252,17 @@ pub fn sweep(root: &Path, min_age: Duration) -> Vec<PathBuf> {
 ///   the handle). So: if the file exists and cannot be deleted, it is in use.
 /// - Linux and macOS: `SingletonLock` is a symbolic link to `<host>-<pid>`,
 ///   removed on a clean exit. If it is there, the process is checked.
+/// - An isolated browser's process has another number inside than outside,
+///   so there the socket of [`crate::isolate`] tells: somebody answers on
+///   it while the browser runs.
 pub fn in_use(dir: &Path) -> bool {
+    #[cfg(target_os = "linux")]
+    {
+        let socket = dir.join(crate::isolate::SOCKET_NAME);
+        if std::fs::symlink_metadata(&socket).is_ok() {
+            return std::os::unix::net::UnixStream::connect(&socket).is_ok();
+        }
+    }
     let lockfile = dir.join("lockfile");
     if std::fs::symlink_metadata(&lockfile).is_ok() {
         match std::fs::remove_file(&lockfile) {
@@ -337,6 +363,29 @@ mod tests {
         assert!(!a.dir().exists());
         a.remove().unwrap(); // already gone: fine
         assert!(b.dir().exists());
+    }
+
+    /// What a browser's helper writes after the removal goes too.
+    #[test]
+    fn a_profile_that_comes_back_is_removed_again() {
+        let root = tempfile::tempdir().unwrap();
+        let p = Profile::create(root.path()).unwrap();
+        let dir = p.dir().to_path_buf();
+        let late = std::thread::spawn({
+            let dir = dir.clone();
+            move || {
+                while dir.exists() {
+                    std::thread::sleep(Duration::from_millis(5));
+                }
+                let cache = dir.join("Default/Cache");
+                std::fs::create_dir_all(&cache).unwrap();
+                // The removal may already be at it again.
+                let _ = std::fs::write(cache.join("index"), b"x");
+            }
+        });
+        remove_for_good(&dir, Duration::from_secs(5), Duration::from_secs(2)).unwrap();
+        late.join().unwrap();
+        assert!(!dir.exists());
     }
 
     #[test]

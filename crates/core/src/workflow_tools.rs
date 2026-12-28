@@ -95,7 +95,8 @@ pub(crate) async fn run_job_step(
     // The tool starts directly, not as an action of its own, so what the
     // agent policy checks on one is checked here.
     if !tokens_approved
-        && let Err(why) = engine.may_carry_params(actor, &Value::Object(params.clone()))
+        && let Err(why) =
+            engine.may_carry_params(actor, &Value::Object(params.clone()), &req.origins)
     {
         guard.note_refusal();
         return Err(refusal(

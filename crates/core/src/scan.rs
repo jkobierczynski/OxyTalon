@@ -959,6 +959,11 @@ impl Engine {
             .partition(|f| f.source == SOURCE_VULN && f.check_id == crate::vuln::CHECK);
         let components = self.component_summaries(components)?;
         let reproduce = self.reproductions(&findings)?;
+        let hider = self.hider();
+        let (mut findings, mut appendix) = (findings, appendix);
+        for f in findings.iter_mut().chain(&mut appendix) {
+            hide_in(&hider, f);
+        }
         let api_coverage = self.api_coverage_summaries();
         let store = self.store();
         let audit = match store.verify_audit() {
@@ -991,7 +996,9 @@ impl Engine {
             api_coverage,
             components,
         };
-        let content = oxytalon_scan::report::render(&input, format);
+        // What looks like a credential is hidden part by part. A stored one
+        // that looks like ordinary text can stand anywhere.
+        let content = hider.stored_only(&oxytalon_scan::report::render(&input, format));
         store.append_audit(
             actor,
             "report.generate",
@@ -1016,6 +1023,24 @@ impl Engine {
             content,
         })
     }
+}
+
+/// Hide credentials in a finding's texts. What a check wrote about them
+/// stays: its advice may well show a `Set-Cookie`.
+fn hide_in(h: &crate::hide::Hider, f: &mut Finding) {
+    let written = f.source == oxytalon_store::SOURCE_MANUAL;
+    let mut texts = vec![
+        &mut f.title,
+        &mut f.description,
+        &mut f.remediation,
+        &mut f.evidence.excerpt,
+    ];
+    texts.extend(&mut f.status_note);
+    texts.extend(&mut f.payload);
+    for s in texts {
+        *s = if written { h.text(s) } else { h.stored_only(s) };
+    }
+    h.string(&mut f.url);
 }
 
 /// Bodies an extension check sees: at most 1 MiB.

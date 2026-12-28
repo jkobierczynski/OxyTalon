@@ -145,7 +145,7 @@ Each module links to its section in **[docs/FEATURES.md](docs/FEATURES.md)**, wh
 
 | Module | What it does |
 | --- | --- |
-| [**Passive checks & reports**](docs/FEATURES.md#passive-checks-findings-and-reports) | 70 passive checks (ZAP ports and OxyTalon's own), deduplicated findings, scan-to-scan diff, HTML, Markdown, JSON and SARIF reports. |
+| [**Passive checks & reports**](docs/FEATURES.md#passive-checks-findings-and-reports) | 71 passive checks (ZAP ports and OxyTalon's own), deduplicated findings, scan-to-scan diff, HTML, Markdown, JSON and SARIF reports. |
 | [**Verification & retest**](docs/FEATURES.md#verification-suppression-and-retest) | Every finding tiered confirmed, likely, tentative or refuted; suppression rules; retest jobs; proofs to reproduce by hand; reports by tier. |
 | [**Highlighter & Extractor**](docs/FEATURES.md#highlighter--extractor) | Regex rules colour History and keep the values they match. |
 | [**Notes**](docs/FEATURES.md#notes) | A notebook in folders whose notes link to requests, Replay sessions and findings, and show beside them; pasted screenshots and code snippets, Markdown export. |
@@ -205,15 +205,15 @@ shasum -a 256 -c SHA256SUMS --ignore-missing    # macOS
 (Get-FileHash .\oxytalon-VERSION-windows-x86_64.zip).Hash   # Windows: compare with the line in SHA256SUMS
 ```
 
-Each archive also has a build provenance attestation: proof that it was built by this repository's release workflow from the tagged commit. Check it with the GitHub CLI: `gh attestation verify oxytalon-VERSION-linux-x86_64.tar.gz --repo jkobierczynski/OxyTalon`.
+Every file also has a build provenance attestation: proof that it was built by this repository's release workflow from the tagged commit. Check it with the GitHub CLI: `gh attestation verify oxytalon-VERSION-linux-x86_64.tar.gz --repo jkobierczynski/OxyTalon`. Each release after 0.9.1 also has an SBOM per archive (`.cdx.json`, CycloneDX) and a `BUILDINFO.json` to [reproduce the build](docs/RELEASES.md#reproduce-a-build). [docs/RELEASES.md](docs/RELEASES.md) has the full check.
 
-The binaries are not code-signed (that needs paid certificates), so the first launch asks:
+`README.txt` in the archive says whether its programs are code-signed. Where they are not, the first launch asks:
 
-- **macOS** (Gatekeeper): a downloaded app or binary is blocked with "cannot be opened" or "Apple could not verify ...". Either remove the quarantine flag once with `xattr -dr com.apple.quarantine oxytalon OxyTalon.app`, or try to open it, then go to System Settings > Privacy & Security and click **Open Anyway** (on macOS 14 and older, right-click the app and choose **Open**). The binaries carry an ad-hoc signature only, no Developer ID and no notarization.
+- **macOS** (Gatekeeper): a downloaded app or binary is blocked with "cannot be opened" or "Apple could not verify ...". Either remove the quarantine flag once with `xattr -dr com.apple.quarantine oxytalon OxyTalon.app`, or try to open it, then go to System Settings > Privacy & Security and click **Open Anyway** (on macOS 14 and older, right-click the app and choose **Open**). Without a Developer ID the binaries carry an ad-hoc signature only.
 - **Windows** (SmartScreen): "Windows protected your PC". Click **More info**, then **Run anyway**. Or clear the download mark first: `Get-ChildItem .\*.exe | Unblock-File`.
 - **Linux**: nothing to confirm. The desktop app loads its display libraries at run time; a desktop installation has them. Otherwise, on Debian or Ubuntu: `sudo apt install libgl1 libegl1 libxkbcommon-x11-0 libxcursor1 libxrandr2 libxi6 libwayland-client0 libwayland-egl1`.
 
-**Releases (maintainers).** Set the version in `Cargo.toml` (`[workspace.package]`), merge, then push a tag `vVERSION` on `main`. `.github/workflows/release.yml` builds all platforms, smoke-tests each archive on its runner, writes `SHA256SUMS`, attests the archives and creates a **draft** release; review it and publish. If you instead publish a release for a new tag on GitHub's Releases page (which creates the tag), the workflow adds the files to that release and makes no draft; they appear about 10 minutes later. The tag must equal `v` plus the crate version, or the workflow stops. To test the builds without a release, run the workflow by hand (`gh workflow run release.yml --ref BRANCH`); the archives are then workflow artifacts.
+**Releases (maintainers).** Set the version in `Cargo.toml`, merge, push a tag `vVERSION` on `main`, then review and publish the draft release that the workflow creates. [docs/RELEASES.md](docs/RELEASES.md) explains the workflow, testing it without a release, and how to switch on code signing.
 
 </details>
 

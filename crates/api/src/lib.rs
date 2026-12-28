@@ -22,6 +22,8 @@ use tokio_stream::Stream;
 use tonic::{Request, Response, Status};
 
 pub mod convert;
+pub mod doors;
+mod gate;
 mod keys;
 pub mod notebook;
 pub mod remote;
@@ -227,6 +229,8 @@ pub fn from_status(s: &Status) -> Error {
 struct Service {
     engine: Arc<Engine>,
     shutdown: Arc<Notify>,
+    /// Entrances of other accounts.
+    doors: Arc<doors::Doors>,
 }
 
 impl Service {
@@ -381,6 +385,14 @@ impl OxyTalon for Service {
             engagement: s.engagement.as_ref().map(convert::engagement_to_pb),
             proxy_listen: s.proxy_listen,
             lock: Some(lock),
+            keys: Some(pb::KeyStatus {
+                state: s.keys.state.as_str().into(),
+                holder: s.keys.holder,
+                place: s.keys.place.unwrap_or_default(),
+                problem: s.keys.problem.unwrap_or_default(),
+                can_ask: s.keys.can_ask,
+                needs_passphrase: s.keys.needs_passphrase,
+            }),
         }))
     }
 
@@ -849,7 +861,9 @@ impl OxyTalon for Service {
         req: Request<pb::ExportCaKeyRequest>,
     ) -> Result<Response<pb::ExportCaKeyReply>, Status> {
         let actor = self.actor(&req);
-        let (cert_pem, key_pem) = blocking(&self.engine, move |e| e.export_ca_key(&actor)).await?;
+        let confirmed = req.into_inner().confirm;
+        let (cert_pem, key_pem) =
+            blocking(&self.engine, move |e| e.export_ca_key(&actor, confirmed)).await?;
         Ok(Response::new(pb::ExportCaKeyReply { cert_pem, key_pem }))
     }
 
@@ -888,6 +902,7 @@ impl OxyTalon for Service {
             url: r.url,
             pid: r.pid,
             linked: r.linked,
+            isolation: r.isolation,
         };
         blocking(&self.engine, move |e| {
             e.record_browser_launch(&actor, &launch)
@@ -1045,8 +1060,8 @@ impl OxyTalon for Service {
         req: Request<pb::QueryFlowsRequest>,
     ) -> Result<Response<pb::QueryFlowsReply>, Status> {
         let r = req.into_inner();
-        let page = blocking(&self.engine, move |e| {
-            e.list_flows(&oxytalon_core::FlowListing {
+        let (page, hidden) = blocking(&self.engine, move |e| {
+            let mut page = e.list_flows(&oxytalon_core::FlowListing {
                 query: &r.query,
                 limit: r.limit as usize,
                 after: r.after_id,
@@ -1054,10 +1069,14 @@ impl OxyTalon for Service {
                 headers: &r.headers,
                 sort: &r.sort,
                 by_id: r.by_id,
-            })
+            })?;
+            let hidden = r.hide_credentials.then(|| e.hide_in_flows(&mut page.flows));
+            Ok((page, hidden))
         })
         .await?;
-        Ok(Response::new(convert::flow_page_to_pb(page)))
+        let mut reply = convert::flow_page_to_pb(page);
+        reply.hidden = hidden.map(convert::hidden_to_pb);
+        Ok(Response::new(reply))
     }
 
     async fn get_flow(
@@ -1065,12 +1084,18 @@ impl OxyTalon for Service {
         req: Request<pb::GetFlowRequest>,
     ) -> Result<Response<pb::GetFlowReply>, Status> {
         let r = req.into_inner();
-        let flow = blocking(&self.engine, move |e| {
-            e.get_flow_view(r.id, r.max_bytes as usize, r.offset, r.decoded)
+        let (flow, hidden) = blocking(&self.engine, move |e| {
+            let max = r.max_bytes as usize;
+            if r.hide_credentials {
+                let (f, h) = e.get_flow_hidden(r.id, max, r.offset, r.decoded)?;
+                return Ok((f, Some(h)));
+            }
+            Ok((e.get_flow_view(r.id, max, r.offset, r.decoded)?, None))
         })
         .await?;
         Ok(Response::new(pb::GetFlowReply {
             flow: Some(convert::flow_detail_to_pb(flow)),
+            hidden: hidden.map(convert::hidden_to_pb),
         }))
     }
 
@@ -1819,6 +1844,70 @@ impl OxyTalon for Service {
         })
         .await?;
         Ok(Response::new(convert::agent_policy_to_pb(v)))
+    }
+
+    async fn list_accounts(
+        &self,
+        _req: Request<pb::ListAccountsRequest>,
+    ) -> Result<Response<pb::Accounts>, Status> {
+        let project = self.engine.status().map_err(to_status)?.project;
+        let doors = self.doors.clone();
+        let accounts = blocking(&self.engine, move |e| {
+            let list = e.accounts();
+            Ok(list.iter().map(|a| doors.to_pb(&project, a)).collect())
+        })
+        .await?;
+        Ok(Response::new(pb::Accounts { accounts }))
+    }
+
+    async fn allow_account(
+        &self,
+        req: Request<pb::AllowAccountRequest>,
+    ) -> Result<Response<pb::Account>, Status> {
+        let actor = self.actor(&req);
+        let r = req.into_inner();
+        let role = oxytalon_core::accounts::Role::parse(&r.role).map_err(to_status)?;
+        let a = blocking(&self.engine, move |e| {
+            e.allow_account(&actor, &r.account, role, &r.name)
+        })
+        .await?;
+        self.doors.settled(&a).await;
+        let project = self.engine.status().map_err(to_status)?.project;
+        let doors = self.doors.clone();
+        let p = blocking(&self.engine, move |_| Ok(doors.to_pb(&project, &a))).await?;
+        Ok(Response::new(p))
+    }
+
+    async fn remove_account(
+        &self,
+        req: Request<pb::RemoveAccountRequest>,
+    ) -> Result<Response<pb::Account>, Status> {
+        let actor = self.actor(&req);
+        let r = req.into_inner();
+        let a = blocking(&self.engine, move |e| e.remove_account(&actor, &r.account)).await?;
+        Ok(Response::new(pb::Account {
+            account: a.account,
+            id: a.id,
+            role: a.role.as_str().into(),
+            name: a.name,
+            ..Default::default()
+        }))
+    }
+
+    async fn change_account_hosts(
+        &self,
+        req: Request<pb::ChangeAccountHostsRequest>,
+    ) -> Result<Response<pb::Account>, Status> {
+        let actor = self.actor(&req);
+        let r = req.into_inner();
+        let project = self.engine.status().map_err(to_status)?.project;
+        let doors = self.doors.clone();
+        let p = blocking(&self.engine, move |e| {
+            let a = e.change_account_hosts(&actor, &r.account, &r.add, &r.remove)?;
+            Ok(doors.to_pb(&project, &a))
+        })
+        .await?;
+        Ok(Response::new(p))
     }
 
     async fn stop_agents(
@@ -3323,10 +3412,12 @@ impl OxyTalon for Service {
     ) -> Result<Response<pb::OrganizerExportReply>, Status> {
         let spec: oxytalon_core::organizer::ExportSpec =
             from_json(&req.into_inner().spec_json, "export")?;
-        let (content, items) = blocking(&self.engine, move |e| e.organizer_export(&spec)).await?;
+        let (content, items, hidden) =
+            blocking(&self.engine, move |e| e.organizer_export(&spec)).await?;
         Ok(Response::new(pb::OrganizerExportReply {
             content,
             items: items as u64,
+            hidden: hidden.map(convert::hidden_to_pb),
         }))
     }
 
@@ -4168,6 +4259,65 @@ impl OxyTalon for Service {
         let r = from_json(&req.into_inner().json, "message panes run")?;
         Ok(json_reply(
             &blocking(&self.engine, move |e| e.run_message_panes(&actor, r)).await?,
+        ))
+    }
+
+    async fn list_secrets(
+        &self,
+        _req: Request<pb::SecretsJsonRequest>,
+    ) -> Result<Response<pb::OrganizerJsonReply>, Status> {
+        let (list, key) =
+            blocking(&self.engine, |e| Ok((e.stored_secrets()?, e.key_status()))).await?;
+        Ok(json_reply(
+            &serde_json::json!({ "secrets": list, "key": key }),
+        ))
+    }
+
+    async fn forget_secrets(
+        &self,
+        req: Request<pb::SecretsJsonRequest>,
+    ) -> Result<Response<pb::OrganizerJsonReply>, Status> {
+        let actor = self.actor(&req);
+        let r: oxytalon_core::secrets::ForgetReq =
+            from_json(&req.into_inner().json, "secrets to forget")?;
+        Ok(json_reply(
+            &blocking(&self.engine, move |e| e.forget_secrets(&actor, &r)).await?,
+        ))
+    }
+
+    async fn open_secret_key(
+        &self,
+        req: Request<pb::SecretsJsonRequest>,
+    ) -> Result<Response<pb::OrganizerJsonReply>, Status> {
+        let actor = self.actor(&req);
+        let r: oxytalon_core::keys::OpenKeyReq = from_json(&req.into_inner().json, "unlock")?;
+        Ok(json_reply(
+            &blocking(&self.engine, move |e| {
+                e.open_secret_key(&actor, r.passphrase.as_deref())
+            })
+            .await?,
+        ))
+    }
+
+    async fn move_secret_key(
+        &self,
+        req: Request<pb::SecretsJsonRequest>,
+    ) -> Result<Response<pb::OrganizerJsonReply>, Status> {
+        let actor = self.actor(&req);
+        let r: oxytalon_core::keys::MoveKeyReq =
+            from_json(&req.into_inner().json, "holder of the key")?;
+        Ok(json_reply(
+            &blocking(&self.engine, move |e| e.move_secret_key(&actor, &r)).await?,
+        ))
+    }
+
+    async fn rotate_secret_key(
+        &self,
+        req: Request<pb::SecretsJsonRequest>,
+    ) -> Result<Response<pb::OrganizerJsonReply>, Status> {
+        let actor = self.actor(&req);
+        Ok(json_reply(
+            &blocking(&self.engine, move |e| e.rotate_secret_key(&actor)).await?,
         ))
     }
 
@@ -5218,6 +5368,7 @@ impl OxyTalon for Service {
                 params: r.params,
                 resolved: None,
                 tokens_approved: false,
+                origins: Default::default(),
             }));
         match self.perform(&actor, action).await? {
             Outcome::ExtensionCommand(x) => Ok(Response::new(convert::command_run_to_pb(*x))),
@@ -5387,6 +5538,16 @@ impl OxyTalon for Service {
 /// Run a daemon for `project` until Ctrl-C, SIGTERM (Ctrl-Break or console
 /// close on Windows) or a Shutdown call.
 pub async fn serve(project: &Path, system: SystemScopeSource) -> Result<(), Error> {
+    serve_with(project, system, None).await
+}
+
+/// [`serve`], with entrances for the agents' accounts the project lists (see
+/// [`doors`]), each connection served by `agents`.
+pub async fn serve_with(
+    project: &Path,
+    system: SystemScopeSource,
+    agents: Option<doors::ServeAgent>,
+) -> Result<(), Error> {
     use oxytalon_net::Resolver;
 
     let project = std::fs::canonicalize(project)
@@ -5395,7 +5556,7 @@ pub async fn serve(project: &Path, system: SystemScopeSource) -> Result<(), Erro
     // Takes the project lock: from here on no other engine can run, so a
     // socket file left behind by a crash is safe to remove.
     let engine = Engine::open(&project, system, Resolver::System, "daemon")?;
-    serve_engine(engine).await
+    serve_engine_with(engine, agents).await
 }
 
 /// Serve an already open engine on its project's socket (named pipe on
@@ -5415,6 +5576,14 @@ fn proxy_status_reply(engine: &Engine) -> pb::ProxyStatusReply {
 }
 
 pub async fn serve_engine(engine: Arc<Engine>) -> Result<(), Error> {
+    serve_engine_with(engine, None).await
+}
+
+/// [`serve_engine`] with [`serve_with`]'s entrances.
+pub async fn serve_engine_with(
+    engine: Arc<Engine>,
+    agents: Option<doors::ServeAgent>,
+) -> Result<(), Error> {
     let project = engine.status()?.project;
     let listener = transport::bind(&project)?;
     // Saved proxy listeners marked to start with the daemon.
@@ -5424,15 +5593,26 @@ pub async fn serve_engine(engine: Arc<Engine>) -> Result<(), Error> {
     let service = Service {
         engine: engine.clone(),
         shutdown: shutdown.clone(),
+        doors: Arc::default(),
     };
+    let mut entrances = tokio::task::JoinSet::new();
+    if let Some(agents) = agents {
+        let doors = service.doors.clone();
+        entrances.spawn(doors.run(engine.clone(), project.clone(), agents));
+    }
     tracing::info!(endpoint = %transport::describe(&project), "daemon listening");
 
     let stop = {
         let engine = engine.clone();
         async move {
-            tokio::select! {
-                _ = shutdown.notified() => return,
-                _ = signal::stop() => {}
+            let by_call = tokio::select! {
+                _ = shutdown.notified() => true,
+                _ = signal::stop() => false,
+            };
+            // Their calls would keep the server from ending.
+            entrances.shutdown().await;
+            if by_call {
+                return;
             }
             engine.drain_intercept(&Origin::System).await;
             engine.close_oast().await;
@@ -5476,6 +5656,7 @@ pub async fn in_process_with(
     let service = Service {
         engine: engine.clone(),
         shutdown: Arc::new(Notify::new()),
+        doors: Arc::default(),
     };
     let server = tokio::spawn(
         tonic::transport::Server::builder()
@@ -5613,15 +5794,44 @@ pub async fn connect_remote(r: &remote::Remote, keys: Keys) -> Result<Client, Er
 /// control channel for ssh clients whose `-W` cannot reach a Unix socket
 /// (OpenSSH before 9.4). Fails with `NotFound` (exit 3) when no daemon runs.
 pub async fn bridge_stdio(project: &Path) -> Result<(), Error> {
-    let mut stream = transport::dial(project).await.map_err(|e| {
+    let stream = transport::dial(project).await.map_err(|e| {
         Error::new(
             ErrorCode::NotFound,
             format!("no daemon is running for this project ({e})"),
         )
     })?;
-    let mut stdio = tokio::io::join(tokio::io::stdin(), tokio::io::stdout());
-    match tokio::io::copy_bidirectional(&mut stdio, &mut stream).await {
-        Ok(_) => Ok(()),
+    join_stdio(stream, b"").await
+}
+
+/// Join this process's standard input and output to `stream`. The end of the
+/// input is passed on, after `end`, and the rest of the answers still come;
+/// the end of `stream` ends it, also while the input is open.
+async fn join_stdio(
+    stream: impl tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin,
+    end: &[u8],
+) -> Result<(), Error> {
+    let (mut from, mut to) = tokio::io::split(stream);
+    let send = async {
+        tokio::io::copy(&mut tokio::io::stdin(), &mut to).await?;
+        tokio::io::AsyncWriteExt::write_all(&mut to, end).await?;
+        tokio::io::AsyncWriteExt::shutdown(&mut to).await?;
+        std::io::Result::Ok(())
+    };
+    let receive = async {
+        let mut out = tokio::io::stdout();
+        tokio::io::copy(&mut from, &mut out).await?;
+        tokio::io::AsyncWriteExt::flush(&mut out).await
+    };
+    tokio::pin!(receive);
+    let done = tokio::select! {
+        r = &mut receive => r,
+        r = send => match r {
+            Ok(()) => receive.await,
+            Err(e) => Err(e),
+        },
+    };
+    match done {
+        Ok(()) => Ok(()),
         // The client or the daemon went away: the end of the connection.
         Err(e)
             if matches!(
@@ -5633,7 +5843,7 @@ pub async fn bridge_stdio(project: &Path) -> Result<(), Error> {
         {
             Ok(())
         }
-        Err(e) => Err(Error::internal(format!("bridge: {e}"))),
+        Err(e) => Err(Error::internal(format!("connection: {e}"))),
     }
 }
 
@@ -5956,6 +6166,7 @@ mod tests {
                 max_bytes: 0,
                 offset: 0,
                 decoded: false,
+                hide_credentials: false,
             })
             .await
             .unwrap()
@@ -5975,6 +6186,7 @@ mod tests {
                 max_bytes: 1 << 30,
                 offset: body.data.len() as u64,
                 decoded: false,
+                hide_credentials: false,
             })
             .await
             .unwrap()

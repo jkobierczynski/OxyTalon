@@ -116,6 +116,25 @@ async fn a_new_name_is_never_looked_up_unasked() {
 }
 
 #[tokio::test]
+async fn letters_that_pass_for_others_are_named_before_a_person_approves() {
+    let dir = tempfile::tempdir().unwrap();
+    let e = engine(dir.path(), BY_NAME, &["app.test"], PolicyMode::Ask);
+    let request = |to: &str| ReplaySource::Raw {
+        url: "http://app.test:9/".into(),
+        request: format!("GET /?next=https://{to}/ HTTP/1.1\r\nHost: app.test\r\n\r\n").into(),
+        sni: None,
+        http_version: None,
+    };
+    let odd = send(&e, request("sh\u{43e}p.test"));
+    let a = pending(e.perform(&agent(), odd).await.unwrap());
+    let front = r"LETTERS OF ANOTHER ALPHABET in sh\u{43e}p: ";
+    assert!(a.summary.starts_with(front), "{}", a.summary);
+    let plain = send(&e, request("shop.test"));
+    let a = pending(e.perform(&agent(), plain).await.unwrap());
+    assert!(!a.summary.contains("ALPHABET"), "{}", a.summary);
+}
+
+#[tokio::test]
 async fn a_name_the_rules_refuse_is_answered_without_a_lookup() {
     for mode in [PolicyMode::Ask, PolicyMode::Auto] {
         let dir = tempfile::tempdir().unwrap();

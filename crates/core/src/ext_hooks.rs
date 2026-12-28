@@ -185,6 +185,15 @@ impl HookSlot {
     }
 }
 
+impl Engine {
+    /// For tests: another wait than [`HOOK_WAIT`], which a busy machine can
+    /// miss. Only the first call counts.
+    #[doc(hidden)]
+    pub fn use_hook_wait(&self, wait: Duration) {
+        let _ = self.hook_wait.set(wait);
+    }
+}
+
 /// The pipeline stage that runs every loaded hook.
 pub(crate) struct ExtHookStage(pub(crate) Weak<Engine>);
 
@@ -252,6 +261,7 @@ impl Stage for ExtHookStage {
                 return Verdict::pass();
             };
             let slots = engine.hook_slots();
+            let wait = engine.hook_wait.get().copied().unwrap_or(HOOK_WAIT);
             let mut head = msg.head.clone();
             let mut body = msg.body.clone();
             let mut changed = Vec::new();
@@ -271,13 +281,10 @@ impl Stage for ExtHookStage {
                 let hmsg = hook_message(msg, &head, body.as_ref(), &slot.cfg);
                 let s = slot.clone();
                 let task = tokio::task::spawn_blocking(move || s.call(&hmsg));
-                let result = match tokio::time::timeout(HOOK_WAIT, task).await {
+                let result = match tokio::time::timeout(wait, task).await {
                     Ok(Ok(r)) => r,
                     Ok(Err(e)) => Err((format!("the hook task failed: {e}"), false)),
-                    Err(_) => Err((
-                        format!("no verdict within {} ms", HOOK_WAIT.as_millis()),
-                        false,
-                    )),
+                    Err(_) => Err((format!("no verdict within {} ms", wait.as_millis()), false)),
                 };
                 let id = &slot.id;
                 match result {

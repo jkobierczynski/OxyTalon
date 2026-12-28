@@ -73,6 +73,11 @@ async fn the_ca_from_the_cli() {
     // Export with the key: the key file is new and owner-only.
     let cert_out = dir.path().join("exp.pem");
     let key_out = dir.path().join("exp.key.pem");
+    // Not without a confirmation.
+    let without = ["ca", "export", "--key-out", key_out.to_str().unwrap()];
+    let (code, out) = run(&without).await;
+    assert_eq!(code, 2, "{out}");
+    assert!(!key_out.exists());
     let (code, out) = run(&[
         "ca",
         "export",
@@ -80,6 +85,7 @@ async fn the_ca_from_the_cli() {
         cert_out.to_str().unwrap(),
         "--key-out",
         key_out.to_str().unwrap(),
+        "--yes",
     ])
     .await;
     assert_eq!(code, 0, "{out}");
@@ -99,6 +105,7 @@ async fn the_ca_from_the_cli() {
         cert_out.to_str().unwrap(),
         "--key-out",
         key_out.to_str().unwrap(),
+        "--yes",
     ])
     .await;
     assert_ne!(code, 0);
@@ -133,6 +140,7 @@ async fn the_ca_from_the_cli() {
         cert.to_str().unwrap(),
         "--key",
         key_out.to_str().unwrap(),
+        "--yes",
     ])
     .await;
     assert_ne!(code, 0);

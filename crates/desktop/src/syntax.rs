@@ -607,10 +607,127 @@ const JS_LITERALS: &[&str] = &[
     "this",
 ];
 
+/// Keywords after which a `/` starts a regular expression.
+const JS_OPERAND_NEXT: &[&str] = &[
+    "await",
+    "case",
+    "default",
+    "delete",
+    "do",
+    "else",
+    "extends",
+    "in",
+    "instanceof",
+    "new",
+    "of",
+    "return",
+    "throw",
+    "typeof",
+    "void",
+    "yield",
+];
+
+/// Whether the character at `at` is a control picture, the editor's drawing
+/// of a control byte (`␍`): U+2400 to U+243F, three bytes each.
+fn control_picture(b: &[u8], at: usize) -> bool {
+    b[at..].starts_with(&[0xE2, 0x90])
+}
+
+/// A regular expression from `at` (on its first `/`) with its flags: where it
+/// ends, or `Err` with where its line ends when that comes first.
+fn regex_end(b: &[u8], at: usize, end: usize) -> Result<usize, usize> {
+    let mut class = false;
+    let mut i = at + 1;
+    while i < end {
+        match b[i] {
+            b'\n' => return Err(i),
+            // An escaped line feed still ends the line.
+            b'\\' if b.get(i + 1) != Some(&b'\n') => i += 1,
+            b'[' => class = true,
+            b']' => class = false,
+            b'/' if !class => {
+                i += 1;
+                while i < end && b[i].is_ascii_alphabetic() {
+                    i += 1;
+                }
+                return Ok(i);
+            }
+            _ => {}
+        }
+        i += 1;
+    }
+    Err(end)
+}
+
+/// What the code before a `/` says about it: a division, or the start of a
+/// regular expression.
+struct Before {
+    /// An operand comes next, so a `/` starts a regular expression.
+    operand: bool,
+    /// The last word was `if`, `while`, `for` or `with`: a `(` now opens the
+    /// head of a statement, and an operand can follow its `)`.
+    control: bool,
+    /// The last token was a `.`, so a word now is a property's name.
+    dot: bool,
+    /// For each open `(`, whether it opens such a head.
+    heads: Vec<bool>,
+}
+
+impl Before {
+    fn new() -> Before {
+        Before {
+            operand: true,
+            control: false,
+            dot: false,
+            heads: Vec::new(),
+        }
+    }
+
+    /// A string, number or regular expression.
+    fn value(&mut self) {
+        self.operand = false;
+        self.control = false;
+        self.dot = false;
+    }
+
+    fn word(&mut self, w: &[u8]) {
+        let is = |list: &[&str]| list.iter().any(|k| k.as_bytes() == w);
+        self.operand = !self.dot && is(JS_OPERAND_NEXT);
+        // `for await (` is a head too.
+        self.control =
+            !self.dot && (is(&["if", "while", "for", "with"]) || (self.control && w == b"await"));
+        self.dot = false;
+    }
+
+    /// The punctuation at `i`.
+    fn punct(&mut self, b: &[u8], i: usize) {
+        let c = b[i];
+        self.operand = match c {
+            b'(' => {
+                self.heads.push(self.control);
+                true
+            }
+            b')' => self.heads.pop().unwrap_or(false),
+            b']' => false,
+            // `i++ / 2`.
+            b'+' | b'-' => i == 0 || b[i - 1] != c,
+            // `}` too: a block ends far more often than an object that
+            // somebody divides.
+            _ => true,
+        };
+        self.control = false;
+        self.dot = c == b'.' && (i == 0 || b[i - 1] != b'.');
+    }
+}
+
 /// JavaScript, or JSON (`json`: a string before a `:` is a key).
 fn script(b: &[u8], r: Range<usize>, json: bool, out: &mut Out) {
     let end = r.end;
     let mut i = r.start;
+    let mut before = Before::new();
+    // No regular expression closes before here: a line is read to its end
+    // once, not again for every `/` in it.
+    let mut no_regex = 0;
     while i < end {
         let c = b[i];
         if c == b'/' && b.get(i + 1) == Some(&b'/') && i + 1 < end {
@@ -633,6 +750,7 @@ fn script(b: &[u8], r: Range<usize>, json: bool, out: &mut Out) {
             let key = k < end && b[k] == b':' && (json || c != b'`');
             out.push(i..e, if key { Tok::Property } else { Tok::String });
             i = e.max(i + 1);
+            before.value();
         } else if c.is_ascii_digit()
             || (c == b'.' && b.get(i + 1).is_some_and(u8::is_ascii_digit) && i + 1 < end)
             || (c == b'-' && json && b.get(i + 1).is_some_and(u8::is_ascii_digit) && i + 1 < end)
@@ -648,9 +766,12 @@ fn script(b: &[u8], r: Range<usize>, json: bool, out: &mut Out) {
             }
             out.push(i..e, Tok::Number);
             i = e;
+            before.value();
+        } else if control_picture(b, i) {
+            i += 3;
         } else if word_byte(c) {
             let mut e = i + 1;
-            while e < end && word_byte(b[e]) {
+            while e < end && word_byte(b[e]) && !control_picture(b, e) {
                 e += 1;
             }
             let w = &b[i..e];
@@ -660,8 +781,25 @@ fn script(b: &[u8], r: Range<usize>, json: bool, out: &mut Out) {
             } else if !json && is(JS_KEYWORDS) {
                 out.push(i..e, Tok::Keyword);
             }
+            before.word(w);
             i = e;
         } else {
+            // `</` is a closing tag (JSX), not a comparison.
+            if c == b'/' && !json && before.operand && i >= no_regex && (i == 0 || b[i - 1] != b'<')
+            {
+                match regex_end(b, i, end) {
+                    Ok(e) => {
+                        out.push(i..e, Tok::String);
+                        i = e;
+                        before.value();
+                        continue;
+                    }
+                    Err(line) => no_regex = line,
+                }
+            }
+            if !c.is_ascii_whitespace() {
+                before.punct(b, i);
+            }
             i += 1;
         }
     }
@@ -950,6 +1088,78 @@ mod tests {
         // Plain text is left alone.
         assert!(toks("hello world 42").is_empty());
         assert!(toks("HTTP/1.1 200 OK\nContent-Type: text/plain\n\nif true").len() == 3);
+    }
+
+    #[test]
+    fn regular_expressions_are_told_from_divisions() {
+        let js = |text: &'static str| -> Vec<(&str, Tok)> {
+            code_spans(text, false)
+                .into_iter()
+                .map(|(r, t)| (&text[r], t))
+                .collect()
+        };
+        // From a real library: the backtick is not the start of a template.
+        let axios = "else if (s(e) && !/^[-_a-zA-Z0-9^`|~,!#$%&'*+.]+$/.test(e.trim())) i(e);\nelse return 1;";
+        assert_eq!(
+            js(axios),
+            [
+                ("else", Tok::Keyword),
+                ("if", Tok::Keyword),
+                ("/^[-_a-zA-Z0-9^`|~,!#$%&'*+.]+$/", Tok::String),
+                ("else", Tok::Keyword),
+                ("return", Tok::Keyword),
+                ("1", Tok::Number),
+            ]
+        );
+        // Seven backticks, then a template over three lines.
+        let marked = "return e.replace(/((?:^|\\n)```)([^\\n`]+)(```(?:$|\\n))/, (t, r) => `${r}\n${n}\n${o}`)\n}\nfunction cp(e) {}";
+        assert_eq!(
+            js(marked),
+            [
+                ("return", Tok::Keyword),
+                ("/((?:^|\\n)```)([^\\n`]+)(```(?:$|\\n))/", Tok::String),
+                ("`${r}\n${n}\n${o}`", Tok::String),
+                ("function", Tok::Keyword),
+            ]
+        );
+        for (code, regex) in [
+            ("x = /[/'\"]/g;", "/[/'\"]/g"),
+            (r"f(/\/'/, 1)", r"/\/'/"),
+            ("return /`/.test(a)", "/`/"),
+            ("if (a) /'/.exec(b)", "/'/"),
+            ("for await (a of b) /'/.exec(b)", "/'/"),
+            ("{ a }\n/'/.exec(b)", "/'/"),
+            ("[/* c */ /'/]", "/'/"),
+            // The line's drawn carriage return is not a word.
+            ("f(\u{240D}\n/'/)", "/'/"),
+        ] {
+            assert!(js(code).contains(&(regex, Tok::String)), "{code}");
+        }
+        for code in [
+            "a / b / c",
+            "f(a) / 2 / g",
+            "a[0] / b / c",
+            "i++ / b / c",
+            "1 / b / c",
+            "a.return / b / c",
+            "a.if(b) / c / d",
+            "`t` / b / c",
+            "x = <b>a</b>, <i>c</i>",
+        ] {
+            assert!(
+                !js(code).iter().any(|(s, _)| s.starts_with('/')),
+                "{code}: {:?}",
+                js(code)
+            );
+        }
+        // One that its line does not close is no regular expression.
+        assert!(js("x = /[a\nreturn 'b'").contains(&("'b'", Tok::String)));
+        // A keyword before a drawn carriage return is still one.
+        assert!(js("return\u{240D}\n1").contains(&("return", Tok::Keyword)));
+        // A page of openings that never close is read once, not every time.
+        code_spans(&"/[".repeat(MAX_TEXT / 2), false);
+        // JSON has none.
+        assert!(!has("{\"a\": /1/}", "/1/", Tok::String));
     }
 
     #[test]

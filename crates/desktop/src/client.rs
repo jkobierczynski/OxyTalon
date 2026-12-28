@@ -253,6 +253,22 @@ impl Endpoint {
     }
 }
 
+/// A change of who may use the project ([`Backend::change_account`]).
+#[derive(Debug, Clone)]
+pub enum AccountCall {
+    Allow {
+        account: String,
+        /// Empty: the account's.
+        name: String,
+    },
+    Remove(String),
+    Hosts {
+        account: String,
+        add: Vec<String>,
+        remove: Vec<String>,
+    },
+}
+
 /// What a scope check is for.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum CheckFor {
@@ -568,13 +584,20 @@ pub struct WholeFlow {
     /// decoding undid (curl sends the body itself).
     pub request_dechunked: Option<Vec<u8>>,
     pub response: Option<(Vec<u8>, Vec<u8>)>,
+    /// What was hidden, unless the credentials were asked for.
+    pub hidden: Option<pb::HiddenCredentials>,
 }
 
 /// Most bytes [`whole_flow`] reads.
 const WHOLE_FLOW_MAX: u64 = 64 << 20;
 
 /// Read a flow whole, in 512 KiB slices.
-async fn whole_flow(c: &mut Client, id: i64, decoded: bool) -> Result<WholeFlow, ApiError> {
+async fn whole_flow(
+    c: &mut Client,
+    id: i64,
+    decoded: bool,
+    credentials: bool,
+) -> Result<WholeFlow, ApiError> {
     const CHUNK: u64 = 512 << 10;
     let mut w = WholeFlow::default();
     let mut dechunked = Vec::new();
@@ -587,9 +610,14 @@ async fn whole_flow(c: &mut Client, id: i64, decoded: bool) -> Result<WholeFlow,
                 max_bytes: CHUNK as u32,
                 offset,
                 decoded,
+                hide_credentials: !credentials,
             })
             .await?
-            .into_inner()
+            .into_inner();
+        if offset == 0 {
+            w.hidden = f.hidden;
+        }
+        let f = f
             .flow
             .ok_or_else(|| ApiError::local("GetFlow returned no flow"))?;
         let mut more = false;
@@ -1815,11 +1843,12 @@ impl Backend {
     }
 
     /// Export the CA certificate and its private key to two files on the
-    /// app's machine; the key file is created new and owner-only.
+    /// app's machine; the key file is created new and owner-only. The
+    /// person has confirmed it.
     pub fn export_ca_key(&self, cert_path: PathBuf, key_path: PathBuf) {
         self.call("ExportCaKey", |mut c| async move {
             let r = c
-                .export_ca_key(pb::ExportCaKeyRequest {})
+                .export_ca_key(pb::ExportCaKeyRequest { confirm: true })
                 .await?
                 .into_inner();
             let (cp, kp) = (cert_path.clone(), key_path.clone());
@@ -1877,11 +1906,14 @@ impl Backend {
     /// the `oxytalon` binary holds it, so it survives closing the app; with a
     /// binary that cannot (an older one), it is opened without the link. For
     /// a remote project the app holds the link and the forward itself.
+    ///
+    /// `isolated`: in the operating system's sandbox, or not at all.
     pub fn open_browser(
         &self,
         browser: Option<PathBuf>,
         url: Option<String>,
         endpoint: Option<&Endpoint>,
+        isolated: bool,
     ) {
         let (tx, wake) = self.sender();
         let opts = oxytalon_browser::Options {
@@ -1892,6 +1924,8 @@ impl Backend {
             daemon_is_local: endpoint.is_some_and(|e| e.local_project().is_some()),
             remote: endpoint.and_then(|e| e.remote_project()).cloned(),
             link: true,
+            isolated,
+            helper: isolated.then(crate::daemon::cli_binary),
         };
         let project = endpoint
             .and_then(|e| e.local_project())
@@ -1921,6 +1955,11 @@ impl Backend {
                 match r {
                     Ok(h) => held = Some(h),
                     Err(HoldError::Refused(e)) => return Err(refused(e)),
+                    Err(HoldError::NoHolder(why)) if isolated => {
+                        return Err(ApiError::local(format!(
+                            "the browser was not opened, because it could not be isolated: {why}"
+                        )));
+                    }
                     Err(HoldError::NoHolder(_)) => opts.link = false,
                 }
             }
@@ -2084,6 +2123,7 @@ impl Backend {
                     max_bytes: max,
                     offset: 0,
                     decoded: true,
+                    hide_credentials: false,
                 })
                 .await?
                 .into_inner()
@@ -2494,6 +2534,110 @@ impl Backend {
         })
     }
 
+    /// The accounts of the daemon's machine that may use this project.
+    pub fn list_accounts(&self) -> Receiver<Result<Vec<pb::Account>, String>> {
+        self.polled(move |mut c| async move {
+            let r = pb::ListAccountsRequest {};
+            Ok(c.list_accounts(r).await?.into_inner().accounts)
+        })
+    }
+
+    pub fn change_account(&self, call: AccountCall) -> Receiver<Result<pb::Account, String>> {
+        self.polled(move |mut c| async move {
+            let reply = match call {
+                AccountCall::Allow { account, name } => {
+                    let role = "agent".into();
+                    let r = pb::AllowAccountRequest {
+                        account,
+                        name,
+                        role,
+                    };
+                    c.allow_account(r).await?
+                }
+                AccountCall::Remove(account) => {
+                    c.remove_account(pb::RemoveAccountRequest { account })
+                        .await?
+                }
+                AccountCall::Hosts {
+                    account,
+                    add,
+                    remove,
+                } => {
+                    let r = pb::ChangeAccountHostsRequest {
+                        account,
+                        add,
+                        remove,
+                    };
+                    c.change_account_hosts(r).await?
+                }
+            };
+            Ok(reply.into_inner())
+        })
+    }
+
+    /// The stored secrets, by name.
+    pub fn list_secrets(&self) -> Receiver<Result<serde_json::Value, String>> {
+        self.polled(move |mut c| async move {
+            let r = pb::SecretsJsonRequest { json: "{}".into() };
+            let reply = c.list_secrets(r).await?.into_inner();
+            serde_json::from_str(&reply.json).map_err(|e| Status::internal(e.to_string()))
+        })
+    }
+
+    /// Forget stored secrets (`{"ids": [...]}`, `{"kind"}` or `{"all"}`).
+    pub fn forget_secrets(
+        &self,
+        req: serde_json::Value,
+    ) -> Receiver<Result<serde_json::Value, String>> {
+        self.polled(move |mut c| async move {
+            let r = pb::SecretsJsonRequest {
+                json: req.to_string(),
+            };
+            let reply = c.forget_secrets(r).await?.into_inner();
+            serde_json::from_str(&reply.json).map_err(|e| Status::internal(e.to_string()))
+        })
+    }
+
+    /// Ask the keychain for the key of the stored secrets, and wait while it
+    /// asks the person; or open it with the passphrase it is kept under.
+    pub fn open_secret_key(
+        &self,
+        passphrase: Option<String>,
+    ) -> Receiver<Result<serde_json::Value, String>> {
+        let json = serde_json::json!({ "passphrase": passphrase }).to_string();
+        self.polled(move |mut c| async move {
+            let r = pb::SecretsJsonRequest { json };
+            let reply = c.open_secret_key(r).await?.into_inner();
+            serde_json::from_str(&reply.json).map_err(|e| Status::internal(e.to_string()))
+        })
+    }
+
+    /// Replace that key by a new one, kept in the same place.
+    pub fn rotate_secret_key(&self) -> Receiver<Result<serde_json::Value, String>> {
+        self.polled(move |mut c| async move {
+            let r = pb::SecretsJsonRequest { json: "{}".into() };
+            let reply = c.rotate_secret_key(r).await?.into_inner();
+            serde_json::from_str(&reply.json).map_err(|e| Status::internal(e.to_string()))
+        })
+    }
+
+    /// Keep that key with another holder (`keychain` or `key-file`), or
+    /// under a `passphrase`.
+    pub fn move_secret_key(
+        &self,
+        holder: &str,
+        passphrase: Option<String>,
+    ) -> Receiver<Result<serde_json::Value, String>> {
+        let json = serde_json::json!({ "holder": holder, "passphrase": passphrase }).to_string();
+        self.polled(move |mut c| async move {
+            let reply = c
+                .move_secret_key(pb::SecretsJsonRequest { json })
+                .await?
+                .into_inner();
+            serde_json::from_str(&reply.json).map_err(|e| Status::internal(e.to_string()))
+        })
+    }
+
     /// An external-tools call, polled by the caller.
     pub fn pipes_json(
         &self,
@@ -2553,6 +2697,7 @@ impl Backend {
                     headers: req.headers.clone(),
                     sort: req.sort.clone(),
                     by_id: req.newer,
+                    hide_credentials: false,
                 })
                 .await;
             Ok(match r {
@@ -2605,6 +2750,7 @@ impl Backend {
                     // The detail view can show bodies decoded; Replay
                     // unpacks compressed responses.
                     decoded: matches!(purpose, FlowPurpose::Detail | FlowPurpose::ReplayResponse),
+                    hide_credentials: false,
                 })
                 .await?
                 .into_inner();
@@ -3153,8 +3299,9 @@ impl Backend {
         });
     }
 
-    /// Read flows whole and copy them, one after the other, as `how`.
-    pub fn flow_copy(&self, ids: Vec<i64>, how: CopyAs) {
+    /// Read flows whole and copy them, one after the other, as `how`, their
+    /// credentials hidden unless `credentials`.
+    pub fn flow_copy(&self, ids: Vec<i64>, how: CopyAs, credentials: bool) {
         self.call("GetFlow", move |mut c| async move {
             if ids.len() > MAX_COPY_FLOWS {
                 return Err(ApiError::local(format!(
@@ -3163,8 +3310,13 @@ impl Backend {
             }
             let decoded = matches!(how, CopyAs::Curl | CopyAs::Python | CopyAs::PowerShell);
             let mut parts = Vec::new();
+            let mut hidden = pb::HiddenCredentials::default();
             for &id in &ids {
-                let w = whole_flow(&mut c, id, decoded).await?;
+                let w = whole_flow(&mut c, id, decoded, credentials).await?;
+                if let Some(h) = &w.hidden {
+                    hidden.credentials += h.credentials;
+                    hidden.notes.clone_from(&h.notes);
+                }
                 let joined = |(h, b): &(Vec<u8>, Vec<u8>)| {
                     String::from_utf8_lossy(&[h.as_slice(), b].concat()).into_owned()
                 };
@@ -3185,6 +3337,7 @@ impl Backend {
                 [id] => format!("copied #{id} as {}", how.label()),
                 _ => format!("copied {} flows as {}", parts.len(), how.label()),
             };
+            let what = what + &crate::app::hidden::said(Some(&hidden));
             let sep = match how {
                 CopyAs::Request | CopyAs::Response => "\r\n\r\n",
                 _ => "\n\n",
@@ -3193,11 +3346,19 @@ impl Backend {
         })
     }
 
-    /// Write a flow's raw bytes (request, response, or both one after the
-    /// other) to a file on this machine.
-    pub fn flow_save(&self, id: i64, path: PathBuf, request: bool, response: bool) {
+    /// Write a flow (request, response, or both one after the other) to a
+    /// file on this machine: the bytes as captured with `credentials`, else
+    /// with those hidden.
+    pub fn flow_save(
+        &self,
+        id: i64,
+        path: PathBuf,
+        request: bool,
+        response: bool,
+        credentials: bool,
+    ) {
         self.call("GetFlow", move |mut c| async move {
-            let w = whole_flow(&mut c, id, false).await?;
+            let w = whole_flow(&mut c, id, false, credentials).await?;
             let joined = |(h, b): &(Vec<u8>, Vec<u8>)| [h.as_slice(), b].concat();
             let mut bytes = Vec::new();
             if request {
@@ -3219,8 +3380,9 @@ impl Backend {
                 .map_err(|e| ApiError::local(e.to_string()))?
                 .map_err(|e| ApiError::local(format!("{}: {e}", path.display())))?;
             Ok(Reply::Info(format!(
-                "saved #{id} ({n} bytes) to {}",
-                path.display()
+                "saved #{id} ({n} bytes) to {}{}",
+                path.display(),
+                crate::app::hidden::said(w.hidden.as_ref())
             )))
         });
     }
@@ -3235,6 +3397,7 @@ impl Backend {
                     max_bytes: 512 << 10,
                     offset: 0,
                     decoded: false,
+                    hide_credentials: false,
                 })
                 .await?
                 .into_inner()
@@ -3254,6 +3417,7 @@ impl Backend {
                     max_bytes: 512 << 10,
                     offset: 0,
                     decoded: false,
+                    hide_credentials: false,
                 })
                 .await?
                 .into_inner()
@@ -3637,6 +3801,7 @@ impl Backend {
                     max_bytes: 512 << 10,
                     offset: 0,
                     decoded: false,
+                    hide_credentials: false,
                 })
                 .await?
                 .into_inner()
@@ -3894,6 +4059,7 @@ impl Backend {
                     max_bytes: 64 * 1024,
                     offset: 0,
                     decoded: false,
+                    hide_credentials: false,
                 })
                 .await?
                 .into_inner()
@@ -4125,9 +4291,10 @@ impl Backend {
                 .map_err(|e| ApiError::local(e.to_string()))?
                 .map_err(|e| ApiError::local(format!("{}: {e}", path.display())))?;
             Ok(Reply::Info(format!(
-                "exported {} Organizer item(s) to {}",
+                "exported {} Organizer item(s) to {}{}",
                 r.items,
-                path.display()
+                path.display(),
+                crate::app::hidden::said(r.hidden.as_ref())
             )))
         });
     }
@@ -5168,6 +5335,7 @@ impl Backend {
                     max_bytes: 0,
                     offset: 0,
                     decoded: false,
+                    hide_credentials: false,
                 })
                 .await?
                 .into_inner()

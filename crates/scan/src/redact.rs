@@ -190,6 +190,36 @@ pub fn find_jwts(bytes: &[u8]) -> Vec<(usize, usize)> {
         .collect()
 }
 
+/// Where in `bytes` anything stands that [`redact_secrets`] hides: secrets
+/// and JWTs, the material of private keys, password hashes, session id
+/// values, passwords in URIs and card numbers. Not sorted; they can overlap.
+pub fn secret_ranges(bytes: &[u8]) -> Vec<std::ops::Range<usize>> {
+    let c = compiled();
+    let mut out: Vec<_> = KINDS
+        .iter()
+        .zip(&c.kinds)
+        // Its pattern is the BEGIN line only.
+        .filter(|(k, _)| k.kind != "private-key")
+        .map(|(_, re)| re)
+        .chain([&c.jwt, &c.hash])
+        .flat_map(|re| re.find_iter(bytes).map(|m| m.range()))
+        .collect();
+    for m in c.key_block.captures_iter(bytes) {
+        let end = m[2].len();
+        let all = m.get(0).expect("the whole match");
+        out.push(all.start() + m[1].len()..all.end() - end);
+    }
+    for re in [&c.session, &c.uri_cred] {
+        out.extend(
+            re.captures_iter(bytes)
+                .filter_map(|m| Some(m.get(2)?.range())),
+        );
+    }
+    let cards = c.card.find_iter(bytes).filter(|m| luhn(m.as_bytes()));
+    out.extend(cards.map(|m| m.range()));
+    out
+}
+
 /// `AKIA...[redacted, 20 chars]`: the first `keep` characters and the length.
 pub fn redacted(secret: &str, keep: usize) -> String {
     let n = secret.chars().count();

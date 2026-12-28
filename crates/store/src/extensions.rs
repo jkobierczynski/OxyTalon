@@ -13,6 +13,7 @@ use oxytalon_model::{Error, ErrorCode, Origin};
 use rusqlite::{OptionalExtension, Row, params};
 use serde::Serialize;
 
+use crate::vault::{self, SecretId};
 use crate::{Store, append_audit_tx, db_err, now_ms};
 
 pub(crate) const MIGRATION: &str = r#"
@@ -206,7 +207,10 @@ const COLS: &str = "id, name, version, description, manifest, sha256, length(com
                     source, pinned, \
                     (SELECT version FROM extension_previous p WHERE p.id = extensions.id)";
 
-fn json_col<T: serde::de::DeserializeOwned>(r: &Row<'_>, i: usize) -> rusqlite::Result<T> {
+pub(crate) fn json_col<T: serde::de::DeserializeOwned>(
+    r: &Row<'_>,
+    i: usize,
+) -> rusqlite::Result<T> {
     let text: String = r.get(i)?;
     serde_json::from_str(&text).map_err(|e| {
         rusqlite::Error::FromSqlConversionFailure(i, rusqlite::types::Type::Text, Box::new(e))
@@ -235,20 +239,20 @@ fn extension(r: &Row<'_>) -> rusqlite::Result<StoredExtension> {
     })
 }
 
+/// A setting that is not secret; of one that an older version stored here as
+/// it is, only that there is one.
 fn setting(r: &Row<'_>) -> rusqlite::Result<SettingValue> {
-    Ok(SettingValue {
-        value: json_col(r, 1)?,
-        secret: r.get(2)?,
-    })
+    let secret = r.get(2)?;
+    let value = if secret {
+        serde_json::Value::Null
+    } else {
+        json_col(r, 1)?
+    };
+    Ok(SettingValue { value, secret })
 }
 
 fn forget_secrets(tx: &rusqlite::Transaction<'_>, ext: &str) -> Result<(), Error> {
-    tx.execute(
-        "DELETE FROM extension_settings WHERE ext = ?1 AND secret",
-        [ext],
-    )
-    .map(|_| ())
-    .map_err(db_err)
+    vault::delete_owner(tx, vault::EXTENSION, ext)
 }
 
 fn not_found(id: &str) -> Error {
@@ -378,6 +382,7 @@ impl Store {
             "ok",
         )?;
         tx.commit().map_err(db_err)?;
+        self.cut_log();
         self.extension(&x.id)
     }
 
@@ -583,7 +588,8 @@ impl Store {
         self.extension(id)
     }
 
-    /// The values given to extension `ext`'s settings, by name.
+    /// The values given to extension `ext`'s settings, by name; of a secret
+    /// only that there is one (its value is null).
     pub fn extension_settings(
         &self,
         ext: &str,
@@ -592,13 +598,31 @@ impl Store {
             .conn
             .prepare("SELECT name, value, secret FROM extension_settings WHERE ext = ?1")
             .map_err(db_err)?;
-        st.query_map([ext], |r| Ok((r.get(0)?, setting(r)?)))
+        let mut all: std::collections::BTreeMap<String, SettingValue> = st
+            .query_map([ext], |r| Ok((r.get(0)?, setting(r)?)))
             .map_err(db_err)?
             .collect::<Result<_, _>>()
-            .map_err(db_err)
+            .map_err(db_err)?;
+        let secrets = self.secret_rows()?.into_iter();
+        for r in secrets.filter(|r| r.kind == vault::EXTENSION && r.owner == ext) {
+            let v = SettingValue {
+                value: serde_json::Value::Null,
+                secret: true,
+            };
+            all.insert(r.name, v);
+        }
+        Ok(all)
     }
 
+    /// One setting's value, to use it.
     pub fn extension_setting(&self, ext: &str, name: &str) -> Result<Option<SettingValue>, Error> {
+        if let Some(v) = self.use_secret(&SecretId::new(vault::EXTENSION, ext, name))? {
+            return Ok(Some(SettingValue {
+                value: serde_json::from_str(&v)
+                    .map_err(|e| Error::internal(format!("setting {name}: {e}")))?,
+                secret: true,
+            }));
+        }
         self.conn
             .query_row(
                 "SELECT name, value, secret FROM extension_settings WHERE ext = ?1 AND name = ?2",
@@ -606,7 +630,12 @@ impl Store {
                 setting,
             )
             .optional()
-            .map_err(db_err)
+            .map_err(db_err)?
+            .map(|v| match v.secret {
+                true => Err(vault::locked("they still have to be encrypted")),
+                false => Ok(v),
+            })
+            .transpose()
     }
 
     /// Set (`Some`) or clear (`None`) settings of an extension, all or none.
@@ -619,33 +648,42 @@ impl Store {
         changes: &[(String, Option<SettingValue>)],
     ) -> Result<(), Error> {
         let version = self.extension(ext)?.version;
+        let id = |name| SecretId::new(vault::EXTENSION, ext, name);
+        let mut sealed = Vec::new();
+        for (name, v) in changes {
+            if let Some(v) = v
+                && v.secret
+            {
+                sealed.push((name, self.seal(&id(name), &v.value.to_string())?));
+            }
+        }
         let tx = self.conn.transaction().map_err(db_err)?;
         let mut set = serde_json::Map::new();
         let (mut secrets, mut cleared) = (Vec::new(), Vec::new());
         for (name, v) in changes {
+            // A name has one value, whichever type an update gave it.
+            vault::delete(&tx, &id(name))?;
+            tx.execute(
+                "DELETE FROM extension_settings WHERE ext = ?1 AND name = ?2",
+                [ext, name],
+            )
+            .map_err(db_err)?;
             match v {
+                Some(v) if v.secret => secrets.push(name),
                 Some(v) => {
                     tx.execute(
-                        "INSERT OR REPLACE INTO extension_settings (ext, name, value, secret)
-                         VALUES (?1, ?2, ?3, ?4)",
-                        params![ext, name, v.value.to_string(), v.secret],
+                        "INSERT INTO extension_settings (ext, name, value, secret)
+                         VALUES (?1, ?2, ?3, 0)",
+                        params![ext, name, v.value.to_string()],
                     )
                     .map_err(db_err)?;
-                    if v.secret {
-                        secrets.push(name);
-                    } else {
-                        set.insert(name.clone(), v.value.clone());
-                    }
+                    set.insert(name.clone(), v.value.clone());
                 }
-                None => {
-                    tx.execute(
-                        "DELETE FROM extension_settings WHERE ext = ?1 AND name = ?2",
-                        [ext, name],
-                    )
-                    .map_err(db_err)?;
-                    cleared.push(name);
-                }
+                None => cleared.push(name),
             }
+        }
+        for (name, sealed) in &sealed {
+            vault::put(&tx, &id(name), sealed, now_ms())?;
         }
         append_audit_tx(
             &tx,
@@ -657,7 +695,9 @@ impl Store {
             }),
             "ok",
         )?;
-        tx.commit().map_err(db_err)
+        tx.commit().map_err(db_err)?;
+        self.cut_log();
+        Ok(())
     }
 
     /// Remove an extension. Its stored data, settings and log stay unless
@@ -692,6 +732,7 @@ impl Store {
             "ok",
         )?;
         tx.commit().map_err(db_err)?;
+        self.cut_log();
         Ok(x)
     }
 
@@ -850,7 +891,7 @@ mod tests {
     #[test]
     fn secret_settings_never_pass_to_another_signer() {
         let dir = tempfile::tempdir().unwrap();
-        let mut s = Store::create(dir.path()).unwrap();
+        let mut s = crate::vault::testing::store(dir.path());
         let me = Origin::User("t".into());
         let val = |v: &str, secret| {
             Some(SettingValue {

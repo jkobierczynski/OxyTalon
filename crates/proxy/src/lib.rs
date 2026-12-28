@@ -15,7 +15,7 @@ pub mod socks5;
 pub mod tls;
 pub mod ws;
 
-pub use ca::{CaHandle, CaInfo, CertificateAuthority};
+pub use ca::{CaHandle, CaInfo, CaParts, CertificateAuthority};
 pub use open::{OPEN_PATH, OpenLinks};
 pub use pipeline::{
     BODY_LIMIT, BoxFuture, Direction, Handoff, Interest, Message, Outcome, Pipeline, Stage, Verdict,

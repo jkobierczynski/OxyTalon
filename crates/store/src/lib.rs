@@ -19,6 +19,7 @@ pub mod blob;
 pub mod components;
 pub mod dom;
 pub mod extensions;
+mod finding_base;
 pub mod findings;
 mod flow_sort;
 mod flows;
@@ -40,12 +41,14 @@ pub mod registries;
 mod replay;
 pub mod rules;
 pub mod search;
+mod secrets;
 mod sends;
 mod sessions;
 mod settings;
 pub mod sitemap;
 mod sources;
 pub mod suppress;
+pub mod vault;
 mod workflows;
 pub mod ws;
 
@@ -59,6 +62,7 @@ pub use components::{
     COMPONENT_PAGE, Component, ComponentAdvisory, ComponentNeed, ComponentQuery, HostFact,
     NewComponent, RecordedComponent,
 };
+pub use finding_base::FindingBase;
 pub use findings::{
     Finding, FindingCounts, FindingDetail, FindingDiff, FindingFilter, FindingFlow, LastRetest,
     NewVerification, Occurrence, Recorded, SOURCE_ACCESS, SOURCE_ACTIVE, SOURCE_API, SOURCE_AUTH,
@@ -123,7 +127,7 @@ pub use search::{
     SearchHistoryEntry, SearchMarks, Span,
 };
 pub use sends::{MAX_SEND_FLOWS, NOT_SENDS, RUN_GAP_MS, SendFilter, SendPage, SendRun};
-pub use sessions::{SessionFlowLink, StoredProfile};
+pub use sessions::{PROFILE_DEFINITION, PROFILE_STATE, SessionFlowLink, StoredProfile};
 pub use sitemap::{SiteMapPage, SiteMapQuery, SiteNode, StatusCounts};
 pub use suppress::{
     STORM_PATHS, SUPPRESS_RULES_MAX, SUPPRESS_SETTING, SuppressAction, SuppressApplied,
@@ -226,6 +230,9 @@ BEGIN SELECT RAISE(ABORT, 'the audit log is append-only'); END;
     leads::MIGRATION,
     note_pictures::MIGRATION,
     replay::CLOSED_MIGRATION,
+    finding_base::MIGRATION,
+    vault::MIGRATION,
+    vault::REST_MIGRATION,
 ];
 
 const GENESIS: &str = "0000000000000000000000000000000000000000000000000000000000000000";
@@ -257,6 +264,12 @@ pub struct Store {
     decode_limits: oxytalon_http::DecodeLimits,
     /// The suppression rules as last read (the stored text and compiled).
     suppress_cache: Option<(String, std::sync::Arc<suppress::CompiledSuppress>)>,
+    /// The write-ahead log still has to be cut (`secrets.rs`).
+    log_due: std::cell::Cell<bool>,
+    /// Encrypts and decrypts the stored secrets (`vault.rs`).
+    vault: Option<std::sync::Arc<dyn vault::Vault>>,
+    /// Secrets an older version stored could not be encrypted yet.
+    plain_left: std::cell::Cell<bool>,
 }
 
 pub(crate) fn db_err(e: rusqlite::Error) -> Error {
@@ -308,14 +321,18 @@ impl Store {
     fn open_db(dir: &Path) -> Result<Self, Error> {
         let conn = Connection::open(dir.join(DB_FILE)).map_err(db_err)?;
         conn.execute_batch(
-            "PRAGMA journal_mode=WAL; PRAGMA foreign_keys=ON; PRAGMA busy_timeout=5000;",
+            "PRAGMA journal_mode=WAL; PRAGMA foreign_keys=ON; PRAGMA secure_delete=ON;",
         )
+        .and_then(|()| conn.busy_timeout(secrets::BUSY_WAIT))
         .map_err(db_err)?;
         let mut store = Self {
             dir: dir.to_path_buf(),
             conn,
             decode_limits: oxytalon_http::DecodeLimits::default(),
             suppress_cache: None,
+            log_due: std::cell::Cell::new(false),
+            vault: None,
+            plain_left: std::cell::Cell::new(false),
         };
         store.migrate()?;
         Ok(store)
@@ -332,14 +349,19 @@ impl Store {
                 MIGRATIONS.len()
             )));
         }
-        for (i, sql) in MIGRATIONS.iter().enumerate().skip(version) {
-            let tx = self.conn.transaction().map_err(db_err)?;
-            tx.execute_batch(sql).map_err(db_err)?;
-            tx.pragma_update(None, "user_version", (i + 1) as i64)
-                .map_err(db_err)?;
-            tx.commit().map_err(db_err)?;
+        if version == MIGRATIONS.len() {
+            return Ok(());
         }
-        Ok(())
+        // One transaction for all of them: each commit waits for the disk
+        // (seconds in all for a new project on a slow one), and an upgrade
+        // that fails leaves the project as the older build knew it.
+        let tx = self.conn.transaction().map_err(db_err)?;
+        for sql in &MIGRATIONS[version..] {
+            tx.execute_batch(sql).map_err(db_err)?;
+        }
+        tx.pragma_update(None, "user_version", MIGRATIONS.len() as i64)
+            .map_err(db_err)?;
+        tx.commit().map_err(db_err)
     }
 
     /// Limits for decoding bodies when flows are stored or reindexed.

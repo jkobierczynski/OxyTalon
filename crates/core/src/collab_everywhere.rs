@@ -476,6 +476,7 @@ impl Engine {
             port: msg.port,
             path: String::new(),
             source: OAST_SOURCE_EVERYWHERE.to_string(),
+            base: None,
         };
         let json = serde_json::to_string(&pending).map_err(|e| Error::internal(e.to_string()))?;
         self.store().insert_oast_payload(

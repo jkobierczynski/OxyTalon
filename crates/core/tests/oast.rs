@@ -229,15 +229,12 @@ async fn collaborator_payloads_are_watched_associated_and_adopted_again() {
         ErrorCode::NotFound
     );
     // Wildcard mode on a fixed public URL, so a new listener adopts the ids.
-    let port = std::net::TcpListener::bind("127.0.0.1:0")
-        .unwrap()
-        .local_addr()
-        .unwrap()
-        .port();
+    // It binds a free port each time: one that was free a moment ago may be
+    // another test's by now.
     let cfg = OastConfig {
         provider: OastProvider::SelfHosted,
         public_url: Some("http://oast.example.test:8099".into()),
-        listen: Some(format!("127.0.0.1:{port}")),
+        listen: Some("127.0.0.1:0".into()),
         wildcard: true,
         ..OastConfig::default()
     };
@@ -266,9 +263,11 @@ async fn collaborator_payloads_are_watched_associated_and_adopted_again() {
     assert_eq!(p.email, None, "the listener receives HTTP only");
     assert_eq!(p.protocols, ["http"]);
 
-    let addr = format!("127.0.0.1:{port}");
-    let send = |host: String| {
-        let addr = addr.clone();
+    let listening = async || {
+        let status = engine.oast_status(false).await.unwrap();
+        status.listening.expect("the listener runs")
+    };
+    let send = |addr: String, host: String| {
         tokio::task::spawn_blocking(move || {
             let mut s = TcpStream::connect(addr).unwrap();
             write!(s, "GET /c?d=1 HTTP/1.1\r\nHost: {host}\r\n\r\n").unwrap();
@@ -276,7 +275,9 @@ async fn collaborator_payloads_are_watched_associated_and_adopted_again() {
             s.read_to_string(&mut out).unwrap();
         })
     };
-    send(p.payload.host.clone()).await.unwrap();
+    send(listening().await, p.payload.host.clone())
+        .await
+        .unwrap();
     let id = p.payload.id.clone();
     let filter = OastInteractionFilter {
         payload_id: Some(id.clone()),
@@ -292,13 +293,19 @@ async fn collaborator_payloads_are_watched_associated_and_adopted_again() {
     assert_eq!(got[0].label.as_deref(), Some("blind xss, profile page"));
     assert!(!got[0].late);
     assert!(got[0].raw.starts_with("GET /c?d=1"));
-    let mut published = false;
-    while let Ok(e) = events.try_recv() {
-        if let oxytalon_core::EventKind::OastInteraction { payload_id, .. } = e.kind {
-            published |= payload_id == id;
+    // Published just after it is stored, so wait for it.
+    tokio::time::timeout(Duration::from_secs(10), async {
+        loop {
+            if let oxytalon_core::EventKind::OastInteraction { payload_id, .. } =
+                events.recv().await.unwrap().kind
+                && payload_id == id
+            {
+                break;
+            }
         }
-    }
-    assert!(published);
+    })
+    .await
+    .expect("the callback was published");
     let listed = engine
         .oast_payloads(&OastPayloadFilter {
             limit: 10,
@@ -325,7 +332,9 @@ async fn collaborator_payloads_are_watched_associated_and_adopted_again() {
     );
     engine.oast().await.unwrap().unwrap();
     assert!(engine.oast_payload(&id).unwrap().live, "adopted");
-    send(p.payload.host.clone()).await.unwrap();
+    send(listening().await, p.payload.host.clone())
+        .await
+        .unwrap();
     eventually("the adopted payload", || {
         engine.oast_interactions(&filter).unwrap().len() == 2
     })

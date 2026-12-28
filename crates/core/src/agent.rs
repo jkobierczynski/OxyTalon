@@ -851,6 +851,20 @@ pub struct Approval {
     /// governed by the workflow's daily cap, not the agent budget.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub trigger: Option<String>,
+    /// What approving it lets the session profiles in it send, and where.
+    #[serde(skip)]
+    pub(crate) profile_uses: Vec<crate::profile_sends::ProfileUse>,
+}
+
+impl Approval {
+    /// Say what it lets session profiles send, and remember it for the
+    /// decision.
+    fn lets_go(&mut self, uses: Vec<crate::profile_sends::ProfileUse>) {
+        for u in &uses {
+            self.summary.push_str(&format!("; {}", u.describe()));
+        }
+        self.profile_uses = uses;
+    }
 }
 
 /// A further request an approval shows (a macro step).
@@ -1000,7 +1014,7 @@ fn serde_name<T: Serialize>(v: &T) -> String {
     }
 }
 
-fn hex_sha256(b: &[u8]) -> String {
+pub(crate) fn hex_sha256(b: &[u8]) -> String {
     let d = Sha256::digest(b);
     d.iter().map(|x| format!("{x:02x}")).collect()
 }
@@ -1029,6 +1043,25 @@ fn held_kind(item: &HeldItem) -> String {
 fn first_line(b: &[u8]) -> String {
     let line = b.split(|c| *c == b'\n').next().unwrap_or_default();
     clip(String::from_utf8_lossy(line).trim_end(), 200)
+}
+
+/// Words in an approval that a person would read as others: a host named
+/// `sh\u{43e}p.test` looks like the one they know.
+fn disguised(a: &Approval) -> Vec<String> {
+    const MAX: usize = 3;
+    let args = a.args.to_string();
+    let request = a.request.as_deref().map(String::from_utf8_lossy);
+    let texts = [Some(args.as_str()), a.target.as_deref(), request.as_deref()];
+    let mut out: Vec<String> = Vec::new();
+    for text in texts.into_iter().flatten() {
+        for w in oxytalon_model::text::lookalikes(text, MAX) {
+            let w = clip(&w, 80);
+            if out.len() < MAX && !out.contains(&w) {
+                out.push(w);
+            }
+        }
+    }
+    out
 }
 
 fn outcome_of(r: &Result<Outcome, Error>) -> ApprovalOutcome {
@@ -1593,6 +1626,7 @@ impl Engine {
         // because even the refusal after a lookup would have sent it out.
         let mut new_names = Vec::new();
         let mut foreign = None;
+        let mut uses = Vec::new();
         if class == ActionClass::Send && !matches!(verdict, Verdict::Refuse(_)) {
             // Copy what a send would send now: an approval is for these
             // exact bytes.
@@ -1616,6 +1650,7 @@ impl Engine {
                 }
             }
             foreign = self.foreign_tokens(&action, &described)?;
+            uses = self.profile_uses(&action, &described)?;
         } else if matches!(
             action,
             Action::InterceptForward { raw: Some(_), .. }
@@ -1627,7 +1662,10 @@ impl Engine {
             // Changes that put bytes of the agent's into traffic.
             foreign = self.foreign_tokens(&action, &self.describe(actor, &action)?)?;
         }
-        if !new_names.is_empty() || (foreign.is_some() && !matches!(verdict, Verdict::Refuse(_))) {
+        if !new_names.is_empty()
+            || !uses.is_empty()
+            || (foreign.is_some() && !matches!(verdict, Verdict::Refuse(_)))
+        {
             verdict = Verdict::Ask;
         }
         match verdict {
@@ -1659,6 +1697,7 @@ impl Engine {
                 if let Some(why) = foreign {
                     approval.summary.push_str(&format!("; {why}"));
                 }
+                approval.lets_go(uses);
                 let approval = self.enqueue(approval, action)?;
                 Ok(Performed::Pending(approval))
             }
@@ -2907,6 +2946,7 @@ impl Engine {
             cost: u64::from(action.class() == ActionClass::Send),
             budget_warning: None,
             trigger: None,
+            profile_uses: Vec::new(),
             extra_requests,
             state: ApprovalState::Pending,
             created_ms: now_ms(),
@@ -2931,10 +2971,21 @@ impl Engine {
         approval.cost = cost;
         approval.trigger = Some(trigger.to_string());
         approval.summary = clip(&format!("[trigger {trigger}] {}", approval.summary), 400);
+        let uses = self.profile_uses(&action, &approval)?;
+        approval.lets_go(uses);
         Ok(self.enqueue(approval, action)?.id)
     }
 
     fn enqueue(&self, mut approval: Approval, action: Action) -> Result<Approval, Error> {
+        let odd = disguised(&approval);
+        if !odd.is_empty() {
+            // In front, where no long summary cuts it off.
+            approval.summary = format!(
+                "LETTERS OF ANOTHER ALPHABET in {}: {}",
+                odd.join(", "),
+                approval.summary
+            );
+        }
         {
             let mut a = self.agents();
             a.next_id += 1;
@@ -3081,6 +3132,7 @@ impl Engine {
             "ok",
         )?;
         self.approve_names(&hosts_of(&approval));
+        self.allow_profile_uses(actor, &approval.profile_uses);
         match &mut action {
             Action::WorkflowRun(s) => s.tokens_approved = true,
             Action::ExtensionCommand(s) => s.tokens_approved = true,

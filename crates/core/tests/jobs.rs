@@ -252,7 +252,12 @@ async fn each_attack_sends_exactly_its_requests() {
         }
         // The job's life on the event bus: created, running, done.
         let mut states = Vec::new();
-        while let Ok(e) = events.try_recv() {
+        // The end is published just after it is stored, so wait for it.
+        while states.last().map(String::as_str) != Some("done") {
+            let e = tokio::time::timeout(Duration::from_secs(10), events.recv())
+                .await
+                .expect("the job's end was published")
+                .unwrap();
             if let EventKind::JobUpdated { id, state, .. } = e.kind
                 && id == job.id
                 && states.last() != Some(&state)

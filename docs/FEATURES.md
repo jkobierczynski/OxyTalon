@@ -101,12 +101,15 @@ In the desktop app, right-click the lab's first flow and choose **Add host to wo
 
 `oxytalon browser` (or **Open browser** on the desktop app's Project view) starts a Chromium-family browser that is ready to test with: its traffic goes through the project's proxy and the proxy's certificates are accepted, with no setup and nothing changed on your machine outside one temporary directory.
 
+> **Not a hardened everyday browser.** The managed browser is made to be quiet and to show you everything a target does. For that, Safe Browsing, component updates and other background services are off, and the certificates of your project are accepted. A throwaway profile keeps your own passwords and history out of it, but a page that breaks out of Chromium's sandbox runs as you, with all your files. Use it for targets only, keep the browser itself up to date, and use [the isolated browser](#isolated-browser) for targets that may attack you.
+
 ```
 oxytalon browser                                  # returns once the browser runs
 oxytalon browser --url https://www.acme.test/ --wait   # waits, then deletes the profile
 oxytalon browser --browser "/opt/thorium/thorium"     # or OXYTALON_BROWSER=...
 oxytalon browser --browser-arg=--auto-open-devtools-for-tabs
 oxytalon browser --no-link                        # no DevTools link (see Link below)
+oxytalon browser --isolated                       # for a hostile target (Linux; see Isolated browser)
 oxytalon browser --flow 1234                      # send a recorded request again, live in the browser
 oxytalon browser --flow 1234 --response           # show the recorded response; nothing is sent
 oxytalon browser --replay login --browser-session # a Replay request, with the browser's own cookies
@@ -115,7 +118,7 @@ oxytalon browser --replay login --browser-session # a Replay request, with the b
 - **Browser.** Google Chrome, Chromium, Microsoft Edge or Brave, in that order, from their standard locations: `/Applications/*.app` and `~/Applications` on macOS; `%ProgramFiles%`, `%ProgramFiles(x86)%` and `%LOCALAPPDATA%` on Windows; `PATH`, `/usr/bin`, `/opt/google/chrome`, `/opt/microsoft/msedge`, `/opt/brave.com/brave` and `/snap/bin` on Linux. `--browser PATH` (or a name on `PATH`) and `$OXYTALON_BROWSER` override it. If none is found, the error lists every place it looked.
 - **Proxy.** If the project's proxy is running, the browser uses it. If not, it is started on a free loopback port (`127.0.0.1:0`; never 8080, which other local software may use). The browser gets `--proxy-server` and `--proxy-bypass-list=<-loopback>`, so `localhost` and `127.0.0.1` go through the proxy too, and scope applies to everything it sends. QUIC is off and WebRTC may not send UDP around the proxy. The address comes from the daemon (`ProxyStatus`/`StartProxy`); a proxy that is not on this machine's loopback is refused. The browser runs where the client runs, so with a remote daemon (`--remote`) the reported address is the remote host's: the browser then forwards a local loopback port to it over ssh itself and uses only that forward's local end (see [Remote daemon](#remote-daemon-hostingervps)).
 - **Profile.** Every launch gets a fresh `--user-data-dir` in the system temp directory (`oxytalon-browser-*`, owner-only on Unix; for a snap browser `~/snap/<name>/common/oxytalon`, since snaps have a private `/tmp`). It is deleted when the browser exits. What a crash or a `--no-link` launch without `--wait` leaves behind, the next `oxytalon browser` deletes, once the browser has exited (judged by Chromium's own profile lock). Only directories with OxyTalon's marker file are ever deleted. Your own profiles, browser settings, system proxy settings and trust stores (Windows, macOS Keychain, NSS) are never touched.
-- **Certificates.** The browser is started with `--ignore-certificate-errors-spki-list=<hash>`, where the hash is the SHA-256 of the public key that every leaf certificate of this project carries (`CaCertificate.leaf_spki_sha256`; the key is `ca/leaf.key.pem`, created with the project CA and as private as it). Chromium then accepts a certificate only if the server presents one with that key, and the TLS handshake proves the server holds its private key, which exists only in the project. Nothing else is trusted more than before: other sites get normal certificate checks, and nothing is installed anywhere. The browser shows its own bar, "You are using an unsupported command-line flag: --ignore-certificate-errors-spki-list", so the exception stays visible. The CA's key is deliberately not used: Chromium compares the list with every certificate the server sends, and the CA certificate is public, so any server could append it to its chain and pass (checked with Chromium 156 and in `crates/oxytalon/tests/browser.rs`).
+- **Certificates.** The browser is started with `--ignore-certificate-errors-spki-list=<hash>`, where the hash is the SHA-256 of the public key that every leaf certificate of this project carries (`CaCertificate.leaf_spki_sha256`; the key is created with the project CA and encrypted in the project as the CA's own key is). Chromium then accepts a certificate only if the server presents one with that key, and the TLS handshake proves the server holds its private key, which exists only in the project. Nothing else is trusted more than before: other sites get normal certificate checks, and nothing is installed anywhere. The browser shows its own bar, "You are using an unsupported command-line flag: --ignore-certificate-errors-spki-list", so the exception stays visible. The CA's key is deliberately not used: Chromium compares the list with every certificate the server sends, and the CA certificate is public, so any server could append it to its chain and pass (checked with Chromium 156 and in `crates/oxytalon/tests/browser.rs`).
 - **Quiet.** First-run pages, default-browser checks, sync, sign-in, component and extension updates, Safe Browsing, metrics and crash uploads, translate, search suggestions, password leak checks, network-time queries, network prediction and similar background traffic are turned off by switches and by preferences written into the new profile. Each is listed with its reason in `crates/browser/src/args.rs` (`QUIET_FLAGS`) and `crates/browser/src/profile.rs` (`PREFERENCES`).
 - **Link.** OxyTalon keeps a DevTools connection to the browser, so that it can tell which of the browser's requests a captured flow is. It is a private pipe between two processes, never a TCP port, so nothing else on the machine can connect to it; the browser's own developer tools (F12) work at the same time. Over the link every http and https request gets a label, a header (`X-OxyTalon-Page`) that the project's proxy takes out as the request arrives: no target sees it, and it is not in History. Requests to hosts under TLS pass-through, which the proxy does not read, get no label. Two things differ from an unlinked browser: labelled requests go out with their headers in another order than Chrome's own, which a site that fingerprints browsers can notice, and each request takes about a millisecond longer. `--no-link` starts the browser without the link.
 - **Which code sent it.** Over the link the browser also tells what in the page made each request, and OxyTalon keeps it with the flow: the JavaScript function with its file, line and the calls that led to it (also from before an `await` or a timer), or the line of HTML, or the browser itself; the page's address; and the number of the tab. A redirect, a CORS preflight and a WebSocket name the code behind them. `oxytalon flows show ID` prints it, and flows can be searched by it: `oxytalon flows query 'sent_by~sign AND tab=2'`, `page:https://shop.example.test/*`. MCP's `flows_query` and `flow_get` give it to agents, and the Logger has columns for it. A page chooses its own function and file names, so read them as something the target says. Long texts are cut, and what is kept with a flow is never replaced. Requests the browser answers from its cache are no flows.
@@ -139,12 +142,70 @@ oxytalon browser --replay login --browser-session # a Replay request, with the b
 ![The menu that opens a Replay request or its response in the browser](screenshots/desktop/replay-open-in-browser.png)
 
 - **Who holds the link.** A browser on such a pipe closes when the pipe does. Without `--wait`, and in the desktop app, a small background process (`oxytalon browser --hold`) therefore keeps it, so the browser stays open when the command returns or the app closes. That process deletes the profile and ends when the browser exits; ending it closes the browser.
-- **Audit.** Every launch is written to the audit log as `browser.launch` (browser, proxy, profile, URL, process id, whether it is linked), through the `RecordBrowserLaunch` call. The daemon cannot see a browser on the client's machine, so this records what the client reports. If the record cannot be written, the browser is closed. A proxy started for the browser is audited as `proxy.start` as usual.
+- **Audit.** Every launch is written to the audit log as `browser.launch` (browser, proxy, profile, URL, process id, whether it is linked, what isolates it), through the `RecordBrowserLaunch` call. The daemon cannot see a browser on the client's machine, so this records what the client reports. If the record cannot be written, the browser is closed. A proxy started for the browser is audited as `proxy.start` as usual.
 - `--browser-arg` adds a switch after OxyTalon's (for example `--headless=new`). Switches for the profile, the proxy, certificates or the link (`--user-data-dir`, `--proxy-*`, `--no-proxy-server`, `--ignore-certificate-errors*`, `--remote-debugging-pipe`) are refused.
 
 Output (JSON envelope) names the browser, its process id, the profile directory, the proxy address, whether the proxy was started for it and whether the browser is linked; with `--wait`, also the exit code and whether the profile was deleted.
 
 Known gaps: a few background requests still reach the proxy and are refused by scope (and stored without headers, like any refused request): with Chromium 156, `accounts.google.com` account checks and an `update.googleapis.com` component check at start-up. Edge and Brave may have background services of their own that these switches do not cover (not measured). Browsers are found only in standard locations (no registry or Launch Services lookup; use `--browser`). Firefox is not supported yet (it would need the CA in the throwaway profile's own certificate database, which trusts the CA rather than one key). With `--no-link` and without `--wait`, a profile stays in the temp directory until the next launch.
+
+### Isolated browser
+
+For a target you expect to attack your browser (malware, a phishing kit, a compromised site), open the managed browser isolated:
+
+```
+oxytalon browser --isolated
+oxytalon browser --isolated --url https://hostile.example.test/
+```
+
+In the desktop app, tick **Isolated, for hostile targets** beside **Open browser** on the Project view; it stays ticked until you change it, and also counts for **Open in browser**. Linux only, for now.
+
+Chromium keeps its own sandbox, and the operating system puts a second wall around the whole browser. A page then has to break through both, and even one that has taken over the browser completely finds this:
+
+| | Managed browser | Isolated browser |
+| --- | --- | --- |
+| Your files and home directory, SSH keys, this project | readable and writable to the browser | not there |
+| The file system | as you see it | the system's programs, read-only; its own profile and an empty `/tmp`, both gone when it closes |
+| Network | everything your machine reaches, once a page is out of Chromium's sandbox | the project's proxy and nothing else, so scope holds for the whole browser |
+| Services on your machine (`127.0.0.1`, the desktop's own bus) | reachable | reachable through the proxy only, so only when they are in scope |
+| Your other programs | visible | not visible |
+| Environment variables (tokens in your shell) | inherited | not passed on |
+
+**It fails closed.** Where the second wall cannot be built, no browser starts, and the message says what is missing. Switches that weaken Chromium's own sandbox (`--no-sandbox`, `--single-process` and the like) are refused, and so is running as root. The launch is audited with `isolation: bubblewrap`, and the desktop's list of running browsers says **isolated**.
+
+**What you need.** The package `bubblewrap` (`apt install bubblewrap`; dnf, pacman and zypper use the same name) and a Chromium-family browser from an ordinary package. A browser from Snap, which is what Ubuntu installs as Chromium, cannot run inside: install Google Chrome, Edge or Brave as a `.deb`.
+
+On **Ubuntu 23.10 and later**, AppArmor does not let the browser inside build its own sandbox, so it does not start. This profile allows it:
+
+```
+sudo tee /etc/apparmor.d/bwrap >/dev/null <<'EOF'
+abi <abi/4.0>,
+include <tunables/global>
+profile bwrap /usr/bin/bwrap flags=(unconfined) {
+  userns,
+}
+EOF
+sudo apparmor_parser -r /etc/apparmor.d/bwrap
+```
+
+It has a price: any program can then use `bwrap` to get the user namespaces that Ubuntu restricts, which attacks on the kernel often need. To undo it, run `sudo apparmor_parser -R /etc/apparmor.d/bwrap` and delete the file.
+
+**What differs in use.** Downloads work but are gone when the browser closes, because the browser has nowhere else to put them; the response is in History. Pages cannot open or upload your files. Drawing is done without the graphics card, so heavy pages are slower. `--isolated` with `--flow` or `--replay` always opens a new browser, never one that is already open. The browser is either linked or waited for: `--no-link` needs `--wait`.
+
+**What it does not stop.**
+
+- A flaw in the Linux kernel. Both walls are the kernel's, so for a target worth such an exploit use a virtual machine.
+- On **X11**, every program that draws on your screen can read the keys you type and take pictures of other windows, an isolated browser included. OxyTalon says so when it opens one. Wayland does not have this problem, and is used when your session has it.
+- What you do with a page: text you copy out of it, or a password you type into it.
+- The target seeing you. The proxy sends from your address; isolation is not anonymity.
+- Everything else that reads the target's answers. The daemon and the desktop app parse hostile responses outside this wall, and the Render tab, the crawler and the DOM scan run headless browsers with Chromium's own sandbox only.
+
+**Windows and macOS.** `--isolated` is refused there, because a wall that only looks like one is worse than none.
+
+- On Windows, a browser at low integrity runs, but still reads all your files; it only cannot change them. Everything tried that does hide them (a restricted token, the limits of a job object) stopped Chrome from starting or from loading pages. Running it under a separate Windows account was not tested.
+- On macOS nothing has been tested yet.
+
+There, and whenever you want more than two walls, use a virtual machine that you can throw away: run OxyTalon and its browser in it, with no shared folders and no shared clipboard. On Windows Pro and Enterprise, Windows Sandbox is such a machine. A [remote project](#remote-daemon-hostingervps) on a separate host keeps the project away from you, but its browser still runs on your own machine.
 
 ### Remote daemon (Hostinger/VPS)
 
@@ -216,7 +277,7 @@ The commands are the same; use `$env:OXYTALON_PROJECT = "$HOME\engagements\acme"
 - `oxytalon status` (or any command) starts the daemon detached: no console, no window, and closing the terminal does not stop it. Stop it with `oxytalon stop`. A daemon run in the foreground (`oxytalon daemon`) stops on Ctrl-C, Ctrl-Break or when its console closes. The daemon inherits only its log file, never the command's output, so piping or capturing the command that starts it (`oxytalon status | findstr pid`, `$s = oxytalon status`, an agent reading the output) returns as soon as the command is done.
 - **Who can reach the daemon.** Every instance of the pipe is created with an explicit security descriptor: owned by the user who started the daemon, with a protected DACL that grants that user and SYSTEM full access and nobody else anything (`O:<your SID>D:P(A;;FA;;;<your SID>)(A;;FA;;;SY)`). Other local users cannot open it at all, not even read-only (Windows' default pipe security let Everyone open it for reading and hold instances open). Administrators are not listed. (On Unix root can connect; on Windows an administrator can still take ownership of the pipe or debug the daemon, but gets no access by default.) You yourself, elevated or not, always can.
 - **Pipe squatting.** If another local user creates the project's pipe name before your daemon starts, the daemon refuses to start, and the CLI, the desktop app and the MCP server refuse to talk to that pipe: on every connection the client checks that the pipe is owned by you and, where Windows lets it read the server process's token, that the server process runs as you. Otherwise it fails with `permission_denied` (exit code 1) and a message naming the squatting risk, and it does not try to start a daemon.
-- **Project files.** On Unix the project's `run/` and `ca/` directories are created mode 0700 and the CA key 0600. On Windows the project directory, `run/` and `ca/` get a protected owner-only DACL (you and SYSTEM, inherited by everything inside: the database, blobs, the CA and leaf keys, the daemon log) when they are created, wherever the project lives. A project created by an earlier version, or whose ACL was widened, is tightened when its daemon (or a `--oneshot` command) starts; `run/daemon.log` records each change with the old and new ACL. The project should be on a file system with ACLs (NTFS or ReFS).
+- **Project files.** On Unix the project directory and `run/` are mode 0700. On Windows the project directory and `run/` get a protected owner-only DACL (you and SYSTEM, inherited by everything inside: the database, blobs, the daemon log) when they are created, wherever the project lives. A project created by an earlier version, or whose ACL was widened, is tightened when its daemon (or a `--oneshot` command) starts; `run/daemon.log` records each change with the old and new ACL. The project should be on a file system with ACLs (NTFS or ReFS).
 - The system scope file is `C:\ProgramData\OxyTalon\scope.json`.
 
 ## Proxy and traffic
@@ -364,7 +425,7 @@ The desktop's **Proxy > Settings** tab (and the same calls from the CLI and the 
 | --- | --- | --- |
 | Interception rules | `oxytalon intercept rules list\|add\|skip\|edit\|rm\|move\|reset\|on-start\|edits` | Two ordered tables (requests, responses) of `{field, condition, and/or, negate}` rows decide what intercept holds. Defaults skip static files and hold a response only when its request was held. `on-start restore` brings intercept back as it was last set. Edited messages get their `Content-Length` and head ending fixed unless switched off. |
 | Proxy listeners | `oxytalon proxy listeners list\|add\|edit\|rm\|start\|stop` | Up to 16 named listeners, each with its own address, remote access, HTTP/1.1-only switch and CA page; saved rows start with the daemon. |
-| CA certificate | `oxytalon ca show\|export [--key-out]\|import\|regenerate --yes` | Export the project CA with its key, bring your own CA, or make a new one; a running proxy signs with the new CA at once. Local browsers can fetch the certificate from `http://oxytalon/`. |
+| CA certificate | `oxytalon ca show\|export [--key-out FILE --yes]\|import\|regenerate --yes` | Export the project CA with its key, bring your own CA, or make a new one; a running proxy signs with the new CA at once. Local browsers can fetch the certificate from `http://oxytalon/`. |
 | History logging | `oxytalon proxy logging show\|set\|pause\|resume\|reset` | Pause recording, drop out-of-scope flows, store only heads (or nothing) for static assets, and set the capture limit. `Proxy-Connection` and `Proxy-Authorization` never leave the proxy. |
 | Response modification | `oxytalon proxy response-mods list\|enable\|disable\|filter\|reset` | Unhide hidden fields, enable disabled ones, remove `maxlength`, client-side validation, CSS or objects; the risky ones (remove JavaScript, strip `Secure` from cookies) need confirming. The original response stays on the flow. |
 | HTTP version and connections | `oxytalon proxy connection show\|set\|reset` | Force HTTP/1.0 or `Connection: close` towards the server or the client. |
@@ -665,6 +726,74 @@ oxytalon session signer resign api api.acme.test                   # also re-sig
 - **OAuth 2** (client credentials, password or refresh-token grant): one access token is shared by every concurrent request, renewed before it expires and once when a response is refused (`--refresh-on`, default 401), with a rotated refresh token kept. Token requests are recorded **masked** by default (secrets and issued tokens replaced; `--record as-sent|none`).
 - **Signers** sign last, after the credential: an **HMAC** (SHA-256 or SHA-512) over a canonical string you describe, or **AWS Signature Version 4** (checked against the AWS test suite, session tokens included). The proxy can sign browser requests to listed hosts again after match-and-replace and Intercept edits, so a signed API stays testable by hand.
 - **Secrets** (`token`, `api_key`, `password`, `client_secret`, `refresh_token`, `signing_key`, `aws_secret_key`, `aws_session_token`) live in their own table. Only a person sets them; they are never shown, returned to an agent or written to the audit log (which records the name only).
+
+#### Stored secrets
+
+```
+oxytalon secrets list                                    # every secret the project stores, by name
+oxytalon secrets forget session-profile/3/token          # as the list names it
+oxytalon secrets forget --kind upstream-proxy            # every one of a kind
+oxytalon secrets forget --all --dry-run                  # then --yes to do it
+```
+
+The list covers proxy passwords, client certificate keys, session credentials, tokens, cookies and variables, the OAST server's token, extension secrets and the CA's keys, with when each was set, when it was last used and when it expires, where that is known (no last use for proxy passwords, client certificate keys and the CA's keys, which stay loaded). It never shows a value; the desktop has it in the Project view (**Stored secrets**) and agents can read it (`secrets_list`), but only a person can forget one. What uses a forgotten secret stays and needs a new one; a client certificate goes with its key. The CA's keys are replaced with `oxytalon ca regenerate`, and requests copied into a login macro go when the macro is removed. When a profile or the CA can't be decrypted, its unreadable parts are listed and can be forgotten too.
+
+A secret that is replaced or forgotten is overwritten in the project's files. That does not reach copies made earlier: backups, snapshots of the disk, and what an SSD keeps of old blocks. Change the password or token at its source when a copy may have it. Traffic in History that carried a secret stays as it was recorded.
+
+**Encryption.** Proxy passwords, client certificate keys, the CA's keys, session credentials and issued tokens, session profiles with their cookies, variables and login macros, the OAST token and extension secrets are encrypted (AES-256-GCM) with a key of the project's own. That key is itself encrypted with a key of your account, which is never in the project. It is kept in one of two places on the computer where the daemon runs, or comes from a passphrase that is kept nowhere:
+
+| Place | Used for |
+| --- | --- |
+| **The keychain**: Windows Credential Manager, the macOS login keychain, or the keyring of a Linux desktop (GNOME Keyring, KWallet) | New projects, wherever the system has one |
+| **The key file**: `secret.key` in `~/.config/oxytalon` (Linux), `~/Library/Application Support/oxytalon` (macOS) or `%APPDATA%\oxytalon` (Windows), readable by your account only | New projects on systems without a keychain, such as most servers and containers, and projects that already use it |
+| **A passphrase** of at least 12 characters that you type | Only projects that you put under one: to take one to another computer, or because nothing on this one should open it |
+
+```
+oxytalon secrets key                # where this project's key is, and whether it can be used
+oxytalon secrets key keychain       # keep it in the keychain from now on
+oxytalon secrets key key-file       # or in the key file
+oxytalon secrets key passphrase     # or under a passphrase, or another one
+oxytalon secrets unlock             # give the passphrase, or let the system ask for your password
+oxytalon secrets rotate-key         # a new key for this project; everything is encrypted again
+```
+
+`oxytalon status` and the Project view say the same, and the Project view has buttons for these changes. A project stays with its place until you change it. `OXYTALON_KEY_HOLDER=keychain` or `key-file`, set for the daemon, decides it for new projects, and `OXYTALON_KEY_FILE` names another key file.
+
+- **A copy of a project no longer gives these secrets away**, unless the key file goes with it.
+- **Back up what opens them.** Keep a copy of the key file apart from your projects. A key in the keychain is no file that you can copy: put a project under a passphrase before you back it up or set this computer up anew.
+- **To take a project with its secrets to another computer**, run `oxytalon secrets key passphrase`, stop the daemon (`oxytalon stop`) and copy the project's directory. There, run `oxytalon secrets unlock`, then `oxytalon secrets key keychain` or `key-file` to go on without the passphrase.
+- **A project under a passphrase starts locked.** Each time its daemon starts, somebody has to unlock it before anything that needs a secret works. The passphrase is asked for in the terminal or the desktop app, never taken from an argument or an environment variable; a script gives it on standard input with `--passphrase-stdin`. When the passphrase lock is on as well, that one's passphrase is the first line. **Nobody can bring back a forgotten passphrase.**
+- **Every change of place, and `secrets rotate-key`, makes a new key** and encrypts every secret again, so the old key no longer opens this project. Copies made before still open with what opened them then, so change the passwords and tokens themselves when somebody may have both.
+- **Without its key a project's secrets can't be read by anyone, you included.** The project still opens and the rest works, but what needs a secret is refused with the reason, and no new secret can be stored. OxyTalon never makes a new key for a project that has secrets, never stores one unencrypted instead, and never changes to the other place by itself. When the key is there again it works again; if it is gone for good, `oxytalon secrets forget --all --yes` removes the unreadable secrets and you can fill them in again.
+- **A locked keychain** makes the project wait in the same way. OxyTalon does not make the system ask for your password by itself: click **Unlock…** in the Project view or run `oxytalon secrets unlock`. The question appears on the screen of the computer where the daemon runs. macOS may ask again after an update of OxyTalon.
+- **Over ssh** the keychain is often out of reach, on Windows in particular. Use the key file for a project whose daemon is started that way, or a passphrase: with `--remote` you type it on your own computer and it goes through the ssh connection.
+- **A session profile that can't be read is not used.** It stays in the list without its parts, and a send with it is refused instead of going out without its login.
+- **The CA is never replaced by itself.** While its keys can't be read, HTTPS interception does not start. `oxytalon ca regenerate --yes` makes a new one, which browsers and devices then have to trust again.
+- **Not encrypted:** recorded traffic, and what you copy into notes or Replay sessions. A copy of a project still gives away the credentials that its traffic carried.
+- **Not protected against programs of your own account**: they can read the key file or ask the keychain as you can. A passphrase keeps the key from them only while the project is locked. Give an AI agent with a shell an account of its own.
+- **Projects from before** are moved when you first open them, and their database is rebuilt once so that no old text stays in it. An older OxyTalon can't open the project afterwards. The CA stays the same one: its key files in `ca/` are overwritten and removed. Backups you made before, and old blocks of an SSD, can still hold the secrets as they were.
+
+#### Credentials in exports
+
+What OxyTalon writes for use elsewhere has its credentials hidden: `password=[redacted, 12 chars]`. One switch includes them, `--include-credentials` on the command line and **Include credentials** in the desktop app, where it is off again after an export and whenever the app starts. Afterwards you are told how many were hidden.
+
+| Hidden unless you include them | |
+| --- | --- |
+| Exports | `search export`, `notes export`, `organizer export`, `logger export` and their windows in the desktop app |
+| Flows on the command line | `flows query`, `flows show`, `flows grep` |
+| Copying and saving a flow in the desktop app | **Copy as curl command**, **Copy as**, **Save raw to file…** |
+| Findings | `findings proof`, `findings attachment`, **How to reproduce** |
+| Agents | `finding_proof`, `organizer_export` (`include_credentials`) |
+
+Reports always hide them. A credential is recognised because the project stores it (also URL-encoded, in Base64, JSON or HTML), because a name says so (`Cookie`, `Authorization`, `X-Api-Key`, `password=`, `"access_token":`), or because it looks like one (a JWT, a cloud key, a private key).
+
+- **This prevents accidents, it is no guarantee.** A credential that the project doesn't store, under an ordinary name, that looks like ordinary text is not found. Stored ones shorter than 8 characters are only found by their name. Read what you share.
+- **Pictures** can't be searched, so exports with pictures and screenshots of findings say that you have to look at them.
+- **`flows show --raw`** gives exactly the captured bytes, credentials included.
+- A compressed body (gzip) that has a credential in it is written decoded, because nothing can be hidden in it otherwise.
+- While the project's secrets can't be read, stored ones are only hidden when their name or form gives them away; you are told so.
+- **The CA's private key** leaves the project only with a second confirmation: `ca export --key-out FILE --yes`, or a second click.
+- The screens of the desktop app, `flows tail`, `search find` and what agents read of flows show credentials as they are: they are there to work with.
 
 #### Session check and re-login
 
@@ -1325,7 +1454,7 @@ Every finding has a **tier**, the machine's evidence for it, kept apart from the
 ```
 oxytalon findings list --tier confirmed,likely | --hide-refuted
 oxytalon findings show 12                            # tier, why, and every verification
-oxytalon findings proof 12 [--format curl] [--redact]   # how to reproduce it by hand
+oxytalon findings proof 12 [--format curl] [--include-credentials]   # how to reproduce it by hand
 oxytalon findings suppress similar 12 --save         # a rule for findings like this one
 oxytalon findings suppress add ID --check 'passive/*' --host cdn.acme.test --action hide
 oxytalon findings suppress list | test | disable ID | export | import FILE
@@ -1334,7 +1463,7 @@ oxytalon report --format html --out report.html --min-tier likely   # the defaul
 ```
 
 - **Suppression rules** (check, host, path, parameter and source globs, an evidence regex) either hide matching findings (they become refuted, still listed) or cap them at tentative. They apply at once to stored findings and to every new one, and removing a rule gives findings their tier back. When one check reports the same evidence on more than 20 paths of a host, those findings are downgraded as a storm.
-- **Retest** is a job that checks stored findings again: with their proof when they have one, else by sending the request again and running the passive check or looking for the evidence. Each gets *still present*, *not reproduced* or *inconclusive*; a fixed finding that is still present is reopened, and `--mark-fixed` marks the not reproduced ones fixed. Requests that are not GET, HEAD or OPTIONS are sent again only with `--allow-unsafe`.
+- **Retest** is a job that checks stored findings again: with their proof when they have one, else — for an active finding with no proof, such as a NoSQL or LDAP boolean match — by re-running the rule that found it from the request it started from, else by sending the request again and running the passive check or looking for the evidence (a match that tolerates white space and HTML entities; an excerpt no longer in the stored response is skipped, not called not reproduced). Each gets *still present*, *not reproduced* or *inconclusive*; a fixed finding that is still present is reopened, and `--mark-fixed` marks the not reproduced ones fixed. Requests that are not GET, HEAD or OPTIONS are sent again only with `--allow-unsafe`.
 - **Proofs and reports**: `findings proof` gives the request (as text or curl), what the response must show and the control; reports put findings at or above `--min-tier` (default `likely`) in the body with a *How to reproduce* block and list the rest in an appendix.
 
 The desktop's Findings view shows the tier, filters by it, and has a **Verification** section per finding (history, how to reproduce, **Retest…**, **Suppress similar…**) and a **Suppression rules** editor. Agents use `retest_start`, `finding_proof` and the `suppress_rules_*` tools.
@@ -1370,7 +1499,7 @@ oxytalon organizer compare 4 5 [--detail]                         # the Comparer
 oxytalon organizer export orders -o orders.md                     # or --format json; --no-exchanges; --max-body N
 ```
 
-Saving the same flow, finding or result again adds to its item instead of making another. Every item that shows a flow is linked to its endpoint (`scheme://host[:port]/path`). Exports hold each item's metadata, links, tags, notes and (unless `--no-exchanges`) its request and response, bodies decoded and cut at 16 KiB by default; Markdown fences and escapes target text. Exports contain raw evidence (cookies, tokens) as captured: the redacted client document is `oxytalon report`.
+Saving the same flow, finding or result again adds to its item instead of making another. Every item that shows a flow is linked to its endpoint (`scheme://host[:port]/path`). Exports hold each item's metadata, links, tags, notes and (unless `--no-exchanges`) its request and response, bodies decoded and cut at 16 KiB by default; Markdown fences and escapes target text. Credentials are hidden unless you add `--include-credentials` ([what that covers](#credentials-in-exports)).
 
 Saving and annotating send nothing and are audited (`organizer.save`, `organizer.update`, `organizer.collection.*`; a note's text is not copied into the audit log). Agents use nine MCP tools; their deletes are held for approval under `ask`.
 
@@ -1462,11 +1591,24 @@ Any other MCP client (Claude Desktop, Cursor, Codex, ...), in the usual `mcpServ
 { "mcpServers": { "oxytalon": { "command": "oxytalon", "args": ["--project", "/home/me/engagements/acme", "mcp"] } } }
 ```
 
-**An AI that can also run commands** on your own account can do what you can, approving its own actions included. Run it under an account of its own that reaches OxyTalon only through an SSH key limited to the MCP server:
+**An AI that can also run commands** on your own account can do what you can, approving its own actions included. Give it an account of its own on the computer, and let that account in:
 
+```sh
+oxytalon accounts setup oxyagent                  # makes the account, lets it in, checks it; shows its steps and asks first
+oxytalon accounts check oxyagent                  # tries, as that account, what it must not be able to do
+oxytalon accounts delete oxyagent                 # removes what setup made; its home directory stays
+oxytalon accounts hosts oxyagent --add api.example.com   # what it may reach: its model, a package registry
+
+oxytalon accounts allow oxyagent --name sandbox   # prints the address for the agent's MCP configuration
+oxytalon accounts list
+oxytalon accounts rm oxyagent                     # ends its connections too
 ```
-restrict,from="127.0.0.1,::1",command="/usr/local/bin/oxytalon --project /home/me/acme mcp --agent-name sandbox" ssh-ed25519 AAAA... ai
-```
+
+Setup also closes that account's network with the system's own firewall (nftables, pf or Windows Firewall; `--open-network` leaves it open). What the agent needs is reached through the project's entrance, to the hosts on its list only, by programs started with `oxytalon agent-run ADDRESS -- PROGRAM`. The list starts empty and is not the scope: targets are reached over MCP.
+
+In the desktop app, the Project view has the same list under **Accounts for AI agents**: allow and remove accounts, edit their hosts, and copy the start command and the MCP configuration. `setup`, `check` and `delete` are for the terminal.
+
+That account then gets one entrance to this project, which speaks MCP and nothing else. The operating system tells the daemon which account calls, so what the agent says about itself does not count, and it holds no key or password that could leak. For an agent in a container or on another computer there is the SSH key limited to the MCP server.
 
 The steps for Linux, macOS and Windows, and what this does not stop, are in [the documentation](https://jkobierczynski.github.io/OxyTalon/agents.html#agent-account).
 
@@ -1525,13 +1667,13 @@ Calls by an agent that send traffic or change state pass the project's agent pol
 - **ask** (the default): the action is held as a *pending approval* until a person approves or rejects it. Sends are held with a copy of the exact bytes and target; the approved send uses that copy, whatever happened to the session since.
 - **auto**: allowed without asking, within scope and budget, except for what is always held (below).
 - **Always held, in both modes**: looking up a host name that neither the scope nor the project knows (a DNS query can carry data out to whoever runs the name's server; an approved name stays known until the daemon stops), and importing a file from outside the folder opened with `--import-dir`. With a scope of addresses only, a redirect to a new name is refused for an agent until the name's scope check is approved. Also held in both modes: marking a finding fixed or a false positive (a retest that marks findings fixed too), changing the suppression rules, switching a passive check off, switching a module or an extension on or off, replacing a note's text, clearing a saved authorization policy, and deleting jobs, replay sessions, Organizer items, notes, API models, workflows or session profiles.
-- **Tokens of another site**: a send that carries a cookie, token or key captured from one site to a different site, which that site has never seen in real traffic, is held in both modes, and the approval names both sites. The same goes for a match-and-replace rule and an edited held request that would carry one. A running workflow or extension command cannot ask, so there the send is refused, unless a person approved that run (or set the trigger that started it). Hosts of one registered domain count as one site. This recognises a value as it was captured, URL-encoded or in Base64; it does not see one that is cut into parts or encoded another way, one shorter than 16 characters or without a digit in it (20 with mixed case), or one the captured traffic holds only deep in a large body.
+- **Tokens of another site**: a send that carries a cookie, token or key captured from one site to a different site, which that site has never seen in real traffic, is held in both modes, and the approval names both sites. A secret that the project stores (`oxytalon secrets list`) is held in the same way wherever the agent has it from, from 8 characters on, unless the site it goes to has had it already; while the stored secrets cannot be read, every send of an agent is held. The same goes for a match-and-replace rule and an edited held request that would carry one. A running workflow or extension command cannot ask, so there the send is refused, unless a person approved that run (or set the trigger that started it). Hosts of one registered domain count as one site. In a workflow, what is made of a site's answer counts as that site's, whatever a step does to it. What a **session profile** holds stays with its site as well: a value that a macro took from one site, a variable a person set and the profile's credential go to another site in an agent's request only after a person sent it there with that profile or approved a request that says so. That does not depend on what the value looks like, so short values count too. The profile keeps the list (`session show`; `session sent clear PROFILE` empties it), and it loses the entries of extracted values when an agent changes the profile's rules, macros or check. In an agent's browser crawl, what may not go to a host is left out of that host's requests. The look at an agent's own bytes recognises a value as it was captured, URL-encoded or in Base64; it does not see one that is cut into parts or encoded another way, one shorter than 16 characters or without a digit in it (20 with mixed case), or one the captured traffic holds only deep in a large body.
 - **Budget**: at most N requests (sends) per agent name per rolling hour (default 100; 0 is no limit). An exhausted budget refuses further sends with `permission_denied` in both modes. Counts are kept in memory and reset when the daemon restarts.
 - **Kill switch**: refuses every agent call, reads included, and rejects everything pending. It is stored in the project, so a restarted daemon keeps agents stopped.
 
 Reads never need approval. Creating and editing replay sessions do not either: they send nothing, and the send that follows shows the bytes for approval. Agents can never open engagements, change scope, start or stop the proxy, stop the daemon, change the policy or decide approvals. An approval never widens scope: an approved out-of-scope send is still refused by the connector, recorded as a flow and audited.
 
-**Text from targets.** A page can hold text written to mislead the AI that reads it. Every MCP result says so in `untrusted`; characters nobody sees (terminal codes, zero-width letters, text direction marks) are written as codes such as `\u{200b}`, in message bytes as `\xNN` with `encoding: "escaped"`; and `possible_injection` names places that read as orders to an AI. That search knows common wordings only, and does not decode Base64 or the like, so its silence proves nothing. The CLI shows the same characters as codes in what it prints for people, and approvals show message bytes behind a `|`, so that nothing in them can pass for a line of the approval; `--raw` and JSON output stay exact.
+**Text from targets.** A page can hold text written to mislead the AI that reads it. Every MCP result names, in `external`, each field that somebody else than OxyTalon wrote (`flows[].url`, `response`; `*` is all of it). That label comes from where the field stands and never from what its text says; a field OxyTalon does not know is external. Pictures and the descriptions of extension tools say it too. Characters nobody sees (terminal codes, zero-width letters, text direction marks) are written as codes such as `\u{200b}`, in message bytes as `\xNN` with `encoding: "escaped"`; and `possible_injection` names places that read as orders to an AI. It looks through URL encoding, Base64, hex, escapes, HTML entities, character codes, ROT13, joined strings and markup, up to four inside one another, and reads letters that only look Latin (`hidden_by` says how the text was disguised); `lookalikes` names words that mix alphabets, such as `p\u{430}ypal`, and an approval with such a word says so in front. The passive check `ai-instructions` raises the same as an informational finding for whole responses, the text of Office, OpenDocument, PDF and RTF files included. The search knows common wordings only: its silence proves nothing, and nothing is trusted, allowed or left unmarked because of it. The CLI shows the same characters as codes in what it prints for people, and approvals show message bytes behind a `|`, so that nothing in them can pass for a line of the approval; `--raw` and JSON output stay exact.
 
 While an action waits, the MCP tool call blocks (with progress notifications when the client sent a `progressToken`) for up to `--approval-wait` seconds (default 60; a call's `wait_s` can shorten it), then returns `{"status":"pending","approval_id":7,...}`; the agent polls with `approval_status`. When approved, the call returns the action's result (for a send, the response); when rejected, an error with code `rejected` and the person's reason.
 
@@ -1732,7 +1874,7 @@ oxytalon ext settings notes --set tracker=https://tickets.example.test --unset m
 oxytalon ext settings notes --secret api-key --stdin     # or --from-env VAR; never on the command line
 ```
 
-Only a person fills them in, and an extension reads only its own. A secret goes to the extension and is never shown again, to people or agents; the audit log has its name only. It is stored in the project database, like other secrets of the project, and deleted when the extension is removed or a version from another publisher is installed. What an extension does with a secret you give it is up to the extension: fill one in only for a publisher you trust.
+Only a person fills them in, and an extension reads only its own. A secret goes to the extension and is never shown again, to people or agents; the audit log has its name only. It is stored encrypted, like other secrets of the project, and deleted when the extension is removed or a version from another publisher is installed. What an extension does with a secret you give it is up to the extension: fill one in only for a publisher you trust.
 
 ![The settings form of an extension](screenshots/desktop/extension-settings.png)
 
@@ -1784,7 +1926,7 @@ The full design and the reasons behind it are in [design.md](design.md).
 | `crates/fuzz` | Fuzzer building blocks, no I/O: insertion points (marked and automatic), attack plans, payload sources and processors, grep, rate limiter. |
 | `crates/codec` | The Decoder: URL, base64, hex, HTML, JS escapes, decompression, JWT and SHA-2, as a chain of steps with smart decode. No I/O. Used by the CLI and the desktop app. |
 | `crates/cdp` | Headless Chromium over the DevTools Protocol (a pipe, never a port): browser discovery, marked profiles, launch, pages, commands and events; used by the browser crawler, and its discovery and profiles by the managed browser and the Render tab. |
-| `crates/browser` | The managed browser (client side): browser discovery, throwaway profiles, the command line, launch. Used by the CLI and the desktop app. |
+| `crates/browser` | The managed browser (client side): browser discovery, throwaway profiles, the command line, launch, isolation. Used by the CLI and the desktop app. |
 | `crates/active` | The active scanner, no I/O: insertion points (query, path, form, JSON, GraphQL variables and inline literals, XML, multipart, cookies, headers, names) with injection and re-encoding, the `ActiveRule` trait over a `Probe`, the scan policy, comparison, timing and canary helpers, and the rules (ZAP ports by way of brainproxy). The engine sends. |
 | `crates/crawl` | The crawler's decisions, no I/O: URL canonicalisation, link, form, `robots.txt` and sitemap extraction, the frontier and its limits. The engine fetches. |
 | `crates/discover` | Content discovery's decisions, no I/O: the built-in wordlists, not-found fingerprints, recursion, backups, routes from responses, parameter batches and bisection, lookalike clustering. The engine sends. |

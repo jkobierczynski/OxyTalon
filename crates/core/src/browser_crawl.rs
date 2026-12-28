@@ -543,6 +543,7 @@ impl Stage for Gate {
                     let raw = msg.raw();
                     let p = engine.session_prepare_proxied(
                         u,
+                        &g.actor,
                         &raw,
                         &msg.host,
                         msg.scheme == Scheme::Https,
@@ -770,9 +771,9 @@ fn result_url(scheme: &str, host: &str, port: u16, target: &str) -> String {
 /// What the browser's network is doing, from the DevTools events.
 #[derive(Default)]
 struct Net {
-    /// Requests in flight by id, with whether they count for quiet
-    /// (long-lived streams do not).
-    inflight: HashMap<String, bool>,
+    /// Requests in flight by id: whether they count for quiet (long-lived
+    /// streams do not), and the loader of the document that made them.
+    inflight: HashMap<String, (bool, String)>,
     last: Option<Instant>,
     /// Requests seen since the last `take`: method, URL, kind, initiator.
     seen: Vec<(String, String, Kind, Option<String>)>,
@@ -780,7 +781,17 @@ struct Net {
 
 impl Net {
     fn busy(&self) -> usize {
-        self.inflight.values().filter(|c| **c).count()
+        self.inflight.values().filter(|(c, _)| *c).count()
+    }
+
+    /// A frame shows another document. When it is the page itself, requests of
+    /// the page it left are gone too: the browser does not always say how those
+    /// ended, and one that stayed would hold up every later action.
+    fn shows(&mut self, frame: &Value) {
+        if frame["parentId"].is_null() {
+            let loader = frame["loaderId"].as_str().unwrap_or("");
+            self.inflight.retain(|_, (_, of)| of == loader);
+        }
     }
 }
 
@@ -790,6 +801,7 @@ fn pump(page: Page, mut events: Events, net: Arc<Mutex<Net>>) {
             match method.as_str() {
                 "Network.requestWillBeSent" => {
                     let id = params["requestId"].as_str().unwrap_or("").to_string();
+                    let loader = params["loaderId"].as_str().unwrap_or("").to_string();
                     let ty = params["type"].as_str().unwrap_or("Other");
                     let kind = Kind::from_cdp(ty);
                     let counts = !matches!(kind, Kind::EventSource | Kind::WebSocket);
@@ -820,7 +832,12 @@ fn pump(page: Page, mut events: Events, net: Arc<Mutex<Net>>) {
                             n.seen.remove(0);
                         }
                     }
-                    n.inflight.insert(id, counts);
+                    n.inflight.insert(id, (counts, loader));
+                }
+                "Page.frameNavigated" => {
+                    net.lock()
+                        .unwrap_or_else(|p| p.into_inner())
+                        .shows(&params["frame"]);
                 }
                 "Network.loadingFinished" | "Network.loadingFailed" => {
                     let id = params["requestId"].as_str().unwrap_or("");
@@ -1403,7 +1420,7 @@ async fn drive(
 
 #[cfg(test)]
 mod tests {
-    use super::result_url;
+    use super::*;
 
     #[test]
     fn result_urls_are_whole_once() {
@@ -1429,5 +1446,33 @@ mod tests {
             ),
             "https://accounts.google.com"
         );
+    }
+
+    #[tokio::test]
+    async fn a_request_of_the_page_before_does_not_hold_up_the_next_action() {
+        let net = Mutex::new(Net::default());
+        let ask = |id: &str, loader: &str| {
+            net.lock()
+                .unwrap()
+                .inflight
+                .insert(id.into(), (true, loader.into()));
+        };
+        ask("lost", "first");
+        ask("page", "second");
+        // A frame in the page changes nothing for the page's own requests.
+        net.lock()
+            .unwrap()
+            .shows(&json!({"id": "sub", "parentId": "main", "loaderId": "sub"}));
+        assert_eq!(net.lock().unwrap().busy(), 2);
+        net.lock()
+            .unwrap()
+            .shows(&json!({"id": "main", "loaderId": "second"}));
+        assert_eq!(net.lock().unwrap().busy(), 1, "its own requests count");
+        net.lock().unwrap().inflight.remove("page");
+
+        let started = Instant::now();
+        let quiet = Duration::from_millis(50);
+        settle(&net, started, quiet, Duration::from_secs(20)).await;
+        assert!(started.elapsed() < Duration::from_secs(10));
     }
 }

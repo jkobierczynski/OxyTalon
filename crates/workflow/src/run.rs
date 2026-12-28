@@ -3,7 +3,7 @@
 //! enforces budgets and records flows), and findings come back in the
 //! [`Report`] for the engine to store.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::future::Future;
 
 use oxytalon_model::{Confidence, Severity};
@@ -32,7 +32,13 @@ pub struct SendRequest {
     pub target: String,
     pub raw: Vec<u8>,
     pub update_content_length: bool,
+    pub origins: Origins,
 }
+
+/// The hosts whose answers a value was made from, through every step in
+/// between, whatever was done to it: cut up, joined, encoded or run through a
+/// script. A choice made by a `branch` step leaves no trace here.
+pub type Origins = BTreeSet<String>;
 
 /// What came back.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -56,6 +62,8 @@ pub struct CommandRequest {
     pub params: String,
     /// Sends the workflow has left; a command that may send more is refused.
     pub sends_left: u32,
+    /// Of the parameters.
+    pub origins: Origins,
 }
 
 /// What a command returned.
@@ -66,6 +74,8 @@ pub struct CommandDone {
     /// Requests it sent, with their recorded flows.
     pub sends: u32,
     pub flow_ids: Vec<i64>,
+    /// The hosts it got answers from.
+    pub hosts: Vec<String>,
 }
 
 /// A tool a `job` step wants to start.
@@ -78,6 +88,8 @@ pub struct JobRequest {
     pub params: String,
     /// Requests the workflow has left; the job is given at most these.
     pub requests_left: u32,
+    /// Of the options.
+    pub origins: Origins,
 }
 
 /// How a job ended.
@@ -768,9 +780,28 @@ struct Value {
 #[derive(Debug, Default)]
 struct Vars {
     map: BTreeMap<String, Value>,
+    /// Where each came from; not listed: from no host's answer.
+    from: BTreeMap<String, Origins>,
 }
 
 impl Vars {
+    /// Of everything that `refs` name.
+    fn origins(&self, refs: &[String]) -> Origins {
+        let of = |r: &String| self.from.get(r.split('.').next().unwrap_or(r));
+        refs.iter().filter_map(of).flatten().cloned().collect()
+    }
+
+    /// The variables a step wrote were made from `origins`.
+    fn came_from(&mut self, written: &[String], origins: &Origins) {
+        for name in written {
+            if origins.is_empty() || !self.map.contains_key(name) {
+                self.from.remove(name);
+            } else {
+                self.from.insert(name.clone(), origins.clone());
+            }
+        }
+    }
+
     fn set(&mut self, name: &str, bytes: Vec<u8>, flow: Option<i64>) -> Result<(), String> {
         if bytes.len() > VALUE_MAX {
             return Err(format!("{name} would be longer than {VALUE_MAX} bytes"));
@@ -932,6 +963,7 @@ pub async fn run_with<H: Host>(
     let mut last_sent_flow: Option<i64> = None;
     // The items left of each `each` step that is part way through.
     let mut walks: BTreeMap<usize, (Vec<Vec<u8>>, usize)> = BTreeMap::new();
+    let mut walked_from: BTreeMap<usize, Origins> = BTreeMap::new();
     let mut sends = 0u32;
     let mut pc = 0usize;
     while pc < wf.steps.len() {
@@ -1007,6 +1039,17 @@ pub async fn run_with<H: Host>(
             step: step.label.clone(),
             error: e,
         };
+        // What the step uses, and what it writes: that also tells of the
+        // values its condition looked at.
+        let mut used = Vec::new();
+        step.op.reads(&mut used);
+        if let COp::Javascript { .. } = step.op {
+            // A script sees every variable.
+            used.extend(vars.map.keys().cloned());
+        }
+        let used = vars.origins(&used);
+        let mut made_of = vars.origins(&step.reads);
+        made_of.extend(used.iter().cloned());
         let mut goto = step.next;
         match &step.op {
             COp::Set { var, value } => {
@@ -1145,7 +1188,9 @@ pub async fn run_with<H: Host>(
                     target: target.clone(),
                     raw,
                     update_content_length: *update_content_length,
+                    origins: used,
                 };
+                made_of = Origins::from([host_of(&target).0]);
                 match host.send(req).await {
                     Ok(sent) => {
                         let answer = Message::parse(&sent.response);
@@ -1239,10 +1284,12 @@ pub async fn run_with<H: Host>(
                     command: command.clone(),
                     params,
                     sends_left: wf.def.max_sends.saturating_sub(sends),
+                    origins: used,
                 };
                 match host.command(req).await {
                     Ok(done) => {
                         sends = sends.saturating_add(done.sends);
+                        made_of.extend(done.hosts);
                         for id in &done.flow_ids {
                             r.sends.push(SendRecord {
                                 step: step.label.clone(),
@@ -1323,6 +1370,7 @@ pub async fn run_with<H: Host>(
                     tool: tool.clone(),
                     params,
                     requests_left: wf.request_budget().saturating_sub(sends),
+                    origins: used,
                 };
                 let outcome = match host.job(req).await {
                     Ok(done) => {
@@ -1548,6 +1596,10 @@ pub async fn run_with<H: Host>(
                         }
                     }
                 }
+                // The items stay what they were when the list was read.
+                let list = walked_from.entry(step.index).or_default();
+                list.extend(made_of);
+                made_of = list.clone();
                 let (items, at) = walks.get_mut(&step.index).expect("inserted above");
                 if *at < items.len() {
                     let item = items[*at].clone();
@@ -1785,6 +1837,7 @@ pub async fn run_with<H: Host>(
                 break;
             }
         }
+        vars.came_from(&step.writes, &made_of);
         pc = goto.unwrap_or(step.index + 1);
         if opts.trace {
             let next = (pc < wf.steps.len()).then_some(pc);
@@ -1867,11 +1920,14 @@ fn finish_trace(
 /// Set the input variables and parameters.
 fn seed(wf: &Compiled, input: RunInput, vars: &mut Vars) -> Result<(), (String, String)> {
     let err = |e: String| ("input".to_string(), e);
+    let from: Origins = input.target.iter().map(|t| host_of(t).0).collect();
     if let Some(v) = input.request {
         vars.set("request", v, input.flow_id).map_err(err)?;
+        vars.came_from(&["request".into()], &from);
     }
     if let Some(v) = input.response {
         vars.set("response", v, input.flow_id).map_err(err)?;
+        vars.came_from(&["response".into()], &from);
     }
     if let Some(v) = input.target {
         vars.set("target", v.into_bytes(), None).map_err(err)?;
@@ -1952,7 +2008,7 @@ fn now_ms() -> i64 {
 fn host_of(target: &str) -> (String, bool) {
     let (scheme, rest) = target.split_once("://").unwrap_or(("http", target));
     let end = rest.find(['/', '?', '#']).unwrap_or(rest.len());
-    let auth = &rest[..end];
+    let auth = rest[..end].rsplit('@').next().unwrap_or_default();
     let host = match auth.strip_prefix('[') {
         Some(v6) => v6.split(']').next().unwrap_or(v6),
         None => auth.split(':').next().unwrap_or(auth),

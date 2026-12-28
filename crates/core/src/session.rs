@@ -58,7 +58,8 @@ pub use oxytalon_session::signer::{
 };
 use oxytalon_session::signer::{SECRET_AWS_SESSION_TOKEN, SignKeys, Signer};
 use oxytalon_session::{
-    CheckExpect, Compiled, Macro, ProfileConfig, ProfileState, Rule, RuleKind, SessionCheck, Step,
+    Came, Carried, CheckExpect, Compiled, Macro, ProfileConfig, ProfileState, Rule, RuleKind,
+    SessionCheck, Step,
 };
 pub use oxytalon_session::{CheckExpect as SessionCheckExpect, SessionCheck as SessionCheckConfig};
 pub use oxytalon_session::{
@@ -67,6 +68,7 @@ pub use oxytalon_session::{
     Step as SessionStep, Trigger, Variable,
 };
 pub use oxytalon_store::SessionFlowLink;
+use oxytalon_store::vault::{self, SecretId};
 use oxytalon_store::{StoredProfile, now_ms};
 use serde::Serialize;
 
@@ -101,6 +103,10 @@ pub struct SessionProfile {
     pub secrets: Vec<String>,
     /// An issued access token is kept.
     pub has_token: bool,
+    /// Why its rules, macros, cookies and variables cannot be read. They are
+    /// left out here then, and the profile is not used.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub locked: Option<String>,
     pub created_ms: i64,
     pub updated_ms: i64,
 }
@@ -144,6 +150,9 @@ pub enum SessionChange {
     /// Forget the tokens a token endpoint issued (the next send gets new
     /// ones).
     ClearToken,
+    /// Forget where a person let something of the profile go: an agent's
+    /// send there asks again.
+    ForgetSent,
     /// Set or remove the request signer (people only). Removing it also
     /// stops proxy re-signing.
     SetSigner(Option<Signer>),
@@ -185,6 +194,7 @@ impl SessionChange {
             SessionChange::SetCredential(_) => "session.credential.set",
             SessionChange::SetSecret { .. } => "session.secret.set",
             SessionChange::ClearToken => "session.token.clear",
+            SessionChange::ForgetSent => "session.sent.forget",
             SessionChange::SetSigner(_) => "session.signer.set",
             SessionChange::SetResignHosts(_) => "session.resign.set",
             SessionChange::SetCheck(_) => "session.check.set",
@@ -200,6 +210,18 @@ impl SessionChange {
                 | SessionChange::SetSecret { .. }
                 | SessionChange::SetSigner(_)
                 | SessionChange::SetResignHosts(_)
+        )
+    }
+
+    /// Whether it can change what an extracted variable holds.
+    fn moves_values(&self) -> bool {
+        matches!(
+            self,
+            SessionChange::AddRule(_)
+                | SessionChange::RemoveRule(_)
+                | SessionChange::AddMacro { .. }
+                | SessionChange::RemoveMacro(_)
+                | SessionChange::SetCheck(_)
         )
     }
 
@@ -260,6 +282,9 @@ impl SessionChange {
             }
             SessionChange::ClearToken => {
                 format!("session {profile:?}: forget the issued tokens")
+            }
+            SessionChange::ForgetSent => {
+                format!("session {profile:?}: forget where its values may be sent")
             }
             SessionChange::SetSigner(Some(sg)) => {
                 format!("session {profile:?}: sign with {}", sg.describe())
@@ -491,7 +516,7 @@ struct Run<'a> {
     u: &'a SessionUse,
     actor: &'a Origin,
     /// Values found during this send; they win over the profile's.
-    overlay: BTreeMap<String, String>,
+    overlay: BTreeMap<String, oxytalon_session::Variable>,
     links: Vec<SessionFlowLink>,
     steps: Vec<StepRun>,
     extracted: Vec<Extracted>,
@@ -564,12 +589,24 @@ fn captured(raw: &[u8], capture_limit: usize) -> CapturedMessage {
     }
 }
 
+/// Refuse a profile that cannot be read whole: without its macros and
+/// cookies a request would be sent as somebody who is logged out.
+fn unlocked(p: &StoredProfile) -> Result<(), Error> {
+    match &p.locked {
+        Some(why) => Err(Error::new(
+            ErrorCode::Conflict,
+            format!("session profile {}: {why}", p.name),
+        )),
+        None => Ok(()),
+    }
+}
+
 impl Engine {
     fn sessions(&self) -> MutexGuard<'_, Sessions> {
         self.sessions.lock().unwrap_or_else(|p| p.into_inner())
     }
 
-    /// Load the tracked-host list (at open).
+    /// Load the tracked-host list (at open, and when a locked project opens).
     pub(crate) fn load_session_tracking(&self) -> Result<(), Error> {
         let profiles = self.store().session_profiles()?;
         let tracked = profiles
@@ -588,8 +625,10 @@ impl Engine {
         Ok(())
     }
 
-    fn live_of(&self, p: &StoredProfile) -> Arc<Live> {
-        self.sessions()
+    fn live_of(&self, p: &StoredProfile) -> Result<Arc<Live>, Error> {
+        unlocked(p)?;
+        Ok(self
+            .sessions()
             .live
             .entry(p.id)
             .or_insert_with(|| {
@@ -600,7 +639,7 @@ impl Engine {
                     token: tokio::sync::Mutex::new(()),
                 })
             })
-            .clone()
+            .clone())
     }
 
     fn view_of(&self, p: StoredProfile) -> Result<SessionProfile, Error> {
@@ -619,6 +658,7 @@ impl Engine {
             state,
             secrets,
             has_token,
+            locked: p.locked,
             created_ms: p.created_ms,
             updated_ms: p.updated_ms,
         })
@@ -644,6 +684,22 @@ impl Engine {
         if let Err(e) = self.store().save_session_state(live.id, &json) {
             tracing::warn!(profile = live.id, error = %e, "session state not stored");
         }
+    }
+
+    /// Drop a profile's encrypted cookies and variables, or its rules, macros
+    /// and check, without reading them.
+    pub(crate) fn forget_session_part(
+        &self,
+        actor: &Origin,
+        profile: &str,
+        part: &str,
+    ) -> Result<(), Error> {
+        let p = self.store().session_profile(profile)?;
+        self.store().forget_profile_part(actor, p.id, part)?;
+        self.sessions().live.remove(&p.id);
+        self.load_session_tracking()?;
+        self.session_changed(actor, &p.name);
+        Ok(())
     }
 
     fn session_changed(&self, actor: &Origin, name: &str) {
@@ -726,10 +782,28 @@ impl Engine {
         }
         self.resolve_session_change(&mut change)?;
         let stored = self.store().session_profile(profile)?;
+        let live = self.live_of(&stored)?;
         let mut config = parse_config(&stored)?;
-        let live = self.live_of(&stored);
         let mut state_changed = false;
         let now = now_ms();
+        if matches!(actor, Origin::Agent(_)) && change.moves_values() {
+            // Another rule can take something else from the same site into
+            // the same variable: what a person let go was the old one.
+            let mut st = live.lock();
+            let before = st.sent.len();
+            st.sent
+                .retain(|s| !matches!(s.what, Carried::Variable { site: Some(_), .. }));
+            state_changed = st.sent.len() != before;
+        }
+        if matches!(
+            change,
+            SessionChange::SetCredential(_) | SessionChange::SetSigner(_)
+        ) {
+            // Another credential was sent nowhere yet.
+            let mut st = live.lock();
+            st.sent.retain(|s| s.what != Carried::Credential);
+            state_changed = true;
+        }
         let args = match change {
             SessionChange::Create | SessionChange::Delete => unreachable!("handled above"),
             SessionChange::AddRule(r) => {
@@ -862,7 +936,13 @@ impl Engine {
                 {
                     let mut st = live.lock();
                     match &value {
-                        Some(v) => st.set_var(&name, v, format!("set by {actor}"), now),
+                        Some(v) => {
+                            let from = match actor {
+                                Origin::Agent(_) => Came::Agent,
+                                _ => Came::Person,
+                            };
+                            st.set_var(&name, v, format!("set by {actor}"), from, now);
+                        }
                         None => {
                             st.vars.remove(&name);
                         }
@@ -956,6 +1036,13 @@ impl Engine {
                 state_changed = true;
                 serde_json::json!({})
             }
+            SessionChange::ForgetSent => {
+                let mut st = live.lock();
+                st.sent.clear();
+                st.sent_only = true;
+                state_changed = true;
+                serde_json::json!({})
+            }
             SessionChange::SetSecret { .. } => unreachable!("handled above"),
         };
         config.validate()?;
@@ -974,6 +1061,8 @@ impl Engine {
             action,
             &args,
         )?;
+        // What was replaced may hold a cookie, a variable or a macro's login.
+        self.store().cut_log();
         {
             let mut s = self.sessions();
             s.tracked.retain(|(id, _)| *id != p.id);
@@ -992,21 +1081,43 @@ impl Engine {
     /// Take a profile for a send or job.
     pub(crate) fn session_use(&self, sel: &SessionSel) -> Result<Arc<SessionUse>, Error> {
         let stored = self.store().session_profile(&sel.profile)?;
+        let live = self.live_of(&stored)?;
         let config = match &sel.snapshot {
             Some(c) => (**c).clone(),
             None => parse_config(&stored)?,
         };
+        if config.credential.is_some() || config.signer.is_some() {
+            self.secrets_readable(stored.id, &stored.name)?;
+        }
         Ok(Arc::new(SessionUse {
-            live: self.live_of(&stored),
+            live,
             name: stored.name,
             compiled: Compiled::new(config)?,
             job: std::sync::OnceLock::new(),
         }))
     }
 
+    /// Refuse a profile whose secrets are there but cannot be read: a request
+    /// without its credential would be sent as somebody who is logged out.
+    fn secrets_readable(&self, id: i64, name: &str) -> Result<(), Error> {
+        let owner = id.to_string();
+        let store = self.store();
+        for row in store.secret_rows()? {
+            if row.kind == vault::SESSION_PROFILE && row.owner == owner {
+                store
+                    .peek_secret(&SecretId::new(vault::SESSION_PROFILE, &owner, &row.name))
+                    .map_err(|e| {
+                        Error::new(e.code, format!("session profile {name}: {}", e.message))
+                    })?;
+            }
+        }
+        Ok(())
+    }
+
     /// The stored definition of a profile (what an approval snapshots).
     pub(crate) fn session_config(&self, profile: &str) -> Result<(String, ProfileConfig), Error> {
         let stored = self.store().session_profile(profile)?;
+        unlocked(&stored)?;
         let c = parse_config(&stored)?;
         Ok((stored.name, c))
     }
@@ -1032,7 +1143,9 @@ impl Engine {
             let Ok(stored) = self.store().session_profile(&id.to_string()) else {
                 continue;
             };
-            let live = self.live_of(&stored);
+            let Ok(live) = self.live_of(&stored) else {
+                continue;
+            };
             let now = now_ms();
             let https = f.scheme == Scheme::Https;
             {
@@ -1061,23 +1174,23 @@ impl Engine {
 
     /// Prepare `raw` for `target` with the profile and this send's values;
     /// with `auth` (`Some`: a main request, not a macro step), the
-    /// credential (its value, if any) and the signer too.
+    /// credential (its value, if any) and the signer too. An agent's is
+    /// refused when it takes something of the profile to a site where no
+    /// person sent it (`profile_sends`).
     fn session_prepare(
         &self,
         run: &Run<'_>,
         raw: &[u8],
         target: &Target,
         auth: Option<Option<&str>>,
-    ) -> oxytalon_session::Prepared {
+    ) -> Result<oxytalon_session::Prepared, Error> {
         let view = {
             let mut v = run.u.live.lock().clone();
-            for (k, val) in &run.overlay {
-                v.set_var(k, val, String::new(), 0);
-            }
+            v.vars.extend(run.overlay.clone());
             v
         };
         let https = target.scheme == Scheme::Https;
-        match auth {
+        let prepared = match auth {
             Some(a) => {
                 let now = now_ms();
                 let keys = self.signer_keys(run.u.live.id, run.u.compiled.config.signer.as_ref());
@@ -1090,6 +1203,42 @@ impl Engine {
                 .u
                 .compiled
                 .prepare(raw, &target.host, https, &view, now_ms()),
+        };
+        let vetted = self.vet_profile(
+            run.actor,
+            &run.u.compiled.config,
+            &view,
+            &prepared,
+            auth.flatten(),
+            &target.host,
+        );
+        if let Some(e) = vetted.error(&run.u.name, &target.host) {
+            return Err(e);
+        }
+        self.keep_vetted(run.u, vetted, &target.host);
+        Ok(prepared)
+    }
+
+    fn keep_vetted(&self, u: &SessionUse, v: crate::profile_sends::Vetted, host: &str) {
+        let to = crate::agent_tokens::site_of(host);
+        self.keep_sends(u, v.keep.into_iter().map(|(w, by)| (w, to.clone(), by)));
+    }
+
+    /// Keep where a person let something of a profile go (what, to, by).
+    pub(crate) fn keep_sends(
+        &self,
+        u: &SessionUse,
+        sends: impl Iterator<Item = (Carried, String, String)>,
+    ) {
+        let mut new = false;
+        {
+            let mut st = u.live.lock();
+            for (what, to, by) in sends {
+                new |= crate::profile_sends::keep(&mut st, what, &to, &by);
+            }
+        }
+        if new {
+            self.save_state(&u.live);
         }
     }
 
@@ -1155,13 +1304,17 @@ impl Engine {
     /// The credential's value as it stands, without fetching anything: the
     /// secret of a static credential, the kept access token of OAuth 2.
     fn current_auth(&self, u: &SessionUse) -> Option<String> {
-        let key = match u.compiled.config.credential.as_ref()? {
+        self.current_auth_of(u.live.id, &u.compiled.config)
+    }
+
+    pub(crate) fn current_auth_of(&self, id: i64, config: &ProfileConfig) -> Option<String> {
+        let key = match config.credential.as_ref()? {
             Credential::Bearer { .. } => credential::SECRET_TOKEN,
             Credential::ApiKey { .. } => credential::SECRET_API_KEY,
             Credential::Basic { .. } => credential::SECRET_PASSWORD,
             Credential::Oauth2(_) => ACCESS_TOKEN_KEY,
         };
-        self.store().profile_secret(u.live.id, key).ok().flatten()
+        self.store().profile_secret(id, key).ok().flatten()
     }
 
     /// The values a profile can put into a request, for the check on tokens
@@ -1174,7 +1327,13 @@ impl Engine {
         let mut values = vec![serde_json::to_string(&config).unwrap_or_default()];
         values.extend(self.current_auth(&u));
         let state = u.live.lock();
-        values.extend(state.vars.values().map(|v| v.value.clone()));
+        // A value a macro took is followed by where it came from, also when
+        // it is another one by the time it goes out (`profile_sends`).
+        let written = state
+            .vars
+            .values()
+            .filter(|v| !matches!(v.from, Came::Host(_)));
+        values.extend(written.map(|v| v.value.clone()));
         let cookies = state
             .jar
             .cookies
@@ -1490,8 +1649,11 @@ impl Engine {
                 None => format!("response to {} {}", flow.method, flow.target),
             };
             for (var, value, rule) in &found {
-                st.set_var(var, value, format!("{source} ({rule})"), now);
-                run.overlay.insert(var.clone(), value.clone());
+                let from = Came::Host(target.host.clone());
+                st.set_var(var, value, format!("{source} ({rule})"), from, now);
+                if let Some(v) = st.vars.get(var) {
+                    run.overlay.insert(var.clone(), v.clone());
+                }
             }
             notes.push(format!(
                 "extracted {}",
@@ -1538,7 +1700,7 @@ impl Engine {
         let n = m.steps.len();
         for (k, step) in m.steps.iter().enumerate() {
             let target = step_target(step);
-            let prepared = self.session_prepare(run, &step.request, &target, None);
+            let prepared = self.session_prepare(run, &step.request, &target, None)?;
             let mut step_opts = opts.clone();
             step_opts.origin = run.actor.clone();
             // Macro steps are sent as prepared: Content-Length was fixed if needed.
@@ -1678,7 +1840,7 @@ impl Engine {
             &step.request,
             &target,
             Some(auth.as_ref().and_then(|a| a.as_deref())),
-        );
+        )?;
         let mut step_opts = opts.clone();
         step_opts.origin = run.actor.clone();
         step_opts.update_content_length = false;
@@ -1820,7 +1982,7 @@ impl Engine {
                 raw,
                 target,
                 Some(auth.as_ref().and_then(|a| a.as_deref())),
-            )
+            )?
         };
         let mut sent =
             oxytalon_replay::send(self.connector(), target, &prepared.bytes, opts).await?;
@@ -2030,6 +2192,13 @@ impl Engine {
                 target,
                 Some(auth.as_ref().and_then(|a| a.as_deref())),
             );
+            let p = match p {
+                Ok(p) => p,
+                Err(e) => {
+                    let _ = self.link_session(&run.links, None);
+                    return Err(e);
+                }
+            };
             if out.is_empty() {
                 run.notes.extend(p.notes);
             }
@@ -2045,25 +2214,52 @@ impl Engine {
 
     /// Prepare a request the browser crawler's proxy is forwarding: the
     /// profile's placeholders, jar cookies and injection rules, with no
-    /// macros (they ran when the crawl started).
+    /// macros (they ran when the crawl started). What an agent may not
+    /// send to this host (`profile_sends`) is left out with a note: a page
+    /// asks for things on many hosts.
     pub(crate) fn session_prepare_proxied(
         &self,
         u: &SessionUse,
+        actor: &Origin,
         raw: &[u8],
         host: &str,
         https: bool,
     ) -> oxytalon_session::Prepared {
-        let view = u.live.lock().clone();
-        let p = if u.compiled.config.credential.is_some() || u.compiled.config.signer.is_some() {
-            let auth = self.current_auth(u);
+        let mut view = u.live.lock().clone();
+        let config = &u.compiled.config;
+        let auth = self.current_auth(u);
+        let prepare = |view: &ProfileState, credential: bool| {
             let now = now_ms();
-            let keys = self.signer_keys(u.live.id, u.compiled.config.signer.as_ref());
+            if !credential {
+                return u.compiled.prepare(raw, host, https, view, now);
+            }
+            let keys = self.signer_keys(u.live.id, config.signer.as_ref());
             let k = keys.as_ref().map(|k| k.keys(now));
             u.compiled
-                .prepare_auth(raw, host, https, &view, now, auth.as_deref(), k.as_ref())
-        } else {
-            u.compiled.prepare(raw, host, https, &view, now_ms())
+                .prepare_auth(raw, host, https, view, now, auth.as_deref(), k.as_ref())
         };
+        let credential = config.credential.is_some() || config.signer.is_some();
+        let mut p = prepare(&view, credential);
+        let vetted = self.vet_profile(actor, config, &view, &p, auth.as_deref(), host);
+        if !vetted.refused.is_empty() {
+            for w in &vetted.refused {
+                if let Carried::Variable { name, .. } = w {
+                    view.vars.remove(name);
+                }
+            }
+            let credential = credential && !vetted.refused.contains(&Carried::Credential);
+            p = prepare(&view, credential);
+            p.notes.extend(
+                vetted
+                    .refused
+                    .iter()
+                    .map(|w| format!("left out {w}: no person sent it to {host} or allowed it")),
+            );
+        }
+        // Where a page's own requests go is no person's choice.
+        if matches!(actor, Origin::Agent(_)) {
+            self.keep_vetted(u, vetted, host);
+        }
         {
             let mut st = u.live.lock();
             st.requests += 1;

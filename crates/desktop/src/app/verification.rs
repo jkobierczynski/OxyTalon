@@ -298,7 +298,7 @@ impl RuleEditor {
 #[derive(Default)]
 pub struct VerifyUi {
     finding: Option<i64>,
-    redact: bool,
+    credentials: bool,
     proof: Option<Result<Value, String>>,
     proof_rx: Pending<Value>,
     suggest_rx: Pending<Value>,
@@ -359,11 +359,12 @@ impl App {
         if v.finding != Some(id) {
             v.finding = Some(id);
             v.proof = None;
+            v.credentials = false;
             v.suggest_error = None;
         }
         v.proof_rx = Some(self.backend.findings_json(
             FindingsCall::Proof,
-            json!({ "finding_id": id, "redact": v.redact }),
+            json!({ "finding_id": id, "include_credentials": v.credentials }),
         ));
     }
 
@@ -643,14 +644,7 @@ impl App {
 
     fn verify_proof(&mut self, ui: &mut egui::Ui, id: i64) {
         ui.horizontal(|ui| {
-            if ui
-                .checkbox(&mut self.verify.redact, "Hide credentials")
-                .on_hover_text(
-                    "Cookie values, Authorization and recognised secrets replaced (send it \
-                     with your own session)",
-                )
-                .changed()
-            {
+            if super::hidden::switch(ui, &mut self.verify.credentials).changed() {
                 self.verify_load(id);
             }
             if self.verify.proof_rx.is_some() {

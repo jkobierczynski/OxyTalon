@@ -1,16 +1,26 @@
 name: Release
 
-# A pushed tag v* builds every platform and creates a draft GitHub Release
-# with the archives, SHA256SUMS and build provenance attestations. The
-# maintainer reviews and publishes the draft.
+# A pushed tag v* builds every platform, signs what there is a certificate
+# for, writes SHA256SUMS, SBOMs and BUILDINFO.json, attests all of them,
+# verifies those attestations and creates a draft GitHub Release. The
+# maintainer reviews and publishes the draft. docs/RELEASES.md explains it.
 #
 # Run it by hand (Actions > Release > Run workflow, or
-# `gh workflow run release.yml --ref BRANCH`) to build and smoke-test the same
-# archives without a release: they are kept as workflow artifacts.
+# `gh workflow run release.yml --ref BRANCH`) to do the same without a
+# release: the files are kept as workflow artifacts.
 on:
   push:
     tags: ["v*"]
   workflow_dispatch:
+    inputs:
+      rebuild:
+        description: Build twice and compare (are the builds reproducible?)
+        type: boolean
+        default: false
+      sign:
+        description: Use the signing certificates that are set up
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -18,11 +28,6 @@ permissions:
 concurrency:
   group: release-${{ github.ref }}
   cancel-in-progress: false
-
-env:
-  CARGO_TERM_COLOR: always
-  # Same minimum on both macOS architectures; also in Info.plist.
-  MACOSX_DEPLOYMENT_TARGET: "11.0"
 
 defaults:
   run:
@@ -34,7 +39,7 @@ jobs:
     outputs:
       version: ${{ steps.v.outputs.version }}
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
         with:
           persist-credentials: false
       - id: v
@@ -55,155 +60,161 @@ jobs:
 
   build:
     needs: meta
-    name: build (${{ matrix.platform }})
+    uses: ./.github/workflows/release-build.yml
+    with:
+      version: ${{ needs.meta.outputs.version }}
+      ref: ${{ github.sha }}
+
+  rebuild:
+    if: inputs.rebuild
+    needs: meta
+    uses: ./.github/workflows/release-build.yml
+    with:
+      version: ${{ needs.meta.outputs.version }}
+      ref: ${{ github.sha }}
+      rebuild: true
+
+  # The signing jobs run only when a certificate is set up (repository
+  # variables; docs/RELEASES.md), and only here are its secrets readable: no
+  # crate is compiled in these jobs, and the environment release-signing can
+  # ask the maintainer before it hands them over.
+  sign-windows:
+    if: vars.WINDOWS_SIGN_STORETYPE != '' && (github.ref_type == 'tag' || inputs.sign)
+    needs: [meta, build]
+    runs-on: ubuntu-latest
+    environment: release-signing
+    env:
+      VERSION: ${{ needs.meta.outputs.version }}
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: built-windows-x86_64
+          path: built
+      - name: Get jsign (a pinned release)
+        env:
+          JSIGN: "7.7"
+          SHA256: 61045bff112a523422fc0a8aa90b45c3606666608ad07b180809adc25dea4db1
+        run: |
+          curl -fsSL --retry 3 -o "$RUNNER_TEMP/jsign.jar" \
+            "https://github.com/ebourg/jsign/releases/download/$JSIGN/jsign-$JSIGN.jar"
+          echo "$SHA256  $RUNNER_TEMP/jsign.jar" | sha256sum -c
+      - name: Sign and package again
+        env:
+          JSIGN_JAR: ${{ runner.temp }}/jsign.jar
+          WINDOWS_SIGN_STORETYPE: ${{ vars.WINDOWS_SIGN_STORETYPE }}
+          WINDOWS_SIGN_KEYSTORE: ${{ vars.WINDOWS_SIGN_KEYSTORE }}
+          WINDOWS_SIGN_ALIAS: ${{ vars.WINDOWS_SIGN_ALIAS }}
+          WINDOWS_SIGN_TSAURL: ${{ vars.WINDOWS_SIGN_TSAURL }}
+          WINDOWS_SIGN_STOREPASS: ${{ secrets.WINDOWS_SIGN_STOREPASS }}
+          WINDOWS_SIGN_KEYPASS: ${{ secrets.WINDOWS_SIGN_KEYPASS }}
+        run: scripts/release/sign-windows.sh "$VERSION" "built/oxytalon-$VERSION-windows-x86_64.zip" signed
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: signed-windows-x86_64
+          path: signed/*
+          if-no-files-found: error
+
+  check-windows:
+    needs: [meta, sign-windows]
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: signed-windows-x86_64
+          path: signed
+      - name: Signatures and smoke test
+        env:
+          VERSION: ${{ needs.meta.outputs.version }}
+        run: scripts/release/smoke.sh "$VERSION" windows-x86_64 "signed/oxytalon-$VERSION-windows-x86_64.zip" signed
+
+  sign-macos:
+    if: vars.MACOS_SIGN_IDENTITY != '' && (github.ref_type == 'tag' || inputs.sign)
+    needs: [meta, build]
+    name: sign-macos (${{ matrix.platform }})
     strategy:
       fail-fast: false
       matrix:
-        include:
-          # The CLI is static (musl): it runs on any Linux, including a VPS.
-          # The desktop app is a glibc build (it loads X11, Wayland and GL at
-          # run time); Ubuntu 22.04 sets its baseline to glibc 2.35.
-          - platform: linux-x86_64
-            os: ubuntu-22.04
-            cli: x86_64-unknown-linux-musl
-            desktop: x86_64-unknown-linux-gnu
-          - platform: linux-aarch64
-            os: ubuntu-22.04-arm
-            cli: aarch64-unknown-linux-musl
-            desktop: aarch64-unknown-linux-gnu
-          - platform: macos-aarch64
-            os: macos-15
-            cli: aarch64-apple-darwin
-            desktop: aarch64-apple-darwin
-          # Cross-built on Apple silicon, smoke-tested under Rosetta 2.
-          - platform: macos-x86_64
-            os: macos-15
-            cli: x86_64-apple-darwin
-            desktop: x86_64-apple-darwin
-          - platform: windows-x86_64
-            os: windows-latest
-            cli: x86_64-pc-windows-msvc
-            desktop: x86_64-pc-windows-msvc
-    runs-on: ${{ matrix.os }}
+        platform: [macos-aarch64, macos-x86_64]
+    runs-on: macos-15
+    environment: release-signing
     env:
       VERSION: ${{ needs.meta.outputs.version }}
       PLATFORM: ${{ matrix.platform }}
-      CLI_TARGET: ${{ matrix.cli }}
-      DESKTOP_TARGET: ${{ matrix.desktop }}
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
         with:
-          # Tags and history for `git describe` (the version string).
-          fetch-depth: 0
           persist-credentials: false
-      # No build cache: release binaries are built from a clean tree.
-      - name: Install toolchain from rust-toolchain.toml
-        run: |
-          rustup show active-toolchain || rustup toolchain install
-          rustup target add "$CLI_TARGET"
-          # Not the same target twice in one call: the downloads race.
-          if [ "$DESKTOP_TARGET" != "$CLI_TARGET" ]; then rustup target add "$DESKTOP_TARGET"; fi
-      - name: Install musl tools (Linux)
-        if: runner.os == 'Linux'
-        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends musl-tools
-      - name: Build
-        run: |
-          set -x
-          if [ "$CLI_TARGET" = "$DESKTOP_TARGET" ]; then
-            cargo build --release --locked --target "$CLI_TARGET" -p oxytalon -p oxytalon-desktop
-          else
-            cargo build --release --locked --target "$CLI_TARGET" -p oxytalon
-            cargo build --release --locked --target "$DESKTOP_TARGET" -p oxytalon-desktop
-          fi
-      - name: Third-party licences
-        run: |
-          python3 scripts/release/third_party.py "$RUNNER_TEMP/THIRD-PARTY-LICENSES.txt" \
-            "oxytalon=$CLI_TARGET" "oxytalon-desktop=$DESKTOP_TARGET"
-      - name: Package
-        run: |
-          exe=; case "$PLATFORM" in windows-*) exe=.exe ;; esac
-          THIRD_PARTY="$RUNNER_TEMP/THIRD-PARTY-LICENSES.txt" scripts/release/package.sh \
-            "$VERSION" "$PLATFORM" \
-            "target/$CLI_TARGET/release/oxytalon$exe" \
-            "target/$DESKTOP_TARGET/release/oxytalon-desktop$exe" dist
-          ls -l dist
-      - name: Smoke test (the packaged binaries)
-        run: |
-          mkdir -p smoke && cd smoke
-          case "$PLATFORM" in
-            windows-*) 7z x -bso0 ../dist/*.zip ;;
-            *) tar -xzf ../dist/*.tar.gz ;;
-          esac
-          cd oxytalon-*
-          run=; exe=
-          case "$PLATFORM" in
-            macos-x86_64)
-              # Run the x86_64 binaries under Rosetta 2 on the arm64 runner.
-              arch -x86_64 /usr/bin/true 2>/dev/null \
-                || sudo softwareupdate --install-rosetta --agree-to-license
-              run="arch -x86_64" ;;
-            windows-*) exe=.exe ;;
-          esac
-          cli="./oxytalon$exe"; desktop="./oxytalon-desktop$exe"
-          case "$PLATFORM" in macos-*) desktop=./OxyTalon.app/Contents/MacOS/oxytalon-desktop ;; esac
-          out="$GITHUB_WORKSPACE/smoke-$PLATFORM.txt"
-          {
-            echo "## $PLATFORM ($RUNNER_OS $RUNNER_ARCH, $ImageOS)"
-            for f in "$cli" "$desktop"; do
-              if command -v file >/dev/null; then file -b "$f"; fi
-            done
-            case "$PLATFORM" in
-              linux-*) echo "ldd oxytalon-desktop:"; ldd "$desktop" ;;
-              macos-*) otool -L "$desktop"; codesign -dv ./OxyTalon.app 2>&1 | grep -E '^(Identifier|Signature|Format)' || true
-                codesign --verify --deep --strict ./OxyTalon.app && echo "codesign --verify --deep --strict: ok" ;;
-            esac
-            set -x
-            $run "$cli" --version
-            $run "$cli" --help | sed -n 1,3p
-            $run "$desktop" --version
-            $run "$desktop" --help
-            # The daemon works: create a project, start it, stop it. Control
-            # channel only (Unix socket or named pipe); no proxy, no ports.
-            project="$RUNNER_TEMP/smoke-project"
-            $run "$cli" --json --project "$project" init
-            $run "$cli" --json --project "$project" status
-            $run "$cli" --json --project "$project" stop
-            set +x
-          } 2>&1 | tee "$out"   # pipefail (GitHub's bash default) keeps failures
-          # The desktop app printed its version (stdout works for the GUI
-          # subsystem build on Windows too).
-          grep -q "^oxytalon-desktop ${VERSION%%-*}" "$out"
-      - uses: actions/upload-artifact@v7
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          name: oxytalon-${{ matrix.platform }}
-          path: |
-            dist/*
-            smoke-*.txt
+          name: built-${{ matrix.platform }}
+          path: built
+      - name: Sign, notarize and package again
+        env:
+          MACOS_SIGN_IDENTITY: ${{ vars.MACOS_SIGN_IDENTITY }}
+          NOTARY_KEY_ID: ${{ vars.MACOS_NOTARY_KEY_ID }}
+          NOTARY_ISSUER_ID: ${{ vars.MACOS_NOTARY_ISSUER_ID }}
+          MACOS_SIGN_CERTIFICATE: ${{ secrets.MACOS_SIGN_CERTIFICATE }}
+          MACOS_SIGN_CERTIFICATE_PASSWORD: ${{ secrets.MACOS_SIGN_CERTIFICATE_PASSWORD }}
+          MACOS_NOTARY_KEY: ${{ secrets.MACOS_NOTARY_KEY }}
+        run: scripts/release/sign-macos.sh "$VERSION" "$PLATFORM" "built/oxytalon-$VERSION-$PLATFORM.tar.gz" signed
+      - name: Signatures and smoke test
+        run: scripts/release/smoke.sh "$VERSION" "$PLATFORM" "signed/oxytalon-$VERSION-$PLATFORM.tar.gz" signed
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: signed-${{ matrix.platform }}
+          path: signed/*
           if-no-files-found: error
 
-  checksums:
-    needs: [meta, build]
+  assemble:
+    # A signing job that was skipped is fine; one that failed is not.
+    if: >-
+      !cancelled() && needs.build.result == 'success'
+      && !contains(needs.*.result, 'failure')
+    needs: [meta, build, check-windows, sign-windows, sign-macos]
     runs-on: ubuntu-latest
     permissions:
       contents: read
-      # Build provenance attestations (Sigstore, no secrets).
+      # Attestations (Sigstore, no secrets).
       id-token: write
       attestations: write
+    env:
+      VERSION: ${{ needs.meta.outputs.version }}
     steps:
-      - uses: actions/download-artifact@v8
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
         with:
-          pattern: oxytalon-*
-          path: dl
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: built-*
+          path: built
           merge-multiple: true
-      - name: SHA256SUMS
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: signed-*
+          path: signed
+          merge-multiple: true
+      - name: SHA256SUMS, BUILDINFO.json and a summary
         run: |
-          # Each build artifact holds dist/<archive> and smoke-<platform>.txt.
           mkdir dist
-          find dl -type f \( -name 'oxytalon-*.tar.gz' -o -name 'oxytalon-*.zip' \) -exec mv {} dist/ \;
-          n=$(find dist -type f | wc -l)
-          [ "$n" -eq 5 ] || { echo "::error::expected 5 archives, found $n"; exit 1; }
+          mv built/oxytalon-* dist/
+          # A signed archive takes the place of the unsigned one.
+          if [ -d signed ]; then mv -v signed/oxytalon-* dist/; fi
+          python3 scripts/release/buildinfo.py merge dist/BUILDINFO.json built/buildinfo-*.json
+          for p in linux-x86_64 linux-aarch64 macos-aarch64 macos-x86_64 windows-x86_64; do
+            ext=tar.gz; case "$p" in windows-*) ext=zip ;; esac
+            for f in "dist/oxytalon-$VERSION-$p".{$ext,cdx.json}; do
+              [ -s "$f" ] || { echo "::error::$f is missing"; exit 1; }
+            done
+          done
+          [ "$(ls dist | wc -l)" -eq 11 ] || { echo "::error::unexpected files"; ls dist; exit 1; }
           cd dist
-          sha256sum oxytalon-* > SHA256SUMS
+          sha256sum -- * > ../SHA256SUMS && mv ../SHA256SUMS .
           cat SHA256SUMS
           {
             echo "### Artifacts"
@@ -212,25 +223,91 @@ jobs:
             for f in *; do echo "| $f | $(numfmt --to=iec-i --suffix=B "$(stat -c %s "$f")") ($(stat -c %s "$f") bytes) |"; done
             echo
             echo "### Smoke tests"
-            find ../dl -name 'smoke-*.txt' | sort | while read -r f; do echo '```'; cat "$f"; echo '```'; done
+            for f in ../built/smoke-*.txt; do echo '```'; cat "$f"; echo '```'; done
           } >> "$GITHUB_STEP_SUMMARY"
-      - uses: actions/attest-build-provenance@v4
+      - uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
         with:
-          subject-path: dist/oxytalon-*
-      - uses: actions/upload-artifact@v7
+          subject-path: dist/*
+      - uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-path: dist/oxytalon-*-linux-x86_64.tar.gz
+          sbom-path: dist/oxytalon-${{ needs.meta.outputs.version }}-linux-x86_64.cdx.json
+      - uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-path: dist/oxytalon-*-linux-aarch64.tar.gz
+          sbom-path: dist/oxytalon-${{ needs.meta.outputs.version }}-linux-aarch64.cdx.json
+      - uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-path: dist/oxytalon-*-macos-aarch64.tar.gz
+          sbom-path: dist/oxytalon-${{ needs.meta.outputs.version }}-macos-aarch64.cdx.json
+      - uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-path: dist/oxytalon-*-macos-x86_64.tar.gz
+          sbom-path: dist/oxytalon-${{ needs.meta.outputs.version }}-macos-x86_64.cdx.json
+      - uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-path: dist/oxytalon-*-windows-x86_64.zip
+          sbom-path: dist/oxytalon-${{ needs.meta.outputs.version }}-windows-x86_64.cdx.json
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: release-${{ needs.meta.outputs.version }}
           path: dist/*
           if-no-files-found: error
 
+  compare:
+    if: "!cancelled() && needs.assemble.result == 'success' && needs.rebuild.result == 'success'"
+    needs: [meta, assemble, rebuild]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: release-${{ needs.meta.outputs.version }}
+          path: dist
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: rebuilt-*
+          path: rebuilt
+          merge-multiple: true
+      - run: python3 scripts/release/buildinfo.py compare dist/BUILDINFO.json rebuilt/buildinfo-*.json | tee -a "$GITHUB_STEP_SUMMARY"
+
+  # What a user does, before there is anything to download: nothing is
+  # published whose checksums or attestations do not hold.
+  verify:
+    if: "!cancelled() && needs.assemble.result == 'success'"
+    needs: [meta, assemble]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      attestations: read
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: release-${{ needs.meta.outputs.version }}
+          path: dist
+      - name: Verify checksums, provenance and SBOMs
+        env:
+          GH_TOKEN: ${{ github.token }}
+          OXYTALON_REF: ${{ github.ref }}
+          OXYTALON_COMMIT: ${{ github.sha }}
+          VERSION: ${{ needs.meta.outputs.version }}
+        run: scripts/release/verify.sh "v$VERSION" dist | tee -a "$GITHUB_STEP_SUMMARY"
+
   publish:
-    if: github.ref_type == 'tag'
-    needs: [meta, checksums]
+    if: "!cancelled() && needs.verify.result == 'success' && github.ref_type == 'tag'"
+    needs: [meta, verify]
     runs-on: ubuntu-latest
     permissions:
       contents: write
+      # Start verify-release.yml.
+      actions: write
     steps:
-      - uses: actions/download-artifact@v8
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: release-${{ needs.meta.outputs.version }}
           path: dist
@@ -238,15 +315,21 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ github.ref_name }}
+          BRANCH: ${{ github.event.repository.default_branch }}
         run: |
           # Publishing a release on GitHub's Releases page creates the tag,
           # which starts this workflow: add the files to that release
           # instead of making a second, draft one. Drafts count too.
-          id=$(gh api --paginate "repos/$GITHUB_REPOSITORY/releases" \
-            --jq ".[] | select(.tag_name == \"$TAG\") | .id" | head -n1)
+          read -r id draft < <(gh api --paginate "repos/$GITHUB_REPOSITORY/releases" \
+            --jq ".[] | select(.tag_name == \"$TAG\") | \"\(.id) \(.draft)\"" | head -n1) || true
           if [ -n "$id" ]; then
             echo "Release $id exists for $TAG: uploading to it."
             gh release upload "$TAG" dist/* --repo "$GITHUB_REPOSITORY" --clobber
+            # It was published before it had files, so nothing has verified
+            # them yet. A draft is verified when it is published.
+            if [ "$draft" = false ]; then
+              gh workflow run verify-release.yml --repo "$GITHUB_REPOSITORY" --ref "$BRANCH" -f tag="$TAG"
+            fi
           else
             gh release create "$TAG" dist/* \
               --repo "$GITHUB_REPOSITORY" \

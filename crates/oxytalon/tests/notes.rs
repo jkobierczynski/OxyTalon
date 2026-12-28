@@ -126,7 +126,15 @@ fn steps(p: &Path) {
     assert_eq!(count(&["notes", "list", "--folder", "other"]), 0);
     fails(&["notes", "list", "--on", "job:1"]);
 
+    let login = ok(&["notes", "add", "Login", "--text", "password: hunter2"]);
     let (_, md) = oxy(p, &["notes", "export", "--out", "-"]);
+    assert!(
+        !md.contains("hunter2") && md.contains("[redacted, 7"),
+        "{md}"
+    );
+    let all = ["notes", "export", "--out", "-", "--include-credentials"];
+    assert!(oxy(p, &all).1.contains("password: hunter2"));
+    ok(&["notes", "rm", &login["id"].to_string()]);
     assert!(
         md.contains("## Roles") && md.contains("(replay #1: one)"),
         "{md}"

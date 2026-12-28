@@ -6,6 +6,8 @@ edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 publish.workspace = true
+# One test program for every file in tests/: see tests/all.rs.
+autotests = false
 
 [dependencies]
 base64.workspace = true
@@ -31,6 +33,7 @@ oxytalon-net.workspace = true
 oxytalon-oast.workspace = true
 oxytalon-proxy.workspace = true
 oxytalon-replay.workspace = true
+oxytalon-accounts.workspace = true
 oxytalon-active.workspace = true
 oxytalon-auth.workspace = true
 oxytalon-smuggle.workspace = true
@@ -58,6 +61,12 @@ tracing.workspace = true
 [target.'cfg(windows)'.dependencies]
 oxytalon-winsec.workspace = true
 
+[target.'cfg(target_os = "macos")'.dependencies]
+security-framework.workspace = true
+
+[target.'cfg(target_os = "linux")'.dependencies]
+zbus.workspace = true
+
 [dev-dependencies]
 bytes.workspace = true
 hex.workspace = true
@@ -73,6 +82,9 @@ rusqlite.workspace = true
 rustls.workspace = true
 tempfile.workspace = true
 tokio-rustls.workspace = true
+
+[[test]]
+name = "all"
 
 [lints]
 workspace = true

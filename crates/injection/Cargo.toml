@@ -1,0 +1,17 @@
+[package]
+name = "oxytalon-injection"
+description = "OxyTalon search for text that reads as orders to an AI, also encoded, disguised or inside documents (no I/O)"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+oxytalon-model.workspace = true
+base64.workspace = true
+flate2.workspace = true
+regex.workspace = true
+
+[lints]
+workspace = true

@@ -70,7 +70,14 @@ pub(super) async fn call(ctx: &Ctx, name: &str, a: &Args<'_>) -> Option<R> {
 /// A file's bytes and its real path, links followed. The daemon decides on
 /// that path whether the agent may have the file, so nothing about its
 /// contents may be said here.
-fn read_file(p: &str) -> Result<(Vec<u8>, String), ToolError> {
+fn read_file(ctx: &Ctx, p: &str) -> Result<(Vec<u8>, String), ToolError> {
+    if !ctx.local_files {
+        return Err(ToolError::invalid(
+            "this server cannot open your files: read the file yourself and give its text as \
+             content (a Postman environment's values cannot be given here; put them in the \
+             collection's variables)",
+        ));
+    }
     let fail = |e: std::io::Error| ToolError::invalid(format!("{p}: {e}"));
     let real = std::fs::canonicalize(p).map_err(fail)?;
     let meta = std::fs::metadata(&real).map_err(fail)?;
@@ -94,7 +101,7 @@ async fn import(ctx: &Ctx, a: &Args<'_>) -> R {
             return Err(ToolError::invalid("give path or content, not both"));
         }
         (Some(p), None) => {
-            let (data, real) = read_file(&p)?;
+            let (data, real) = read_file(ctx, &p)?;
             let name = std::path::Path::new(&p)
                 .file_name()
                 .map(|n| n.to_string_lossy().into_owned())
@@ -107,7 +114,7 @@ async fn import(ctx: &Ctx, a: &Args<'_>) -> R {
     };
     let env = match a.str("env_path")? {
         Some(p) => {
-            let (data, real) = read_file(&p)?;
+            let (data, real) = read_file(ctx, &p)?;
             files.push(real);
             data
         }

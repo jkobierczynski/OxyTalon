@@ -28,15 +28,19 @@ jobs:
         os: [ubuntu-latest, macos-latest, windows-latest]
     runs-on: ${{ matrix.os }}
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
       - name: Install toolchain from rust-toolchain.toml
         run: rustup show active-toolchain || rustup toolchain install
-      - uses: Swatinem/rust-cache@v2
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       - run: cargo fmt --all -- --check
       # Tests for the ZAP drift script (fake upstream, no network).
       - name: ZAP drift script tests (Linux)
         if: runner.os == 'Linux'
         run: python3 scripts/test_zap_drift.py
+      # Archives, build records and the check of a release (no network, no build).
+      - name: Release script tests (Linux)
+        if: runner.os == 'Linux'
+        run: python3 scripts/test_release.py
       - run: cargo clippy --all-targets --locked -- -D warnings
       # The remote-daemon test (crates/oxytalon/tests/remote.rs) runs a
       # throwaway sshd on a random loopback port; make sure there is one.
@@ -48,10 +52,80 @@ jobs:
           fi
           /usr/sbin/sshd -V 2>&1 || true
           ssh -V
-      - run: cargo test --locked
+      # `oxytalon browser --isolated` (crates/oxytalon/tests/isolated_browser.rs)
+      # needs bubblewrap, and on Ubuntu the AppArmor profile that
+      # docs/FEATURES.md, "Isolated browser", gives.
+      - name: Install bubblewrap (Linux)
+        if: runner.os == 'Linux'
+        run: |
+          if [ ! -x /usr/bin/bwrap ]; then
+            sudo apt-get update && sudo apt-get install -y --no-install-recommends bubblewrap
+          fi
+          printf '%s\n' 'abi <abi/4.0>,' 'include <tunables/global>' \
+            'profile bwrap /usr/bin/bwrap flags=(unconfined) {' '  userns,' '}' |
+            sudo tee /etc/apparmor.d/bwrap
+          sudo apparmor_parser -r /etc/apparmor.d/bwrap
+      # Every test makes projects, whose databases wait for the disk at each
+      # commit, so they go on the runner's second disk, not the system one.
+      - name: Temporary files on the second disk (Windows)
+        if: runner.os == 'Windows'
+        shell: bash
+        run: |
+          mkdir -p /d/t
+          echo 'TMP=D:\t' >> "$GITHUB_ENV"
+          echo 'TEMP=D:\t' >> "$GITHUB_ENV"
+      # An account of its own for the tests that act as an AI agent with a
+      # shell (crates/oxytalon/tests/accounts.rs): an ordinary one, thrown
+      # away with the runner.
+      - name: An account for the agent (Linux)
+        if: runner.os == 'Linux'
+        run: sudo useradd --create-home oxyagent
+      - name: An account for the agent (macOS)
+        if: runner.os == 'macOS'
+        run: sudo sysadminctl -addUser oxyagent -password "$(uuidgen)"
+      - name: An account for the agent (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $password = "Aa1!" + [guid]::NewGuid()
+          Write-Output "::add-mask::$password"
+          New-LocalUser oxyagent -Password (ConvertTo-SecureString $password -AsPlainText -Force) | Out-Null
+          Add-LocalGroupMember -SID S-1-5-32-545 -Member oxyagent
+          "OXYTALON_AGENT_PASSWORD=$password" >> $env:GITHUB_ENV
+      # A rule for an account counts only while the firewall is on.
+      - name: The firewall on (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: Set-NetFirewallProfile -Profile Domain,Private,Public -Enabled True
+      # Two programs hold most of the tests: go on after a failure in one, so
+      # that a single run shows every failure.
+      - run: cargo test --locked --no-fail-fast
         env:
+          # Most of the time tests wait for timers, sockets and browsers, not
+          # for a processor, so twice the runner's cores run at once
+          # (four, and three on macOS).
+          RUST_TEST_THREADS: ${{ runner.os == 'macOS' && '6' || '8' }}
           # The managed-browser test must run (Chrome is preinstalled on
           # GitHub's runners), not skip.
           OXYTALON_REQUIRE_BROWSER: "1"
+          OXYTALON_AGENT_ACCOUNT: oxyagent
+          # Made and removed by the test of `accounts setup`.
+          OXYTALON_SETUP_ACCOUNT: oxysetup
+          OXYTALON_REQUIRE_AGENT_ACCOUNT: "1"
           # The remote-daemon test over a real sshd must run on Linux.
+          OXYTALON_REQUIRE_ISOLATION: ${{ runner.os == 'Linux' && '1' || '' }}
           OXYTALON_REQUIRE_SSHD: ${{ runner.os == 'Linux' && '1' || '' }}
+          # The account's real keychain (crates/core/src/keychain.rs), with
+          # entries of the test's own. Linux has none without a session: below.
+          OXYTALON_REQUIRE_KEYCHAIN: ${{ runner.os != 'Linux' && '1' || '' }}
+      # The same programs again, so nothing is built twice.
+      - name: Test with a real keyring (Linux)
+        if: runner.os == 'Linux'
+        env:
+          OXYTALON_REQUIRE_KEYCHAIN: "1"
+        run: |
+          sudo apt-get install -y --no-install-recommends gnome-keyring dbus-daemon ||
+            { sudo apt-get update && sudo apt-get install -y --no-install-recommends gnome-keyring dbus-daemon; }
+          dbus-run-session -- bash -c '
+            echo -n "for this run" | gnome-keyring-daemon --unlock --components=secrets
+            cargo test --locked --lib keychain::'

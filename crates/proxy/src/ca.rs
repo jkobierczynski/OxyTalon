@@ -1,15 +1,17 @@
 //! The per-project certificate authority.
 //!
 //! Each project gets its own CA, so trusting one engagement's CA in a managed
-//! browser never lets another engagement intercept. The CA lives in
-//! `<project>/ca/`: `ca.pem` (certificate, safe to export), `ca.key.pem`
-//! (private key, owner-only permissions), `ca.name` (the subject, for
-//! people), `ca.source` (`generated` or `imported`; absent = generated) and
-//! `leaf.key.pem` (the leaf key, owner-only). Leaves are issued under the
-//! subject and key identifier read from `ca.pem`, so an imported CA works the
-//! same as a generated one. Importing or regenerating writes the new files
-//! to `ca/next/` first and then renames them into place, the certificate
-//! last; a load finishes a swap a crash interrupted.
+//! browser never lets another engagement intercept. The engine keeps it in
+//! the project's database, the keys encrypted ([`CaParts`]). Leaves are
+//! issued under the subject and key identifier read from the certificate, so
+//! an imported CA works the same as a generated one.
+//!
+//! Older versions kept it in `<project>/ca/`, which is still read here
+//! ([`CertificateAuthority::from_files`]): `ca.pem` (certificate),
+//! `ca.key.pem` and `leaf.key.pem` (owner-only), `ca.name` (the subject, for
+//! people) and `ca.source` (`generated` or `imported`; absent = generated).
+//! They replaced a CA by way of `ca/next/`; a load finishes a swap a crash
+//! interrupted.
 //!
 //! Leaf certificates are minted on demand for each host and cached. All leaves
 //! share one key pair, kept per project: key generation is the expensive step,
@@ -41,8 +43,17 @@ const LEAF_CACHE_MAX: usize = 4096;
 const LEAF_DAYS: i64 = 365;
 const CA_YEARS: i32 = 10;
 
+/// A CA as it is stored. Not `Debug`: it holds the private keys.
+#[derive(Clone, PartialEq, Eq)]
+pub struct CaParts {
+    pub cert_pem: String,
+    /// PKCS#8 PEM, as is the leaf key.
+    pub key_pem: String,
+    pub leaf_key_pem: String,
+    pub imported: bool,
+}
+
 pub struct CertificateAuthority {
-    dir: PathBuf,
     cert_pem: String,
     cert_der: CertificateDer<'static>,
     issuer: Issuer<'static, KeyPair>,
@@ -107,36 +118,52 @@ fn tls(e: impl std::fmt::Display) -> Error {
 }
 
 impl CertificateAuthority {
-    /// Load the project's CA, creating it on first use.
+    /// Load a CA kept in `<project>/ca/`, creating it on first use.
     pub fn load_or_create(project: &Path) -> Result<Self, Error> {
+        if let Some(ca) = Self::from_files(project)? {
+            return Ok(ca);
+        }
+        create(&project.join("ca"))?;
+        Self::from_files(project)?.ok_or_else(|| Error::internal("the CA just made is not there"))
+    }
+
+    /// The CA kept in `<project>/ca/`, if there is one.
+    pub fn from_files(project: &Path) -> Result<Option<Self>, Error> {
         let dir = project.join("ca");
         finish_swap(&dir)?;
         let (cert_path, key_path, _) = paths(&dir);
         if !key_path.exists() {
-            create(&dir)?;
+            return Ok(None);
         }
-        let key_pem = std::fs::read_to_string(&key_path).map_err(|e| io(&key_path, e))?;
-        let cert_pem = std::fs::read_to_string(&cert_path).map_err(|e| io(&cert_path, e))?;
-        let key = KeyPair::from_pem(&key_pem).map_err(tls)?;
-        let cert_der =
-            CertificateDer::from_pem_slice(cert_pem.as_bytes()).map_err(|e| io(&cert_path, e))?;
+        let read = |p: &Path| std::fs::read_to_string(p).map_err(|e| io(p, e));
+        Self::from_parts(&CaParts {
+            cert_pem: read(&cert_path)?,
+            key_pem: read(&key_path)?,
+            leaf_key_pem: load_or_create_leaf_key(&dir)?.serialize_pem(),
+            imported: std::fs::read_to_string(dir.join(SOURCE_FILE))
+                .is_ok_and(|s| s.trim() == "imported"),
+        })
+        .map(Some)
+        .map_err(|e| Error::new(e.code, format!("{}: {}", dir.display(), e.message)))
+    }
+
+    /// The CA whoever stores it was given by [`Self::parts`].
+    pub fn from_parts(parts: &CaParts) -> Result<Self, Error> {
+        let key = KeyPair::from_pem(&parts.key_pem).map_err(tls)?;
+        let cert_der = CertificateDer::from_pem_slice(parts.cert_pem.as_bytes())
+            .map_err(|e| Error::internal(format!("the CA certificate: {e}")))?;
         let parsed = ca_der::parse_cert(cert_der.as_ref())?;
         if !key_matches(&parsed, &key)? {
-            return Err(Error::internal(format!(
-                "{}: the CA key does not belong to the CA certificate",
-                key_path.display()
-            )));
+            return Err(Error::internal(
+                "the CA key does not belong to the CA certificate",
+            ));
         }
         let ca_has_ski = parsed.ski.is_some();
         let issuer = Issuer::new(issuer_params(&parsed), key);
-        let imported = std::fs::read_to_string(dir.join(SOURCE_FILE))
-            .map(|s| s.trim() == "imported")
-            .unwrap_or(false);
-        let leaf_key = load_or_create_leaf_key(&dir)?;
+        let leaf_key = KeyPair::from_pem(&parts.leaf_key_pem).map_err(tls)?;
         let leaf_key_der = PrivatePkcs8KeyDer::from(leaf_key.serialize_der());
         Ok(Self {
-            dir,
-            cert_pem,
+            cert_pem: parts.cert_pem.clone(),
             cert_der,
             issuer,
             ca_has_ski,
@@ -144,7 +171,7 @@ impl CertificateAuthority {
                 subject: parsed.subject_text,
                 not_before: parsed.not_before,
                 not_after: parsed.not_after,
-                imported,
+                imported: parts.imported,
             },
             leaf_key,
             leaf_key_der,
@@ -152,22 +179,31 @@ impl CertificateAuthority {
         })
     }
 
-    /// Throw away the project CA and the leaf key and make new ones.
-    /// Clients that trusted the old CA (or the old leaf key, like a running
-    /// managed browser) must be given the new one.
-    pub fn regenerate(project: &Path) -> Result<Self, Error> {
-        let dir = project.join("ca");
-        let stage = begin_swap(&dir)?;
-        let (cert, key, name) = generate()?;
-        stage_files(&stage, &cert, &key.serialize_pem(), &name, "generated")?;
-        commit_swap(&dir, &stage)?;
-        tracing::info!(%name, "regenerated project CA");
-        Self::load_or_create(project)
+    /// What to store of this CA. **Two of the parts are private keys.**
+    pub fn parts(&self) -> CaParts {
+        CaParts {
+            cert_pem: self.cert_pem.clone(),
+            key_pem: self.key_pem(),
+            leaf_key_pem: self.leaf_key.serialize_pem(),
+            imported: self.info.imported,
+        }
     }
 
-    /// Use an existing CA certificate and its PKCS#8 private key (both PEM)
-    /// instead of the project's own. The leaf key is replaced too.
-    pub fn import(project: &Path, cert_pem: &str, key_pem: &str) -> Result<Self, Error> {
+    /// A new CA with a new leaf key, stored nowhere yet.
+    pub fn create() -> Result<Self, Error> {
+        let (cert_pem, key, name) = generate()?;
+        tracing::info!(%name, "created project CA");
+        Self::from_parts(&CaParts {
+            cert_pem,
+            key_pem: key.serialize_pem(),
+            leaf_key_pem: KeyPair::generate().map_err(tls)?.serialize_pem(),
+            imported: false,
+        })
+    }
+
+    /// A CA from an existing certificate and its PKCS#8 private key (both
+    /// PEM), with a new leaf key, stored nowhere yet.
+    pub fn from_outside(cert_pem: &str, key_pem: &str) -> Result<Self, Error> {
         let cert_der = CertificateDer::from_pem_slice(cert_pem.as_bytes())
             .map_err(|_| Error::invalid("no PEM CERTIFICATE block found in the certificate"))?;
         let key = KeyPair::from_pem(key_pem).map_err(|e| {
@@ -219,19 +255,33 @@ impl CertificateAuthority {
         let issuer = Issuer::new(issuer_params(&parsed), key);
         let probe = KeyPair::generate().map_err(tls)?;
         mint_with(&issuer, parsed.ski.is_some(), &probe, "oxytalon.test")?;
-        let normalized = pem_cert(cert_der.as_ref());
+        Self::from_parts(&CaParts {
+            cert_pem: pem_cert(cert_der.as_ref()),
+            key_pem: issuer.key().serialize_pem(),
+            leaf_key_pem: probe.serialize_pem(),
+            imported: true,
+        })
+    }
+
+    /// Replace the CA in `<project>/ca/`, and its leaf key, with new ones.
+    /// Clients that trusted the old CA (or the old leaf key, like a running
+    /// managed browser) must be given the new one.
+    pub fn regenerate(project: &Path) -> Result<Self, Error> {
+        Self::create()?.replace_files(project)
+    }
+
+    /// Replace the CA in `<project>/ca/` with one of
+    /// [`Self::from_outside`].
+    pub fn import(project: &Path, cert_pem: &str, key_pem: &str) -> Result<Self, Error> {
+        Self::from_outside(cert_pem, key_pem)?.replace_files(project)
+    }
+
+    fn replace_files(self, project: &Path) -> Result<Self, Error> {
         let dir = project.join("ca");
         let stage = begin_swap(&dir)?;
-        stage_files(
-            &stage,
-            &normalized,
-            &issuer.key().serialize_pem(),
-            &parsed.subject_text,
-            "imported",
-        )?;
+        stage_files(&stage, &self)?;
         commit_swap(&dir, &stage)?;
-        tracing::info!(subject = %parsed.subject_text, "imported project CA");
-        Self::load_or_create(project)
+        Ok(self)
     }
 
     /// The CA certificate in PEM form, for installing in a browser or client.
@@ -246,10 +296,6 @@ impl CertificateAuthority {
     /// The CA private key (PKCS#8 PEM). Only for a person exporting it.
     pub fn key_pem(&self) -> String {
         self.issuer.key().serialize_pem()
-    }
-
-    pub fn dir(&self) -> &Path {
-        &self.dir
     }
 
     /// SHA-256 of the DER CA certificate.
@@ -503,19 +549,22 @@ fn begin_swap(dir: &Path) -> Result<PathBuf, Error> {
     Ok(stage)
 }
 
-fn stage_files(
-    stage: &Path,
-    cert_pem: &str,
-    key_pem: &str,
-    name: &str,
-    source: &str,
-) -> Result<(), Error> {
-    let leaf = KeyPair::generate().map_err(tls)?;
-    write_private(&stage.join("leaf.key.pem"), leaf.serialize_pem().as_bytes())?;
-    write_private(&stage.join("ca.key.pem"), key_pem.as_bytes())?;
-    write_private(&stage.join("ca.name"), name.as_bytes())?;
-    write_private(&stage.join(SOURCE_FILE), source.as_bytes())?;
-    write_private(&stage.join("ca.pem"), cert_pem.as_bytes())?;
+fn stage_files(stage: &Path, ca: &CertificateAuthority) -> Result<(), Error> {
+    let parts = ca.parts();
+    let source = if parts.imported {
+        "imported"
+    } else {
+        "generated"
+    };
+    for (name, text) in [
+        ("leaf.key.pem", parts.leaf_key_pem.as_str()),
+        ("ca.key.pem", &parts.key_pem),
+        ("ca.name", &ca.info.subject),
+        (SOURCE_FILE, source),
+        ("ca.pem", &parts.cert_pem),
+    ] {
+        write_private(&stage.join(name), text.as_bytes())?;
+    }
     // Everything is on disk: from here on a crash finishes the swap at the
     // next load instead of leaving a key and certificate that differ.
     write_private(&stage.join(STAGE_DONE), b"")
@@ -542,6 +591,49 @@ fn finish_swap(dir: &Path) -> Result<(), Error> {
         commit_swap(dir, &stage)
     } else {
         std::fs::remove_dir_all(&stage).map_err(|e| io(&stage, e))
+    }
+}
+
+/// The files with a private key in `<project>/ca/`.
+pub const KEY_FILES: [&str; 2] = ["ca.key.pem", "leaf.key.pem"];
+
+/// Remove what [`CertificateAuthority::from_files`] reads, once it is stored
+/// elsewhere. The keys are overwritten first. What this cannot reach are
+/// copies a file system, a disk or a backup made.
+pub fn remove_files(project: &Path) -> Result<(), Error> {
+    let dir = project.join("ca");
+    let stage = dir.join(STAGE_DIR);
+    for d in [&stage, &dir] {
+        for name in SWAP_FILES.into_iter().chain([STAGE_DONE]) {
+            remove_file(&d.join(name), KEY_FILES.contains(&name))?;
+        }
+        // Only when nothing else is in it.
+        let _ = std::fs::remove_dir(d);
+    }
+    Ok(())
+}
+
+/// Remove a file, if it is there.
+pub fn remove_file(path: &Path, overwrite: bool) -> Result<(), Error> {
+    use std::io::Write;
+    let gone = |e: &std::io::Error| e.kind() == std::io::ErrorKind::NotFound;
+    if overwrite {
+        let wiped = std::fs::OpenOptions::new()
+            .write(true)
+            .open(path)
+            .and_then(|mut f| {
+                let len = usize::try_from(f.metadata()?.len()).unwrap_or(0);
+                f.write_all(&vec![0; len])?;
+                f.sync_all()
+            });
+        match wiped {
+            Err(e) if !gone(&e) => return Err(io(path, e)),
+            _ => {}
+        }
+    }
+    match std::fs::remove_file(path) {
+        Err(e) if !gone(&e) => Err(io(path, e)),
+        _ => Ok(()),
     }
 }
 
@@ -888,13 +980,38 @@ mod tests {
         assert!(!stage.exists());
         // Complete but cut off after the first rename: finished.
         let stage = begin_swap(&ca_dir).unwrap();
-        let (cert, key, name) = generate().unwrap();
-        stage_files(&stage, &cert, &key.serialize_pem(), &name, "generated").unwrap();
+        let next = CertificateAuthority::create().unwrap();
+        stage_files(&stage, &next).unwrap();
         std::fs::rename(stage.join("leaf.key.pem"), ca_dir.join("leaf.key.pem")).unwrap();
         let new = CertificateAuthority::load_or_create(dir.path()).unwrap();
-        assert_eq!(new.cert_pem(), cert);
+        assert_eq!(new.cert_pem(), next.cert_pem());
         assert_ne!(new.leaf_spki_sha256(), old.leaf_spki_sha256());
         verifies(&new, "example.com").unwrap();
+    }
+
+    #[test]
+    fn a_ca_moves_out_of_its_files_and_stays_the_same() {
+        let dir = tempfile::tempdir().unwrap();
+        assert!(
+            CertificateAuthority::from_files(dir.path())
+                .unwrap()
+                .is_none()
+        );
+        let ca = CertificateAuthority::load_or_create(dir.path()).unwrap();
+        // A swap that never completed holds a key too.
+        let stage = begin_swap(&dir.path().join("ca")).unwrap();
+        std::fs::write(stage.join("ca.key.pem"), "key").unwrap();
+        remove_files(dir.path()).unwrap();
+        assert!(!dir.path().join("ca").exists());
+        remove_files(dir.path()).unwrap();
+        let back = CertificateAuthority::from_parts(&ca.parts()).unwrap();
+        assert_eq!(back.info(), ca.info());
+        assert!(back.parts() == ca.parts());
+        verifies(&back, "example.com").unwrap();
+        // Another CA's key does not pass for this one's.
+        let mut mixed = ca.parts();
+        mixed.key_pem = CertificateAuthority::create().unwrap().key_pem();
+        assert!(CertificateAuthority::from_parts(&mixed).is_err());
     }
 
     #[test]

@@ -409,6 +409,16 @@ service OxyTalon {
   // The kill switch: refuse every agent call and reject everything pending.
   rpc StopAgents(StopAgentsRequest) returns (AgentPolicy);
   rpc ResumeAgents(ResumeAgentsRequest) returns (AgentPolicy);
+  // Other accounts of the daemon's machine that may use this project, each
+  // through an entrance of its own where the operating system says who is
+  // calling (setting access.accounts). Changing the list is for people,
+  // audited access.account.allow and access.account.remove.
+  rpc ListAccounts(ListAccountsRequest) returns (Accounts);
+  rpc AllowAccount(AllowAccountRequest) returns (Account);
+  // Ends the account's open connections too.
+  rpc RemoveAccount(RemoveAccountRequest) returns (Account);
+  // Which hosts its programs may reach through the daemon. For people only.
+  rpc ChangeAccountHosts(ChangeAccountHostsRequest) returns (Account);
   // Newest first; request bytes are left out (see GetApproval).
   rpc ListApprovals(ListApprovalsRequest) returns (ListApprovalsReply);
   rpc GetApproval(GetApprovalRequest) returns (Approval);
@@ -528,6 +538,30 @@ service OxyTalon {
   // sent or stored). JSON {"flow"? | "request" (base64), "response"?,
   // "location"?, "only"?, "panes"? (a draft), "include_empty"?}.
   rpc RunMessagePanes(PanesJsonRequest) returns (OrganizerJsonReply);
+
+  // Every secret the project stores, by name and never with its value:
+  // {"secrets": [{id, kind, owner, name, owner_name, what, set_ms,
+  // used_ms, expires_ms, keep}], "key": {state, holder, place, problem}}.
+  // `keep` says why one cannot be forgotten; `key` is as in KeyStatus.
+  rpc ListSecrets(SecretsJsonRequest) returns (OrganizerJsonReply);
+  // Forget {"ids": [...]}, every one of a {"kind"}, or {"all": true};
+  // {"dry_run": true} changes nothing. Person-only, audited by name. Replies
+  // {"forgotten": [id], "kept": [{id, why}], "dry_run"}.
+  rpc ForgetSecrets(SecretsJsonRequest) returns (OrganizerJsonReply);
+  // {}: ask the keychain for the key of the stored secrets, and let it ask
+  // the person, whose answer this waits for (at most two minutes). The
+  // question appears on the daemon's host. {"passphrase"}: open a key that is
+  // kept under one (KeyStatus.needs_passphrase). Person-only, audited without
+  // the passphrase.
+  rpc OpenSecretKey(SecretsJsonRequest) returns (OrganizerJsonReply);
+  // Keep that key somewhere else: {"holder": "keychain" | "key-file"}, or
+  // {"holder": "passphrase", "passphrase"}. The project gets a new key and
+  // every secret is encrypted again. Person-only, audited. Both reply with
+  // the key's status, as ListSecrets has it under "key".
+  rpc MoveSecretKey(SecretsJsonRequest) returns (OrganizerJsonReply);
+  // {}: a new key where it is now, and every secret encrypted with it.
+  // Person-only, audited. Replies {"secrets": n, "damaged": [id], "key"}.
+  rpc RotateSecretKey(SecretsJsonRequest) returns (OrganizerJsonReply);
 
   // Pipes: saved external command-line tools a message or a selection is
   // run through, like Burp's Piper. {"allowed": bool, "tools": [...]}.
@@ -1313,6 +1347,21 @@ message SessionProfile {
   repeated string resign_hosts = 17;
   // The session check (unset: none).
   SessionCheck check = 18;
+  // Where an agent may send something of the profile that did not come
+  // from there, because a person sent it there or allowed it.
+  repeated SessionSent sent = 19;
+  // Why the rules, macros, check, cookies and variables cannot be read
+  // (empty: they can). They are left out then, and the profile is refused.
+  string locked = 20;
+}
+message SessionSent {
+  // `credential`, or a variable and where its value came from.
+  string what = 1;
+  // The site (its registered domain, or an address).
+  string to = 2;
+  // Who let it go: `user:NAME`, or `traffic` when the site had it already.
+  string by = 3;
+  int64 at_ms = 4;
 }
 // A request that tells whether a profile is still logged in, and the macro
 // that logs in again when it is not. It runs before every `every`-th
@@ -1399,6 +1448,8 @@ message UpdateSessionProfileRequest {
     SessionHosts set_resign_hosts = 15;
     SetSessionCheck set_check = 16;
     bool remove_check = 17;
+    // Empty `SessionProfile.sent`: a person is asked again.
+    bool forget_sent = 18;
   }
 }
 message RunSessionCheckRequest {
@@ -3133,6 +3184,25 @@ message StatusReply {
   // Set when the proxy is running.
   optional string proxy_listen = 7;
   LockState lock = 8;
+  KeyStatus keys = 9;
+}
+
+// The key that the project's stored secrets are encrypted with. Never the key
+// itself.
+message KeyStatus {
+  // `unused` (nothing is encrypted yet), `open` or `locked` (no stored secret
+  // can be read or added).
+  string state = 1;
+  // `keychain`, `key-file` or `passphrase`; while `unused`, the one that is tried first.
+  string holder = 2;
+  // Where the holder keeps its key, on the daemon's host; empty when unknown.
+  string place = 3;
+  // What is wrong and what to do; empty when nothing is.
+  string problem = 4;
+  // The keychain has a question for a person: OpenSecretKey lets it ask.
+  bool can_ask = 5;
+  // The key waits for a passphrase: OpenSecretKey takes it.
+  bool needs_passphrase = 6;
 }
 
 message LockStatusRequest {
@@ -3681,7 +3751,11 @@ message CaInfo {
   bool imported = 5;
   bytes leaf_spki_sha256 = 6;
 }
-message ExportCaKeyRequest {}
+message ExportCaKeyRequest {
+  // A person confirmed it: without this it is INVALID_ARGUMENT. Who has the
+  // key can read and change the traffic of every browser that trusts the CA.
+  bool confirm = 1;
+}
 message ExportCaKeyReply {
   string cert_pem = 1;
   string key_pem = 2;
@@ -3704,6 +3778,9 @@ message RecordBrowserLaunchRequest {
   uint32 pid = 5;
   // Whether the client is linked to it over a DevTools pipe.
   bool linked = 6;
+  // What isolates it from the client's machine ("bubblewrap"); empty for an
+  // ordinary managed browser.
+  string isolation = 7;
 }
 message RecordBrowserLaunchReply {}
 // One call of a call stack.
@@ -3831,11 +3908,21 @@ message QueryFlowsRequest {
   // List by id all the same and only fill FlowSummary.sort_key: for a
   // client that adds new flows to a sorted list.
   bool by_id = 7;
+  // Hide credentials (in URLs, headers, comments): for what is written to a
+  // terminal or a file.
+  bool hide_credentials = 8;
 }
 message QueryFlowsReply {
   repeated FlowSummary flows = 1;
   // Set when the page is full: pass it as after_id for the next page.
   optional int64 next_after_id = 2;
+  // Set when credentials were to be hidden.
+  optional HiddenCredentials hidden = 3;
+}
+message HiddenCredentials {
+  uint64 credentials = 1;
+  // What a person has to know, such as that stored secrets could not be read.
+  repeated string notes = 2;
 }
 // Text fields are cut to 2048 bytes; `truncated` says whether any was.
 message FlowSummary {
@@ -4001,6 +4088,9 @@ message GetFlowRequest {
   // Also return each body decoded (`FlowMessage.decoded_body`, sliced the
   // same way) and what was undone (`FlowMessage.decoding`).
   bool decoded = 4;
+  // Hide credentials. A body in a content coding is then given decoded, and
+  // offsets and lengths are those of what is left.
+  bool hide_credentials = 5;
 }
 message SearchFlowBodiesRequest {
   // Flows to search, in this order (at most 200).
@@ -4034,6 +4124,8 @@ message SearchFlowBodiesRequest {
   uint32 max_match_bytes = 13;
   // Also return this capture group of a regex match (0: none).
   uint32 group = 14;
+  // Hide credentials in what is returned. They are searched all the same.
+  bool hide_credentials = 15;
 }
 message BodyMatch {
   int64 flow_id = 1;
@@ -4069,6 +4161,8 @@ message SearchFlowBodiesReply {
   repeated FlowBodyHits flows = 5;
   // The filter selected more flows than max_flows.
   bool flows_limited = 6;
+  // Set when credentials were to be hidden.
+  optional HiddenCredentials hidden = 7;
 }
 message ReindexFlowsRequest {
   // Flows per call. 0 means 500; at most 5000.
@@ -4144,7 +4238,11 @@ message SiteNode {
   // A flow query selecting this node's flows (for QueryFlows).
   string query = 19;
 }
-message GetFlowReply { Flow flow = 1; }
+message GetFlowReply {
+  Flow flow = 1;
+  // Set when credentials were to be hidden.
+  optional HiddenCredentials hidden = 2;
+}
 message Flow {
   int64 id = 1;
   string origin = 2;
@@ -5342,6 +5440,8 @@ message OrganizerExportRequest { string spec_json = 1; }
 message OrganizerExportReply {
   string content = 1;
   uint64 items = 2;
+  // Set unless the spec's include_credentials asked for them.
+  optional HiddenCredentials hidden = 3;
 }
 message LoggerTimelineRequest { string filter_json = 1; }
 message LoggerTraceRequest {
@@ -5379,6 +5479,7 @@ message VulnJsonRequest { string json = 1; }
 message DomJsonRequest { string json = 1; }
 message PanesJsonRequest { string json = 1; }
 message PipesJsonRequest { string json = 1; }
+message SecretsJsonRequest { string json = 1; }
 
 message NotesJsonRequest { string json = 1; }
 message LoggerJsonRequest { string json = 1; }
@@ -5604,4 +5705,42 @@ message StartUploadScanRequest {
   optional string session_profile = 12;
   // Check and describe it (id 0, state "preview"); send nothing.
   bool dry_run = 13;
+}
+
+message ListAccountsRequest {}
+message AllowAccountRequest {
+  // A user account of the daemon's machine, not the daemon's own.
+  string account = 1;
+  // What it may be: "agent" (default) gets MCP only, under the agent policy.
+  string role = 2;
+  // Its name in flows and the audit log; default: the account's.
+  string name = 3;
+}
+message RemoveAccountRequest {
+  // The account's name or id.
+  string account = 1;
+}
+message Account {
+  string account = 1;
+  // User id, or SID on Windows.
+  string id = 2;
+  string role = 3;
+  string name = 4;
+  // Where the account connects (`oxytalon agent-connect ADDRESS`).
+  string address = 5;
+  uint32 connections = 6;
+  // Why there is no entrance; empty when there is one.
+  string problem = 7;
+  // What its programs may reach through the daemon: HOST:PORT.
+  repeated string hosts = 8;
+}
+message ChangeAccountHostsRequest {
+  // Its name or id.
+  string account = 1;
+  // HOST or *.SUFFIX, with :PORT where it is not 443.
+  repeated string add = 2;
+  repeated string remove = 3;
+}
+message Accounts {
+  repeated Account accounts = 1;
 }

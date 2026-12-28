@@ -8,6 +8,7 @@ use oxytalon_api::{Client, pb};
 use oxytalon_model::Error;
 use serde_json::{Value, json};
 
+use super::hidden::{Credentials, told_json};
 use super::{Output, clip, st};
 
 /// Which requests, in which columns.
@@ -87,6 +88,8 @@ pub(crate) struct ExportArgs {
     /// Rows at most (up to 100000).
     #[arg(long, default_value_t = 10_000)]
     max: usize,
+    #[command(flatten)]
+    credentials: Credentials,
 }
 
 #[derive(Subcommand)]
@@ -195,8 +198,10 @@ pub(crate) async fn export(a: ExportArgs, c: &mut Client, out: &Output) -> Resul
         "oldest_first": a.select.oldest_first,
         "format": match a.format { Format::Csv => "csv", Format::Jsonl => "jsonl" },
         "max": a.max,
+        "include_credentials": a.credentials.include,
     });
     let e = read(c.logger_export(req(&r)).await.map_err(st)?)?;
+    told_json(&e);
     let content = e["content"].as_str().unwrap_or_default();
     let complete = e["complete"] == true;
     if a.out.as_os_str() == "-" {

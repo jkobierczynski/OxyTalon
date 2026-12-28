@@ -16,6 +16,7 @@ use serde::Serialize;
 use tokio::sync::{broadcast, watch};
 
 pub mod access;
+pub mod accounts;
 pub mod active;
 mod active_forms;
 pub mod agent;
@@ -28,6 +29,7 @@ pub mod apis;
 pub mod auth;
 pub mod browser_crawl;
 pub mod browser_open;
+mod ca;
 mod code_parts;
 pub mod collab_everywhere;
 pub mod collaborator;
@@ -53,6 +55,7 @@ pub mod fuzz_run;
 pub mod graphql_scan;
 pub mod grpc;
 pub mod grpc_reflect;
+pub mod hide;
 pub mod highlight;
 mod hooks;
 pub mod import;
@@ -62,6 +65,9 @@ pub mod jschunk_fetch;
 pub mod jsmap_fetch;
 pub mod jsminer;
 pub mod jsunpack;
+#[doc(hidden)]
+pub mod keychain;
+pub mod keys;
 pub mod listeners;
 pub mod lock;
 mod lockwatch;
@@ -86,6 +92,7 @@ pub mod pipes;
 pub mod playbook;
 pub mod pools;
 pub mod presets;
+mod profile_sends;
 pub mod proxy;
 pub mod pwnfox;
 pub mod reflections;
@@ -100,6 +107,7 @@ pub mod scan;
 mod scan_verify;
 pub mod script;
 pub mod search;
+pub mod secrets;
 pub mod sequencer;
 pub mod session;
 pub mod smuggle;
@@ -176,12 +184,14 @@ pub fn init_project(
     choice: &modules::ModuleChoice,
     use_defaults: bool,
 ) -> Result<(PathBuf, Option<defaults::Applied>), Error> {
-    #[cfg(windows)]
     if !dir.join(PROJECT_MARKER).exists() {
         // Owner-only before anything is written into it.
         std::fs::create_dir_all(dir)
             .map_err(|e| Error::internal(format!("cannot create {}: {e}", dir.display())))?;
+        #[cfg(windows)]
         restrict_dir(dir)?;
+        #[cfg(unix)]
+        tighten_project(dir);
     }
     let mut store = Store::create(dir)?;
     modules::write_initial_choice(&mut store, choice)?;
@@ -397,6 +407,8 @@ pub struct Status {
     pub engagement: Option<EngagementInfo>,
     /// The proxy's listen address, when it is running.
     pub proxy_listen: Option<String>,
+    /// Who holds the key of the stored secrets, and whether it is there.
+    pub keys: keys::KeyStatus,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -558,6 +570,8 @@ pub struct Engine {
     events: broadcast::Sender<Event>,
     seq: AtomicU64,
     connector: Connector,
+    /// The key of the stored secrets (see [`keys`]).
+    keys: Arc<keys::ProjectVault>,
     /// The network settings the connector follows (see [`network`]).
     net_tx: watch::Sender<Arc<oxytalon_net::NetConfig>>,
     started_ms: i64,
@@ -614,6 +628,9 @@ pub struct Engine {
     workflow_triggers: Mutex<workflow_triggers::Runtime>,
     /// The Highlighter's rules, compiled.
     highlight: Mutex<Arc<highlight::LiveRules>>,
+    /// How long a message waits for one extension hook; unset outside tests
+    /// ([`ext_hooks::HOOK_WAIT`]).
+    hook_wait: std::sync::OnceLock<std::time::Duration>,
     /// History logging settings, live, and what was not recorded.
     logging: logging::LoggingState,
     response_mods: response_mods::ModsState,
@@ -621,6 +638,8 @@ pub struct Engine {
     connection: connection::ConnectionState,
     /// PwnFox container colours, live.
     pwnfox: pwnfox::PwnFoxState,
+    /// Other accounts that may use the project, live.
+    accounts: accounts::AccountsState,
     request_sources: request_source::Sources,
     /// Linked browsers that answer questions about their pages.
     browsers: Mutex<page_state::Browsers>,
@@ -718,6 +737,32 @@ fn tighten_project(project: &Path) {
     }
 }
 
+/// Unix: make the project directory owner-only (mode 0700). The database and
+/// the bodies in it are readable by whoever can enter it, and home
+/// directories often let every account in. A failure is logged, not fatal.
+/// A directory that everybody shares on purpose (sticky, as `/tmp` is) stays
+/// as it is.
+#[cfg(unix)]
+fn tighten_project(project: &Path) {
+    use std::os::unix::fs::PermissionsExt;
+    let mode = match std::fs::metadata(project) {
+        Ok(m) => m.permissions().mode(),
+        Err(_) => return,
+    };
+    if mode & 0o077 == 0 {
+        return;
+    }
+    let path = project.display();
+    if mode & 0o1000 != 0 {
+        tracing::warn!(%path, "other accounts can read this project: its directory is shared");
+        return;
+    }
+    match std::fs::set_permissions(project, std::fs::Permissions::from_mode(0o700)) {
+        Ok(()) => tracing::info!(%path, before = format!("{:o}", mode & 0o7777), "made owner-only"),
+        Err(e) => tracing::warn!(%path, error = %e, "cannot make owner-only"),
+    }
+}
+
 /// Take the project's engine lock, or fail if another engine holds it.
 fn lock_project(project: &Path) -> Result<std::fs::File, Error> {
     let path = lock_path(project);
@@ -762,8 +807,9 @@ impl Engine {
         let mut store = Store::open(project)?;
         store.set_decode_limits(oxytalon_proxy::ProxyConfig::default().decode);
         let lock = lock_project(project)?;
-        #[cfg(windows)]
         tighten_project(project);
+        let keys = keys::ProjectVault::new();
+        keys::open(&keys, &mut store)?;
         // Jobs a previous engine left live cannot continue.
         store.interrupt_jobs()?;
         let reader = store.flow_reader()?;
@@ -793,6 +839,7 @@ impl Engine {
             seq: AtomicU64::new(0),
             connector: Connector::new(scope_rx, resolver).with_net(net_rx),
             net_tx,
+            keys,
             started_ms: now_ms(),
             project: project.to_path_buf(),
             ca: Mutex::new(None),
@@ -816,10 +863,12 @@ impl Engine {
             workflow_hooks: Mutex::new(Arc::new(Vec::new())),
             workflow_triggers: Mutex::new(workflow_triggers::Runtime::default()),
             highlight: Mutex::new(Arc::new(highlight::LiveRules::default())),
+            hook_wait: std::sync::OnceLock::new(),
             logging: logging::LoggingState::default(),
             response_mods: response_mods::ModsState::default(),
             connection: connection::ConnectionState::default(),
             pwnfox: pwnfox::PwnFoxState::default(),
+            accounts: accounts::AccountsState::default(),
             request_sources: request_source::Sources::default(),
             browsers: Default::default(),
             opens: Default::default(),
@@ -855,6 +904,7 @@ impl Engine {
         engine.load_response_mods()?;
         engine.load_connection()?;
         engine.load_pwnfox()?;
+        engine.load_accounts()?;
         engine.load_collab_everywhere()?;
         engine.sync_extensions();
         scan::start(&engine)?;
@@ -865,6 +915,7 @@ impl Engine {
         ext_updates::start(&engine);
         vuln_feed::start(&engine);
         search::start(&engine);
+        secrets::start(&engine);
         engine.store().append_audit(
             &Origin::System,
             "engine.start",
@@ -944,6 +995,7 @@ impl Engine {
                 .as_ref()
                 .map(EngagementInfo::from),
             proxy_listen: self.proxy_listen().map(|a| a.to_string()),
+            keys: self.key_status(),
         })
     }
 
@@ -1153,6 +1205,17 @@ impl Engine {
         offset: u64,
         decoded: bool,
     ) -> Result<FlowDetail, Error> {
+        self.flow_view(id, max_bytes, offset, decoded, None)
+    }
+
+    fn flow_view(
+        &self,
+        id: i64,
+        max_bytes: usize,
+        offset: u64,
+        decoded: bool,
+        hide: Option<&hide::Hider>,
+    ) -> Result<FlowDetail, Error> {
         let max = match max_bytes {
             0 => DEFAULT_FLOW_BYTES,
             n => n.min(MAX_FLOW_BYTES),
@@ -1164,7 +1227,8 @@ impl Engine {
             let head = std::mem::take(&mut m.head);
             // Only read the blob if the requested range reaches into it, or
             // the decoded view needs it.
-            let body = if offset < m.body_len || (decoded && m.body_len > 0) {
+            let whole = decoded || hide.is_some();
+            let body = if offset < m.body_len || (whole && m.body_len > 0) {
                 reader.body(m.body_hash.as_deref())?
             } else {
                 Vec::new()
@@ -1177,7 +1241,7 @@ impl Engine {
             } else {
                 (None, None)
             };
-            Ok(MessageDetail {
+            let mut detail = MessageDetail {
                 head: Part::slice(&head, offset, max),
                 body: body_part,
                 content_type: m.content_type.clone(),
@@ -1186,7 +1250,11 @@ impl Engine {
                 decoded_body,
                 decoding,
                 trailers: std::mem::take(&mut m.trailers),
-            })
+            };
+            if let Some(h) = hide {
+                hide::hide_message(h, self, (&head, &body), &mut detail, offset, max);
+            }
+            Ok(detail)
         };
         let request = detail(&mut flow.request)?;
         let response = flow.response.as_mut().map(detail).transpose()?;
@@ -1378,7 +1446,17 @@ mod tests {
         let first = open().unwrap();
         assert_eq!(open().err().unwrap().code, ErrorCode::Conflict);
         drop(first);
-        open().unwrap();
+        // A worker of the first engine may hold it for a moment longer.
+        let until = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        loop {
+            match open() {
+                Ok(_) => break,
+                Err(e) if e.code == ErrorCode::Conflict && std::time::Instant::now() < until => {
+                    tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+                }
+                Err(e) => panic!("{e}"),
+            }
+        }
     }
 
     #[tokio::test]

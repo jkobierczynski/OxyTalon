@@ -48,6 +48,7 @@ use serde_json::{Value, json};
 
 use crate::agent::human_only;
 use crate::code_parts::{PartKind, head_links, parts};
+use crate::hide::Hider;
 use crate::log_table::csv_line;
 use crate::{Engine, EventKind};
 
@@ -345,6 +346,8 @@ pub struct SearchExportReq {
     pub per_kind: usize,
     /// With the whole request and response of each result, in Base64.
     pub messages: bool,
+    /// Write credentials as they are instead of hiding them.
+    pub include_credentials: bool,
 }
 
 /// Where a search stopped. Clients hand it back as it is.
@@ -380,6 +383,9 @@ pub struct Hit {
     #[serde(rename = "match")]
     pub text: String,
     pub after: String,
+    /// The match with its credentials hidden, for an export.
+    #[serde(skip)]
+    hidden: Option<String>,
 }
 
 /// A result.
@@ -464,6 +470,8 @@ struct Pattern {
     /// Keep the first match of every different value instead of the first
     /// few matches.
     distinct: bool,
+    /// Hides credentials in what is shown.
+    hide: Option<Hider>,
 }
 
 impl Pattern {
@@ -473,6 +481,7 @@ impl Pattern {
                 re: None,
                 hex: false,
                 distinct: s.group,
+                hide: None,
             });
         }
         if s.text.len() > MAX_TEXT {
@@ -506,6 +515,7 @@ impl Pattern {
             re: Some(re),
             hex: s.mode == Mode::Hex,
             distinct: s.group,
+            hide: None,
         })
     }
 
@@ -553,26 +563,27 @@ impl Pattern {
         let lo = char_start(hay, start.saturating_sub(CONTEXT));
         let hi = (end + CONTEXT).min(hay.len());
         let shown = end.min(start + MATCH_SHOWN);
-        let mut text = if self.hex {
-            let pairs: Vec<String> = hay[start..shown]
-                .iter()
-                .map(|b| format!("{b:02x}"))
-                .collect();
-            pairs.join(" ")
-        } else {
-            printable(&hay[start..shown])
+        let text = |bytes: &[u8]| {
+            let mut text = if self.hex {
+                let pairs: Vec<String> = bytes.iter().map(|b| format!("{b:02x}")).collect();
+                pairs.join(" ")
+            } else {
+                printable(bytes)
+            };
+            if shown < end {
+                text.push('…');
+            }
+            text
         };
-        if shown < end {
-            text.push('…');
-        }
         Hit {
             field: field.into(),
             offset: start as u64,
             length: (end - start) as u64,
             line,
             before: printable(&hay[lo..start]),
-            text,
+            text: text(&hay[start..shown]),
             after: printable(&hay[end..hi]),
+            hidden: self.hide.as_ref().map(|h| text(&h.part(hay, start, shown))),
         }
     }
 }
@@ -1647,6 +1658,33 @@ impl<'a> Scan<'a> {
     }
 }
 
+/// Hide the credentials in a row of an export: the item's value, the match,
+/// the URL and the detail.
+fn hide_cells(h: &Hider, i: &Item, p: &Place, cells: &mut [Value]) {
+    let hit = p.hit.as_ref();
+    let kind = Kind::parse(i.kind).ok();
+    let value = cells[1].as_str().unwrap_or_default().to_string();
+    let (value, secret) = match kind {
+        Some(Kind::Secret | Kind::Cookie) => (h.pair(&value), true),
+        // Decoded, so a value can hold what would end it in a message.
+        Some(Kind::Parameter) => match value.split_once('=') {
+            Some((name, v)) => (format!("{name}={}", h.value(name, v)), h.names(name)),
+            None => (h.text(&value), false),
+        },
+        _ => (h.text(&value), false),
+    };
+    cells[1] = json!(value);
+    cells[2] = json!(hit.map(|m| match (&m.hidden, secret) {
+        (Some(text), false) => text.clone(),
+        _ => h.whole(&m.text),
+    }));
+    for c in [6, 13] {
+        if let Value::String(s) = &mut cells[c] {
+            h.string(s);
+        }
+    }
+}
+
 /// A 64-bit hash (FNV-1a) of a key. Alerts keep keys, so it is one that
 /// never changes.
 fn hash_of(s: &str) -> u64 {
@@ -2084,8 +2122,8 @@ impl Engine {
 
     /// A search as a CSV file, one row per result (grouped: per place), at
     /// most [`EXPORT_PER_KIND`] results of a kind and about a minute's
-    /// work; `complete` is false when there is more. The client writes the
-    /// file. A read.
+    /// work; `complete` is false when there is more. Credentials are hidden
+    /// unless they are asked for. The client writes the file. A read.
     pub fn search_export(&self, req: &SearchExportReq) -> Result<Value, Error> {
         let per_kind = match req.per_kind {
             0 => EXPORT_PER_KIND,
@@ -2096,6 +2134,7 @@ impl Engine {
         scan.value_max = VALUE_EXPORTED;
         scan.places_shown = usize::MAX;
         scan.places_max = EXPORT_PLACES;
+        scan.pattern.hide = (!req.include_credentials).then(|| self.hider());
         let marks = search_bounds(&reader)?;
         let (groups, notes) = self.search_groups(&scan.kinds);
         let mut complete = true;
@@ -2169,6 +2208,9 @@ impl Engine {
                     json!(p.target["type"]),
                     json!(p.detail),
                 ];
+                if let Some(h) = &scan.pattern.hide {
+                    hide_cells(h, i, p, &mut cells);
+                }
                 if req.messages {
                     let f = flow.map(|id| reader.flow(id)).transpose()?;
                     for m in [
@@ -2177,10 +2219,17 @@ impl Engine {
                     ] {
                         cells.push(match m {
                             Some(m) => {
-                                let body = reader.body(m.body_hash.as_deref())?;
+                                let mut body = reader.body(m.body_hash.as_deref())?;
+                                let mut head = m.head.clone();
+                                if let Some(h) = &scan.pattern.hide {
+                                    body = h
+                                        .body(&head, &body, m.body_truncated, self)
+                                        .unwrap_or(body);
+                                    head = h.bytes(&head);
+                                }
                                 json!(
                                     base64::engine::general_purpose::STANDARD
-                                        .encode([m.head.as_slice(), &body].concat())
+                                        .encode([head, body].concat())
                                 )
                             }
                             None => Value::Null,
@@ -2197,7 +2246,13 @@ impl Engine {
                 rows += 1;
             }
         }
-        Ok(json!({"content": out, "rows": rows, "complete": complete, "notes": notes}))
+        Ok(json!({
+            "content": out,
+            "rows": rows,
+            "complete": complete,
+            "notes": notes,
+            "hidden": scan.pattern.hide.as_ref().map(Hider::said),
+        }))
     }
 
     /// Past searches, the last used first.

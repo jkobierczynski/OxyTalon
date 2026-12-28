@@ -164,6 +164,13 @@ pub fn is_one_shot(extra: &[OsString]) -> bool {
     })
 }
 
+/// Whether the user's switches start the browser without a window.
+pub fn is_headless(extra: &[OsString]) -> bool {
+    extra
+        .iter()
+        .any(|a| a.to_string_lossy().split('=').next() == Some("--headless"))
+}
+
 /// The full argument list, in order: profile, proxy, certificate, quiet
 /// switches, the link's, the user's switches, then the URL.
 pub fn build(l: &Launch<'_>) -> Vec<OsString> {

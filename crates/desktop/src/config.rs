@@ -148,6 +148,9 @@ pub struct Config {
     /// `menu`).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub menu_icons: bool,
+    /// The managed browser opens isolated, or not at all.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub browser_isolated: bool,
     /// The Render tab lets a page's scripts run.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub render_scripts: bool,

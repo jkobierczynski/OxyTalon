@@ -18,7 +18,7 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 const AGENT: &str = "tester-bot";
 
 /// An MCP client speaking to `oxytalon mcp` over its stdio.
-struct Mcp {
+pub(crate) struct Mcp {
     child: Child,
     stdin: ChildStdin,
     lines: Receiver<Value>,
@@ -28,7 +28,7 @@ struct Mcp {
 }
 
 impl Mcp {
-    fn start(project: &Path, log: &Path) -> Self {
+    pub(crate) fn start(project: &Path, log: &Path) -> Self {
         let mut child = Command::new(env!("CARGO_BIN_EXE_oxytalon"))
             .arg("--project")
             .arg(project)
@@ -92,13 +92,13 @@ impl Mcp {
         }
     }
 
-    fn call(&mut self, method: &str, params: Value) -> Value {
+    pub(crate) fn call(&mut self, method: &str, params: Value) -> Value {
         let id = self.request(method, params);
         self.response(id)
     }
 
     /// Call a tool; returns (is_error, the JSON in its text content).
-    fn tool(&mut self, name: &str, args: Value) -> (bool, Value) {
+    pub(crate) fn tool(&mut self, name: &str, args: Value) -> (bool, Value) {
         let r = self.call(
             "tools/call",
             json!({ "name": name, "arguments": args, "_meta": { "progressToken": format!("p-{name}") } }),
@@ -213,7 +213,7 @@ async fn origin(received: Arc<Mutex<Vec<Vec<u8>>>>) -> u16 {
 
 /// Serve the engine's API and wait until its socket accepts connections,
 /// so `oxytalon mcp --no-start` doesn't exit for want of a daemon.
-async fn serve(engine: Arc<Engine>, project: &Path) {
+pub(crate) async fn serve(engine: Arc<Engine>, project: &Path) {
     tokio::spawn(oxytalon_api::serve_engine(engine));
     let deadline = Instant::now() + Duration::from_secs(10);
     while oxytalon_api::connect(project).await.is_err() {
@@ -785,7 +785,7 @@ async fn an_agent_works_under_supervision() {
         assert_eq!(m.err("retest_start", json!({}))["code"], "invalid_argument");
 
         // --- Proof: how to reproduce a finding, nothing sent.
-        let pr = m.ok("finding_proof", json!({ "finding_id": fid, "redact": true }));
+        let pr = m.ok("finding_proof", json!({ "finding_id": fid }));
         assert_eq!(pr["finding_id"], fid, "{pr}");
         assert!(pr["look_for"].is_string(), "{pr}");
         assert_eq!(pr["request"]["redacted"], true, "{pr}");
@@ -1560,6 +1560,8 @@ async fn an_agent_builds_a_session_profile() {
                     },
                 )
                 .unwrap();
+            let g = m.ok("session_update", json!({ "profile": "agent-a", "forget_sent": true }));
+            assert_eq!(g["sent"], json!([]), "{g}");
             let g = m.ok("session_update", json!({ "profile": "agent-a", "clear_token": true }));
             assert_eq!(g["credential"]["type"], "bearer", "{g}");
             assert_eq!(g["secrets_set"], json!(["token"]), "{g}");
@@ -1568,9 +1570,18 @@ async fn an_agent_builds_a_session_profile() {
 
             // Sent with the profile: the macro first, then the request with
             // the token, the cookie and the credential.
+            // Nobody sent the credential there before, so a person is asked.
             received.lock().unwrap().clear();
-            let sent = m.ok("replay_send", json!({ "session": "act", "session_profile": "agent-a" }));
-            assert_eq!(sent["flow"]["status"], 200, "{sent}");
+            let args = json!({ "session": "act", "session_profile": "agent-a", "wait_s": 0 });
+            let held = m.ok("replay_send", args);
+            assert!(held["summary"].as_str().unwrap().contains("sends the credential"), "{held}");
+            assert!(received.lock().unwrap().is_empty());
+            let id = held["approval_id"].as_u64().unwrap().to_string();
+            let (code, v) = oxy(&pp, &dd, &["approvals", "approve", &id]);
+            assert_eq!(code, 0, "{v}");
+            let g = m.ok("session_get", json!({ "profile": "agent-a" }));
+            assert_eq!(g["sent"][0]["what"], "the credential", "{g}");
+            assert_eq!(g["sent"][0]["to"], "127.0.0.1", "{g}");
             let got = received.lock().unwrap().clone();
             assert_eq!(got.len(), 2, "{got:?}");
             assert!(got[0].starts_with(b"GET /form "));
@@ -2456,7 +2467,12 @@ async fn a_person_and_an_agent_organize_evidence() {
         let md = oxy_raw(&p, &d, &["organizer", "export", "orders"]);
         let md = String::from_utf8(md).unwrap();
         assert!(md.starts_with("# orders\n"), "{md}");
-        assert!(md.contains("Cookie: user=bob"), "{md}");
+        assert!(md.contains("Cookie: user=[redacted, 3 chars]"), "{md}");
+        let v = m.ok("organizer_export", json!({ "collection": "orders" }));
+        let md = v["content"].as_str().unwrap();
+        assert!(!md.contains("user=bob") && v["credentials_hidden"].as_u64() > Some(0), "{v}");
+        let all = json!({ "collection": "orders", "include_credentials": true });
+        assert!(m.ok("organizer_export", all)["content"].as_str().unwrap().contains("user=bob"));
         let file = d.join("orders.json");
         let v = ok(&[
             "organizer", "export", "orders", "--format", "json", "-o", file.to_str().unwrap(),
@@ -2898,12 +2914,20 @@ async fn an_agent_calls_extension_commands_as_tools() {
             let x = m.ok("extension_settings", json!({ "id": "conf" }));
             assert_eq!(x["settings"][0]["set"], true, "{x}");
             assert!(!x.to_string().contains("hunter2"), "{x}");
-            for word in ["registry", "install", "publisher", "withdrawn", "secret"] {
+            for word in ["registry", "install", "publisher", "withdrawn"] {
                 assert!(
                     tools.iter().all(|t| !t["name"].as_str().unwrap().contains(word)),
                     "a tool named after {word}"
                 );
             }
+            // Of secrets there is one tool: the list, by name and read-only.
+            let secret: Vec<&Value> = tools
+                .iter()
+                .filter(|t| t["name"].as_str().unwrap().contains("secret"))
+                .collect();
+            assert_eq!(secret.len(), 1, "{secret:?}");
+            assert_eq!(secret[0]["name"], "secrets_list");
+            assert_eq!(secret[0]["annotations"]["readOnlyHint"], true, "{secret:?}");
 
             // Views render as text, a read an agent may do.
             let v = m.ok(
@@ -4222,6 +4246,57 @@ async fn an_agent_sees_external_tools_and_never_runs_them() {
     );
 }
 
+/// An agent sees which secrets a project stores. It finds no value in any
+/// answer and no tool that forgets or tells one.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_agent_sees_stored_secrets_by_name_only() {
+    use oxytalon_core::session::SessionChange;
+    let dir = if cfg!(unix) {
+        tempfile::Builder::new().prefix("oxy").tempdir_in("/tmp")
+    } else {
+        tempfile::Builder::new().prefix("oxy").tempdir()
+    }
+    .unwrap();
+    let p = oxytalon_core::create_project(&dir.path().join("p")).unwrap();
+    let engine = Engine::open(
+        &p,
+        SystemScopeSource::Fixed(SystemScope::Absent),
+        oxytalon_net::Resolver::System,
+        "test",
+    )
+    .unwrap();
+    let person = Origin::User("tester".into());
+    let set = SessionChange::SetSecret {
+        name: "token".into(),
+        value: Some("planted-session-token".into()),
+    };
+    for change in [SessionChange::Create, set] {
+        engine.change_session(&person, "alice", change).unwrap();
+    }
+    serve(engine.clone(), &p).await;
+    let d = dir.path().to_path_buf();
+    blocking(move || {
+        let mut m = Mcp::start(&p, &d.join("mcp.log"));
+        m.call(
+            "initialize",
+            json!({ "protocolVersion": "2025-11-25", "capabilities": {}, "clientInfo": { "name": "t", "version": "1" } }),
+        );
+        m.send(&json!({ "jsonrpc": "2.0", "method": "notifications/initialized" }));
+        let list = m.ok("secrets_list", json!({})).to_string();
+        assert!(list.contains("session-profile/1/token"), "{list}");
+        let profile = m.ok("session_get", json!({ "profile": "alice" })).to_string();
+        assert!(!(list + &profile).contains("planted-session-token"));
+        let tools = m.call("tools/list", json!({})).to_string();
+        assert!(tools.contains("secrets_list"));
+        for name in ["secrets_forget", "secret_get", "secrets_get"] {
+            assert!(!tools.contains(&format!("\"{name}\"")), "{name}");
+        }
+    })
+    .await;
+    let left = engine.stored_secrets().unwrap();
+    assert!(left.iter().any(|s| s.id == "session-profile/1/token"));
+}
+
 /// An agent keeps notes: it writes, adds, reads and finds them by what they
 /// are about; a change and a deletion wait for a person. A replay session
 /// goes into a collection with a note of its own.
@@ -4268,7 +4343,9 @@ async fn an_agent_keeps_notes_and_changes_them_only_with_approval() {
             json!({ "name": "note_picture_get", "arguments": { "id": picture } }),
         );
         let content = &r["result"]["content"];
-        assert_eq!(content[1], json!({ "type": "image", "data": DOT, "mimeType": "image/png" }), "{r}");
+        // A picture can hold text too, so what comes before it says whose it is.
+        assert!(content[1]["text"].as_str().unwrap().contains("external"), "{r}");
+        assert_eq!(content[2], json!({ "type": "image", "data": DOT, "mimeType": "image/png" }), "{r}");
         assert!(!content[0]["text"].as_str().unwrap().contains(DOT), "{r}");
         m.err("note_picture_get", json!({ "id": 99 }));
 

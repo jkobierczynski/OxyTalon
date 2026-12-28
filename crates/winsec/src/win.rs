@@ -24,8 +24,9 @@ use windows_sys::Win32::Security::Authorization::{
 };
 use windows_sys::Win32::Security::{
     ACL, DACL_SECURITY_INFORMATION, GetSecurityDescriptorDacl, GetTokenInformation,
-    OBJECT_SECURITY_INFORMATION, OWNER_SECURITY_INFORMATION, PROTECTED_DACL_SECURITY_INFORMATION,
-    PSECURITY_DESCRIPTOR, PSID, SECURITY_ATTRIBUTES, TOKEN_QUERY, TOKEN_USER, TokenUser,
+    LookupAccountNameW, OBJECT_SECURITY_INFORMATION, OWNER_SECURITY_INFORMATION,
+    PROTECTED_DACL_SECURITY_INFORMATION, PSECURITY_DESCRIPTOR, PSID, SECURITY_ATTRIBUTES,
+    SID_NAME_USE, SidTypeUser, TOKEN_QUERY, TOKEN_USER, TokenUser,
 };
 use windows_sys::Win32::System::Console::{ENABLE_ECHO_INPUT, GetConsoleMode, SetConsoleMode};
 use windows_sys::Win32::System::Pipes::GetNamedPipeServerProcessId;
@@ -122,6 +123,44 @@ pub fn resolve_sid(sid: &str) -> io::Result<String> {
     let _owner = LocalBox(psid);
     // SAFETY: on success `psid` is a valid SID, freed by `_owner` after this.
     unsafe { sid_string(psid) }
+}
+
+/// The SID and full name (`COMPUTER\\name`) of a user account of this
+/// machine or its domain. Refuses groups and the built-in identities such as
+/// SYSTEM, which are not accounts of a person or a program.
+pub fn user_account(name: &str) -> io::Result<(String, String)> {
+    let text = wide(OsStr::new(name));
+    // The largest SID is 68 bytes (SECURITY_MAX_SID_SIZE); kept in u32s,
+    // because a SID is read with that alignment.
+    let mut sid = [0u32; 17];
+    let mut sid_len = size_of_val(&sid) as u32;
+    let mut domain = [0u16; 256];
+    let mut domain_len = domain.len() as u32;
+    let mut kind: SID_NAME_USE = 0;
+    // SAFETY: `text` is NUL-terminated and outlives the call; each buffer is
+    // passed with its own size, and the out pointers are valid.
+    check(unsafe {
+        LookupAccountNameW(
+            ptr::null(),
+            text.as_ptr(),
+            sid.as_mut_ptr().cast(),
+            &mut sid_len,
+            domain.as_mut_ptr(),
+            &mut domain_len,
+            &mut kind,
+        )
+    })?;
+    if kind != SidTypeUser {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            format!("{name} is not a user account"),
+        ));
+    }
+    // SAFETY: on success `sid` holds a valid SID.
+    let sid = unsafe { sid_string(sid.as_mut_ptr().cast()) }?;
+    let domain = String::from_utf16_lossy(&domain[..(domain_len as usize).min(domain.len())]);
+    let short = name.rsplit('\\').next().unwrap_or(name);
+    Ok((sid, format!("{domain}\\{short}")))
 }
 
 /// Whether `sddl` grants access to nobody but the current user and SYSTEM
@@ -356,6 +395,20 @@ pub fn verify_pipe_server(client: &impl AsHandle) -> io::Result<()> {
     };
     crate::server_verdict(&ours, &owner, server_user.as_deref())
         .map_err(|m| io::Error::new(io::ErrorKind::PermissionDenied, m))
+}
+
+/// Check that a connected pipe was made by the account `owner` (a SID):
+/// nobody can create a pipe that somebody else owns. Fails with
+/// `PermissionDenied` otherwise.
+pub fn verify_pipe_owner(client: &impl AsHandle, owner: &str) -> io::Result<()> {
+    let found = handle_owner(client.as_handle())?;
+    if found == owner {
+        return Ok(());
+    }
+    Err(io::Error::new(
+        io::ErrorKind::PermissionDenied,
+        format!("the pipe belongs to {found}, not to {owner}; refusing to use it"),
+    ))
 }
 
 /// The DACL of a file or directory in SDDL (`D:...`).

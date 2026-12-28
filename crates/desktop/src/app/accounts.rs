@@ -1,0 +1,333 @@
+//! The accounts for AI agents in the Project view: which other accounts of
+//! the machine may use this project, what each may reach, and how to start an
+//! agent there. Making an account takes administrator rights, which the app
+//! does not ask for: it gives the command.
+
+use eframe::egui::{self, RichText};
+use oxytalon_accounts::plan::Os;
+use oxytalon_accounts::{DEFAULT_ACCOUNT, start};
+use oxytalon_api::pb;
+
+use super::extensions::{Pending, answer};
+use super::secrets::confirm_button;
+use super::{App, GREEN, RED};
+use crate::client::{AccountCall, Endpoint};
+
+#[derive(Default)]
+pub struct AccountsUi {
+    /// As last listed.
+    list: Option<Vec<pb::Account>>,
+    listing: Pending<Vec<pb::Account>>,
+    changing: Pending<pb::Account>,
+    /// What the last change did, or why it or the list failed.
+    note: Option<Result<String, String>>,
+    /// The account whose Remove was clicked once.
+    confirm: Option<String>,
+    account: String,
+    name: String,
+    /// The account whose hosts are shown, by id, and the host typed.
+    open: Option<String>,
+    host: String,
+}
+
+/// The command that makes an account, for a terminal of this machine or, for
+/// a remote project, of the daemon's.
+fn setup_command(endpoint: &Endpoint, account: &str) -> String {
+    let project = match endpoint {
+        Endpoint::Local(p) => p.display().to_string(),
+        Endpoint::Remote(r) => r.url.path.clone(),
+    };
+    let account = match account.trim() {
+        "" => DEFAULT_ACCOUNT,
+        a => a,
+    };
+    let quoted = |s: &str| match endpoint {
+        // cmd and PowerShell both take double quotes, and no path has one.
+        Endpoint::Local(_) if cfg!(windows) => {
+            if s.contains([' ', '&', '(', ')', ';', '\'']) {
+                format!("\"{s}\"")
+            } else {
+                s.to_string()
+            }
+        }
+        _ => oxytalon_api::remote::shell_quote(s),
+    };
+    format!(
+        "oxytalon --project {} accounts setup {}",
+        quoted(&project),
+        quoted(account)
+    )
+}
+
+/// What an account's row says about its entrance.
+fn state(a: &pb::Account) -> (String, egui::Color32) {
+    if !a.problem.is_empty() {
+        return (format!("no entrance: {}", a.problem), RED);
+    }
+    match a.connections {
+        0 => ("ready".into(), GREEN),
+        1 => ("1 connection".into(), GREEN),
+        n => (format!("{n} connections"), GREEN),
+    }
+}
+
+impl App {
+    pub(super) fn accounts_section(&mut self, ui: &mut egui::Ui) {
+        let endpoint = self.project.clone();
+        let local = endpoint
+            .as_ref()
+            .is_none_or(|e| e.local_project().is_some());
+        let s = &mut self.accounts;
+        if let Some(r) = answer(&mut s.listing) {
+            match r {
+                Ok(list) => s.list = Some(list),
+                Err(e) => {
+                    s.list = Some(Vec::new());
+                    s.note = Some(Err(e));
+                }
+            }
+        }
+        if let Some(r) = answer(&mut s.changing) {
+            if r.is_ok() {
+                s.host.clear();
+            }
+            s.note = Some(r.map(|a| format!("Saved: {}", a.account)));
+            s.list = None;
+        }
+        if s.list.is_none() && s.listing.is_none() {
+            s.listing = Some(self.backend.list_accounts());
+        }
+        ui.heading("Accounts for AI agents");
+        ui.label(
+            RichText::new(
+                "An AI that can run commands as you can do all you can, whatever approvals say. Give \
+                 it an account of its own on this machine: that account then uses this project over \
+                 MCP and nothing else, always as an agent.",
+            )
+            .weak(),
+        );
+        if let Some(e) = &endpoint {
+            let command = setup_command(e, &s.account);
+            ui.horizontal_wrapped(|ui| {
+                ui.label(if local {
+                    "Make one, in a terminal:"
+                } else {
+                    "Make one, in a terminal of the daemon's machine:"
+                });
+                ui.label(RichText::new(&command).code());
+                if ui.button("Copy").clicked() {
+                    ui.ctx().copy_text(command);
+                }
+            });
+        }
+        let mut call = None;
+        ui.horizontal(|ui| {
+            ui.label("Account");
+            ui.add(
+                egui::TextEdit::singleline(&mut s.account)
+                    .hint_text(DEFAULT_ACCOUNT)
+                    .desired_width(crate::panes::z(120.0)),
+            );
+            ui.label("Agent's name");
+            ui.add(
+                egui::TextEdit::singleline(&mut s.name)
+                    .hint_text("the same")
+                    .desired_width(crate::panes::z(120.0)),
+            )
+            .on_hover_text("Its name in flows, approvals and the audit log");
+            let typed = !s.account.trim().is_empty();
+            if ui
+                .add_enabled(typed, egui::Button::new("Allow"))
+                .on_hover_text(
+                    "Let an account that exists use this project. Setup does this too, and checks \
+                     what the account can reach.",
+                )
+                .clicked()
+            {
+                call = Some(AccountCall::Allow {
+                    account: s.account.trim().into(),
+                    name: s.name.trim().into(),
+                });
+            }
+            if ui.button("Refresh").clicked() {
+                s.list = None;
+                s.note = None;
+            }
+            match &s.note {
+                Some(Ok(t)) => ui.label(t),
+                Some(Err(e)) => ui.label(RichText::new(e).color(RED)),
+                None => ui.label(""),
+            };
+        });
+        match s.list.as_deref() {
+            None => {
+                ui.label(RichText::new("Listing…").weak());
+            }
+            Some([]) => {
+                ui.label(RichText::new("No other account may use this project.").weak());
+            }
+            Some(list) => {
+                egui::Grid::new("agent-accounts")
+                    .striped(true)
+                    .num_columns(6)
+                    .spacing([16.0, 4.0])
+                    .show(ui, |ui| {
+                        for h in ["Account", "Agent", "State", "May reach", "Start", ""] {
+                            ui.label(RichText::new(h).strong());
+                        }
+                        ui.end_row();
+                        for a in list {
+                            ui.label(&a.account).on_hover_text(&a.id);
+                            ui.label(format!("agent:{}", a.name));
+                            let (text, color) = state(a);
+                            ui.label(RichText::new(text).color(color));
+                            let shown = s.open.as_ref() == Some(&a.id);
+                            let hosts = match a.hosts.len() {
+                                0 => "no hosts…".to_string(),
+                                1 => a.hosts[0].clone(),
+                                n => format!("{n} hosts…"),
+                            };
+                            if ui.add(egui::Button::new(hosts).selected(shown)).clicked() {
+                                s.open = (!shown).then(|| a.id.clone());
+                                s.host.clear();
+                            }
+                            ui.horizontal(|ui| copies(ui, a, local));
+                            if confirm_button(ui, &mut s.confirm, &a.id, "Remove", "Shut it out?") {
+                                call = Some(AccountCall::Remove(a.id.clone()));
+                            }
+                            ui.end_row();
+                        }
+                    });
+                if let Some(a) = list.iter().find(|a| s.open.as_ref() == Some(&a.id))
+                    && let Some((add, remove)) = hosts_editor(ui, a, &mut s.host)
+                {
+                    call = Some(AccountCall::Hosts {
+                        account: a.id.clone(),
+                        add,
+                        remove,
+                    });
+                }
+            }
+        }
+        if let Some(call) = call.filter(|_| s.changing.is_none()) {
+            s.note = None;
+            s.changing = Some(self.backend.change_account(call));
+        }
+    }
+}
+
+/// What to give the agent: how it is started and configured.
+fn copies(ui: &mut egui::Ui, a: &pb::Account, local: bool) {
+    if a.address.is_empty() {
+        return;
+    }
+    // Where `oxytalon` is on another machine is not known here.
+    if !local {
+        if ui
+            .button("Copy address")
+            .on_hover_text("For `oxytalon agent-run ADDRESS` and `agent-connect ADDRESS` there")
+            .clicked()
+        {
+            ui.ctx().copy_text(a.address.clone());
+        }
+        return;
+    }
+    let program = start::agent_program();
+    let command = start::start_command(Os::here(), &a.account, &program, &a.address);
+    if ui
+        .button("Copy command")
+        .on_hover_text(format!(
+            "Starts the agent as that account; put its program in the place of PROGRAM:\n{command}"
+        ))
+        .clicked()
+    {
+        ui.ctx().copy_text(command);
+    }
+    if ui
+        .button("Copy MCP configuration")
+        .on_hover_text("For the agent's own configuration, in that account")
+        .clicked()
+    {
+        let v = start::mcp_config(&program, &a.address);
+        ui.ctx().copy_text(format!("{v:#}"));
+    }
+}
+
+/// The hosts of one account; what to add and take off, once asked for.
+fn hosts_editor(
+    ui: &mut egui::Ui,
+    a: &pb::Account,
+    host: &mut String,
+) -> Option<(Vec<String>, Vec<String>)> {
+    let mut change = None;
+    ui.group(|ui| {
+        ui.label(
+            RichText::new(format!(
+                "What programs of {} reach when started with the command above: the agent's own \
+                 model, a package registry. No targets: those are reached over MCP, in scope. \
+                 These connections are not recorded.",
+                a.account
+            ))
+            .weak(),
+        );
+        for h in &a.hosts {
+            ui.horizontal(|ui| {
+                if ui.small_button("✕").on_hover_text("Take it off").clicked() {
+                    change = Some((Vec::new(), vec![h.clone()]));
+                }
+                ui.label(RichText::new(h).code());
+            });
+        }
+        ui.horizontal(|ui| {
+            let field = ui.add(
+                egui::TextEdit::singleline(host)
+                    .hint_text("api.example.com or *.example.com:8443")
+                    .desired_width(crate::panes::z(280.0)),
+            );
+            let enter = field.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+            let typed = !host.trim().is_empty();
+            if (ui.add_enabled(typed, egui::Button::new("Add")).clicked() || enter) && typed {
+                change = Some((vec![host.trim().to_string()], Vec::new()));
+            }
+        });
+    });
+    change
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_setup_command_names_the_project_and_survives_a_shell() {
+        let here = |p: &str| Endpoint::Local(p.into());
+        let c = setup_command(&here("/p/acme"), " ");
+        assert_eq!(c, "oxytalon --project /p/acme accounts setup oxyagent");
+        let odd = setup_command(&here("/p/my acme"), "ai");
+        let quoted = if cfg!(windows) {
+            "\"/p/my acme\""
+        } else {
+            "'/p/my acme'"
+        };
+        assert_eq!(
+            odd,
+            format!("oxytalon --project {quoted} accounts setup ai")
+        );
+        let url = oxytalon_api::remote::RemoteUrl::parse("ssh://me@lab/srv/a b").unwrap();
+        let there = Endpoint::Remote(oxytalon_api::remote::Remote::new(url));
+        assert_eq!(
+            setup_command(&there, "a;b"),
+            "oxytalon --project '/srv/a b' accounts setup 'a;b'"
+        );
+    }
+
+    #[test]
+    fn a_row_says_when_an_account_cannot_come_in() {
+        let mut a = pb::Account::default();
+        assert_eq!(state(&a).0, "ready");
+        a.connections = 2;
+        assert_eq!(state(&a).0, "2 connections");
+        a.problem = "gone".into();
+        assert_eq!(state(&a), ("no entrance: gone".into(), RED));
+    }
+}

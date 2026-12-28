@@ -75,6 +75,11 @@ struct Harness {
 /// An engine whose engagement allows `localhost` on 127.0.0.1;
 /// `internal-admin` resolves there too but is out of scope by name.
 async fn start() -> Harness {
+    // Long enough for a machine that runs many tests at once.
+    start_with_wait(Duration::from_secs(8)).await
+}
+
+async fn start_with_wait(wait: Duration) -> Harness {
     let dir = tempfile::tempdir().unwrap();
     let project: &Path = dir.path();
     drop(Store::create(project).unwrap());
@@ -93,6 +98,7 @@ async fn start() -> Harness {
         "test",
     )
     .unwrap();
+    engine.use_hook_wait(wait);
     let scope: Scope =
         serde_json::from_str(r#"{"allow":[{"host":"localhost","cidr":"127.0.0.1/32"}]}"#).unwrap();
     engine.new_engagement(&me(), "hooks", scope).unwrap();
@@ -267,6 +273,34 @@ async fn a_hook_cannot_send_traffic_out_of_scope() {
         seen.lock().unwrap().is_empty(),
         "nothing reached the target"
     );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_late_hook_fails_open() {
+    let (port, seen) = origin().await;
+    let h = start_with_wait(Duration::ZERO).await;
+    install(&h, "spinner", "", samples::spinning_hook());
+    // The hook gets no time at all, but on a busy machine it can be done
+    // before anybody looks: then its fault is noted instead. Four calls (a
+    // request and a response each time) are not all that lucky, and one
+    // fewer than suspends it.
+    let mut notes = Vec::new();
+    for path in ["/late", "/later"] {
+        let (status, _) = get(&h, port, path).await;
+        assert_eq!(status, "HTTP/1.1 200 OK");
+        let new = hooks_at(&h, path).await;
+        assert_eq!(new.len(), 2, "{new:?}");
+        notes.extend(new);
+    }
+    assert!(
+        notes.iter().all(|n| n.contains("passed it unchanged")),
+        "{notes:?}"
+    );
+    assert!(
+        notes.iter().any(|n| n.contains("no verdict within")),
+        "{notes:?}"
+    );
+    assert_eq!(seen.lock().unwrap().len(), 2);
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]

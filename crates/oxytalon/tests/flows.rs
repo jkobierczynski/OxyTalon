@@ -328,8 +328,15 @@ async fn flows_end_to_end() {
         );
 
         // Show: capped JSON view with readable text and base64 for binary.
+        // The password only when it is asked for, or in the exact bytes.
         let (code, v) = oxy(p, &["flows", "show", "1"]);
         assert_eq!(code, 0, "{v}");
+        let body = &v["data"]["request"]["body"]["data"];
+        assert_eq!(body, "user=a&pass=[redacted, 1 chars]");
+        let (_, v) = oxy(p, &["flows", "grep", "user=a&pass=b", "--id", "1"]);
+        let found = &v["data"]["matches"][0]["matched"];
+        assert_eq!(found, "user=a&pass=[redacted, 1 chars]", "{v}");
+        let (_, v) = oxy(p, &["flows", "show", "1", "--include-credentials"]);
         assert_eq!(v["data"]["request"]["body"]["data"], "user=a&pass=b");
         assert_eq!(v["data"]["response"]["body"]["data"], "<h1>hi</h1>");
         let (_, v) = oxy(p, &["flows", "show", "2", "--max-bytes", "16"]);
