@@ -165,8 +165,10 @@ impl Holder {
     /// Wait for the browser to exit. Blocking.
     pub fn wait(mut self) -> Result<Exited, Error> {
         let last = line(&mut self.out);
+        // The holder still looks after the profile for a while, which is
+        // nothing to wait for; it is only reaped.
         #[cfg(unix)]
-        let _ = self.child.wait();
+        std::thread::spawn(move || self.child.wait());
         last.and_then(|v| serde_json::from_value(v["data"]["exited"].clone()).ok())
             .ok_or_else(|| {
                 Error::internal(

@@ -2001,6 +2001,8 @@ async fn run(cli: Cli, out: &Output) -> Result<ExitCode, Error> {
 /// How long `browser --hold` goes on trying to remove the profile of a
 /// browser that has exited.
 const HOLD_CLEANUP: std::time::Duration = std::time::Duration::from_secs(60);
+/// How long it looks whether a helper process writes the profile again.
+const HOLD_WATCH: std::time::Duration = std::time::Duration::from_secs(5);
 
 /// `browser --hold`: open a linked browser and stay until it exits. The two
 /// lines are what `oxytalon_browser::holder` reads. Whoever started this may
@@ -2023,16 +2025,14 @@ async fn hold_browser(c: &mut Client, opts: &oxytalon_browser::Options) -> Resul
         .await
         .map_err(|e| Error::internal(e.to_string()))??;
     say(serde_json::json!({ "launched": launched, "waited": true, "exited": exited }));
-    if !exited.profile_removed {
-        // Nobody waits for this process any more, so it can be patient with
-        // helper processes of a browser that was killed. A profile that
-        // stays even so goes with a later launch.
-        let _ = tokio::task::spawn_blocking(move || {
-            let dir = std::path::Path::new(&launched.profile_dir);
-            oxytalon_browser::profile::remove_retrying(dir, HOLD_CLEANUP)
-        })
-        .await;
-    }
+    // Nobody waits for this process any more, so it can be patient with helper
+    // processes of a browser that was killed. A profile that stays even so
+    // goes with a later launch.
+    let _ = tokio::task::spawn_blocking(move || {
+        let dir = std::path::Path::new(&launched.profile_dir);
+        oxytalon_browser::profile::remove_for_good(dir, HOLD_CLEANUP, HOLD_WATCH)
+    })
+    .await;
     Ok(ExitCode::SUCCESS)
 }
 
