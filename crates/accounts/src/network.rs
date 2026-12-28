@@ -295,19 +295,21 @@ pub fn reaches_out() -> bool {
         UdpSocket::bind(from)
             .is_ok_and(|s| s.send_to(b"", to).is_ok() || s.send_to(b"x", to).is_ok())
     };
-    // macOS says that a packet was sent also when its firewall dropped it, so
-    // there only the connection below tells.
-    if !cfg!(target_os = "macos")
+    // macOS and Windows say that a packet was sent also when their firewall
+    // dropped it, so there only the connections below tell.
+    if cfg!(target_os = "linux")
         && (sends("0.0.0.0:0", "192.0.2.1:9") || sends("[::]:0", "[2001:db8::1]:9"))
     {
         return true;
     }
     // Refused at once by a firewall here; else nobody answers.
-    let to = ([192, 0, 2, 1], 443).into();
-    match TcpStream::connect_timeout(&to, Duration::from_millis(1500)) {
-        Ok(_) => true,
-        Err(e) => e.kind() == std::io::ErrorKind::TimedOut,
-    }
+    ["192.0.2.1:443", "[2001:db8::1]:443"].iter().any(|to| {
+        let to = to.parse().expect("an address");
+        match TcpStream::connect_timeout(&to, Duration::from_millis(1500)) {
+            Ok(_) => true,
+            Err(e) => e.kind() == std::io::ErrorKind::TimedOut,
+        }
+    })
 }
 
 /// Whether this process can connect to a port of the machine itself.
