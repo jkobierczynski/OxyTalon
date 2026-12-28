@@ -286,7 +286,9 @@ async fn an_account_of_an_agent_goes_with_its_person() {
     let [of_tom, second] = ACCOUNTS;
     let who = |e: &Engine, account: &str| {
         let list = e.accounts();
-        let row = list.iter().find(|a| a.account == account);
+        // Windows puts the computer's name in front.
+        let short = |a: &str| a.rsplit('\\').next() == Some(account);
+        let row = list.iter().find(|a| short(&a.account));
         row.map(|a| a.caller().to_string())
     };
     for nobody in ["eve", ""] {
