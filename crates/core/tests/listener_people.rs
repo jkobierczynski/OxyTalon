@@ -104,14 +104,27 @@ async fn origin() -> SocketAddr {
     at
 }
 
-/// Ask for `path` through `proxy`; the connection stays open.
+/// Ask for `path` through `proxy` and read the whole answer, which can come
+/// in several parts; the connection stays open.
 async fn get(proxy: SocketAddr, origin: SocketAddr, path: &str, more: &str) -> TcpStream {
     let mut c = TcpStream::connect(proxy).await.unwrap();
     let req = format!("GET http://{origin}{path} HTTP/1.1\r\nHost: {origin}\r\n{more}\r\n");
     c.write_all(req.as_bytes()).await.unwrap();
-    let mut b = [0u8; 1024];
-    assert!(c.read(&mut b).await.unwrap() > 0);
-    c
+    let mut answer = Vec::new();
+    loop {
+        let head = answer.windows(4).position(|w| w == b"\r\n\r\n");
+        if let Some(head) = head {
+            let body = String::from_utf8_lossy(&answer[..head])
+                .to_ascii_lowercase()
+                .lines()
+                .find_map(|l| l.strip_prefix("content-length:")?.trim().parse().ok())
+                .unwrap_or(0);
+            if answer.len() >= head + 4 + body {
+                return c;
+            }
+        }
+        assert!(c.read_buf(&mut answer).await.unwrap() > 0, "cut short");
+    }
 }
 
 /// The paths of the flows `query` selects, once there are `n` flows in all.
