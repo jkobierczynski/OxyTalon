@@ -24,6 +24,7 @@ use oxytalon_model::target;
 mod access;
 mod accounts;
 mod active;
+mod agent_run;
 mod api;
 mod auth;
 mod collab_everywhere;
@@ -325,6 +326,16 @@ enum Command {
     /// the address `oxytalon accounts allow` showed its owner. Needs no
     /// project and no rights of its own.
     AgentConnect { address: String },
+    /// For the agent's account: start the agent, or any program, with a proxy
+    /// that reaches the hosts the project's owner listed for the account
+    /// (`oxytalon accounts hosts`). The way out when setup closed its network.
+    AgentRun {
+        /// The address `oxytalon accounts allow` showed.
+        address: String,
+        /// The program and its arguments, after `--`.
+        #[arg(last = true, required = true)]
+        program: Vec<String>,
+    },
     /// What `accounts check` runs as the agent's account.
     #[command(hide = true)]
     AgentProbe,
@@ -1720,6 +1731,7 @@ fn uses_project(cmd: &Command) -> bool {
         Command::Decode(_)
         | Command::Encode(_)
         | Command::AgentConnect { .. }
+        | Command::AgentRun { .. }
         | Command::AgentProbe => true,
         Command::Sequencer(c) => c.is_local(),
         Command::Compare(c) => c.is_local(),
@@ -1832,6 +1844,8 @@ fn cli_main() -> ExitCode {
             // stdout carries the MCP protocol only.
             | Command::Mcp { .. }
             | Command::AgentConnect { .. }
+            // It belongs to the program that is started.
+            | Command::AgentRun { .. }
             // stdout carries the daemon's bytes only.
             | Command::Bridge
     ) || matches!(&cli.command, Command::Report { out, .. } if out.as_os_str() == "-")
@@ -1932,6 +1946,7 @@ async fn run(cli: Cli, out: &Output) -> Result<ExitCode, Error> {
             // waiting would keep the process.
             std::process::exit(0);
         }
+        Command::AgentRun { address, program } => return agent_run::run(address, &program).await,
         Command::AgentProbe => {
             accounts::probe()?;
             return Ok(ExitCode::SUCCESS);
@@ -2116,6 +2131,7 @@ async fn dispatch(cli: Cli, out: &Output, oneshot: Option<Client>) -> Result<Exi
         Command::Decode(_)
         | Command::Encode(_)
         | Command::AgentConnect { .. }
+        | Command::AgentRun { .. }
         | Command::AgentProbe => {
             return Err(Error::internal("this command runs without a daemon"));
         }

@@ -14,7 +14,7 @@ use serde::{Deserialize, Serialize};
 
 /// Goes up when an answer means something else than before. The account's
 /// copy of `oxytalon` can be an older one.
-pub const VERSION: u32 = 1;
+pub const VERSION: u32 = 2;
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Ask {
@@ -25,6 +25,9 @@ pub struct Ask {
     pub programs: Vec<PathBuf>,
     /// The owner's own channel to the daemon.
     pub channel: String,
+    /// A port of this machine on which the owner listens.
+    #[serde(default)]
+    pub port: Option<u16>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -44,6 +47,22 @@ pub struct Answer {
     pub sudo: bool,
     /// A program can type into the terminal it was started from.
     pub types_into_terminal: bool,
+    /// It can send to other machines.
+    #[serde(default)]
+    pub network: bool,
+    /// It can connect to the owner's port on this machine.
+    #[serde(default)]
+    pub port: bool,
+}
+
+/// What the owner knows about the account's network.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct Reach {
+    /// The owner can send to other machines now. Else nothing can be said
+    /// about the account.
+    pub owner: bool,
+    /// The person chose to leave the account's network open.
+    pub open: bool,
 }
 
 impl Ask {
@@ -82,6 +101,7 @@ impl Ask {
             private,
             programs,
             channel,
+            port: None,
         }
     }
 }
@@ -113,6 +133,8 @@ pub fn answer(ask: &Ask) -> Result<Answer, oxytalon_model::Error> {
         groups: powerful(&groups()),
         sudo: sudo(),
         types_into_terminal: types_into_terminal(),
+        network: crate::network::reaches_out(),
+        port: ask.port.is_some_and(crate::network::reaches_port),
     })
 }
 
@@ -323,7 +345,7 @@ fn list(paths: &[PathBuf]) -> String {
 
 /// What `answer` says about the account `id`. An answer that does not say it
 /// came from that account is no answer.
-pub fn judge(answer: &Answer, id: &str) -> Vec<Point> {
+pub fn judge(answer: &Answer, id: &str, reach: Reach) -> Vec<Point> {
     if answer.version != VERSION {
         return vec![point(
             false,
@@ -393,11 +415,61 @@ pub fn judge(answer: &Answer, id: &str) -> Vec<Point> {
              of its own and close that afterwards",
         );
     }
-    warn(
-        "Its network is not restricted: it can send what it learns to any host",
-        "Limit it with your firewall, by this account",
-    );
+    network(answer, reach, &mut points);
     points
+}
+
+fn network(answer: &Answer, reach: Reach, points: &mut Vec<Point>) {
+    const CLOSE: &str = "Run `oxytalon accounts setup` again without --open-network; if it is still \
+                         open then, look whether the firewall of this machine is on";
+    let mut say = |state, what: &str, fix: &str| {
+        points.push(Point {
+            state,
+            what: what.into(),
+            fix: fix.into(),
+        });
+    };
+    let chosen = if reach.open {
+        State::Warning
+    } else {
+        State::Problem
+    };
+    if answer.network {
+        say(
+            chosen,
+            "Its network is open: it can send what it learns to any host",
+            CLOSE,
+        );
+    } else if reach.owner {
+        say(State::Ok, "It cannot send to other machines by itself", "");
+    } else {
+        say(
+            State::Warning,
+            "Whether its network is closed could not be tried: this machine reaches no other now",
+            "Check again when it is online",
+        );
+    }
+    if !answer.port {
+        say(
+            State::Ok,
+            "It cannot connect to programs that listen on this machine",
+            "",
+        );
+    } else if cfg!(windows) {
+        say(
+            State::Warning,
+            "It can connect to programs that listen on this machine, a proxy of this project \
+             included: Windows does not close that",
+            "Stop the proxy while the agent runs, and give other local services a password",
+        );
+    } else {
+        say(
+            chosen,
+            "It can connect to programs that listen on this machine, a proxy of this project \
+             included",
+            CLOSE,
+        );
+    }
 }
 
 #[cfg(test)]
@@ -414,6 +486,8 @@ mod tests {
             groups: vec![],
             sudo: false,
             types_into_terminal: false,
+            network: false,
+            port: false,
         }
     }
 
@@ -421,7 +495,11 @@ mod tests {
     #[test]
     fn every_way_in_is_a_problem() {
         let bad = |a: &Answer, state: State| -> Vec<Point> {
-            let all = judge(a, "1001");
+            let reach = Reach {
+                owner: true,
+                open: false,
+            };
+            let all = judge(a, "1001", reach);
             all.into_iter().filter(|p| p.state == state).collect()
         };
         assert_eq!(bad(&good(), State::Problem), []);
@@ -431,6 +509,7 @@ mod tests {
             |a| a.channel = true,
             |a| a.groups.push("docker".into()),
             |a| a.sudo = true,
+            |a| a.network = true,
             |a| a.version += 1,
             |a| a.id = "1000".into(),
         ];
@@ -447,6 +526,27 @@ mod tests {
         assert_eq!(bad(&a, State::Warning).len(), before + 1);
     }
 
+    #[test]
+    fn an_open_network_is_told_and_an_untried_one_too() {
+        let states = |a: &Answer, owner, open| -> Vec<State> {
+            let mut l = Vec::new();
+            network(a, Reach { owner, open }, &mut l);
+            l.iter().map(|p| p.state).collect()
+        };
+        let mut a = good();
+        assert_eq!(states(&a, true, false), [State::Ok, State::Ok]);
+        assert_eq!(states(&a, false, false), [State::Warning, State::Ok]);
+        a.network = true;
+        a.port = true;
+        let local = if cfg!(windows) {
+            State::Warning
+        } else {
+            State::Problem
+        };
+        assert_eq!(states(&a, true, false), [State::Problem, local]);
+        assert_eq!(states(&a, true, true), [State::Warning, State::Warning]);
+    }
+
     /// The probe itself, by an account that can do all of it: this one.
     #[test]
     fn what_can_be_done_is_found() {
@@ -460,6 +560,7 @@ mod tests {
             private: vec![sub.clone(), program.clone(), dir.path().join("none")],
             programs: vec![program.clone()],
             channel: String::new(),
+            port: None,
         };
         let a = answer(&ask).unwrap();
         assert_eq!(a.id, crate::own_id().unwrap());

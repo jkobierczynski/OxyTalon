@@ -15,6 +15,7 @@ use std::sync::{Mutex, PoisonError};
 use oxytalon_accounts::{ADMIN_ID, same_name};
 pub use oxytalon_accounts::{lookup, own_id};
 use oxytalon_model::{Error, ErrorCode, Origin};
+use oxytalon_net::{DestPattern, HostMatch};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 use tokio::sync::watch;
@@ -25,6 +26,9 @@ pub(crate) const SETTING: &str = "access.accounts";
 
 /// Accounts a project lists at most.
 pub const MAX_ACCOUNTS: usize = 32;
+
+/// Hosts an account may reach at most.
+pub const MAX_HOSTS: usize = 200;
 
 /// What an account may be in the project.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
@@ -65,6 +69,24 @@ pub struct Account {
     pub role: Role,
     /// Its name in this project: flows and the audit log say `agent:NAME`.
     pub name: String,
+    /// The hosts its programs may reach through the daemon, each as
+    /// `HOST:PORT` or `*.SUFFIX:PORT`. Nothing else: empty is none.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub hosts: Vec<String>,
+}
+
+impl Account {
+    /// Whether the list has `host`, as a program asked for it, and `port`.
+    /// An address counts only where the list has that address itself.
+    pub fn may_reach(&self, host: &str, port: u16) -> bool {
+        let host = oxytalon_model::scope::normalize_host(host);
+        let address = host.parse::<std::net::IpAddr>().is_ok();
+        self.hosts
+            .iter()
+            .filter(|h| !(address && h.starts_with("*.")))
+            .filter_map(|h| h.parse::<DestPattern>().ok())
+            .any(|p| p.matches(&host, port))
+    }
 }
 
 pub(crate) struct AccountsState {
@@ -124,11 +146,12 @@ impl Engine {
             n => n,
         };
         check_name(name)?;
-        let new = Account {
+        let mut new = Account {
             account: full,
             id,
             role,
             name: name.to_string(),
+            hosts: Vec::new(),
         };
         let _one = self
             .accounts
@@ -136,7 +159,9 @@ impl Engine {
             .lock()
             .unwrap_or_else(PoisonError::into_inner);
         let mut list = self.accounts();
-        list.retain(|a| a.id != new.id);
+        if let Some(at) = list.iter().position(|a| a.id == new.id) {
+            new.hosts = list.remove(at).hosts;
+        }
         if let Some(a) = list.iter().find(|a| a.name.eq_ignore_ascii_case(name)) {
             return Err(Error::new(
                 ErrorCode::Conflict,
@@ -166,19 +191,59 @@ impl Engine {
             .lock()
             .unwrap_or_else(PoisonError::into_inner);
         let mut list = self.accounts();
-        // By what is stored: the account itself may be gone by now.
-        let at = list
-            .iter()
-            .position(|a| a.id == account || same_name(&a.account, account))
-            .ok_or_else(|| {
-                Error::new(
-                    ErrorCode::NotFound,
-                    format!("the account {account} is not on this project's list"),
-                )
-            })?;
+        let at = position(&list, account)?;
         let gone = list.remove(at);
         self.store_accounts(actor, list, "access.account.remove", &gone)?;
         Ok(gone)
+    }
+
+    /// Change which hosts the programs of `account` may reach: `HOST` or
+    /// `*.SUFFIX`, with `:PORT` where it is not 443 (person-only, audited
+    /// `access.account.hosts`). A tunnel to one taken away ends at once.
+    pub fn change_account_hosts(
+        &self,
+        actor: &Origin,
+        account: &str,
+        add: &[String],
+        remove: &[String],
+    ) -> Result<Account, Error> {
+        crate::agent::human_only(actor, "decide which hosts an account may reach")?;
+        let rules = |l: &[String]| {
+            l.iter()
+                .map(|h| host_rule(h))
+                .collect::<Result<Vec<_>, _>>()
+        };
+        let (add, remove) = (rules(add)?, rules(remove)?);
+        let _one = self
+            .accounts
+            .changing
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        let mut list = self.accounts();
+        let at = position(&list, account)?;
+        let hosts = &mut list[at].hosts;
+        for h in &remove {
+            let at = hosts.iter().position(|o| o == h).ok_or_else(|| {
+                Error::new(
+                    ErrorCode::NotFound,
+                    format!("{h} is not on the list of {account}"),
+                )
+            })?;
+            hosts.remove(at);
+        }
+        for h in add {
+            if !hosts.contains(&h) {
+                hosts.push(h);
+            }
+        }
+        if hosts.len() > MAX_HOSTS {
+            return Err(Error::invalid(format!(
+                "an account may reach at most {MAX_HOSTS} listed hosts"
+            )));
+        }
+        let now = list[at].clone();
+        self.store_accounts(actor, list, "access.account.hosts", &now)?;
+        Ok(now)
     }
 
     fn store_accounts(
@@ -194,6 +259,30 @@ impl Engine {
         self.accounts.live.send_replace(list);
         Ok(())
     }
+}
+
+/// By what is stored: the account itself may be gone by now.
+fn position(list: &[Account], account: &str) -> Result<usize, Error> {
+    list.iter()
+        .position(|a| a.id == account || same_name(&a.account, account))
+        .ok_or_else(|| {
+            Error::new(
+                ErrorCode::NotFound,
+                format!("the account {account} is not on this project's list"),
+            )
+        })
+}
+
+/// A host as the list keeps it: always with its port.
+fn host_rule(text: &str) -> Result<String, Error> {
+    let mut p: DestPattern = text.parse()?;
+    if p.host == HostMatch::Any {
+        return Err(Error::invalid(
+            "* would let the account reach everything: name the hosts it needs",
+        ));
+    }
+    p.port = p.port.or(Some(443));
+    Ok(p.to_string())
 }
 
 fn check_name(name: &str) -> Result<(), Error> {
@@ -243,6 +332,45 @@ mod tests {
         assert!(Role::parse("owner").is_err());
         let unknown = json!([{"account": "x", "id": "7", "role": "owner", "name": "x"}]);
         assert!(serde_json::from_value::<Vec<Account>>(unknown).is_err());
+    }
+
+    #[test]
+    fn only_listed_hosts_are_reached() {
+        for bad in [
+            "",
+            "*",
+            "*:443",
+            "https://a.test",
+            "a.test/x",
+            "a.test:0",
+            "a b",
+        ] {
+            assert!(host_rule(bad).is_err(), "{bad}");
+        }
+        let listed = ["API.a.test", "*.b.test:8443", "10.0.0.5:22", "*.0.0.1"];
+        let a = Account {
+            account: "x".into(),
+            id: "7".into(),
+            role: Role::Agent,
+            name: "x".into(),
+            hosts: listed.iter().map(|h| host_rule(h).unwrap()).collect(),
+        };
+        assert_eq!(a.hosts[0], "api.a.test:443");
+        assert!(a.may_reach("api.a.test", 443));
+        assert!(a.may_reach("Api.A.test.", 443));
+        assert!(a.may_reach("c.b.test", 8443));
+        assert!(a.may_reach("10.0.0.5", 22));
+        for (host, port) in [
+            ("api.a.test", 80),
+            ("a.test", 443),
+            ("evil-api.a.test", 443),
+            ("api.a.test.evil.test", 443),
+            ("c.b.test", 443),
+            ("127.0.0.1", 443),
+            ("10.0.0.5", 443),
+        ] {
+            assert!(!a.may_reach(host, port), "{host}:{port}");
+        }
     }
 
     #[test]

@@ -417,6 +417,8 @@ service OxyTalon {
   rpc AllowAccount(AllowAccountRequest) returns (Account);
   // Ends the account's open connections too.
   rpc RemoveAccount(RemoveAccountRequest) returns (Account);
+  // Which hosts its programs may reach through the daemon. For people only.
+  rpc ChangeAccountHosts(ChangeAccountHostsRequest) returns (Account);
   // Newest first; request bytes are left out (see GetApproval).
   rpc ListApprovals(ListApprovalsRequest) returns (ListApprovalsReply);
   rpc GetApproval(GetApprovalRequest) returns (Approval);
@@ -5691,6 +5693,15 @@ message Account {
   uint32 connections = 6;
   // Why there is no entrance; empty when there is one.
   string problem = 7;
+  // What its programs may reach through the daemon: HOST:PORT.
+  repeated string hosts = 8;
+}
+message ChangeAccountHostsRequest {
+  // Its name or id.
+  string account = 1;
+  // HOST or *.SUFFIX, with :PORT where it is not 443.
+  repeated string add = 2;
+  repeated string remove = 3;
 }
 message Accounts {
   repeated Account accounts = 1;

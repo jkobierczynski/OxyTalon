@@ -7,6 +7,10 @@
 //! owner's choice, put on every call here ([`crate::Keys::agent`]), whatever
 //! it says about itself.
 //!
+//! Its programs can also ask here for a tunnel to one of the hosts its owner
+//! listed for it (`crate::gate`); the first byte of a connection says which
+//! of the two it is.
+//!
 //! Taking an account off the list ends its endpoint and its connections.
 
 use std::collections::HashMap;
@@ -15,11 +19,14 @@ use std::path::PathBuf;
 use std::pin::Pin;
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
+use std::task::{Context, Poll};
 use std::time::Duration;
 
 use oxytalon_core::Engine;
 use oxytalon_core::accounts::{Account, Role, own_id};
 use oxytalon_model::Error;
+use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, ReadBuf};
+use tokio::sync::watch;
 use tokio::task::{AbortHandle, JoinSet};
 
 pub use crate::transport::account::Stream;
@@ -29,8 +36,17 @@ use crate::{Client, Keys, pb, transport};
 /// be closed in one direction only, so the end is said; no message is this.
 pub const END: &str = "\u{4}";
 
+/// The first byte of a connection that is a tunnel ([`tunnel`]) and not MCP,
+/// where no message starts with it.
+const GATE: u8 = 5;
+
 /// Connections one account may have at a time.
 pub const MAX_CONNECTIONS: u32 = 16;
+/// Tunnels its programs may have open: a browser opens dozens.
+const MAX_TUNNELS: u32 = 128;
+const MAX_ARRIVING: u32 = 64;
+/// How long a connection may take to say what it is.
+const FIRST_BYTE: Duration = Duration::from_secs(10);
 
 /// A connection of an agent's account.
 pub struct AgentConnection {
@@ -50,6 +66,8 @@ pub type ServeAgent =
 #[derive(Clone, Default)]
 struct Door {
     connections: Arc<AtomicU32>,
+    /// Those of its programs to the hosts it may reach.
+    tunnels: Arc<AtomicU32>,
     /// `None` until it was tried.
     result: Arc<Mutex<Option<Result<(), String>>>>,
 }
@@ -79,11 +97,12 @@ impl Doors {
         serve: ServeAgent,
     ) {
         let mut list = engine.watch_accounts();
+        let live = list.clone();
         drop(engine);
         let mut tasks = JoinSet::new();
         loop {
             let want = list.borrow_and_update().clone();
-            self.follow(&want, &mut tasks, &project, &serve);
+            self.follow(&want, &mut tasks, &project, &serve, &live);
             tokio::select! {
                 r = list.changed() => if r.is_err() { return },
                 Some(_) = tasks.join_next() => {}
@@ -97,11 +116,12 @@ impl Doors {
         tasks: &mut JoinSet<()>,
         project: &std::path::Path,
         serve: &ServeAgent,
+        live: &watch::Receiver<Vec<Account>>,
     ) {
         let mut open = self.open.lock().unwrap_or_else(PoisonError::into_inner);
         let open = open.get_or_insert_default();
         open.retain(|_, (a, _, task)| {
-            let stays = want.contains(a);
+            let stays = want.iter().any(|w| same_entrance(w, a));
             if !stays {
                 task.abort();
             }
@@ -115,6 +135,7 @@ impl Doors {
                     a.clone(),
                     door.clone(),
                     serve.clone(),
+                    live.clone(),
                 ));
                 open.insert(a.id.clone(), (a.clone(), door, task));
             }
@@ -128,6 +149,7 @@ impl Doors {
             id: a.id.clone(),
             role: a.role.as_str().into(),
             name: a.name.clone(),
+            hosts: a.hosts.clone(),
             ..Default::default()
         };
         match own_id() {
@@ -153,7 +175,7 @@ impl Doors {
                 let Some(open) = open.as_ref() else { return };
                 let tried = open.get(&a.id).is_some_and(|(is, door, _)| {
                     let r = door.result.lock().unwrap_or_else(PoisonError::into_inner);
-                    is == a && r.is_some()
+                    same_entrance(is, a) && r.is_some()
                 });
                 if tried {
                     return;
@@ -164,8 +186,25 @@ impl Doors {
     }
 }
 
+/// Whether an entrance made for one row serves the other. The hosts are read
+/// as they are used, so a change of them ends nobody's connection.
+fn same_entrance(a: &Account, b: &Account) -> bool {
+    (&a.account, &a.id, a.role, &a.name) == (&b.account, &b.id, b.role, &b.name)
+}
+
 /// One less connection when it ends, however it ends.
 struct Counted(Arc<AtomicU32>);
+
+impl Counted {
+    /// `None` where there are `max` already.
+    fn one(count: &Arc<AtomicU32>, max: u32) -> Option<Self> {
+        if count.fetch_add(1, Ordering::Relaxed) >= max {
+            count.fetch_sub(1, Ordering::Relaxed);
+            return None;
+        }
+        Some(Self(count.clone()))
+    }
+}
 
 impl Drop for Counted {
     fn drop(&mut self) {
@@ -174,8 +213,15 @@ impl Drop for Counted {
 }
 
 /// Keep one entrance open. Dropping this closes it and its connections.
-async fn keep(project: PathBuf, a: Account, door: Door, serve: ServeAgent) {
+async fn keep(
+    project: PathBuf,
+    a: Account,
+    door: Door,
+    serve: ServeAgent,
+    list: watch::Receiver<Vec<Account>>,
+) {
     let mut live = JoinSet::new();
+    let arriving = Arc::default();
     loop {
         let bound = own_id().and_then(|o| transport::account::bind(&project, &o, &a));
         let mut listener = match bound {
@@ -203,18 +249,19 @@ async fn keep(project: PathBuf, a: Account, door: Door, serve: ServeAgent) {
                 // Look whether it is still there.
                 _ = tokio::time::sleep(Duration::from_secs(60)) => continue,
             };
-            if door.connections.load(Ordering::Relaxed) >= MAX_CONNECTIONS {
-                tracing::warn!(account = %a.account, "too many connections; refused one");
+            // Those that have not said yet what they are for.
+            let Some(new) = Counted::one(&arriving, MAX_ARRIVING) else {
+                tracing::warn!(account = %a.account, "too many new connections; refused one");
                 continue;
-            }
-            door.connections.fetch_add(1, Ordering::Relaxed);
-            let counted = Counted(door.connections.clone());
+            };
             live.spawn(connection(
                 project.clone(),
                 a.clone(),
                 stream,
                 serve.clone(),
-                counted,
+                door.clone(),
+                list.clone(),
+                new,
             ));
         }
     }
@@ -223,15 +270,36 @@ async fn keep(project: PathBuf, a: Account, door: Door, serve: ServeAgent) {
 async fn connection(
     project: PathBuf,
     a: Account,
-    stream: Box<dyn Stream>,
+    mut stream: Box<dyn Stream>,
     serve: ServeAgent,
-    _counted: Counted,
+    door: Door,
+    list: watch::Receiver<Vec<Account>>,
+    new: Counted,
 ) {
     let Role::Agent = a.role;
     if !is_still(&a).await {
         tracing::warn!(account = %a.account, id = %a.id, "refused: the account is another one now");
         return;
     }
+    let mut first = [0];
+    let read = stream.read_exact(&mut first);
+    if !matches!(tokio::time::timeout(FIRST_BYTE, read).await, Ok(Ok(_))) {
+        return;
+    }
+    let tunnel = first[0] == GATE;
+    let (count, max) = match tunnel {
+        true => (&door.tunnels, MAX_TUNNELS),
+        false => (&door.connections, MAX_CONNECTIONS),
+    };
+    let Some(_counted) = Counted::one(count, max) else {
+        tracing::warn!(account = %a.account, tunnel, "too many connections; refused one");
+        return;
+    };
+    drop(new);
+    if tunnel {
+        return crate::gate::serve(stream, a, list).await;
+    }
+    let stream = Box::new(Begun::new(first[0], stream));
     tracing::info!(account = %a.account, name = %a.name, "connected");
     match client(&project, &a.name).await {
         Ok(client) => {
@@ -245,6 +313,53 @@ async fn connection(
         Err(e) => tracing::warn!(error = %e.message, "cannot serve a connection"),
     }
     tracing::info!(account = %a.account, "disconnected");
+}
+
+/// A stream whose first byte was read already.
+struct Begun {
+    first: Option<u8>,
+    rest: Box<dyn Stream>,
+}
+
+impl Begun {
+    fn new(first: u8, rest: Box<dyn Stream>) -> Self {
+        let first = Some(first);
+        Self { first, rest }
+    }
+}
+
+impl AsyncRead for Begun {
+    fn poll_read(
+        mut self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        buf: &mut ReadBuf<'_>,
+    ) -> Poll<std::io::Result<()>> {
+        if buf.remaining() > 0
+            && let Some(b) = self.first.take()
+        {
+            buf.put_slice(&[b]);
+            return Poll::Ready(Ok(()));
+        }
+        Pin::new(&mut self.rest).poll_read(cx, buf)
+    }
+}
+
+impl AsyncWrite for Begun {
+    fn poll_write(
+        mut self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        buf: &[u8],
+    ) -> Poll<std::io::Result<usize>> {
+        Pin::new(&mut self.rest).poll_write(cx, buf)
+    }
+
+    fn poll_flush(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<std::io::Result<()>> {
+        Pin::new(&mut self.rest).poll_flush(cx)
+    }
+
+    fn poll_shutdown(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<std::io::Result<()>> {
+        Pin::new(&mut self.rest).poll_shutdown(cx)
+    }
 }
 
 /// Whether the id is still that of the account the owner named. A Unix
@@ -266,9 +381,21 @@ async fn client(project: &std::path::Path, name: &str) -> Result<Client, Error> 
 /// `address`, until either side ends: `oxytalon agent-connect`, what an
 /// agent's MCP configuration starts. It needs no project and no rights.
 pub async fn connect_stdio(address: &str) -> Result<(), Error> {
-    let stream = transport::account::dial(address).await?;
+    let mut stream = transport::account::dial(address).await?;
+    // MCP it is, also where the first message takes a while.
+    let begun = stream.write_all(b"\n").await;
+    begun.map_err(|e| Error::internal(format!("connection: {e}")))?;
     // On a line of its own, whatever came before it.
     crate::join_stdio(stream, format!("\n{END}\n").as_bytes()).await
+}
+
+/// A connection through the entrance at `address` on which a program can
+/// speak to an HTTP proxy that lets it reach its account's hosts.
+pub async fn tunnel(address: &str) -> Result<impl Stream + 'static, Error> {
+    let mut stream = transport::account::dial(address).await?;
+    let asked = stream.write_all(&[GATE]).await;
+    asked.map_err(|e| Error::internal(format!("connection: {e}")))?;
+    Ok(stream)
 }
 
 #[cfg(all(test, unix))]
@@ -284,6 +411,7 @@ mod tests {
             id: id.into(),
             role: Role::Agent,
             name: "sandbox".into(),
+            hosts: Vec::new(),
         };
         assert!(is_still(&row("daemon", &id)).await);
         assert!(!is_still(&row("daemon", "4242424")).await);

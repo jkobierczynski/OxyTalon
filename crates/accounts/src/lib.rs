@@ -1,6 +1,7 @@
 //! Operating system accounts, for an AI agent that gets one of its own.
 //!
 //! - `lookup`: an account's id, and whose this process is.
+//! - [`network`]: closing an account's network, and trying whether it is.
 //! - [`plan`]: what has to change on the machine to make such an account or
 //!   take it away. Pure: every system's plan can be made and tested anywhere.
 //! - [`probe`]: what an account can reach, tried by a process of that
@@ -12,6 +13,7 @@
 //! the daemon has none that could make an account.
 
 mod lookup;
+pub mod network;
 pub mod plan;
 pub mod probe;
 pub mod run;

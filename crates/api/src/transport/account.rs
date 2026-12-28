@@ -270,6 +270,7 @@ mod tests {
             id: "4000000003".into(),
             role: Default::default(),
             name: "x".into(),
+            hosts: Vec::new(),
         };
         let other = (own ^ 0x4000_0000).to_string();
         let dir = std::path::PathBuf::from(format!("/tmp/oxytalon-{other}"));

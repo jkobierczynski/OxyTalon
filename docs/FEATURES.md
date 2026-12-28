@@ -1567,11 +1567,14 @@ Any other MCP client (Claude Desktop, Cursor, Codex, ...), in the usual `mcpServ
 oxytalon accounts setup oxyagent                  # makes the account, lets it in, checks it; shows its steps and asks first
 oxytalon accounts check oxyagent                  # tries, as that account, what it must not be able to do
 oxytalon accounts delete oxyagent                 # removes what setup made; its home directory stays
+oxytalon accounts hosts oxyagent --add api.example.com   # what it may reach: its model, a package registry
 
 oxytalon accounts allow oxyagent --name sandbox   # prints the address for the agent's MCP configuration
 oxytalon accounts list
 oxytalon accounts rm oxyagent                     # ends its connections too
 ```
+
+Setup also closes that account's network with the system's own firewall (nftables, pf or Windows Firewall; `--open-network` leaves it open). What the agent needs is reached through the project's entrance, to the hosts on its list only, by programs started with `oxytalon agent-run ADDRESS -- PROGRAM`. The list starts empty and is not the scope: targets are reached over MCP.
 
 That account then gets one entrance to this project, which speaks MCP and nothing else. The operating system tells the daemon which account calls, so what the agent says about itself does not count, and it holds no key or password that could leak. For an agent in a container or on another computer there is the SSH key limited to the MCP server.
 

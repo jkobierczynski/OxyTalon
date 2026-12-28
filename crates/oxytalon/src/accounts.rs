@@ -31,6 +31,12 @@ pub(crate) enum AccountsCmd {
         /// Only show the commands; change nothing.
         #[arg(long)]
         print: bool,
+        /// A host its programs may reach, as for `accounts hosts --add`.
+        #[arg(long, value_name = "HOST")]
+        host: Vec<String>,
+        /// Leave its network open, and open it when setup closed it before.
+        #[arg(long)]
+        open_network: bool,
         #[command(flatten)]
         how: How,
     },
@@ -40,8 +46,23 @@ pub(crate) enum AccountsCmd {
     Check {
         #[arg(default_value = DEFAULT_ACCOUNT)]
         account: String,
+        /// Its network is to be open: a warning then, not an error.
+        #[arg(long)]
+        open_network: bool,
         #[command(flatten)]
         password: Password,
+    },
+    /// The hosts that an account's programs reach through `oxytalon
+    /// agent-run`: its model's, a package registry's. Without options, show
+    /// them. Not the project's scope: targets are reached over MCP only.
+    Hosts {
+        /// The account's name or id, as `accounts list` shows it.
+        account: String,
+        /// `HOST`, `HOST:PORT` or `*.DOMAIN[:PORT]`; port 443 by default.
+        #[arg(long, value_name = "HOST")]
+        add: Vec<String>,
+        #[arg(long, value_name = "HOST")]
+        remove: Vec<String>,
     },
     /// Shut out an account that `accounts setup` made, end what it runs and
     /// remove it from this machine. Its home directory stays.
@@ -152,6 +173,36 @@ fn mcp_config(program: &str, address: &str) -> Value {
     } } })
 }
 
+/// How the agent is started from the owner's terminal.
+fn start_command(account: &str, program: &str, address: &str) -> String {
+    if cfg!(windows) {
+        format!("runas /user:{account} \"\\\"{program}\\\" agent-run {address} -- PROGRAM\"")
+    } else {
+        format!("sudo -H -u {account} -- {program} agent-run {address} -- PROGRAM")
+    }
+}
+
+/// Said after an account got its entrance.
+fn how_to_start(a: &pb::Account) -> String {
+    format!(
+        "Start the agent as that account, never as your own, with its program in the place of \
+         PROGRAM:\n{}",
+        start_command(&a.account, &agent_program(), &a.address)
+    )
+}
+
+fn hosts_line(a: &pb::Account) -> String {
+    if a.hosts.is_empty() {
+        format!(
+            "{} reaches no host through agent-run; add one with `oxytalon accounts hosts {} \
+             --add HOST`",
+            a.account, a.account
+        )
+    } else {
+        format!("{} may reach {}", a.account, a.hosts.join(", "))
+    }
+}
+
 fn to_json(a: &pb::Account) -> Value {
     json!({
         "account": a.account,
@@ -159,6 +210,7 @@ fn to_json(a: &pb::Account) -> Value {
         "role": a.role,
         "name": a.name,
         "address": a.address,
+        "hosts": a.hosts,
         "connections": a.connections,
         "problem": (!a.problem.is_empty()).then_some(&a.problem),
     })
@@ -169,6 +221,9 @@ fn line(a: &pb::Account) -> String {
         "{} (id {})  {}:{}  {} connected\n  {}",
         a.account, a.id, a.role, a.name, a.connections, a.address
     );
+    if !a.hosts.is_empty() {
+        s.push_str(&format!("\n  may reach {}", a.hosts.join(", ")));
+    }
     if !a.problem.is_empty() {
         s.push_str(&format!("\n  no entrance: {}", a.problem));
     }
@@ -219,12 +274,29 @@ async fn listed(c: &mut Client) -> Result<Vec<pb::Account>, Error> {
     Ok(r.map_err(st)?.into_inner().accounts)
 }
 
+async fn change_hosts(
+    c: &mut Client,
+    account: &str,
+    add: Vec<String>,
+    remove: Vec<String>,
+) -> Result<pb::Account, Error> {
+    let r = c
+        .change_account_hosts(pb::ChangeAccountHostsRequest {
+            account: account.into(),
+            add,
+            remove,
+        })
+        .await;
+    Ok(r.map_err(st)?.into_inner())
+}
+
 /// Everything the account must not reach, and the one thing it must.
 fn check(
     account: &str,
     password: Option<&str>,
     project: &Path,
     entrance: Option<&pb::Account>,
+    open: bool,
 ) -> Result<Vec<Point>, Error> {
     let (id, _) = oxytalon_accounts::lookup(account)?;
     let program = run::copy_path();
@@ -243,7 +315,14 @@ fn check(
     let config = oxytalon_core::defaults::user_dir();
     // It can be somewhere else than with the configuration.
     let key_file = oxytalon_core::keys::default_file();
-    let ask = Ask::of(&project, config.as_deref(), key_file, channel);
+    let mut ask = Ask::of(&project, config.as_deref(), key_file, channel);
+    let listener = std::net::TcpListener::bind("127.0.0.1:0")
+        .map_err(|e| Error::internal(format!("a port to try: {e}")))?;
+    ask.port = listener.local_addr().ok().map(|a| a.port());
+    let reach = probe::Reach {
+        owner: oxytalon_accounts::network::reaches_out(),
+        open,
+    };
     let ran = run::as_account(
         account,
         password,
@@ -256,7 +335,8 @@ fn check(
         let said = oxytalon_model::text::visible_line(ran.err.trim());
         Error::internal(format!("the check did not run as {account}: {said}"))
     })?;
-    let mut points = probe::judge(&answer, &id);
+    drop(listener);
+    let mut points = probe::judge(&answer, &id, reach);
     points.insert(
         0,
         match entrance.filter(|a| a.id == id) {
@@ -292,6 +372,13 @@ fn check(
             }
         },
     );
+    if let Some(a) = entrance.filter(|a| a.id == id && a.hosts.is_empty() && !open) {
+        points.push(Point {
+            state: State::Warning,
+            what: "It may reach no host at all, its own model included".into(),
+            fix: format!("oxytalon accounts hosts {} --add HOST", a.account),
+        });
+    }
     Ok(points)
 }
 
@@ -332,9 +419,13 @@ pub(crate) async fn accounts(
             account,
             name,
             print,
+            host,
+            open_network,
             how,
         } => {
-            let steps = plan::setup(Os::here(), &account, &run::look(&account)?)?;
+            let mut machine = run::look(&account)?;
+            machine.network.open = open_network;
+            let steps = plan::setup(Os::here(), &account, &machine)?;
             if print {
                 out.ok(&json!({ "steps": plan_json(&steps) }), || {
                     show(&steps);
@@ -353,7 +444,7 @@ pub(crate) async fn accounts(
                 }
                 run::apply(&steps, password.as_deref())?;
             }
-            let a = c
+            let mut a = c
                 .allow_account(pb::AllowAccountRequest {
                     account: account.clone(),
                     role: "agent".into(),
@@ -362,28 +453,42 @@ pub(crate) async fn accounts(
                 .await
                 .map_err(st)?
                 .into_inner();
+            if !host.is_empty() {
+                a = change_hosts(c, &a.id, host, Vec::new()).await?;
+            }
             if run::PASSWORD_TO_RUN && password.is_none() {
                 password = Some(how.password.get(ACCOUNT_PASSWORD)?);
             }
-            let points = check(&account, password.as_deref(), project, Some(&a))?;
+            let points = check(
+                &account,
+                password.as_deref(),
+                project,
+                Some(&a),
+                open_network,
+            )?;
             let config = mcp_config(&agent_program(), &a.address);
             let mut v = to_json(&a);
             v["steps"] = plan_json(&steps);
             v["check"] = json!(points);
             v["mcp_config"] = config.clone();
+            v["start"] = json!(start_command(&a.account, &agent_program(), &a.address));
             out.ok(&v, || {
                 format!(
-                    "{}\n\n{}\n\nMCP configuration for {}:\n{}\n\nStart the agent as that \
-                     account, never as your own.",
+                    "{}\n\n{}\n\nMCP configuration for {}:\n{}\n\n{}",
                     line(&a),
                     report(&points),
                     a.account,
-                    serde_json::to_string_pretty(&config).unwrap_or_default()
+                    serde_json::to_string_pretty(&config).unwrap_or_default(),
+                    how_to_start(&a)
                 )
             });
             return Ok(verdict(&points));
         }
-        AccountsCmd::Check { account, password } => {
+        AccountsCmd::Check {
+            account,
+            open_network,
+            password,
+        } => {
             let all = listed(&mut client().await?).await?;
             let (id, _) = oxytalon_accounts::lookup(&account)?;
             let password = if run::PASSWORD_TO_RUN {
@@ -392,7 +497,13 @@ pub(crate) async fn accounts(
                 None
             };
             let entrance = all.iter().find(|a| a.id == id);
-            let points = check(&account, password.as_deref(), project, entrance)?;
+            let points = check(
+                &account,
+                password.as_deref(),
+                project,
+                entrance,
+                open_network,
+            )?;
             out.ok(
                 &json!({ "account": account, "id": id, "check": points }),
                 || report(&points),
@@ -405,7 +516,7 @@ pub(crate) async fn accounts(
             yes,
         } => {
             run::made_here(&account)?;
-            let steps = plan::delete(Os::here(), &account);
+            let steps = plan::delete(Os::here(), &account, &run::look_network(&account));
             if print {
                 out.ok(&json!({ "steps": plan_json(&steps) }), || {
                     show(&steps);
@@ -435,6 +546,26 @@ pub(crate) async fn accounts(
                 },
             );
         }
+        AccountsCmd::Hosts {
+            account,
+            add,
+            remove,
+        } => {
+            let c = &mut client().await?;
+            let a = if add.is_empty() && remove.is_empty() {
+                let mut all = listed(c).await?.into_iter();
+                all.find(|a| a.account == account || a.id == account)
+                    .ok_or_else(|| {
+                        Error::new(
+                            oxytalon_model::ErrorCode::NotFound,
+                            format!("{account} is not on this project's list"),
+                        )
+                    })?
+            } else {
+                change_hosts(c, &account, add, remove).await?
+            };
+            out.ok(&to_json(&a), || hosts_line(&a));
+        }
         AccountsCmd::List => {
             let all = listed(&mut client().await?).await?;
             let v: Vec<Value> = all.iter().map(to_json).collect();
@@ -460,15 +591,17 @@ pub(crate) async fn accounts(
             let config = mcp_config(&agent_program(), &a.address);
             let mut v = to_json(&a);
             v["mcp_config"] = config.clone();
+            v["start"] = json!(start_command(&a.account, &agent_program(), &a.address));
             out.ok(&v, || {
                 format!(
                     "{}\n\nMCP configuration for {}:\n{}\n\nThat account needs an `oxytalon` it \
-                     can run and cannot change; `oxytalon accounts setup {}` puts one there and \
-                     checks what else it can reach.",
+                     can run and cannot change; `oxytalon accounts setup {}` puts one there, \
+                     closes its network and checks what else it can reach.\n\n{}",
                     line(&a),
                     a.account,
                     serde_json::to_string_pretty(&config).unwrap_or_default(),
-                    a.account
+                    a.account,
+                    how_to_start(&a)
                 )
             });
         }

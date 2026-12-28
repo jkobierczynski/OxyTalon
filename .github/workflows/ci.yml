@@ -88,6 +88,11 @@ jobs:
           New-LocalUser oxyagent -Password (ConvertTo-SecureString $password -AsPlainText -Force) | Out-Null
           Add-LocalGroupMember -SID S-1-5-32-545 -Member oxyagent
           "OXYTALON_AGENT_PASSWORD=$password" >> $env:GITHUB_ENV
+      # A rule for an account counts only while the firewall is on.
+      - name: The firewall on (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: Set-NetFirewallProfile -Profile Domain,Private,Public -Enabled True
       # Two programs hold most of the tests: go on after a failure in one, so
       # that a single run shows every failure.
       - run: cargo test --locked --no-fail-fast
