@@ -210,7 +210,8 @@ curl -s http://192.168.56.101/dvwa/login.php | grep -o '&lt;title&gt;.*'</pre>
 gh attestation verify oxytalon-VERSION-linux-x86_64.tar.gz --repo jkobierczynski/OxyTalon   <span class="c"># optional: build provenance</span>
 tar -xzf oxytalon-VERSION-linux-x86_64.tar.gz &amp;&amp; cd oxytalon-VERSION-linux-x86_64
 ./oxytalon --version</pre>
-<p>Keep <code>oxytalon</code> and the desktop app together: the app starts the daemon with the <code>oxytalon</code> next to it (else the one on <code>PATH</code>). The binaries are not code-signed: on macOS remove the quarantine flag (<code>xattr -dr com.apple.quarantine oxytalon OxyTalon.app</code>), on Windows choose <strong>More info → Run anyway</strong> in SmartScreen.</p>
+<p>Keep <code>oxytalon</code> and the desktop app together: the app starts the daemon with the <code>oxytalon</code> next to it (else the one on <code>PATH</code>). <code>README.txt</code> in the archive says whether the programs are code-signed. Where they are not, on macOS remove the quarantine flag (<code>xattr -dr com.apple.quarantine oxytalon OxyTalon.app</code>), on Windows choose <strong>More info → Run anyway</strong> in SmartScreen.</p>
+<p>Releases after 0.9.1 also have an SBOM per archive (<code>.cdx.json</code>, CycloneDX) and a <code>BUILDINFO.json</code> to build the same bytes yourself. <a href="https://github.com/jkobierczynski/OxyTalon/blob/main/docs/RELEASES.md">docs/RELEASES.md</a> explains both, with a script that checks a whole release.</p>
 <p><strong>From source:</strong> Rust 1.97 (pinned in <code>rust-toolchain.toml</code>), no system <code>protoc</code> or OpenSSL needed: <code>cargo build --release</code>, then use <code>target/release/oxytalon</code> and <code>target/release/oxytalon-desktop</code>.</p>
 
 <h3>4.2 Create the project</h3>

@@ -12,47 +12,20 @@ only; used by .github/workflows/release.yml.
 """
 
 import hashlib
-import json
 import os
-import subprocess
 import sys
 
+sys.dont_write_bytecode = True  # no scripts/release/__pycache__
+import deps  # noqa: E402
+
 PREFIXES = ("license", "licence", "copying", "notice", "copyright", "unlicense")
-
-
-def metadata(target):
-    out = subprocess.run(
-        ["cargo", "metadata", "--format-version", "1", "--locked", "--filter-platform", target],
-        check=True,
-        capture_output=True,
-    ).stdout
-    return json.loads(out)
 
 
 def main():
     out, specs = sys.argv[1], sys.argv[2:]
     if not specs:
         sys.exit(__doc__)
-    packages, members, linked = {}, set(), set()
-    for spec in specs:
-        root_name, target = spec.split("=", 1)
-        meta = metadata(target)
-        members.update(meta["workspace_members"])
-        for p in meta["packages"]:
-            packages[p["id"]] = p
-        nodes = {n["id"]: n for n in meta["resolve"]["nodes"]}
-        roots = [i for i in meta["workspace_members"] if packages[i]["name"] == root_name]
-        if not roots:
-            sys.exit(f"no workspace package {root_name}")
-        stack = list(roots)
-        while stack:
-            pid = stack.pop()
-            if pid in linked:
-                continue
-            linked.add(pid)
-            for dep in nodes[pid]["deps"]:
-                if any(k["kind"] is None for k in dep["dep_kinds"]):
-                    stack.append(dep["pkg"])
+    packages, members, linked = deps.linked(specs)
 
     third = sorted(
         # A crate without a source is from this repository (extensions/).

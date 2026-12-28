@@ -1,0 +1,8 @@
+id = "smoke"
+name = "Release smoke test"
+version = "0.1.0"
+api = "0.1"
+description = "Generates two payloads, so that the packaged binary compiles and runs WebAssembly"
+component = "smoke.wat"
+capabilities = []
+provides = ["payload-generator"]
