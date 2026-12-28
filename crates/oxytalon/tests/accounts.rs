@@ -13,7 +13,6 @@
 //! What the account is refused is tried from inside it, with the same
 //! command that works for the owner.
 
-use std::io::{BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
@@ -998,6 +997,7 @@ fn an_entrance_is_for_its_account_and_ends_with_it() {
 #[cfg(unix)]
 #[test]
 fn a_person_opens_the_project_over_ssh() {
+    use std::io::{BufRead, BufReader, Write};
     use std::os::unix::fs::PermissionsExt;
     use std::os::unix::net::UnixListener;
 
