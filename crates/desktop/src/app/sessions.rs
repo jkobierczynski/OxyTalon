@@ -372,6 +372,12 @@ impl App {
                 self.backend.delete_session(p.name.clone());
             }
         });
+        if !p.locked.is_empty() {
+            // What it holds is not here to show, and nothing can change it.
+            ui.separator();
+            ui.label(RichText::new(locked_text(&p.locked)).color(AMBER));
+            return;
+        }
         ui.separator();
         self.session_credential(ui, &p);
         ui.separator();
@@ -851,6 +857,13 @@ impl App {
             self.update_selected(Change::SetTrackHosts(pb::SessionHosts { hosts }));
         }
     }
+}
+
+/// What a profile that cannot be decrypted shows in the place of its parts.
+fn locked_text(why: &str) -> String {
+    format!(
+        "This profile can't be used now, and its rules, macros, cookies and variables can't be shown: {why}. See Stored secrets in the Project view."
+    )
 }
 
 fn clip(s: &str, n: usize) -> String {

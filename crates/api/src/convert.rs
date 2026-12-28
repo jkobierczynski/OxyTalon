@@ -2968,6 +2968,7 @@ pub fn session_to_pb(p: oxytalon_core::session::SessionProfile) -> pb::SessionPr
             .and_then(|c| serde_json::to_string(c).ok())
             .unwrap_or_default(),
         secrets: p.secrets,
+        locked: p.locked.unwrap_or_default(),
         has_token: p.has_token,
         token_json: p
             .state

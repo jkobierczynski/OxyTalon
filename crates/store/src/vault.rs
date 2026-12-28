@@ -13,6 +13,7 @@ use std::sync::Arc;
 use oxytalon_model::{Error, ErrorCode, Origin};
 use rusqlite::{Connection, OptionalExtension, Transaction, params};
 
+use crate::sessions::Half;
 use crate::{Store, append_audit_tx, db_err, now_ms};
 
 /// Kinds of secrets, as stored.
@@ -21,6 +22,8 @@ pub const CLIENT_CERTIFICATE: &str = "client-certificate";
 pub const SESSION_PROFILE: &str = "session-profile";
 pub const OAST: &str = "oast";
 pub const EXTENSION: &str = "extension";
+/// The private keys of the project's certificate authority.
+pub const CA: &str = "ca";
 
 /// The owner of what a project has only once.
 pub const PROJECT: &str = "project";
@@ -34,6 +37,12 @@ const SCOPE: &str = "project";
 const USED_AGAIN_MS: i64 = 60_000;
 /// Setting: the database file still has to be rebuilt after a move.
 const REBUILD: &str = "secrets.rebuild";
+
+/// Session profiles and the CA were encrypted later. No table changed, but a
+/// version that does not know it would take a profile without its macros and
+/// cookies for the whole of it and write it back so: it must not open the
+/// project.
+pub(crate) const REST_MIGRATION: &str = "UPDATE settings SET key = key WHERE 0;";
 
 /// `secret_keys` has a row per holder of the project's key, so that a second
 /// holder (or a second person) needs no secret encrypted again.
@@ -141,6 +150,11 @@ pub fn locked(why: &str) -> Error {
     )
 }
 
+/// Said of what an older version stored and could not be encrypted yet.
+pub(crate) fn not_encrypted() -> Error {
+    locked("they still have to be encrypted, see the log")
+}
+
 fn insert_key(tx: &Connection, k: &KeyRow) -> Result<(), Error> {
     tx.execute(
         "INSERT INTO secret_keys (holder, key_ref, wrapped, created_ms)
@@ -170,11 +184,18 @@ fn delete_plain(
     name: Option<&str>,
 ) -> Result<usize, Error> {
     match kind {
-        SESSION_PROFILE => tx.execute(
-            "DELETE FROM profile_secrets
-             WHERE profile_id = CAST(?1 AS INTEGER) AND name = ifnull(?2, name)",
-            params![owner, name],
-        ),
+        SESSION_PROFILE => {
+            for half in Half::BOTH {
+                if name.is_none_or(|n| n == half.name()) {
+                    strip_half(tx, half, owner)?;
+                }
+            }
+            tx.execute(
+                "DELETE FROM profile_secrets
+                 WHERE profile_id = CAST(?1 AS INTEGER) AND name = ifnull(?2, name)",
+                params![owner, name],
+            )
+        }
         EXTENSION => tx.execute(
             "DELETE FROM extension_settings
              WHERE ext = ?1 AND name = ifnull(?2, name) AND secret",
@@ -187,6 +208,28 @@ fn delete_plain(
         _ => Ok(0),
     }
     .map_err(db_err)
+}
+
+/// Take what may be secret out of a profile's column.
+fn strip_half(tx: &Connection, half: Half, owner: &str) -> Result<(), Error> {
+    let col = half.column();
+    let json: Option<String> = tx
+        .query_row(
+            &format!("SELECT {col} FROM session_profiles WHERE id = CAST(?1 AS INTEGER)"),
+            [owner],
+            |r| r.get(0),
+        )
+        .optional()
+        .map_err(db_err)?;
+    let json = json.and_then(|j| serde_json::from_str(&j).ok());
+    if let Some(json) = json.filter(|j| half.secret(j).is_some()) {
+        tx.execute(
+            &format!("UPDATE session_profiles SET {col} = ?2 WHERE id = CAST(?1 AS INTEGER)"),
+            params![owner, half.rest(json).to_string()],
+        )
+        .map_err(db_err)?;
+    }
+    Ok(())
 }
 
 /// Forget everything of one owner.
@@ -248,11 +291,18 @@ impl Store {
 
     /// Encrypt a value, making the project's key when it has none yet.
     pub(crate) fn seal(&self, id: &SecretId<'_>, value: &str) -> Result<Vec<u8>, Error> {
+        self.make_key()?;
+        self.vault()?.seal(id, value)
+    }
+
+    /// Make the project's key when it has none yet. Before a transaction:
+    /// one that is rolled back would take the key along.
+    pub(crate) fn make_key(&self) -> Result<(), Error> {
         let vault = self.vault()?;
         if self.secret_keys()?.is_empty() {
             insert_key(&self.conn, &vault.new_key()?)?;
         }
-        vault.seal(id, value)
+        Ok(())
     }
 
     /// Drop a key that cannot be had any more, once nothing is encrypted
@@ -346,14 +396,17 @@ impl Store {
 
     /// A secret's value, to look at. `None`: there is none.
     pub fn peek_secret(&self, id: &SecretId<'_>) -> Result<Option<String>, Error> {
-        match self.sealed(id)? {
-            Some(sealed) => self.vault()?.open(id, &sealed).map(Some),
+        match self.peek_sealed(id)? {
             // One that could not be encrypted is there all the same.
-            None if self.plain_left.get() => {
-                Err(locked("they still have to be encrypted, see the log"))
-            }
-            None => Ok(None),
+            None if self.plain_left.get() => Err(not_encrypted()),
+            value => Ok(value),
         }
+    }
+
+    pub(crate) fn peek_sealed(&self, id: &SecretId<'_>) -> Result<Option<String>, Error> {
+        self.sealed(id)?
+            .map(|sealed| self.vault()?.open(id, &sealed))
+            .transpose()
     }
 
     /// A secret's value, to use: it counts as its last use.
@@ -390,8 +443,9 @@ impl Store {
         let mut changed = Vec::new();
         for k in keep {
             let id = SecretId::new(kind, &k.owner, k.name);
+            // One that cannot be read is replaced.
             if let Some(v) = &k.value
-                && self.peek_secret(&id)?.as_ref() != Some(v)
+                && self.peek_secret(&id).ok().flatten().as_ref() != Some(v)
             {
                 changed.push((id, self.seal(&id, v)?));
             }
@@ -451,6 +505,21 @@ impl Store {
             ),
             OAST,
         )?);
+        for half in Half::BOTH {
+            let columns = rows(
+                &format!(
+                    "SELECT CAST(id AS TEXT), '{}', {}, updated_ms FROM session_profiles",
+                    half.name(),
+                    half.column()
+                ),
+                SESSION_PROFILE,
+            )?;
+            list.extend(columns.into_iter().filter_map(|s| {
+                let json = serde_json::from_str(&s.value).ok()?;
+                let value = half.secret(&json)?;
+                Some(NewSecret { value, ..s })
+            }));
+        }
         Ok(list)
     }
 
@@ -737,6 +806,94 @@ mod tests {
             rows.iter().map(|r| r.set_ms).collect::<Vec<_>>(),
             [8, 7],
             "since when they are there"
+        );
+    }
+
+    #[test]
+    fn a_profiles_login_is_encrypted_and_the_rest_is_not() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut s = testing::store(dir.path());
+        let config = json!({ "rules": [], "macros": [{ "request": PLAIN }], "track_hosts": ["a"] });
+        let state = json!({ "jar": { "cookies": [{ "value": PLAIN }] }, "requests": 3 });
+        let p = s
+            .create_session_profile(&me(), "a", &config, &state)
+            .unwrap();
+        assert_eq!((&p.config, &p.state, &p.locked), (&config, &state, &None));
+        let state = json!({ "vars": { "v": PLAIN }, "requests": 4 });
+        s.save_session_state(1, &state).unwrap();
+        assert_eq!(s.session_profiles().unwrap()[0].state, state);
+        assert_eq!(on_disk(dir.path(), PLAIN), [""; 0]);
+        let column = |col: &str| -> String {
+            let sql = format!("SELECT {col} FROM session_profiles");
+            s.conn.query_row(&sql, [], |r| r.get(0)).unwrap()
+        };
+        assert_eq!(column("config"), r#"{"track_hosts":["a"]}"#);
+        assert_eq!(column("state"), r#"{"requests":4}"#);
+        // Nothing left to encrypt: no secret is said to be there.
+        s.update_session_profile(
+            &me(),
+            1,
+            &json!({ "macros": [] }),
+            Some(&json!({ "jar": { "cookies": [] } })),
+            "t",
+            &json!({}),
+        )
+        .unwrap();
+        assert!(s.secret_rows().unwrap().is_empty());
+    }
+
+    #[test]
+    fn a_profile_that_cannot_be_read_is_not_overwritten() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut s = testing::store(dir.path());
+        let config = json!({ "macros": [PLAIN], "use_jar": true });
+        let state = json!({ "vars": { "v": PLAIN } });
+        s.create_session_profile(&me(), "a", &config, &state)
+            .unwrap();
+        s.vault = None;
+        let p = s.session_profile("a").unwrap();
+        assert!(p.locked.is_some());
+        assert_eq!(p.config, json!({ "use_jar": true }));
+        let empty = json!({});
+        s.save_session_state(1, &empty).unwrap_err();
+        s.update_session_profile(&me(), 1, &empty, Some(&empty), "t", &empty)
+            .unwrap_err();
+        s.set_vault(Arc::new(testing::Fake));
+        let p = s.session_profile("a").unwrap();
+        assert_eq!((p.config, p.state, p.locked), (config, state, None));
+        // Deleting it needs no key.
+        s.vault = None;
+        s.delete_session_profile(&me(), "a").unwrap();
+        assert!(s.secret_rows().unwrap().is_empty());
+    }
+
+    #[test]
+    fn profiles_of_an_older_version_are_not_used_before_they_are_encrypted() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut s = Store::create(dir.path()).unwrap();
+        s.conn
+            .execute_batch(&format!(
+                r#"INSERT INTO session_profiles (id, name, config, state, created_ms, updated_ms)
+                 VALUES (1, 'a', '{{"rules":["{PLAIN}"],"use_jar":false}}',
+                         '{{"jar":{{"cookies":["{PLAIN}"]}},"requests":2}}', 1, 9),
+                        (2, 'b', '{{"rules":[]}}', '{{"vars":{{}}}}', 1, 9);"#
+            ))
+            .unwrap();
+        let p = s.session_profile("a").unwrap();
+        assert!(p.locked.is_some() && !p.config.to_string().contains(PLAIN));
+        assert_eq!(s.session_profile("b").unwrap().locked, None);
+        s.set_vault(Arc::new(testing::Fake));
+        let plain = s.plain_secrets().unwrap();
+        assert_eq!(plain.len(), 2);
+        s.encrypt_plain(&plain, &[]).unwrap();
+        s.rebuild_if_due().unwrap();
+        assert_eq!(on_disk(dir.path(), PLAIN), [""; 0]);
+        let p = s.session_profile("a").unwrap();
+        assert_eq!(p.locked, None);
+        assert_eq!(p.config, json!({ "rules": [PLAIN], "use_jar": false }));
+        assert_eq!(
+            p.state,
+            json!({ "jar": { "cookies": [PLAIN] }, "requests": 2 })
         );
     }
 
