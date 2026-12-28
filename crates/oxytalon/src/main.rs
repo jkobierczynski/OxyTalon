@@ -5008,9 +5008,15 @@ async fn client(project: &Path, start: bool) -> Result<Client, Error> {
             ),
         ));
     }
-    start_daemon(project)?;
+    let mut daemon = start_daemon(project)?;
     let mut last = None;
-    for _ in 0..50 {
+    let started = std::time::Instant::now();
+    // A busy machine may take a while to get the daemon up. One that has ended
+    // is not waited for as long, but still a little: it ends when another
+    // command started the project's daemon at the same time, which then answers.
+    while started.elapsed() < DAEMON_START
+        && (started.elapsed() < DAEMON_ENDED || daemon.is_running())
+    {
         tokio::time::sleep(Duration::from_millis(100)).await;
         match oxytalon_api::connect_with(project, lock::keys()).await {
             Ok(mut c) => {
@@ -5033,6 +5039,31 @@ async fn client(project: &Path, start: bool) -> Result<Client, Error> {
     )))
 }
 
+/// How long a daemon may take to answer after it was started.
+const DAEMON_START: Duration = Duration::from_secs(20);
+/// How long to wait for an answer when the daemon started has ended.
+const DAEMON_ENDED: Duration = Duration::from_secs(5);
+
+/// A daemon this command started.
+#[cfg(unix)]
+struct Started(std::process::Child);
+#[cfg(windows)]
+struct Started;
+
+impl Started {
+    /// Whether it still runs, as far as this command can tell (on Windows it
+    /// keeps no handle on the process, so it cannot).
+    #[cfg(unix)]
+    fn is_running(&mut self) -> bool {
+        matches!(self.0.try_wait(), Ok(None))
+    }
+
+    #[cfg(windows)]
+    fn is_running(&mut self) -> bool {
+        true
+    }
+}
+
 /// Start a daemon for `project` in the background, logging to `run/daemon.log`.
 ///
 /// It inherits only its stdin (null) and the log, never this command's
@@ -5041,7 +5072,7 @@ async fn client(project: &Path, start: bool) -> Result<Client, Error> {
 /// daemon stops. On Unix std closes every other descriptor. On Windows std's
 /// `Command` passes every inheritable handle, so the daemon is started with
 /// `oxytalon_winsec::spawn_detached` (an explicit handle list).
-fn start_daemon(project: &Path) -> Result<(), Error> {
+fn start_daemon(project: &Path) -> Result<Started, Error> {
     let run_dir = project.join("run");
     std::fs::create_dir_all(&run_dir).map_err(|e| Error::internal(e.to_string()))?;
     #[cfg(windows)]
@@ -5074,14 +5105,16 @@ fn start_daemon(project: &Path) -> Result<(), Error> {
         )
         .map_err(|e| Error::internal(format!("cannot start daemon: {e}")))?;
     }
+    #[cfg(windows)]
+    let started = Started;
     #[cfg(unix)]
-    start_daemon_unix(project, &exe, log)?;
+    let started = start_daemon_unix(project, &exe, log)?;
     tracing::debug!("started daemon");
-    Ok(())
+    Ok(started)
 }
 
 #[cfg(unix)]
-fn start_daemon_unix(project: &Path, exe: &Path, log: std::fs::File) -> Result<(), Error> {
+fn start_daemon_unix(project: &Path, exe: &Path, log: std::fs::File) -> Result<Started, Error> {
     let mut cmd = std::process::Command::new(exe);
     cmd.arg("--project")
         .arg(project)
@@ -5096,8 +5129,8 @@ fn start_daemon_unix(project: &Path, exe: &Path, log: std::fs::File) -> Result<(
     // Own process group, so the daemon outlives this terminal's Ctrl-C.
     cmd.process_group(0);
     cmd.spawn()
-        .map_err(|e| Error::internal(format!("cannot start daemon: {e}")))?;
-    Ok(())
+        .map(Started)
+        .map_err(|e| Error::internal(format!("cannot start daemon: {e}")))
 }
 
 fn human_status(s: &pb::StatusReply) -> String {
