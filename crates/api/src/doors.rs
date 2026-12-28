@@ -302,13 +302,19 @@ async fn connection(
         tracing::warn!(account = %a.account, id = %a.id, "refused: the account is another one now");
         return;
     }
-    let mut first = [0];
-    let read = stream.read_exact(&mut first);
-    if !matches!(tokio::time::timeout(FIRST_BYTE, read).await, Ok(Ok(_))) {
-        return;
+    // Only agents have a gate: people have a network of their own. Theirs is
+    // not waited for: over ssh the client says nothing until the daemon has,
+    // which is how it tells ssh's failures from the project's.
+    let mut first = None;
+    if a.role == Role::Agent {
+        let mut byte = [0];
+        let read = stream.read_exact(&mut byte);
+        if !matches!(tokio::time::timeout(FIRST_BYTE, read).await, Ok(Ok(_))) {
+            return;
+        }
+        first = Some(byte[0]);
     }
-    // Only agents have a gate: people have a network of their own.
-    let tunnel = first[0] == GATE && a.role == Role::Agent;
+    let tunnel = first == Some(GATE);
     let (count, max) = match tunnel {
         true => (&door.tunnels, MAX_TUNNELS),
         false => (&door.connections, MAX_CONNECTIONS),
@@ -321,7 +327,10 @@ async fn connection(
     if tunnel {
         return crate::gate::serve(stream, a, list).await;
     }
-    let stream = Box::new(Begun::new(first[0], stream));
+    let stream = Box::new(Begun {
+        first,
+        rest: stream,
+    });
     tracing::info!(account = %a.account, name = %a.name, "connected");
     if a.role != Role::Agent {
         serve.people.serve(a.caller(), stream).await;
@@ -342,17 +351,10 @@ async fn connection(
     tracing::info!(account = %a.account, "disconnected");
 }
 
-/// A stream whose first byte was read already.
+/// A stream whose first byte may have been read already.
 struct Begun {
     first: Option<u8>,
     rest: Box<dyn Stream>,
-}
-
-impl Begun {
-    fn new(first: u8, rest: Box<dyn Stream>) -> Self {
-        let first = Some(first);
-        Self { first, rest }
-    }
 }
 
 impl AsyncRead for Begun {

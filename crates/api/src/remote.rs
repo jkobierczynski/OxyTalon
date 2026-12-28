@@ -26,6 +26,14 @@
 //! Access control is the remote socket's: it is mode 0600 in a 0700
 //! directory, so only the daemon's user (and root) can open it, and anyone
 //! who can log in over ssh as that user is the project owner.
+//!
+//! A person of the team logs in as themselves instead and opens
+//! `ssh://person@host/tmp/oxytalon-<owner>/<id>.sock`: the path is their
+//! **entrance** ([`RemoteUrl::entrance`]). It is always reached by
+//! `oxytalon --entrance ADDRESS bridge` on the host, never with `-W`,
+//! because only a program there can see which account serves the address.
+//! Who is calling, and with which role, the daemon takes from the system
+//! and its own list. Such a client starts no daemon and creates no project.
 
 use std::collections::HashMap;
 use std::ffi::OsString;
@@ -50,6 +58,9 @@ pub const DEFAULT_REMOTE_BIN: &str = "oxytalon";
 pub const DEFAULT_SSH: &str = "ssh";
 /// The first OpenSSH version whose `ssh -W` forwards to a Unix socket.
 pub const STDIO_FORWARD_MIN_VERSION: (u32, u32) = (9, 4);
+
+/// What the address of an entrance starts with, before its owner's uid.
+const ENTRANCES: &str = "/tmp/oxytalon-";
 
 /// Longest wait for ssh to connect, authenticate and reach the daemon.
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(45);
@@ -165,6 +176,36 @@ impl RemoteUrl {
             port,
             path,
         })
+    }
+
+    /// The address of a person's entrance, when that is what the path is
+    /// (`crate::transport::account` makes them).
+    pub fn entrance(&self) -> Option<&str> {
+        let (owner, socket) = self.path.strip_prefix(ENTRANCES)?.split_once('/')?;
+        let id = socket.strip_suffix(".sock")?;
+        let is = |s: &str, ok: fn(&u8) -> bool| !s.is_empty() && s.as_bytes().iter().all(ok);
+        (is(owner, u8::is_ascii_digit) && is(id, u8::is_ascii_hexdigit)).then_some(&self.path)
+    }
+
+    /// What `account` opens to use the entrance at `address`, from another
+    /// machine. `server` is how the caller reaches the same host; without it
+    /// the host is the word `SERVER`, for a person to replace. `None` where
+    /// ssh cannot reach an entrance (Windows).
+    pub fn to_entrance(account: &str, address: &str, server: Option<&RemoteUrl>) -> Option<String> {
+        let url = RemoteUrl {
+            user: None,
+            host: server.map_or("SERVER", |s| &s.host).to_string(),
+            port: server.and_then(|s| s.port),
+            path: address.to_string(),
+        };
+        url.entrance()?;
+        let rest = url.to_string();
+        let url = format!(
+            "{SCHEME}{}@{}",
+            percent_encode(account),
+            &rest[SCHEME.len()..]
+        );
+        RemoteUrl::parse(&url).is_ok().then_some(url)
     }
 
     /// The daemon's socket on the remote host.
@@ -348,14 +389,17 @@ impl Remote {
         a
     }
 
-    /// The remote command line `oxytalon --project P <args>`, each word
-    /// quoted for the remote shell.
+    /// The remote command line `oxytalon --project P <args>` (with
+    /// `--entrance` for an entrance), each word quoted for the remote shell.
     pub fn remote_command(&self, json: bool, args: &[&str]) -> String {
         let mut words = vec![self.remote_bin.as_str()];
         if json {
             words.push("--json");
         }
-        words.extend(["--project", self.url.path.as_str()]);
+        words.extend(match self.url.entrance() {
+            Some(address) => ["--entrance", address],
+            None => ["--project", self.url.path.as_str()],
+        });
         words.extend_from_slice(args);
         words
             .iter()
@@ -379,7 +423,8 @@ impl Remote {
     }
 
     /// `ssh ... -T -- host '<oxytalon> --project P bridge'`: the fallback
-    /// control channel for OpenSSH clients older than 9.4.
+    /// control channel for OpenSSH clients older than 9.4, and the only one
+    /// for an entrance.
     pub fn bridge_args(&self) -> Vec<OsString> {
         self.command_args_with(false, &["bridge"])
     }
@@ -435,6 +480,10 @@ impl Remote {
 
     /// Whether the control channel uses `ssh -W` (else the remote bridge).
     pub(crate) async fn uses_stdio_forward(&self) -> Result<bool, Error> {
+        // Whatever the mode says: ssh would connect to whoever listens there.
+        if self.url.entrance().is_some() {
+            return Ok(false);
+        }
         match self.mode {
             SshMode::StdioForward => Ok(true),
             SshMode::Bridge => Ok(false),
@@ -519,9 +568,20 @@ impl Remote {
         Err(self.ssh_error(Context::Command, out.status.code(), &stderr))
     }
 
+    fn not_at_an_entrance(&self, what: &str) -> Result<(), Error> {
+        match self.url.entrance() {
+            None => Ok(()),
+            Some(_) => Err(Error::invalid(format!(
+                "{} is your entrance to somebody's project: only the account it belongs to can {what}",
+                self.url
+            ))),
+        }
+    }
+
     /// Start the remote daemon: `oxytalon --project P status` on the remote
     /// host starts one when none is running.
     pub async fn start_daemon(&self) -> Result<(), Error> {
+        self.not_at_an_entrance("open the project for you")?;
         match self.run_cli(&["status"]).await {
             Ok(_) => Ok(()),
             Err(mut e) if e.message.contains("is not an OxyTalon project") => {
@@ -539,6 +599,7 @@ impl Remote {
 
     /// Create the remote project (`oxytalon --project P init` there).
     pub async fn init(&self) -> Result<serde_json::Value, Error> {
+        self.not_at_an_entrance("create a project")?;
         self.run_cli(&["init"]).await
     }
 
@@ -773,6 +834,25 @@ pub fn classify(
     } else {
         format!(" (ssh said: {detail})")
     };
+    // Not ssh's own failure (255): what the program on the host said about
+    // the entrance, before its words are taken for ssh's.
+    if url.entrance().is_some() && ctx == Context::Connect && exit != Some(255) {
+        if exit == Some(3) {
+            return Error::new(
+                ErrorCode::NotFound,
+                format!(
+                    "{url} is closed: the project has to be open in OxyTalon on {host}, and your \
+                     account there has to be on its list (`oxytalon accounts list` shows its \
+                     lead){detail}"
+                ),
+            );
+        }
+        if has("refusing to use it") {
+            return Error::permission_denied(format!(
+                "somebody else than the project's account answers at {url}{detail}"
+            ));
+        }
+    }
     if has("remote host identification has changed") {
         return Error::permission_denied(format!(
             "the host key of {host} has CHANGED since it was recorded in known_hosts: \
@@ -1225,6 +1305,99 @@ mod tests {
             "{}",
             e.message
         );
+    }
+
+    const ENTRANCE: &str = "ssh://bob@vps:2222/tmp/oxytalon-1000/0123456789abcdef.sock";
+
+    #[test]
+    fn an_entrance_is_told_from_a_project() {
+        let u = url(ENTRANCE);
+        assert_eq!(
+            u.entrance(),
+            Some("/tmp/oxytalon-1000/0123456789abcdef.sock")
+        );
+        for project in [
+            "/srv/p",
+            "/tmp/oxytalon-1000",
+            "/tmp/oxytalon-1000/p",
+            "/tmp/oxytalon-/ab.sock",
+            "/tmp/oxytalon-me/ab.sock",
+            "/tmp/oxytalon-1000/.sock",
+            "/tmp/oxytalon-1000/../ab.sock",
+            "/tmp/oxytalon-1000/ab/cd.sock",
+            "/home/me/tmp/oxytalon-1000/ab.sock",
+        ] {
+            let u = RemoteUrl {
+                user: None,
+                host: "vps".into(),
+                port: None,
+                path: project.into(),
+            };
+            assert_eq!(u.entrance(), None, "{project}");
+        }
+    }
+
+    #[test]
+    fn a_lead_gets_the_address_to_hand_out() {
+        let address = "/tmp/oxytalon-1000/ab.sock";
+        let to = |account, server: Option<&str>| {
+            let server = server.map(url);
+            RemoteUrl::to_entrance(account, address, server.as_ref())
+        };
+        // Never the lead's own login.
+        assert_eq!(
+            to("bob", Some("ssh://lead@vps:2222/srv/p")).unwrap(),
+            "ssh://bob@vps:2222/tmp/oxytalon-1000/ab.sock"
+        );
+        assert_eq!(
+            to("bob", None).unwrap(),
+            "ssh://bob@SERVER/tmp/oxytalon-1000/ab.sock"
+        );
+        let pipe = r"\\.\pipe\oxytalon-account-S-1-5-21-1-ab";
+        assert_eq!(RemoteUrl::to_entrance("bob", pipe, None), None);
+        assert_eq!(RemoteUrl::to_entrance("bob", "", None), None);
+    }
+
+    /// Only a program on the host sees who serves an entrance, so no mode
+    /// has ssh connect to it by itself.
+    #[tokio::test]
+    async fn an_entrance_is_always_reached_by_the_bridge() {
+        let mut r = Remote::new(url(ENTRANCE));
+        r.ssh = PathBuf::from("/nonexistent/oxytalon-test/ssh");
+        for mode in [SshMode::Auto, SshMode::Bridge, SshMode::StdioForward] {
+            r.mode = mode;
+            assert!(!r.uses_stdio_forward().await.unwrap());
+        }
+        let command = r.remote_command(true, &["status"]);
+        assert!(
+            command.contains("--entrance /tmp/oxytalon-1000/0123456789abcdef.sock"),
+            "{command}"
+        );
+        assert!(!command.contains("--project"), "{command}");
+        // Refused before ssh is started, which would fail here.
+        for e in [
+            r.start_daemon().await.unwrap_err(),
+            r.init().await.unwrap_err(),
+        ] {
+            assert_eq!(e.code, ErrorCode::InvalidArgument);
+            assert!(e.message.contains("your entrance"), "{}", e.message);
+        }
+    }
+
+    #[test]
+    fn a_closed_entrance_is_not_a_missing_server() {
+        let c =
+            |exit, s: &str| classify(&url(ENTRANCE), "oxytalon", Context::Connect, Some(exit), s);
+        // Words that ssh would use for its own failures.
+        let e = c(3, "error: cannot connect to /tmp/x: Connection refused\n");
+        assert_eq!(e.code, ErrorCode::NotFound);
+        assert!(e.message.contains("on its list"), "{}", e.message);
+        let e = c(1, "error: /tmp/x is not OxyTalon's: refusing to use it\n");
+        assert_eq!(e.code, ErrorCode::PermissionDenied);
+        assert!(e.message.contains("somebody else"), "{}", e.message);
+        // And ssh's own stay ssh's.
+        let e = c(255, "bob@vps: Permission denied (publickey).\n");
+        assert!(e.message.contains("authentication"), "{}", e.message);
     }
 
     #[test]

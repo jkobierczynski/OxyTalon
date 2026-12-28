@@ -904,3 +904,175 @@ fn an_entrance_is_for_its_account_and_ends_with_it() {
         std::thread::sleep(Duration::from_millis(200));
     }
 }
+
+/// A person of the team from another computer: ssh signs them in, and what
+/// runs on the server is in their account. The ssh here is a script that
+/// starts the remote command as the account that was asked for, which is
+/// what sshd does once it has checked the key.
+#[cfg(unix)]
+#[test]
+fn a_person_opens_the_project_over_ssh() {
+    use std::os::unix::fs::PermissionsExt;
+    use std::os::unix::net::UnixListener;
+
+    let Some(lab) = Lab::start("ssh") else {
+        return;
+    };
+    let ssh = lab.dir.join("ssh");
+    let script = r#"#!/bin/sh
+[ "$1" = -V ] && { echo "OpenSSH_9.9p1" >&2; exit 0; }
+who=
+while [ $# -gt 1 ]; do
+  [ "$1" = -W ] && { echo "no -W to an entrance" >&2; exit 1; }
+  [ "$1" = -l ] && who=$2
+  shift
+done
+cd / && exec sudo -n -u "$who" -- /bin/sh -c "$1"
+"#;
+    std::fs::write(&ssh, script).unwrap();
+    std::fs::set_permissions(&ssh, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let command = |url: &str, args: &[&str]| {
+        let mut c = Command::new(&lab.bin);
+        c.args(["--remote", url, "--ssh"]).arg(&ssh);
+        c.arg("--remote-bin").arg(&lab.bin).args(args);
+        c.env("HOME", &lab.dir)
+            .env("XDG_CONFIG_HOME", lab.dir.join("conf"))
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+        c
+    };
+    let run = |url: &str, args: &[&str]| {
+        let o = command(url, args).output().unwrap();
+        // `mcp` keeps its output for the protocol.
+        let mut text = String::from_utf8_lossy(&o.stdout).into_owned();
+        text.push_str(&String::from_utf8_lossy(&o.stderr));
+        (o.status.code().unwrap_or(-1), text)
+    };
+    let allow = |role: &str| {
+        let a = lab.ok(&[
+            "accounts",
+            "allow",
+            &lab.account,
+            "--name",
+            "bob",
+            "--role",
+            role,
+        ]);
+        a["url"].as_str().unwrap().replace("SERVER", "127.0.0.1")
+    };
+    let add = ["notes", "add", "found", "--text", "from home"];
+
+    let url = allow("viewer");
+    assert_eq!(
+        lab.accounts()[0]["url"].as_str().unwrap(),
+        url.replace("127.0.0.1", "SERVER")
+    );
+    let (code, out) = run(&url, &["status"]);
+    assert_eq!(code, 0, "{out}");
+    let (code, out) = run(&url, &add);
+    assert_ne!(code, 0, "{out}");
+    assert!(out.contains("a viewer cannot do this"), "{out}");
+
+    let url = allow("tester");
+    let (code, out) = run(&url, &add);
+    assert_eq!(code, 0, "{out}");
+    // The name on the list, whatever user the client says it is.
+    let log = lab.ok(&["audit"]);
+    let entries = log["entries"].as_array().unwrap();
+    let made = entries.iter().find(|e| e["action"] == "note.create");
+    assert_eq!(made.unwrap()["actor"], "user:bob", "{log}");
+
+    desktop_at_an_entrance(&lab, &ssh, &url);
+
+    // What is the owner's stays the owner's, before ssh is even asked.
+    for args in [
+        &["init"][..],
+        &["stop"],
+        &["mcp"],
+        &["bridge"],
+        &["lock", "status"],
+    ] {
+        let (code, out) = run(&url, args);
+        assert_ne!(code, 0, "{args:?}: {out}");
+        assert!(out.contains("through an entrance"), "{args:?}: {out}");
+    }
+    let project = format!(
+        "ssh://{}@127.0.0.1{}",
+        lab.account,
+        lab.project.to_str().unwrap()
+    );
+    let (code, out) = run(&project, &["--ssh-mode", "bridge", "--no-start", "status"]);
+    assert_ne!(code, 0, "{out}");
+
+    // Somebody else who answers at such an address is found out.
+    let fake = PathBuf::from("/tmp/oxytalon-4294000001");
+    std::fs::create_dir_all(&fake).unwrap();
+    std::fs::set_permissions(&fake, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let socket = fake.join("ab.sock");
+    let _ = std::fs::remove_file(&socket);
+    let listener = UnixListener::bind(&socket).unwrap();
+    std::fs::set_permissions(&socket, std::fs::Permissions::from_mode(0o666)).unwrap();
+    let at = format!("ssh://{}@127.0.0.1{}", lab.account, socket.display());
+    let (code, out) = run(&at, &["status"]);
+    drop(listener);
+    std::fs::remove_dir_all(&fake).unwrap();
+    assert_ne!(code, 0, "{out}");
+    assert!(out.contains("permission_denied"), "{out}");
+
+    // Taken off the list, the open connection ends, on both sides.
+    let mut open = command(&url, &["flows", "tail"]).spawn().unwrap();
+    let connected = || lab.accounts().iter().any(|a| a["connections"] != 0);
+    let began = Instant::now();
+    while !connected() {
+        assert!(began.elapsed() < Duration::from_secs(60), "never connected");
+        assert!(open.try_wait().unwrap().is_none(), "it did not stay");
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    lab.ok(&["accounts", "rm", &lab.account]);
+    let began = Instant::now();
+    while open.try_wait().unwrap().is_none() {
+        if began.elapsed() > Duration::from_secs(30) {
+            let _ = open.kill();
+            panic!("still connected");
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    let (code, out) = run(&url, &["status"]);
+    assert_eq!(code, 3, "{out}");
+    assert!(out.contains("on its list"), "{out}");
+
+    // A project that is not open is not opened for them either.
+    let url = allow("lead");
+    lab.ok(&["stop"]);
+    let (code, out) = run(&url, &["status"]);
+    assert_eq!(code, 3, "{out}");
+}
+
+/// The desktop app opens the same address.
+#[cfg(unix)]
+fn desktop_at_an_entrance(lab: &Lab, ssh: &Path, url: &str) {
+    use oxytalon_desktop::client::{Backend, ConnState, Endpoint, Msg, Reply};
+
+    let bin = lab.bin.to_str().unwrap();
+    let ep = Endpoint::remote_from(url, Some(bin), |k| {
+        (k == "OXYTALON_SSH").then(|| ssh.to_str().unwrap().to_string())
+    });
+    let b = Backend::new(|| {}).unwrap();
+    b.open(ep.unwrap(), true);
+    let deadline = Instant::now() + Duration::from_secs(60);
+    loop {
+        let left = deadline.saturating_duration_since(Instant::now());
+        match b.rx.recv_timeout(left).expect("no status in time") {
+            Msg::Conn(ConnState::Connected) => b.status(),
+            Msg::Conn(ConnState::Failed(e)) => panic!("{e}"),
+            Msg::Reply(Reply::Status(s)) => {
+                assert_eq!(Path::new(&s.project), lab.project);
+                break;
+            }
+            Msg::Error { op, err } => panic!("{op}: {err}"),
+            _ => {}
+        }
+    }
+    b.close();
+}

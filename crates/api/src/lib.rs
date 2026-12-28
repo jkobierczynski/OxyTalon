@@ -5803,6 +5803,12 @@ pub async fn connect_remote(r: &remote::Remote, keys: Keys) -> Result<Client, Er
     // Dial once here, so the caller gets ssh's own reason for a failure;
     // tonic's connector gets this stream and dials again on reconnects.
     let first = transport::ssh::dial(r).await?;
+    // The lock is about the account of the daemon, not about a person of the
+    // team, and what unlocks it is not for the entrance to see.
+    let keys = match r.url.entrance() {
+        Some(_) => Keys::default(),
+        None => keys,
+    };
     let first = Arc::new(std::sync::Mutex::new(Some(first)));
     let r = r.clone();
     let channel = tonic::transport::Endpoint::from_static("http://oxytalon.remote")
@@ -5839,6 +5845,13 @@ pub async fn bridge_stdio(project: &Path) -> Result<(), Error> {
         )
     })?;
     join_stdio(stream, b"").await
+}
+
+/// The same for the entrance at `address`: how a person of the team gets in
+/// from another machine. It runs in that person's account on the daemon's
+/// host, which is what the daemon lets in, and checks who serves the address.
+pub async fn bridge_entrance(address: &str) -> Result<(), Error> {
+    join_stdio(transport::account::dial(address).await?, b"").await
 }
 
 /// Join this process's standard input and output to `stream`. The end of the

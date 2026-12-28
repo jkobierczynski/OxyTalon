@@ -2542,7 +2542,7 @@ impl App {
                 .on_hover_text(
                     "A project on another machine, reached with your ssh client (keys from ssh-agent \
                      or ~/.ssh/config; the host key must already be known). The daemon there is \
-                     started over ssh when none runs.",
+                     started over ssh when none runs. In a team, the address your lead gave you.",
                 );
                 ui.label("oxytalon there");
                 ui.add(
@@ -2612,7 +2612,7 @@ impl App {
                             && let Some(ep) = self
                                 .project
                                 .clone()
-                                .filter(|e| e.remote_project().is_some())
+                                .filter(|e| e.remote_project().is_some() && e.can_start())
                             && ui
                                 .button("Initialise remote project")
                                 .on_hover_text("Runs `oxytalon init` on the remote host over ssh")

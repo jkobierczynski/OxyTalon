@@ -7,6 +7,7 @@ use eframe::egui::{self, RichText};
 use oxytalon_accounts::plan::Os;
 use oxytalon_accounts::{DEFAULT_ACCOUNT, start};
 use oxytalon_api::pb;
+use oxytalon_api::remote::RemoteUrl;
 
 use super::extensions::{Pending, answer};
 use super::secrets::confirm_button;
@@ -106,7 +107,8 @@ impl App {
             )
             .weak(),
         );
-        if let Some(e) = &endpoint {
+        // Only the account that the project belongs to can make one.
+        if let Some(e) = endpoint.as_ref().filter(|e| e.entrance().is_none()) {
             let command = setup_command(e, &s.account);
             ui.horizontal_wrapped(|ui| {
                 ui.label(if local {
@@ -199,7 +201,7 @@ impl App {
                                 s.open = (!shown).then(|| a.id.clone());
                                 s.host.clear();
                             }
-                            ui.horizontal(|ui| copies(ui, a, local));
+                            ui.horizontal(|ui| copies(ui, a, endpoint.as_ref()));
                             if confirm_button(ui, &mut s.confirm, &a.id, "Remove", "Shut it out?") {
                                 call = Some(AccountCall::Remove(a.id.clone()));
                             }
@@ -225,7 +227,9 @@ impl App {
 }
 
 /// What to give the agent: how it is started and configured.
-fn copies(ui: &mut egui::Ui, a: &pb::Account, local: bool) {
+fn copies(ui: &mut egui::Ui, a: &pb::Account, endpoint: Option<&Endpoint>) {
+    let server = endpoint.and_then(Endpoint::remote_project).map(|r| &r.url);
+    let local = server.is_none();
     if a.address.is_empty() {
         return;
     }
@@ -236,6 +240,17 @@ fn copies(ui: &mut egui::Ui, a: &pb::Account, local: bool) {
             .clicked()
         {
             ui.ctx().copy_text(a.address.clone());
+        }
+        if let Some(url) = RemoteUrl::to_entrance(&a.account, &a.address, server)
+            && ui
+                .button("Copy ssh address")
+                .on_hover_text(format!(
+                    "What {} opens as a remote project, from another computer:\n{url}",
+                    a.name
+                ))
+                .clicked()
+        {
+            ui.ctx().copy_text(url);
         }
         return;
     }

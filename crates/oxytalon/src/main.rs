@@ -1763,18 +1763,20 @@ fn project_label(cli: &Cli) -> String {
     }
 }
 
-/// Whether the command can work through an entrance (`--entrance`). The rest
-/// needs the project's files or the owner's own channel.
-fn works_at_entrance(cmd: &Command) -> bool {
+/// Whether the command can work through an entrance: `--entrance`, or
+/// `--remote` with an entrance's URL (`over_ssh`). The rest needs the
+/// project's files or the owner's own channel.
+fn works_at_entrance(cmd: &Command, over_ssh: bool) -> bool {
     match cmd {
         Command::Init(_)
         | Command::Daemon
         | Command::Stop
-        | Command::Bridge
         | Command::Mcp { .. }
-        | Command::Browser { .. }
-        | Command::Lock(_)
-        | Command::Proxy(ProxyCmd::Forward { .. }) => false,
+        | Command::Lock(_) => false,
+        // The other end of `over_ssh`.
+        Command::Bridge => !over_ssh,
+        // They use the proxy, which is on the daemon's machine.
+        Command::Browser { .. } | Command::Proxy(ProxyCmd::Forward { .. }) => over_ssh,
         Command::Accounts(c) => !c.is_for_this_machine(),
         _ => true,
     }
@@ -2025,11 +2027,15 @@ async fn run(cli: Cli, out: &Output) -> Result<ExitCode, Error> {
         }
         _ => cli,
     };
-    if cli.entrance.is_some() && !works_at_entrance(&cli.command) {
-        return Err(Error::invalid(
-            "init, daemon, stop, bridge, mcp, browser, lock, proxy forward and accounts \
-             setup|check|delete do not work with --entrance",
-        ));
+    let over_ssh = cli.remote.as_ref().is_some_and(|u| u.entrance().is_some());
+    if (cli.entrance.is_some() || over_ssh) && !works_at_entrance(&cli.command, over_ssh) {
+        return Err(Error::invalid(if over_ssh {
+            "init, daemon, stop, bridge, mcp, lock and accounts setup|check|delete are for the \
+             account that the project belongs to; they do not work through an entrance"
+        } else {
+            "init, daemon, stop, mcp, browser, lock, proxy forward and accounts \
+             setup|check|delete do not work with --entrance"
+        }));
     }
     if cli.remote.is_some() && cli.oneshot {
         return Err(Error::invalid(
@@ -2121,6 +2127,7 @@ async fn dispatch(cli: Cli, out: &Output, oneshot: Option<Client>) -> Result<Exi
     let expect = cli.expect_engagement.clone();
     let label = project_label(&cli);
     let entrance = cli.entrance.clone();
+    let over_ssh = cli.remote.as_ref().is_some_and(|u| u.entrance().is_some());
     let client = async || {
         if let Some(address) = &entrance {
             let mut c = oxytalon_api::connect_entrance(address).await?;
@@ -2137,7 +2144,9 @@ async fn dispatch(cli: Cli, out: &Output, oneshot: Option<Client>) -> Result<Exi
         if let Some(want) = &expect {
             expect_engagement(&mut c, want, &label).await?;
         }
-        lock::keep_alive(&c);
+        if !over_ssh {
+            lock::keep_alive(&c);
+        }
         Ok::<_, Error>(c)
     };
     if let Some(r) = &remote {
@@ -2206,7 +2215,13 @@ async fn dispatch(cli: Cli, out: &Output, oneshot: Option<Client>) -> Result<Exi
             return Err(Error::internal("this command runs without a daemon"));
         }
         Command::Bridge => {
-            oxytalon_api::bridge_stdio(&project).await?;
+            match &cli.entrance {
+                Some(address) => oxytalon_api::bridge_entrance(address).await?,
+                None => oxytalon_api::bridge_stdio(&project).await?,
+            }
+            // As for agent-connect: a read that is still waiting must not
+            // keep a connection open that the daemon has ended.
+            std::process::exit(0);
         }
         Command::Proxy(ProxyCmd::Forward { listen }) => {
             let Some(r) = &remote else {
@@ -2286,7 +2301,8 @@ async fn dispatch(cli: Cli, out: &Output, oneshot: Option<Client>) -> Result<Exi
                      it there, without --remote and --oneshot",
                 ));
             }
-            return accounts::accounts(cmd, client, &project, out).await;
+            let server = cli.remote.as_ref();
+            return accounts::accounts(cmd, client, &project, server, out).await;
         }
         Command::Lock(cmd) => lock::lock(cmd, &mut client().await?, out).await?,
         Command::Stop => match oxytalon_api::connect_with(&project, lock::keys()).await {
@@ -5149,6 +5165,8 @@ async fn remote_client(r: &oxytalon_api::remote::Remote, start: bool) -> Result<
     match oxytalon_api::connect_remote(r, lock::keys()).await {
         Ok(c) => return Ok(c),
         Err(e) if !start || e.code != ErrorCode::NotFound => return Err(e),
+        // A person of the team cannot start the daemon of somebody else.
+        Err(e) if r.url.entrance().is_some() => return Err(e),
         Err(_) => {}
     }
     r.start_daemon().await?;
