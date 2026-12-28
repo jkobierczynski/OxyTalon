@@ -168,7 +168,10 @@ fn run_as(
         }
     }
     drop(stdin);
-    stdout.read_to_string(&mut out).unwrap();
+    // Not text: a program may print any bytes.
+    let mut end = Vec::new();
+    stdout.read_to_end(&mut end).unwrap();
+    out.push_str(&String::from_utf8_lossy(&end));
     let rest = child.wait_with_output().unwrap();
     Ran {
         code: rest.status.code().unwrap_or(-1),
@@ -192,6 +195,7 @@ fn run_as(
     static N: AtomicU32 = AtomicU32::new(0);
     const SCRIPT: &str = r#"
 $ErrorActionPreference = 'Stop'
+$hung = $false
 $i = New-Object System.Diagnostics.ProcessStartInfo
 $i.FileName = $env:RA_PROGRAM
 $i.Arguments = $env:RA_ARGS
@@ -213,13 +217,20 @@ $err = $p.StandardError.ReadToEndAsync()
 try { $p.StandardInput.Write([IO.File]::ReadAllText($env:RA_INPUT)); $p.StandardInput.Flush() } catch {}
 $out = New-Object System.Text.StringBuilder
 for ($n = 0; $n -lt [int]$env:RA_ANSWERS; $n++) {
-  $l = $p.StandardOutput.ReadLine()
-  if ($null -eq $l) { break }
-  [void]$out.Append($l + "`n")
+  # A program that says nothing for this long is stuck: end it and say so,
+  # or the test would wait for it for ever.
+  $l = $p.StandardOutput.ReadLineAsync()
+  if (-not $l.Wait(120000)) { $hung = $true; $p.Kill(); break }
+  if ($null -eq $l.Result) { break }
+  [void]$out.Append($l.Result + "`n")
 }
 try { $p.StandardInput.Close() } catch {}
-[void]$out.Append($p.StandardOutput.ReadToEnd())
+if (-not $hung) {
+  $rest = $p.StandardOutput.ReadToEndAsync()
+  if ($rest.Wait(120000)) { [void]$out.Append($rest.Result) } else { $hung = $true; $p.Kill() }
+}
 $p.WaitForExit()
+if ($hung) { [IO.File]::WriteAllText($env:RA_INPUT + '.hung', $out.ToString()) }
 [IO.File]::WriteAllText($env:RA_INPUT + '.out', $out.ToString())
 [IO.File]::WriteAllText($env:RA_INPUT + '.err', $err.Result)
 [IO.File]::WriteAllText($env:RA_INPUT + '.code', [string]$p.ExitCode)
@@ -249,6 +260,9 @@ $p.WaitForExit()
             )
         })
     };
+    if let Ok(said) = std::fs::read_to_string(dir.join(format!("input-{n}.hung"))) {
+        panic!("{program:?} {args:?} as {account} did not end; it said: {said}");
+    }
     Ran {
         code: read("code").trim().parse().unwrap(),
         out: read("out"),
