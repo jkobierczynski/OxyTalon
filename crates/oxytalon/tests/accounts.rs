@@ -58,7 +58,7 @@ impl Lab {
             std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o755)).unwrap();
         }
         let bin = dir.join(format!("oxytalon{}", std::env::consts::EXE_SUFFIX));
-        std::fs::copy(env!("CARGO_BIN_EXE_oxytalon"), &bin).unwrap();
+        copy_program(Path::new(env!("CARGO_BIN_EXE_oxytalon")), &bin);
         let lab = Lab {
             project: dir.join("p"),
             bin,
@@ -137,6 +137,19 @@ impl Lab {
     fn call(id: i64, tool: &str, arguments: Value) -> Value {
         json!({ "jsonrpc": "2.0", "id": id, "method": "tools/call",
             "params": { "name": tool, "arguments": arguments } })
+    }
+}
+
+/// Copy a program that is run next. On Unix `cp` does it: a file that this
+/// process has open for writing also stays open in every program that another
+/// test starts at that moment, until that one is running, and such a file
+/// cannot be run ("Text file busy").
+fn copy_program(from: &Path, to: &Path) {
+    if cfg!(unix) {
+        let done = Command::new("cp").arg(from).arg(to).status().unwrap();
+        assert!(done.success(), "cp: {done}");
+    } else {
+        std::fs::copy(from, to).unwrap();
     }
 }
 
@@ -652,7 +665,7 @@ fn setup_makes_an_account_and_check_finds_what_is_wrong() {
             assert!(c.output().unwrap().status.success());
         }
         let bin = bins.join(lab.bin.file_name().unwrap());
-        std::fs::copy(&lab.bin, &bin).unwrap();
+        copy_program(&lab.bin, &bin);
         let elsewhere = Lab {
             bin,
             dir: lab.dir.clone(),
