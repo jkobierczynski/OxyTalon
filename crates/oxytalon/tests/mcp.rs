@@ -2898,12 +2898,20 @@ async fn an_agent_calls_extension_commands_as_tools() {
             let x = m.ok("extension_settings", json!({ "id": "conf" }));
             assert_eq!(x["settings"][0]["set"], true, "{x}");
             assert!(!x.to_string().contains("hunter2"), "{x}");
-            for word in ["registry", "install", "publisher", "withdrawn", "secret"] {
+            for word in ["registry", "install", "publisher", "withdrawn"] {
                 assert!(
                     tools.iter().all(|t| !t["name"].as_str().unwrap().contains(word)),
                     "a tool named after {word}"
                 );
             }
+            // Of secrets there is one tool: the list, by name and read-only.
+            let secret: Vec<&Value> = tools
+                .iter()
+                .filter(|t| t["name"].as_str().unwrap().contains("secret"))
+                .collect();
+            assert_eq!(secret.len(), 1, "{secret:?}");
+            assert_eq!(secret[0]["name"], "secrets_list");
+            assert_eq!(secret[0]["annotations"]["readOnlyHint"], true, "{secret:?}");
 
             // Views render as text, a read an agent may do.
             let v = m.ok(
