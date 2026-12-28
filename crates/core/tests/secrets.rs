@@ -1206,7 +1206,9 @@ async fn no_export_has_a_stored_secret_unless_it_is_asked_for() {
         "{}\n{}\n{ca_key}",
         short.map(|v| format!("found {v} here")).join("\n"),
         lab.key
-    );
+    )
+    // On Windows a key is made with CRLF, which a note does not take.
+    .replace("\r\n", "\n");
     let id = e
         .record_flow(flow(
             format!("/x?{pairs}"),

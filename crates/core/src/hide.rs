@@ -477,6 +477,26 @@ mod tests {
         }
     }
 
+    #[test]
+    fn a_stored_key_is_found_with_either_line_ending() {
+        let lf = "-----BEGIN PRIVATE KEY-----\nMC4CAQAw\n-----END PRIVATE KEY-----\n";
+        let crlf = lf.replace('\n', "\r\n");
+        for stored in [lf, &crlf] {
+            let finder = SecretFinder::new(vec![stored.into()], true);
+            for sent in [lf, &crlf] {
+                let json = serde_json::Value::from(sent).to_string();
+                let url = oxytalon_active::encode::form_encode(sent);
+                let b64 = {
+                    use base64::Engine as _;
+                    base64::engine::general_purpose::STANDARD.encode(sent)
+                };
+                for text in [sent, &json, &url, &b64] {
+                    assert_eq!(finder.ranges(text.as_bytes()).len(), 1, "{text}");
+                }
+            }
+        }
+    }
+
     /// Every way a name or a form gives a credential away; each holds `S3`.
     #[test]
     fn a_named_credential_is_hidden_wherever_it_stands() {

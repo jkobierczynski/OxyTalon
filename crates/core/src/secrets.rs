@@ -307,7 +307,8 @@ impl SecretFinder {
         let mut forms: Vec<String> = values
             .iter()
             .filter(|v| v.len() >= MIN_MATCH)
-            .flat_map(|v| written(v))
+            .flat_map(|v| line_endings(v))
+            .flat_map(|v| written(&v))
             .collect();
         // The longest first: one value may begin another.
         forms.sort_by(|a, b| b.len().cmp(&a.len()).then_with(|| a.cmp(b)));
@@ -334,6 +335,16 @@ impl SecretFinder {
         };
         re.find_iter(bytes).map(|m| m.range()).collect()
     }
+}
+
+/// A PEM block is stored with the line endings of where it was made, and is
+/// the same key with the others.
+fn line_endings(v: &str) -> Vec<String> {
+    if !v.contains(PEM) {
+        return vec![v.to_string()];
+    }
+    let lf = v.replace("\r\n", "\n");
+    vec![lf.replace('\n', "\r\n"), lf]
 }
 
 /// The ways a value is written in a message or a report: as it is, encoded
