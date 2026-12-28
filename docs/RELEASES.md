@@ -96,7 +96,7 @@ This needs a **code signing** certificate in SimplySign. One for documents or e-
 | Variable | `WINDOWS_SIGN_ALIAS` | Only if you have several certificates: the name (CN) or the SHA-1 thumbprint of the one to use |
 | Secret | `WINDOWS_SIGN_STOREPASS` | Your SimplySign e-mail address, a `\|`, and the token's seed: `you@example.com\|SEED` |
 
-The seed is the `secret=` part of the QR code that activates the SimplySign mobile app (its text starts with `otpauth://`). It is shown at activation only, so with the app already active you have to reset the token in your Certum account and scan the new code; read the code's text with any QR reader before you scan it with the app. **Who has the seed and the address can sign in your name**: that is why the environment should ask you first.
+The seed is the `secret=` part of the QR code that activates the SimplySign mobile app (its text starts with `otpauth://`). If the app is already active and you did not keep that code, you need a new one from your Certum account or Certum's support; read its text with an offline QR reader before you scan it with the app. **Who has the seed and the address can sign in your name**: that is why the environment should ask you first.
 
 The workflow signs with [jsign](https://ebourg.github.io/jsign/), which talks to SimplySign itself, so SimplySign Desktop is not needed. It adds a timestamp by Certum, which keeps the signature valid after the certificate has expired. A Windows machine then checks the signatures and starts the programs.
 
