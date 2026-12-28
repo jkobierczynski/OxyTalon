@@ -5,40 +5,19 @@ on:
 permissions:
   contents: read
 jobs:
-  windows:
-    runs-on: windows-latest
-    timeout-minutes: 30
-    steps:
-      - uses: actions/checkout@v5
-      - run: rustup show active-toolchain || rustup toolchain install
-      - uses: Swatinem/rust-cache@v2
-      - run: cargo run -p oxytalon-cdp --example iso_probe
-      - name: another account
-        if: always()
-        shell: pwsh
-        run: |
-          $pw = "Aa1!" + [guid]::NewGuid().ToString("N").Substring(0,20)
-          net user oxybrowser $pw /add
-          $c = New-Object pscredential("oxybrowser", (ConvertTo-SecureString $pw -AsPlainText -Force))
-          "TOPSECRET" | Out-File "$env:USERPROFILE\secret.txt"
-          md C:\iso | Out-Null; icacls C:\iso /grant "oxybrowser:(OI)(CI)F" | Out-Null
-          $s = Get-Date
-          $p = Start-Process -Credential $c -WorkingDirectory C:\iso -FilePath cmd.exe -ArgumentList "/c type $env:USERPROFILE\secret.txt > C:\iso\o.txt 2>&1 & whoami /all >> C:\iso\o.txt" -PassThru -Wait
-          gc C:\iso\o.txt; (Get-Date) - $s
-          $p = Start-Process -Credential $c -WorkingDirectory C:\iso -FilePath "C:\Program Files\Google\Chrome\Application\chrome.exe" -ArgumentList '--headless','--user-data-dir=C:\iso\p','--dump-dom','--enable-logging=stderr','"data:text/html,<body><script>document.write(6*7)</script>"' -RedirectStandardOutput C:\iso\so.txt -RedirectStandardError C:\iso\se.txt -PassThru
-          if (-not $p.WaitForExit(40000)) { "still running" ; $p.Kill($true) }
-          gc C:\iso\so.txt; gc C:\iso\se.txt | select -first 12
   macos:
     runs-on: macos-latest
-    timeout-minutes: 15
+    timeout-minutes: 10
     steps:
       - run: |
+          set +e
           C="/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"
           "$C" --version; sw_vers
           echo TOPSECRET > ~/secret.txt
           printf '(version 1)\n(allow default)\n' > a.sb
           printf '(version 1)\n(allow default)\n(deny file-read* (subpath "%s/Documents"))\n(deny file-read* (literal "%s/secret.txt"))\n' "$HOME" "$HOME" > b.sb
-          run() { echo "=== $*"; rm -rf /tmp/p; mkdir -p /tmp/p; ("$@" > out.txt 2> err.txt) & pid=$!; sleep 15; kill $pid 2>/dev/null; pkill -f user-data-dir=/tmp/p || true; head -c 600 out.txt; echo; echo --; head -12 err.txt; }
+          printf '(version 1)\n(allow default)\n(deny file-read* file-write* (subpath "%s"))\n(deny network-outbound (remote ip))\n(allow network-outbound (remote ip "localhost:18080"))\n' "$HOME" > c.sb
+          run() { echo "=== $*"; rm -rf /tmp/p; mkdir -p /tmp/p; ("$@" > out.txt 2> err.txt) & pid=$!; sleep 12; kill $pid 2>/dev/null; pkill -f user-data-dir=/tmp/p || true; head -c 600 out.txt; echo; echo --; head -12 err.txt; }
           F=(--headless --user-data-dir=/tmp/p --no-first-run --enable-logging=stderr --dump-dom)
           U='data:text/html,<body><script>document.write(6*7)</script>'
           run "$C" "${F[@]}" "$U"
@@ -46,3 +25,6 @@ jobs:
           run sandbox-exec -f b.sb "$C" "${F[@]}" "$U"
           run sandbox-exec -f b.sb "$C" "${F[@]}" "file://$HOME/secret.txt"
           run sandbox-exec -f b.sb "$C" --no-sandbox "${F[@]}" "$U"
+          run sandbox-exec -f c.sb "$C" "${F[@]}" "$U"
+          run sandbox-exec -f c.sb "$C" --no-sandbox "${F[@]}" "file://$HOME/secret.txt"
+          run sandbox-exec -f c.sb "$C" --disable-seatbelt-sandbox "${F[@]}" "$U"
