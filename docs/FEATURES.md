@@ -277,7 +277,7 @@ The commands are the same; use `$env:OXYTALON_PROJECT = "$HOME\engagements\acme"
 - `oxytalon status` (or any command) starts the daemon detached: no console, no window, and closing the terminal does not stop it. Stop it with `oxytalon stop`. A daemon run in the foreground (`oxytalon daemon`) stops on Ctrl-C, Ctrl-Break or when its console closes. The daemon inherits only its log file, never the command's output, so piping or capturing the command that starts it (`oxytalon status | findstr pid`, `$s = oxytalon status`, an agent reading the output) returns as soon as the command is done.
 - **Who can reach the daemon.** Every instance of the pipe is created with an explicit security descriptor: owned by the user who started the daemon, with a protected DACL that grants that user and SYSTEM full access and nobody else anything (`O:<your SID>D:P(A;;FA;;;<your SID>)(A;;FA;;;SY)`). Other local users cannot open it at all, not even read-only (Windows' default pipe security let Everyone open it for reading and hold instances open). Administrators are not listed. (On Unix root can connect; on Windows an administrator can still take ownership of the pipe or debug the daemon, but gets no access by default.) You yourself, elevated or not, always can.
 - **Pipe squatting.** If another local user creates the project's pipe name before your daemon starts, the daemon refuses to start, and the CLI, the desktop app and the MCP server refuse to talk to that pipe: on every connection the client checks that the pipe is owned by you and, where Windows lets it read the server process's token, that the server process runs as you. Otherwise it fails with `permission_denied` (exit code 1) and a message naming the squatting risk, and it does not try to start a daemon.
-- **Project files.** On Unix the project's `run/` and `ca/` directories are created mode 0700 and the CA key 0600. On Windows the project directory, `run/` and `ca/` get a protected owner-only DACL (you and SYSTEM, inherited by everything inside: the database, blobs, the CA and leaf keys, the daemon log) when they are created, wherever the project lives. A project created by an earlier version, or whose ACL was widened, is tightened when its daemon (or a `--oneshot` command) starts; `run/daemon.log` records each change with the old and new ACL. The project should be on a file system with ACLs (NTFS or ReFS).
+- **Project files.** On Unix the project directory, `run/` and `ca/` are mode 0700 and the CA key 0600. On Windows the project directory, `run/` and `ca/` get a protected owner-only DACL (you and SYSTEM, inherited by everything inside: the database, blobs, the CA and leaf keys, the daemon log) when they are created, wherever the project lives. A project created by an earlier version, or whose ACL was widened, is tightened when its daemon (or a `--oneshot` command) starts; `run/daemon.log` records each change with the old and new ACL. The project should be on a file system with ACLs (NTFS or ReFS).
 - The system scope file is `C:\ProgramData\OxyTalon\scope.json`.
 
 ## Proxy and traffic
@@ -1544,11 +1544,15 @@ Any other MCP client (Claude Desktop, Cursor, Codex, ...), in the usual `mcpServ
 { "mcpServers": { "oxytalon": { "command": "oxytalon", "args": ["--project", "/home/me/engagements/acme", "mcp"] } } }
 ```
 
-**An AI that can also run commands** on your own account can do what you can, approving its own actions included. Run it under an account of its own that reaches OxyTalon only through an SSH key limited to the MCP server:
+**An AI that can also run commands** on your own account can do what you can, approving its own actions included. Give it an account of its own on the computer, and let that account in:
 
+```sh
+oxytalon accounts allow oxyagent --name sandbox   # prints the address for the agent's MCP configuration
+oxytalon accounts list
+oxytalon accounts rm oxyagent                     # ends its connections too
 ```
-restrict,from="127.0.0.1,::1",command="/usr/local/bin/oxytalon --project /home/me/acme mcp --agent-name sandbox" ssh-ed25519 AAAA... ai
-```
+
+That account then gets one entrance to this project, which speaks MCP and nothing else. The operating system tells the daemon which account calls, so what the agent says about itself does not count, and it holds no key or password that could leak. For an agent in a container or on another computer there is the SSH key limited to the MCP server.
 
 The steps for Linux, macOS and Windows, and what this does not stop, are in [the documentation](https://jkobierczynski.github.io/OxyTalon/agents.html#agent-account).
 

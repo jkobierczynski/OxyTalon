@@ -6,6 +6,7 @@
 //! A new file in this directory needs its `mod` line here.
 
 mod access_control;
+mod accounts;
 mod active;
 mod active_graphql;
 mod active_grpc;

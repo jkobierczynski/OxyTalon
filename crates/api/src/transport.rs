@@ -20,6 +20,9 @@
 //! [`crate::remote`]). The daemon side is unchanged: to it, a remote client is
 //! a local connection made by the user's own sshd session, which is why the
 //! socket's owner-only permission is the access control for remote use too.
+//!
+//! None of these is for other accounts of the machine. One the owner listed
+//! gets an endpoint of its own, which never carries this channel: [`account`].
 
 use std::path::{Path, PathBuf};
 
@@ -57,6 +60,8 @@ pub(crate) fn describe(project: &Path) -> String {
         socket_path(project).display().to_string()
     }
 }
+
+pub(crate) mod account;
 
 #[cfg(unix)]
 pub(crate) use unix::*;
@@ -178,6 +183,7 @@ mod windows {
     use std::task::{Context, Poll};
     use std::time::Duration;
 
+    use oxytalon_winsec::create_pipe_with_sddl;
     use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
     use tokio::net::windows::named_pipe::{
         ClientOptions, NamedPipeClient, NamedPipeServer, ServerOptions,
@@ -189,6 +195,8 @@ mod windows {
 
     pub(crate) struct Listener {
         name: String,
+        /// Every instance's security descriptor.
+        sddl: String,
         first: NamedPipeServer,
     }
 
@@ -208,16 +216,22 @@ mod windows {
         o
     }
 
-    /// Create an instance of the pipe, owner-only (see the module notes).
-    fn create(options: &ServerOptions, name: &str) -> std::io::Result<NamedPipeServer> {
-        oxytalon_winsec::create_pipe(options, name)
-    }
-
     /// Create the first instance of the project's pipe. Fails with
     /// `Conflict` if any process already holds the name.
     pub(crate) fn bind(project: &Path) -> Result<Listener, Error> {
-        let name = canonical_pipe_name(project)?;
-        let first = create(server_options().first_pipe_instance(true), &name).map_err(|e| {
+        // Owner-only (see the module notes).
+        let me = oxytalon_winsec::current_user_sid()
+            .map_err(|e| Error::internal(format!("own account: {e}")))?;
+        bind_as(
+            canonical_pipe_name(project)?,
+            oxytalon_winsec::pipe_descriptor(&me),
+        )
+    }
+
+    /// The same for any pipe, with the security descriptor `sddl`.
+    pub(crate) fn bind_as(name: String, sddl: String) -> Result<Listener, Error> {
+        let options = server_options().first_pipe_instance(true).clone();
+        let first = create_pipe_with_sddl(&options, &name, &sddl).map_err(|e| {
             if e.kind() == std::io::ErrorKind::PermissionDenied {
                 Error::new(
                     ErrorCode::Conflict,
@@ -227,7 +241,7 @@ mod windows {
                 Error::internal(format!("{name}: {e}"))
             }
         })?;
-        Ok(Listener { name, first })
+        Ok(Listener { name, sddl, first })
     }
 
     impl Listener {
@@ -236,7 +250,7 @@ mod windows {
         /// is handed over.
         pub(crate) fn incoming(self) -> Incoming {
             let (tx, rx) = mpsc::channel(4);
-            let Listener { name, first } = self;
+            let Listener { name, sddl, first } = self;
             let task = tokio::spawn(async move {
                 let mut waiting = Some(first);
                 loop {
@@ -244,7 +258,7 @@ mod windows {
                         Some(server) => server,
                         // Creating the previous one failed (for example all
                         // instances are in use): retry instead of stopping.
-                        None => match create(&server_options(), &name) {
+                        None => match create_pipe_with_sddl(&server_options(), &name, &sddl) {
                             Ok(server) => server,
                             Err(e) => {
                                 tracing::warn!(pipe = %name, error = %e, "cannot create pipe instance");
@@ -260,7 +274,7 @@ mod windows {
                         _ = tx.closed() => return,
                     };
                     // The next instance first, so the name does not lapse.
-                    match create(&server_options(), &name) {
+                    match create_pipe_with_sddl(&server_options(), &name, &sddl) {
                         Ok(next) => waiting = Some(next),
                         Err(e) => {
                             tracing::warn!(pipe = %name, error = %e, "cannot create pipe instance")
@@ -349,22 +363,28 @@ mod windows {
         }
     }
 
+    /// Open a pipe, waiting up to 2 s for a free instance. The caller checks
+    /// who serves it.
+    pub(crate) async fn open(name: &str) -> std::io::Result<NamedPipeClient> {
+        let mut busy = 0;
+        loop {
+            match ClientOptions::new().open(name) {
+                Err(e) if e.raw_os_error() == Some(ERROR_PIPE_BUSY) && busy < 100 => {
+                    busy += 1;
+                    tokio::time::sleep(Duration::from_millis(20)).await;
+                }
+                r => return r,
+            }
+        }
+    }
+
     /// Open the project's pipe and check that this user's process serves it.
     /// Tokio's client defaults ask for `SECURITY_IDENTIFICATION`, so the
     /// server cannot impersonate the caller.
     pub(crate) async fn dial(project: &Path) -> std::io::Result<NamedPipeClient> {
         let name = canonical_pipe_name(project)
             .map_err(|e| std::io::Error::new(std::io::ErrorKind::NotFound, e.message))?;
-        let mut busy = 0;
-        let client = loop {
-            match ClientOptions::new().open(&name) {
-                Err(e) if e.raw_os_error() == Some(ERROR_PIPE_BUSY) && busy < 100 => {
-                    busy += 1;
-                    tokio::time::sleep(Duration::from_millis(20)).await;
-                }
-                r => break r?,
-            }
-        };
+        let client = open(&name).await?;
         // Is this our daemon, or a pipe another user created first?
         oxytalon_winsec::verify_pipe_server(&client).map_err(|e| {
             if e.kind() == std::io::ErrorKind::PermissionDenied {

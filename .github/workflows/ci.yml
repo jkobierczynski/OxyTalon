@@ -70,6 +70,24 @@ jobs:
           mkdir -p /d/t
           echo 'TMP=D:\t' >> "$GITHUB_ENV"
           echo 'TEMP=D:\t' >> "$GITHUB_ENV"
+      # An account of its own for the tests that act as an AI agent with a
+      # shell (crates/oxytalon/tests/accounts.rs): an ordinary one, thrown
+      # away with the runner.
+      - name: An account for the agent (Linux)
+        if: runner.os == 'Linux'
+        run: sudo useradd --create-home oxyagent
+      - name: An account for the agent (macOS)
+        if: runner.os == 'macOS'
+        run: sudo sysadminctl -addUser oxyagent -password "$(uuidgen)"
+      - name: An account for the agent (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $password = "Aa1!" + [guid]::NewGuid()
+          Write-Output "::add-mask::$password"
+          New-LocalUser oxyagent -Password (ConvertTo-SecureString $password -AsPlainText -Force) | Out-Null
+          Add-LocalGroupMember -SID S-1-5-32-545 -Member oxyagent
+          "OXYTALON_AGENT_PASSWORD=$password" >> $env:GITHUB_ENV
       # Two programs hold most of the tests: go on after a failure in one, so
       # that a single run shows every failure.
       - run: cargo test --locked --no-fail-fast
@@ -81,6 +99,8 @@ jobs:
           # The managed-browser test must run (Chrome is preinstalled on
           # GitHub's runners), not skip.
           OXYTALON_REQUIRE_BROWSER: "1"
+          OXYTALON_AGENT_ACCOUNT: oxyagent
+          OXYTALON_REQUIRE_AGENT_ACCOUNT: "1"
           # The remote-daemon test over a real sshd must run on Linux.
           OXYTALON_REQUIRE_ISOLATION: ${{ runner.os == 'Linux' && '1' || '' }}
           OXYTALON_REQUIRE_SSHD: ${{ runner.os == 'Linux' && '1' || '' }}

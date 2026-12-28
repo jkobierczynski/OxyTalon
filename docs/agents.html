@@ -376,13 +376,51 @@ oxytalon agent resume</pre>
 <div class="note"><strong>Attribution is for the record, not a security boundary.</strong> On the local socket the caller declares itself. Anything that can open the socket already has the owner's rights. The policy, approvals and kill switch keep an honest agent, and any instructions injected into it through target content, under supervision. They do not contain a hostile local process. An AI that can also run commands belongs in an account of its own: <a href="#agent-account">§37.4</a>. A passphrase raises the bar where that is not possible: <a href="#agent-lock">§37.5</a>.</div>
 
 <h3 id="agent-account">37.4 An agent that has a shell</h3>
-<p>An AI that can run commands on your own account can do what you can: run <code>oxytalon approvals approve</code>, change the scope, or edit the project's files. A target can try to talk it into that. The way to rule it out is to run the AI under <strong>an account of its own</strong>, and to let that account reach OxyTalon through one SSH key that can start <code>oxytalon mcp</code> and nothing else. The project, the approvals and the policy stay yours.</p>
-<p>In the steps below you are <code>me</code>, the AI's account is <code>ai</code> and the project is <code>acme</code> in your home folder. Three things make it work:</p>
+<p>An AI that can run commands on your own account can do what you can: run <code>oxytalon approvals approve</code>, change the scope, or edit the project's files. A target can try to talk it into that. Approvals do not stop it. The way to rule it out is to run the AI under <strong>an account of its own</strong>, and to give that account an entrance to your project that offers MCP and nothing else. The project, the approvals and the policy stay yours.</p>
+<p>In the steps below you are <code>me</code>, the AI's account is <code>ai</code> and the project is <code>acme</code>.</p>
+
+<h4>1. Make the account</h4>
+<p>An ordinary one: no <code>sudo</code>, not an administrator, and not in a group that gives such rights (<code>docker</code> does). Put <code>oxytalon</code> where that account can run it and not change it.</p>
+<pre><span class="c"># Linux</span>
+sudo useradd --create-home --shell /bin/bash ai
+sudo install -m 755 oxytalon /usr/local/bin/oxytalon
+chmod 700 ~                                      <span class="c"># keeps the rest of your files from ai too</span>
+
+<span class="c"># macOS (or System Settings &gt; Users &amp; Groups, as a Standard user)</span>
+sudo sysadminctl -addUser ai -password -
+sudo install -d /usr/local/bin &amp;&amp; sudo install -m 755 oxytalon /usr/local/bin/oxytalon
+chmod 700 ~
+
+<span class="c"># Windows, in PowerShell as administrator; oxytalon.exe goes in C:\Program Files\OxyTalon</span>
+<span class="c"># (a new folder directly under C:\ can be written by every account)</span>
+New-LocalUser ai -Password (Read-Host -AsSecureString "Password for ai")
+Add-LocalGroupMember -SID S-1-5-32-545 -Member ai</pre>
+
+<h4>2. Let it in, as an agent</h4>
+<p>On your own account:</p>
+<pre>oxytalon --project acme accounts allow ai --name sandbox
+oxytalon --project acme accounts list            <span class="c"># who may come in, where, and how many are connected</span>
+oxytalon --project acme accounts rm ai           <span class="c"># shut it out; open connections end at once</span></pre>
+<p><code>allow</code> shows an address and the MCP configuration for the AI. Run the AI as <code>ai</code> (<code>sudo -iu ai</code>, or <code>runas /user:ai cmd</code>) with that configuration:</p>
+<pre>{ "mcpServers": { "oxytalon": { "command": "oxytalon", "args": ["agent-connect", "/tmp/oxytalon-1000/0e67bf51ca05726d.sock"] } } }</pre>
+<ul>
+<li>The operating system tells the daemon which account is connecting. No other account gets in at that address, and the address is no secret.</li>
+<li>It has the tools of §37.2 and is always <code>agent:sandbox</code>, whatever name it gives. It cannot approve, change the policy or the scope, or stop the daemon: those are not in MCP, and your own channel stays closed to it.</li>
+<li>Files it imports are sent as text (<code>content</code>). A path is refused here, because the daemon would open it with your rights.</li>
+<li><strong>The project must be open</strong>, in the desktop app or with <code>oxytalon --project acme status</code>. The AI's account cannot start it.</li>
+<li>After <code>accounts rm</code>, jobs the agent started go on until they end or you cancel them on the Dashboard, and what waits for approval stays for you to decide. If you delete the account from the computer, remove it here too: the system can give its number to a new account.</li>
+<li>Only you can change this list, for each project apart, and each change is in the audit log.</li>
+</ul>
+<div class="note"><strong>What this does not stop.</strong> The AI's account still has its own network: it can send requests with <code>curl</code>, outside OxyTalon, its scope and its records. If the proxy runs, that account can also send through it, within the scope and recorded, but as proxy traffic rather than under the agent's name. Use a firewall rule for that account if that matters. The boundary is the one your operating system keeps between accounts, so a flaw in that is a flaw here.</div>
+
+<h4 id="agent-ssh">From a container or another computer: over SSH</h4>
+<p>An entrance is for accounts of the same computer. An AI in a container or elsewhere can use one SSH key that can start <code>oxytalon mcp</code> on your account and nothing else. Three things make that work:</p>
 <ul>
 <li><code>ai</code> is an ordinary account: no <code>sudo</code>, not an administrator, and not in a group that can write your files.</li>
 <li>The <code>oxytalon</code> program is in a folder <code>ai</code> cannot write to. If it could replace the program, its replacement would run as you.</li>
 <li>The key's line in your <code>authorized_keys</code> starts with <code>restrict</code> and <code>command="…"</code>. The SSH server then runs that command whatever the AI asks for: no other command, no terminal, no file transfer and no forwarding. <code>from=</code> makes the key work from this computer only. Use paths without spaces for the project.</li>
 </ul>
+<p>The steps are written for an account <code>ai</code> on this computer.</p>
 
 <h4>Linux</h4>
 <pre><span class="c"># 1. The account, an SSH server, and the program where only root can write</span>
@@ -445,7 +483,6 @@ icacls $keys /inheritance:r /grant "*S-1-5-32-544:F" /grant "*S-1-5-18:F"</pre>
 { "mcpServers": { "oxytalon": { "command": "ssh", "args": ["-T", "-i", "/home/ai/.ssh/oxytalon", "me@localhost"] } } }</pre>
 <p>It has every tool of §37.2 and is always <code>agent:sandbox</code>, whatever name it gives. You approve in the desktop app or the CLI on your own account. To take the access away, delete the line from <code>authorized_keys</code>.</p>
 <p><strong>In a container</strong> it works the same: put the private key in the container, connect to the host's address instead of <code>localhost</code>, and put the container's address in <code>from=</code>. Do not mount your home folder, the project or the Docker socket into it.</p>
-<div class="note"><strong>What this does not stop.</strong> The AI's account still has its own network: it can send requests with <code>curl</code>, outside OxyTalon, its scope and its records. If the proxy runs, that account can also send through it, within the scope and recorded, but as proxy traffic rather than under the agent's name. Use a firewall rule for that account, or a container without a network of its own, if that matters.</div>
 
 <h3 id="agent-lock">37.5 A passphrase for what you do yourself</h3>
 <p>If the AI has to run on your own account, set a passphrase. From then on every call without it counts as an agent, whoever makes it: a script, an extension in your editor, or an AI that runs <code>oxytalon approvals approve</code>. Without a passphrase nothing changes. It holds for every project of your account on that computer. An account of its own (§37.4) is the stronger answer, and the two work together.</p>
