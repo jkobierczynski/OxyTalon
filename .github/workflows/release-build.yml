@@ -1,0 +1,143 @@
+name: Release build
+
+# Builds, packages and smoke-tests every platform. Called by release.yml, and
+# a second time (there or in verify-release.yml) to see whether a rebuild
+# gives the same bytes. Holds no secrets: build scripts of every crate run
+# here.
+on:
+  workflow_call:
+    inputs:
+      version:
+        description: Version in the archive names
+        type: string
+        required: true
+      ref:
+        description: Commit or tag to build
+        type: string
+        required: true
+      rebuild:
+        description: Build in other directories, and keep only the records to compare
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+  # Same minimum on both macOS architectures; also in Info.plist.
+  MACOSX_DEPLOYMENT_TARGET: "11.0"
+
+jobs:
+  build:
+    name: ${{ inputs.rebuild && 'rebuild' || 'build' }} (${{ matrix.platform }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # The CLI is static (musl): it runs on any Linux, including a VPS.
+          # The desktop app is a glibc build (it loads X11, Wayland and GL at
+          # run time); Ubuntu 22.04 sets its baseline to glibc 2.35.
+          - platform: linux-x86_64
+            os: ubuntu-22.04
+            cli: x86_64-unknown-linux-musl
+            desktop: x86_64-unknown-linux-gnu
+          - platform: linux-aarch64
+            os: ubuntu-22.04-arm
+            cli: aarch64-unknown-linux-musl
+            desktop: aarch64-unknown-linux-gnu
+          - platform: macos-aarch64
+            os: macos-15
+            cli: aarch64-apple-darwin
+            desktop: aarch64-apple-darwin
+          # Cross-built on Apple silicon, smoke-tested under Rosetta 2.
+          - platform: macos-x86_64
+            os: macos-15
+            cli: x86_64-apple-darwin
+            desktop: x86_64-apple-darwin
+          - platform: windows-x86_64
+            os: windows-latest
+            cli: x86_64-pc-windows-msvc
+            desktop: x86_64-pc-windows-msvc
+    runs-on: ${{ matrix.os }}
+    env:
+      VERSION: ${{ inputs.version }}
+      PLATFORM: ${{ matrix.platform }}
+      CLI_TARGET: ${{ matrix.cli }}
+      DESKTOP_TARGET: ${{ matrix.desktop }}
+      # A rebuild has its sources and crates somewhere else, as anybody
+      # reproducing a release has.
+      SOURCE: ${{ inputs.rebuild && 'rebuilt/from/source' || 'source' }}
+    defaults:
+      run:
+        shell: bash
+        working-directory: ${{ inputs.rebuild && 'rebuilt/from/source' || 'source' }}
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+        with:
+          ref: ${{ inputs.ref }}
+          path: ${{ env.SOURCE }}
+          # Tags and history for `git describe` (the version string).
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Other place for the crates (rebuild)
+        if: inputs.rebuild
+        run: |
+          home="$RUNNER_TEMP/another-cargo-home"
+          if command -v cygpath >/dev/null; then home=$(cygpath -w "$home"); fi
+          echo "CARGO_HOME=$home" >> "$GITHUB_ENV"
+      # No build cache: release binaries are built from a clean tree.
+      - name: Install toolchain from rust-toolchain.toml
+        run: |
+          rustup show active-toolchain || rustup toolchain install
+          rustup target add "$CLI_TARGET"
+          # Not the same target twice in one call: the downloads race.
+          if [ "$DESKTOP_TARGET" != "$CLI_TARGET" ]; then rustup target add "$DESKTOP_TARGET"; fi
+          echo "SOURCE_DATE_EPOCH=$(git log -1 --format=%ct)" >> "$GITHUB_ENV"
+      - name: Install musl tools (Linux)
+        if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends musl-tools
+      - name: Which MSVC (Windows)
+        if: runner.os == 'Windows'
+        run: |
+          vswhere='/c/Program Files (x86)/Microsoft Visual Studio/Installer/vswhere.exe'
+          vs=$("$vswhere" -latest -products '*' -property installationPath | tr -d '\r')
+          tools=$(tr -d '\r\n' < "$(cygpath "$vs")/VC/Auxiliary/Build/Microsoft.VCToolsVersion.default.txt")
+          sdk=$(ls '/c/Program Files (x86)/Windows Kits/10/Lib' | sort -V | tail -n1)
+          echo "MSVC_VERSION=$tools, Windows SDK $sdk" | tee -a "$GITHUB_ENV"
+      - name: Build
+        run: scripts/release/build.sh "$CLI_TARGET" "$DESKTOP_TARGET"
+      - name: Third-party licences
+        run: |
+          python3 scripts/release/third_party.py "$RUNNER_TEMP/THIRD-PARTY-LICENSES.txt" \
+            "oxytalon=$CLI_TARGET" "oxytalon-desktop=$DESKTOP_TARGET"
+      - name: Package, with an SBOM and a build record
+        run: |
+          exe=; case "$PLATFORM" in windows-*) exe=.exe ;; esac
+          ext=tar.gz; case "$PLATFORM" in windows-*) ext=zip ;; esac
+          cli="target/$CLI_TARGET/release/oxytalon$exe"
+          desktop="target/$DESKTOP_TARGET/release/oxytalon-desktop$exe"
+          out="$GITHUB_WORKSPACE/out"
+          mkdir -p "$out"
+          THIRD_PARTY="$RUNNER_TEMP/THIRD-PARTY-LICENSES.txt" scripts/release/package.sh \
+            "$VERSION" "$PLATFORM" "$cli" "$desktop" "$out"
+          python3 scripts/release/sbom.py "$out/oxytalon-$VERSION-$PLATFORM.cdx.json" \
+            "$VERSION" "$PLATFORM" "$(git rev-parse HEAD)" \
+            "oxytalon=$CLI_TARGET" "oxytalon-desktop=$DESKTOP_TARGET"
+          python3 scripts/release/buildinfo.py record "$out/buildinfo-$PLATFORM.json" \
+            "$VERSION" "$PLATFORM" "$out/oxytalon-$VERSION-$PLATFORM.$ext" "$cli" "$desktop"
+          ls -l "$out"
+          cat "$out/buildinfo-$PLATFORM.json"
+      - name: Smoke test (the packaged binaries)
+        if: "!inputs.rebuild"
+        run: |
+          ext=tar.gz; case "$PLATFORM" in windows-*) ext=zip ;; esac
+          scripts/release/smoke.sh "$VERSION" "$PLATFORM" \
+            "$GITHUB_WORKSPACE/out/oxytalon-$VERSION-$PLATFORM.$ext" 2>&1 \
+            | tee "$GITHUB_WORKSPACE/out/smoke-$PLATFORM.txt"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ${{ inputs.rebuild && 'rebuilt' || 'built' }}-${{ matrix.platform }}
+          # A rebuild's archive too: to look into a difference.
+          path: out/*
+          if-no-files-found: error

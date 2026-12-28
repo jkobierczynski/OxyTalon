@@ -7,12 +7,22 @@
 # PLATFORM is linux-x86_64, linux-aarch64, macos-aarch64, macos-x86_64 or
 # windows-x86_64. CLI_BIN and DESKTOP_BIN are the built binaries. Writes
 # OUT_DIR/oxytalon-VERSION-PLATFORM.tar.gz (.zip on Windows) and prints its path.
+# The same input gives the same archive (archive.py; the date is
+# SOURCE_DATE_EPOCH, by default the commit's).
+#
+# THIRD_PARTY   the licence texts of the crates (third_party.py), to include
+# SIGNED=1      the binaries are code-signed: README.txt then says so. On macOS
+#               this script signs, with the Developer ID MACOS_SIGN_IDENTITY, and
+#               STAPLE is a command run with the staged directory before packing
+#               (notarize.sh).
 set -euo pipefail
 
 VERSION=$1 PLATFORM=$2 CLI=$3 DESKTOP=$4 OUT=$5
+SIGNED=${SIGNED:-} IDENTITY=${MACOS_SIGN_IDENTITY:--}
 ROOT=$(cd "$(dirname "$0")/../.." && pwd)
 NAME="oxytalon-$VERSION-$PLATFORM"
 case "$PLATFORM" in windows-*) EXT=zip ;; *) EXT=tar.gz ;; esac
+export SOURCE_DATE_EPOCH=${SOURCE_DATE_EPOCH:-$(git -C "$ROOT" log -1 --format=%ct)}
 REPO_URL="https://github.com/jkobierczynski/OxyTalon"
 
 WORK=$(mktemp -d)
@@ -55,13 +65,20 @@ case "$PLATFORM" in
 </dict>
 </plist>
 EOF
-    # Ad-hoc signature (no certificate): keeps the bundle's seal consistent
-    # after adding Info.plist. Not a Developer ID signature: Gatekeeper still
-    # asks on first launch (README.txt).
+    # Without a certificate an ad-hoc signature ("-"): it keeps the bundle's
+    # seal consistent after adding Info.plist, but Gatekeeper still asks on
+    # first launch (README.txt). Both ways with the hardened runtime, which
+    # notarization demands, so that every build tests it. Inside out: the
+    # daemon in the app is code of its own.
     if command -v codesign >/dev/null; then
-      codesign --force --deep --sign - "$STAGE/OxyTalon.app"
-      codesign --force --sign - "$STAGE/oxytalon"
+      sign=(codesign --force --sign "$IDENTITY" --options runtime
+        --entitlements "$ROOT/scripts/release/macos-entitlements.plist")
+      if [ "$IDENTITY" != - ]; then sign+=(--timestamp); fi
+      "${sign[@]}" --identifier io.github.jkobierczynski.oxytalon.cli "$APP/MacOS/oxytalon"
+      "${sign[@]}" "$STAGE/OxyTalon.app"
+      "${sign[@]}" --identifier io.github.jkobierczynski.oxytalon.cli "$STAGE/oxytalon"
     fi
+    if [ -n "${STAPLE:-}" ]; then "$STAPLE" "$STAGE"; fi
     ;;
   *)
     cp "$CLI" "$STAGE/oxytalon"
@@ -73,6 +90,29 @@ for f in LICENSE-MIT LICENSE-APACHE NOTICE; do
   if [ -f "$ROOT/$f" ]; then cp "$ROOT/$f" "$STAGE/"; fi
 done
 if [ -n "${THIRD_PARTY:-}" ]; then cp "$THIRD_PARTY" "$STAGE/THIRD-PARTY-LICENSES.txt"; fi
+
+# What the system says at the first launch.
+case "$PLATFORM${SIGNED:+-signed}" in
+  macos-*-signed)
+    LAUNCH="The app and the client are signed with a Developer ID and notarized by Apple.
+macOS asks once whether to open a download from the internet." ;;
+  macos-*)
+    LAUNCH="The binaries are not signed with a Developer ID or notarized. If you
+downloaded the archive with a browser, macOS blocks them on first launch.
+Either remove the quarantine flag once:
+  xattr -dr com.apple.quarantine oxytalon OxyTalon.app
+or try to open the app, then allow it under System Settings > Privacy &
+Security > Open Anyway (on macOS 14 and older: right-click > Open)." ;;
+  windows-*-signed)
+    LAUNCH="The executables are code-signed. A new version can still make Windows
+SmartScreen show \"Windows protected your PC\" until enough people have run it:
+click More info, check the publisher, then Run anyway." ;;
+  windows-*)
+    LAUNCH="The executables are not code-signed. Windows SmartScreen may show
+\"Windows protected your PC\" on first launch: click More info > Run anyway.
+To clear the download mark in PowerShell instead:
+  Get-ChildItem .\\*.exe | Unblock-File" ;;
+esac
 
 case "$PLATFORM" in
   linux-*)
@@ -100,12 +140,7 @@ desktop app starts the daemon with the oxytalon next to it."
   oxytalon        daemon and command-line client
   OxyTalon.app    desktop app (holds its own copy of oxytalon)
 
-The binaries are not signed with a Developer ID or notarized. If you
-downloaded the archive with a browser, macOS blocks them on first launch.
-Either remove the quarantine flag once:
-  xattr -dr com.apple.quarantine oxytalon OxyTalon.app
-or try to open the app, then allow it under System Settings > Privacy &
-Security > Open Anyway (on macOS 14 and older: right-click > Open).
+$LAUNCH
 
 First steps:
   ./oxytalon --version
@@ -117,10 +152,7 @@ First steps:
   oxytalon.exe           daemon and command-line client
   oxytalon-desktop.exe   desktop app (no console window)
 
-The executables are not code-signed. Windows SmartScreen may show
-\"Windows protected your PC\" on first launch: click More info > Run anyway.
-To clear the download mark in PowerShell instead:
-  Get-ChildItem .\\*.exe | Unblock-File
+$LAUNCH
 
 First steps (PowerShell):
   .\\oxytalon.exe --version
@@ -144,6 +176,7 @@ Verify the download against SHA256SUMS from the same release:
   Get-FileHash $NAME.$EXT -Algorithm SHA256      (Windows; compare by eye)
 and its build provenance (GitHub CLI):
   gh attestation verify $NAME.$EXT --repo jkobierczynski/OxyTalon
+What is inside, as an SBOM (CycloneDX): $NAME.cdx.json in the same release.
 
 Documentation: $REPO_URL#readme
 Use OxyTalon only against systems you are authorised to test.
@@ -153,18 +186,7 @@ Third-party licences: THIRD-PARTY-LICENSES.txt. Notices for code and data taken
 from other projects (ZAP scan rules, Retire.js database): NOTICE.
 EOF
 
-# Same modes whatever the umask: binaries 0755, everything else 0644.
-chmod -R u=rwX,go=rX "$STAGE"
-
 ARCHIVE="$OUT/$NAME.$EXT"
-case "$PLATFORM" in
-  windows-*)
-    # Git Bash converts the path arguments to Windows paths for 7-Zip.
-    (cd "$WORK" && 7z a -tzip -mx=9 "$ARCHIVE" "$NAME" >/dev/null)
-    ;;
-  *)
-    tar -C "$WORK" -czf "$ARCHIVE" "$NAME"
-    ;;
-esac
+"$(command -v python3 || command -v python)" "$ROOT/scripts/release/archive.py" "$STAGE" "$ARCHIVE"
 test -s "$ARCHIVE"
 echo "$ARCHIVE"

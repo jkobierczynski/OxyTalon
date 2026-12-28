@@ -1,0 +1,150 @@
+name: Verify release
+
+# Checks a published release the way a user can: downloads it, verifies the
+# checksums, the build provenance and the SBOM attestations
+# (scripts/release/verify.sh), builds the tag again and compares the bytes.
+# When a release is published, by hand for any tag, and weekly for the latest
+# release (without the rebuild) to notice files that were changed later. A
+# problem opens the issue labelled release-verification.
+on:
+  release:
+    types: [published]
+  schedule:
+    - cron: "17 7 * * 3"
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Release to verify, such as v0.9.1 (empty = the latest)
+        type: string
+        default: ""
+      rebuild:
+        description: Build it again and compare
+        type: boolean
+        default: true
+
+permissions:
+  contents: read
+
+concurrency:
+  group: verify-release-${{ github.event.release.tag_name || inputs.tag || 'latest' }}
+  cancel-in-progress: false
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      attestations: read
+    outputs:
+      tag: ${{ steps.get.outputs.tag }}
+      version: ${{ steps.get.outputs.version }}
+      files: ${{ steps.get.outputs.files }}
+      buildinfo: ${{ steps.get.outputs.buildinfo }}
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+        with:
+          persist-credentials: false
+      - name: Download the release
+        id: get
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.event.release.tag_name || inputs.tag }}
+        run: |
+          repo="repos/$GITHUB_REPOSITORY/releases"
+          if [ -z "$TAG" ]; then TAG=$(gh api "$repo/latest" --jq .tag_name); fi
+          [[ "$TAG" =~ ^v[0-9]+(\.[0-9]+){2}(-[0-9A-Za-z.]+)?$ ]] || { echo "::error::not a release tag: $TAG"; exit 1; }
+          count=$(gh api "$repo/tags/$TAG" --jq '.assets | length')
+          { echo "tag=$TAG"; echo "version=${TAG#v}"; } >> "$GITHUB_OUTPUT"
+          if [ "$count" -eq 0 ]; then
+            # Published on the Releases page before the files were built:
+            # release.yml starts this workflow again once they are there.
+            echo "::notice::$TAG has no files yet"
+            echo "files=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          gh release download "$TAG" --repo "$GITHUB_REPOSITORY" --dir dist
+          echo "files=true" >> "$GITHUB_OUTPUT"
+          if [ -f dist/BUILDINFO.json ]; then echo "buildinfo=true" >> "$GITHUB_OUTPUT"; fi
+      - name: Verify checksums, provenance and SBOMs
+        if: steps.get.outputs.files == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ steps.get.outputs.tag }}
+        run: scripts/release/verify.sh "$TAG" dist | tee -a "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: steps.get.outputs.buildinfo == 'true'
+        with:
+          name: released
+          path: dist/BUILDINFO.json
+
+  # Releases up to 0.9.1 have no BUILDINFO.json and were not built reproducibly.
+  rebuild:
+    if: >-
+      needs.verify.outputs.buildinfo == 'true'
+      && (github.event_name == 'release' || inputs.rebuild)
+    needs: verify
+    uses: ./.github/workflows/release-build.yml
+    with:
+      version: ${{ needs.verify.outputs.version }}
+      ref: ${{ needs.verify.outputs.tag }}
+      rebuild: true
+
+  compare:
+    needs: [verify, rebuild]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: released
+          path: released
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: rebuilt-*
+          path: rebuilt
+          merge-multiple: true
+      - run: python3 scripts/release/buildinfo.py compare released/BUILDINFO.json rebuilt/buildinfo-*.json | tee -a "$GITHUB_STEP_SUMMARY"
+
+  issue:
+    if: "!cancelled() && (failure() || needs.verify.outputs.files == 'true')"
+    needs: [verify, rebuild, compare]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      issues: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      TAG: ${{ needs.verify.outputs.tag }}
+      RUN: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+        with:
+          persist-credentials: false
+      - name: Open or update the issue
+        if: contains(needs.*.result, 'failure')
+        run: |
+          {
+            echo "The check of release ${TAG:-(unknown)} failed: [run]($RUN)."
+            echo
+            echo "| Step | Result |"
+            echo "| --- | --- |"
+            echo "| Checksums, provenance, SBOMs | ${{ needs.verify.result }} |"
+            echo "| Rebuild | ${{ needs.rebuild.result }} |"
+            echo "| Comparison with the rebuild | ${{ needs.compare.result }} |"
+            echo
+            echo "A failed first step means that a file is not what the release workflow built, or that GitHub could not be asked: run it again, and if it still fails, take the release down. A failed comparison means that the build is not reproducible (or was tampered with): see docs/RELEASES.md."
+          } > body.md
+          scripts/release/issue.sh open release-verification "Release verification failed" body.md
+      # Only the check that found the problem can say that it is gone, so a
+      # run without the rebuild closes nothing.
+      - name: Close it
+        if: "!contains(needs.*.result, 'failure') && needs.compare.result == 'success'"
+        run: |
+          scripts/release/issue.sh close release-verification "Verified again without problems: $RUN"
