@@ -5202,13 +5202,14 @@ fn human_status(s: &pb::StatusReply) -> String {
         None => "none (no traffic is allowed until one is opened)".into(),
     };
     format!(
-        "oxytalon {} daemon pid {}\nproject     {}\nengagement  {}\nproxy       {}\nlock        {}\n{}",
+        "oxytalon {} daemon pid {}\nproject     {}\nengagement  {}\nproxy       {}\nlock        {}\nsecrets     {}\n{}",
         s.version,
         s.pid,
         s.project,
         engagement,
         proxy,
         lock::summary(&s.lock.clone().unwrap_or_default()),
+        secrets::key_line(&s.keys.clone().unwrap_or_default()),
         human_scopes(&s.scope.clone().unwrap_or_default())
     )
 }

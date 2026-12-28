@@ -222,6 +222,26 @@ pub fn load_client_cert(
 ) -> Result<(Arc<CertifiedKey>, ClientCertSummary), Error> {
     use rustls::pki_types::PrivateKeyDer;
     use rustls::pki_types::pem::PemObject;
+    let (chain, summary) = client_chain(chain_pem)?;
+    let key = PrivateKeyDer::from_pem_slice(key_pem).map_err(|e| {
+        Error::invalid(format!(
+            "client certificate: no usable PEM private key (PKCS#8, RSA or EC; unencrypted): {e}"
+        ))
+    })?;
+    let certified = CertifiedKey::from_der(chain, key, &provider())
+        .map_err(|e| Error::invalid(format!("client certificate: {e}")))?;
+    Ok((Arc::new(certified), summary))
+}
+
+/// What a certificate chain is, without its key.
+pub fn client_cert_summary(chain_pem: &[u8]) -> Result<ClientCertSummary, Error> {
+    client_chain(chain_pem).map(|(_, s)| s)
+}
+
+fn client_chain(
+    chain_pem: &[u8],
+) -> Result<(Vec<CertificateDer<'static>>, ClientCertSummary), Error> {
+    use rustls::pki_types::pem::PemObject;
     use sha2::{Digest, Sha256};
     let chain: Vec<CertificateDer<'static>> = CertificateDer::pem_slice_iter(chain_pem)
         .collect::<Result<_, _>>()
@@ -242,14 +262,7 @@ pub fn load_client_cert(
             .collect(),
         chain_len: chain.len(),
     };
-    let key = PrivateKeyDer::from_pem_slice(key_pem).map_err(|e| {
-        Error::invalid(format!(
-            "client certificate: no usable PEM private key (PKCS#8, RSA or EC; unencrypted): {e}"
-        ))
-    })?;
-    let certified = CertifiedKey::from_der(chain, key, &provider())
-        .map_err(|e| Error::invalid(format!("client certificate: {e}")))?;
-    Ok((Arc::new(certified), summary))
+    Ok((chain, summary))
 }
 
 /// The client configuration for a TLS connection to `host:port`: `base`,
@@ -270,6 +283,15 @@ pub fn for_target(
     let Some(cert) = net.client_cert_for(host, port) else {
         return Ok(base.clone());
     };
+    if cert.key_pem.is_empty() {
+        return Err(Error::new(
+            oxytalon_model::ErrorCode::Conflict,
+            format!(
+                "client certificate for {}: its private key cannot be read, see `oxytalon status`",
+                cert.dest
+            ),
+        ));
+    }
     let cache_key = (cert.chain_pem.clone(), cert.key_pem.clone());
     let keys = KEYS.get_or_init(Default::default);
     let cached = keys

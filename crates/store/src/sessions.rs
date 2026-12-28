@@ -11,6 +11,7 @@ use oxytalon_model::{Error, ErrorCode, Origin};
 use rusqlite::{OptionalExtension, Row, params};
 use serde::Serialize;
 
+use crate::vault::{self, SecretId};
 use crate::{Store, append_audit_tx, db_err, now_ms};
 
 pub(crate) const MIGRATION: &str = r#"
@@ -225,8 +226,7 @@ impl Store {
     ) -> Result<StoredProfile, Error> {
         let p = self.session_profile(r)?;
         let tx = self.conn.transaction().map_err(db_err)?;
-        tx.execute("DELETE FROM profile_secrets WHERE profile_id = ?1", [p.id])
-            .map_err(db_err)?;
+        vault::delete_owner(&tx, vault::SESSION_PROFILE, &p.id.to_string())?;
         tx.execute("DELETE FROM session_profiles WHERE id = ?1", [p.id])
             .map_err(db_err)?;
         append_audit_tx(
@@ -252,21 +252,13 @@ impl Store {
         name: &str,
         value: Option<&str>,
     ) -> Result<bool, Error> {
+        let owner = profile_id.to_string();
+        let id = SecretId::new(vault::SESSION_PROFILE, &owner, name);
+        let sealed = value.map(|v| self.seal(&id, v)).transpose()?;
         let tx = self.conn.transaction().map_err(db_err)?;
-        let existed = tx
-            .execute(
-                "DELETE FROM profile_secrets WHERE profile_id = ?1 AND name = ?2",
-                params![profile_id, name],
-            )
-            .map_err(db_err)?
-            > 0;
-        if let Some(v) = value {
-            tx.execute(
-                "INSERT INTO profile_secrets (profile_id, name, value, updated_ms)
-                 VALUES (?1, ?2, ?3, ?4)",
-                params![profile_id, name, v, now_ms()],
-            )
-            .map_err(db_err)?;
+        let existed = vault::delete(&tx, &id)?;
+        if let Some(sealed) = &sealed {
+            vault::put(&tx, &id, sealed, now_ms())?;
         }
         append_audit_tx(
             &tx,
@@ -293,44 +285,51 @@ impl Store {
         name: &str,
         value: Option<&str>,
     ) -> Result<(), Error> {
+        let owner = profile_id.to_string();
+        let id = SecretId::new(vault::SESSION_PROFILE, &owner, name);
         match value {
-            Some(v) => self.conn.execute(
-                "INSERT INTO profile_secrets (profile_id, name, value, updated_ms)
-                 SELECT ?1, ?2, ?3, ?4 WHERE EXISTS (SELECT 1 FROM session_profiles WHERE id = ?1)
-                 ON CONFLICT (profile_id, name) DO UPDATE SET value = excluded.value,
-                    updated_ms = excluded.updated_ms",
-                params![profile_id, name, v, now_ms()],
-            ),
-            None => self.conn.execute(
-                "DELETE FROM profile_secrets WHERE profile_id = ?1 AND name = ?2",
-                params![profile_id, name],
-            ),
+            Some(v) => {
+                let sealed = self.seal(&id, v)?;
+                let tx = self.conn.unchecked_transaction().map_err(db_err)?;
+                // The profile can be deleted while its token is fetched.
+                let there: bool = tx
+                    .query_row(
+                        "SELECT EXISTS (SELECT 1 FROM session_profiles WHERE id = ?1)",
+                        [profile_id],
+                        |r| r.get(0),
+                    )
+                    .map_err(db_err)?;
+                if there {
+                    vault::put(&tx, &id, &sealed, now_ms())?;
+                }
+                tx.commit().map_err(db_err)?;
+            }
+            None => {
+                vault::delete(&self.conn, &id)?;
+            }
         }
-        .map_err(db_err)?;
         self.cut_log();
         Ok(())
     }
 
-    /// A profile's secret or stored token.
+    /// A profile's secret or stored token, to use it.
     pub fn profile_secret(&self, profile_id: i64, name: &str) -> Result<Option<String>, Error> {
-        self.conn
-            .query_row(
-                "SELECT value FROM profile_secrets WHERE profile_id = ?1 AND name = ?2",
-                params![profile_id, name],
-                |r| r.get(0),
-            )
-            .optional()
-            .map_err(db_err)
+        self.use_secret(&SecretId::new(
+            vault::SESSION_PROFILE,
+            &profile_id.to_string(),
+            name,
+        ))
     }
 
     /// The names of a profile's secrets and stored tokens, sorted.
     pub fn profile_secret_names(&self, profile_id: i64) -> Result<Vec<String>, Error> {
-        let mut stmt = self
-            .conn
-            .prepare("SELECT name FROM profile_secrets WHERE profile_id = ?1 ORDER BY name")
-            .map_err(db_err)?;
-        let rows = stmt.query_map([profile_id], |r| r.get(0)).map_err(db_err)?;
-        rows.collect::<Result<_, _>>().map_err(db_err)
+        let owner = profile_id.to_string();
+        Ok(self
+            .secret_rows()?
+            .into_iter()
+            .filter(|r| r.kind == vault::SESSION_PROFILE && r.owner == owner)
+            .map(|r| r.name)
+            .collect())
     }
 
     /// Record flows a profile caused, linked to their main request.
@@ -477,7 +476,7 @@ mod tests {
     #[test]
     fn profiles_are_stored_audited_and_linked() {
         let dir = tempfile::tempdir().unwrap();
-        let mut s = Store::create(dir.path()).unwrap();
+        let mut s = crate::vault::testing::store(dir.path());
         let me = Origin::User("t".into());
         let cfg = serde_json::json!({ "rules": [] });
         let p = s

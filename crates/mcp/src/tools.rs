@@ -1892,6 +1892,12 @@ async fn status(ctx: &Ctx) -> R {
         "scope": s.scope,
         "proxy": s.proxy_listen,
         "passphrase_lock": s.lock.as_ref().is_some_and(|l| l.on),
+        "stored_secrets_key": s.keys.as_ref().map(|k| json!({
+            "state": k.state,
+            "holder": k.holder,
+            "place": k.place,
+            "problem": k.problem,
+        })),
         "agent": {
             "you": ctx.actor(),
             "mode": p.mode,

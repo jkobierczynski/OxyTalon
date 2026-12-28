@@ -736,9 +736,17 @@ oxytalon secrets forget --kind upstream-proxy            # every one of a kind
 oxytalon secrets forget --all --dry-run                  # then --yes to do it
 ```
 
-The list covers proxy passwords, client certificate keys, session credentials, tokens, cookies and variables, the OAST server's token, extension secrets and the CA's keys, with when each was set and when it expires, where that is known. It never shows a value; the desktop has it in the Project view (**Stored secrets**) and agents can read it (`secrets_list`), but only a person can forget one. What uses a forgotten secret stays and needs a new one; a client certificate goes with its key. The CA's keys are replaced with `oxytalon ca regenerate`, and requests copied into a login macro go when the macro is removed.
+The list covers proxy passwords, client certificate keys, session credentials, tokens, cookies and variables, the OAST server's token, extension secrets and the CA's keys, with when each was set, when it was last used and when it expires, where that is known (no last use for proxy passwords, client certificate keys and the CA's keys, which stay loaded). It never shows a value; the desktop has it in the Project view (**Stored secrets**) and agents can read it (`secrets_list`), but only a person can forget one. What uses a forgotten secret stays and needs a new one; a client certificate goes with its key. The CA's keys are replaced with `oxytalon ca regenerate`, and requests copied into a login macro go when the macro is removed.
 
-A secret that is replaced or forgotten is overwritten in the project's files. That does not reach copies made earlier: backups, snapshots of the disk, and what an SSD keeps of old blocks. Change the password or token at its source when a copy may have it. Traffic in History that carried a secret stays as it was recorded. The secrets in a project are not encrypted yet, so treat a copy of a project as a copy of its secrets.
+A secret that is replaced or forgotten is overwritten in the project's files. That does not reach copies made earlier: backups, snapshots of the disk, and what an SSD keeps of old blocks. Change the password or token at its source when a copy may have it. Traffic in History that carried a secret stays as it was recorded.
+
+**Encryption.** Proxy passwords, client certificate keys, session credentials and issued tokens, the OAST token and extension secrets are encrypted (AES-256-GCM) with a key of the project's own. That key is itself encrypted with your **key file**, which is outside every project: `secret.key` in `~/.config/oxytalon` (Linux), `~/Library/Application Support/oxytalon` (macOS) or `%APPDATA%\oxytalon` (Windows), on the computer where the daemon runs, readable by your account only. OxyTalon makes it when it is first needed; `OXYTALON_KEY_FILE` names another place. `oxytalon status` and the Project view say which key is used and whether it is there.
+
+- **A copy of a project no longer gives these secrets away**, unless the key file goes with it. Back the key file up apart from your projects.
+- **Without the key file the secrets can't be read by anyone, you included.** The project still opens and the rest works, but what needs a secret is refused with the reason, and no new secret can be stored. OxyTalon never makes a new key file for a project that has secrets, and never stores one unencrypted instead. Put the file back and it works again at once; if it is gone for good, `oxytalon secrets forget --all --yes` removes the unreadable secrets and you can fill them in again.
+- **Not encrypted yet:** the CA's keys, cookies, session variables and the requests of login macros. Treat a copy of a project as a copy of those.
+- **Not protected against programs of your own account**: they can read the key file as you can. Give an AI agent with a shell an account of its own.
+- **Projects from before** are moved when you first open them, and their database is rebuilt once so that no old text stays in it. An older OxyTalon can't open the project afterwards. Backups you made before still hold the secrets as they were.
 
 #### Session check and re-login
 
@@ -1806,7 +1814,7 @@ oxytalon ext settings notes --set tracker=https://tickets.example.test --unset m
 oxytalon ext settings notes --secret api-key --stdin     # or --from-env VAR; never on the command line
 ```
 
-Only a person fills them in, and an extension reads only its own. A secret goes to the extension and is never shown again, to people or agents; the audit log has its name only. It is stored in the project database, like other secrets of the project, and deleted when the extension is removed or a version from another publisher is installed. What an extension does with a secret you give it is up to the extension: fill one in only for a publisher you trust.
+Only a person fills them in, and an extension reads only its own. A secret goes to the extension and is never shown again, to people or agents; the audit log has its name only. It is stored encrypted, like other secrets of the project, and deleted when the extension is removed or a version from another publisher is installed. What an extension does with a secret you give it is up to the extension: fill one in only for a publisher you trust.
 
 ![The settings form of an extension](screenshots/desktop/extension-settings.png)
 

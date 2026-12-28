@@ -11,13 +11,18 @@
 //! are relayed by the proxy without interception (still scope-checked).
 //!
 //! Client TLS certificates: a PEM chain and key presented to matching
-//! targets (most specific pattern wins). Keys are stored in the project's
-//! settings, never returned or audited (only the leaf's SHA-256).
+//! targets (most specific pattern wins). Keys are stored encrypted, never
+//! returned or audited (only the leaf's SHA-256).
 //!
 //! Upstream proxies: rules (first match wins) send target connections
 //! through an HTTP (`CONNECT`) or SOCKS5 proxy, or directly. The tunnel is
 //! opened to the address that passed scope, never a name. Proxy passwords
-//! are stored in the project's settings, never returned or audited.
+//! are stored encrypted, never returned or audited.
+//!
+//! The settings say where a password or key belongs; the value is one of the
+//! stored secrets ([`oxytalon_store::vault`]). **One that cannot be read
+//! changes no route**: its rule or certificate stays, and what needs it
+//! fails.
 
 use std::collections::HashMap;
 use std::net::IpAddr;
@@ -29,6 +34,7 @@ use oxytalon_net::{
     ClientCert, DestPattern, HostMatch, NetConfig, ProxyKind, UpstreamProxy, UpstreamRule,
 };
 use oxytalon_store::Store;
+use oxytalon_store::vault::{self, KeepSecret, NewSecret, SecretId};
 use serde::{Deserialize, Serialize};
 
 use crate::Engine;
@@ -50,12 +56,22 @@ pub const MAX_CLIENT_CERTS: usize = 100;
 /// At most this many bytes of PEM per chain or key.
 pub const MAX_PEM: usize = 64 * 1024;
 
+/// The name of a proxy's password; its owner is the proxy's URL.
+const PASSWORD: &str = "password";
+/// The name of a certificate's key; its owner is the destination.
+const PRIVATE_KEY: &str = "private_key";
+
 /// A client certificate as stored.
 #[derive(Clone, Serialize, Deserialize)]
 struct StoredCert {
     dest: String,
     chain_pem: String,
-    key_pem: String,
+    /// An older version kept the key here; it stays until it is encrypted.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    key_pem: Option<String>,
+    /// To be stored with the setting.
+    #[serde(skip)]
+    new_key: Option<String>,
 }
 
 /// A client certificate as shown: never the key.
@@ -81,7 +97,7 @@ pub struct HostOverride {
     pub addresses: Vec<IpAddr>,
 }
 
-/// An upstream proxy rule as stored (with the password).
+/// An upstream proxy rule as stored.
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 struct StoredRule {
     host: String,
@@ -95,48 +111,144 @@ struct StoredProxy {
     port: u16,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     username: Option<String>,
+    /// There is a password for it.
+    #[serde(default)]
+    has_password: bool,
+    /// An older version kept it here; it stays until it is encrypted.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     password: Option<String>,
+    /// To be stored with the setting.
+    #[serde(skip)]
+    new_password: Option<String>,
 }
 
-impl StoredRule {
-    fn from_rule(r: &UpstreamRule) -> Self {
+impl StoredProxy {
+    fn new(p: UpstreamProxy) -> Self {
         Self {
-            host: r.host.to_string(),
-            proxy: r.proxy.as_ref().map(|p| StoredProxy {
-                kind: p.kind.scheme().into(),
-                host: p.host.clone(),
-                port: p.port,
-                username: p.username.clone(),
-                password: p.password.clone(),
-            }),
+            kind: p.kind.scheme().into(),
+            host: p.host,
+            port: p.port,
+            username: p.username,
+            has_password: p.password.is_some(),
+            password: None,
+            new_password: p.password,
         }
     }
 
-    fn to_rule(&self) -> Result<UpstreamRule, Error> {
-        Ok(UpstreamRule {
-            host: self.host.parse()?,
-            proxy: self
-                .proxy
-                .as_ref()
-                .map(|p| -> Result<UpstreamProxy, Error> {
-                    Ok(UpstreamProxy {
-                        kind: match p.kind.as_str() {
-                            "http" => ProxyKind::Http,
-                            "socks5" => ProxyKind::Socks5,
-                            k => {
-                                return Err(Error::internal(format!("unknown proxy kind {k}")));
-                            }
-                        },
-                        host: p.host.clone(),
-                        port: p.port,
-                        username: p.username.clone(),
-                        password: p.password.clone(),
-                    })
-                })
-                .transpose()?,
+    /// Without its password.
+    fn proxy(&self) -> Result<UpstreamProxy, Error> {
+        Ok(UpstreamProxy {
+            kind: match self.kind.as_str() {
+                "http" => ProxyKind::Http,
+                "socks5" => ProxyKind::Socks5,
+                k => return Err(Error::internal(format!("unknown proxy kind {k}"))),
+            },
+            host: self.host.clone(),
+            port: self.port,
+            username: self.username.clone(),
+            password: None,
         })
     }
+
+    fn has_password(&self) -> bool {
+        self.has_password || self.password.is_some()
+    }
+}
+
+impl StoredRule {
+    fn view(&self) -> Result<UpstreamView, Error> {
+        let proxy = self.proxy.as_ref();
+        Ok(UpstreamView {
+            host: self.host.clone(),
+            proxy: proxy
+                .map(|p| Ok::<_, Error>(p.proxy()?.url()))
+                .transpose()?,
+            has_password: proxy.is_some_and(StoredProxy::has_password),
+        })
+    }
+
+    /// With its password, if that can be read.
+    fn rule(&self, store: &Store) -> Result<UpstreamRule, Error> {
+        let proxy = self
+            .proxy
+            .as_ref()
+            .map(|p| -> Result<UpstreamProxy, Error> {
+                let mut proxy = p.proxy()?;
+                if p.has_password() {
+                    let url = proxy.url();
+                    proxy.password = store
+                        .peek_secret(&SecretId::new(vault::UPSTREAM_PROXY, &url, PASSWORD))
+                        .ok()
+                        .flatten();
+                }
+                Ok(proxy)
+            })
+            .transpose()?;
+        Ok(UpstreamRule {
+            host: self.host.parse()?,
+            proxy,
+        })
+    }
+}
+
+/// A list kept in a setting.
+fn list<T: serde::de::DeserializeOwned>(store: &Store, key: &str) -> Result<Vec<T>, Error> {
+    match store.setting(key)? {
+        Some(v) => {
+            serde_json::from_value(v).map_err(|e| Error::internal(format!("setting {key}: {e}")))
+        }
+        None => Ok(Vec::new()),
+    }
+}
+
+/// Passwords and keys that an older version left inside these settings, and
+/// the settings without them.
+#[allow(clippy::type_complexity)]
+pub(crate) fn plain(
+    store: &Store,
+) -> Result<(Vec<NewSecret>, Vec<(&'static str, serde_json::Value)>), Error> {
+    let mut secrets: Vec<NewSecret> = Vec::new();
+    let mut add = |kind, owner: String, name: &str, value: String| {
+        // One proxy has one password, that of the first rule naming it.
+        if !secrets.iter().any(|s| s.kind == kind && s.owner == owner) {
+            secrets.push(NewSecret {
+                kind,
+                owner,
+                name: name.into(),
+                value,
+                set_ms: 0,
+            });
+        }
+    };
+    let mut settings = Vec::new();
+    let mut rules: Vec<StoredRule> = list(store, SETTING_UPSTREAM)?;
+    let mut found = false;
+    for p in rules.iter_mut().filter_map(|r| r.proxy.as_mut()) {
+        if let Some(password) = p.password.take() {
+            p.has_password = true;
+            found = true;
+            add(vault::UPSTREAM_PROXY, p.proxy()?.url(), PASSWORD, password);
+        }
+    }
+    if found {
+        settings.push((SETTING_UPSTREAM, json(&rules)?));
+    }
+    let mut certs: Vec<StoredCert> = list(store, SETTING_CLIENT_CERTS)?;
+    let mut found = false;
+    for c in &mut certs {
+        if let Some(key) = c.key_pem.take() {
+            found = true;
+            add(vault::CLIENT_CERTIFICATE, c.dest.clone(), PRIVATE_KEY, key);
+        }
+    }
+    if found {
+        settings.push((SETTING_CLIENT_CERTS, json(&certs)?));
+    }
+    Ok((secrets, settings))
+}
+
+fn json(v: &impl Serialize) -> Result<serde_json::Value, Error> {
+    serde_json::to_value(v).map_err(|e| Error::internal(e.to_string()))
 }
 
 /// An upstream proxy rule as shown: never the password.
@@ -185,44 +297,35 @@ pub struct NetworkSettings {
 
 impl NetworkSettings {
     fn load(store: &Store) -> Result<Self, Error> {
-        let hosts = match store.setting(SETTING_HOSTS)? {
-            Some(v) => serde_json::from_value(v)
-                .map_err(|e| Error::internal(format!("setting {SETTING_HOSTS}: {e}")))?,
-            None => Vec::new(),
-        };
-        let stored: Vec<StoredRule> = match store.setting(SETTING_UPSTREAM)? {
-            Some(v) => serde_json::from_value(v)
-                .map_err(|e| Error::internal(format!("setting {SETTING_UPSTREAM}: {e}")))?,
-            None => Vec::new(),
-        };
+        let hosts = list(store, SETTING_HOSTS)?;
+        let stored: Vec<StoredRule> = list(store, SETTING_UPSTREAM)?;
+        let upstream = stored
+            .iter()
+            .map(StoredRule::view)
+            .collect::<Result<Vec<_>, _>>()?;
         let upstream_rules = stored
             .iter()
-            .map(StoredRule::to_rule)
+            .map(|r| r.rule(store))
             .collect::<Result<Vec<_>, _>>()?;
-        let passthrough_rules: Vec<DestPattern> = match store.setting(SETTING_PASSTHROUGH)? {
-            Some(v) => serde_json::from_value::<Vec<String>>(v)
-                .map_err(|e| Error::internal(format!("setting {SETTING_PASSTHROUGH}: {e}")))?
-                .iter()
-                .map(|r| r.parse())
-                .collect::<Result<_, _>>()?,
-            None => Vec::new(),
-        };
-        let stored: Vec<StoredCert> = match store.setting(SETTING_CLIENT_CERTS)? {
-            Some(v) => serde_json::from_value(v)
-                .map_err(|e| Error::internal(format!("setting {SETTING_CLIENT_CERTS}: {e}")))?,
-            None => Vec::new(),
-        };
+        let passthrough_rules: Vec<DestPattern> = list::<String>(store, SETTING_PASSTHROUGH)?
+            .iter()
+            .map(|r| r.parse())
+            .collect::<Result<_, _>>()?;
+        let stored: Vec<StoredCert> = list(store, SETTING_CLIENT_CERTS)?;
         let mut certs = Vec::with_capacity(stored.len());
         let mut client_certs = Vec::with_capacity(stored.len());
         for c in &stored {
-            let cert = ClientCert {
-                dest: c.dest.parse()?,
-                chain_pem: Arc::from(c.chain_pem.as_bytes()),
-                key_pem: Arc::from(c.key_pem.as_bytes()),
-            };
+            let key = store
+                .peek_secret(&SecretId::new(
+                    vault::CLIENT_CERTIFICATE,
+                    &c.dest,
+                    PRIVATE_KEY,
+                ))
+                .ok()
+                .flatten()
+                .unwrap_or_default();
             // Shown even if it no longer loads (the TLS handshake will say).
-            let summary = oxytalon_proxy::tls::load_client_cert(&cert.chain_pem, &cert.key_pem)
-                .map(|(_, s)| s)
+            let summary = oxytalon_proxy::tls::client_cert_summary(c.chain_pem.as_bytes())
                 .unwrap_or(oxytalon_proxy::tls::ClientCertSummary {
                     sha256: "invalid".into(),
                     chain_len: 0,
@@ -232,41 +335,21 @@ impl NetworkSettings {
                 sha256: summary.sha256,
                 chain_len: summary.chain_len,
             });
-            certs.push(cert);
+            certs.push(ClientCert {
+                dest: c.dest.parse()?,
+                chain_pem: Arc::from(c.chain_pem.as_bytes()),
+                key_pem: Arc::from(key.as_bytes()),
+            });
         }
         Ok(Self {
             hosts,
-            upstream: upstream_rules.iter().map(view).collect(),
+            upstream,
             passthrough: passthrough_rules.iter().map(|r| r.to_string()).collect(),
             client_certs,
             upstream_rules,
             passthrough_rules,
             certs,
         })
-    }
-
-    /// The passwords and private keys in these settings: the proxy's URL or
-    /// the destination each belongs to, and the value.
-    pub(crate) fn proxy_passwords(&self) -> Vec<(String, String)> {
-        let mut list: Vec<(String, String)> = self
-            .upstream_rules
-            .iter()
-            .filter_map(|r| r.proxy.as_ref())
-            .filter_map(|p| Some((p.url(), p.password.clone()?)))
-            .collect();
-        list.sort();
-        list.dedup();
-        list
-    }
-
-    pub(crate) fn client_keys(&self) -> Vec<(String, String)> {
-        self.certs
-            .iter()
-            .map(|c| {
-                let key = String::from_utf8_lossy(&c.key_pem).into_owned();
-                (c.dest.to_string(), key)
-            })
-            .collect()
     }
 
     /// The connector's view of these settings.
@@ -281,14 +364,6 @@ impl NetworkSettings {
             passthrough: self.passthrough_rules.clone(),
             client_certs: self.certs.clone(),
         }
-    }
-}
-
-fn view(r: &UpstreamRule) -> UpstreamView {
-    UpstreamView {
-        host: r.host.to_string(),
-        proxy: r.proxy.as_ref().map(UpstreamProxy::url),
-        has_password: r.proxy.as_ref().is_some_and(|p| p.password.is_some()),
     }
 }
 
@@ -311,10 +386,10 @@ pub fn check_passthrough(list: Vec<String>) -> Result<Vec<String>, Error> {
 }
 
 /// Check upstream rules, keeping stored passwords where asked.
-pub fn check_upstream(
+fn check_upstream(
     list: Vec<UpstreamInput>,
-    current: &[UpstreamRule],
-) -> Result<Vec<UpstreamRule>, Error> {
+    current: &[StoredRule],
+) -> Result<Vec<StoredRule>, Error> {
     if list.len() > MAX_UPSTREAM_RULES {
         return Err(Error::invalid(format!(
             "at most {MAX_UPSTREAM_RULES} upstream proxy rules"
@@ -326,18 +401,27 @@ pub fn check_upstream(
             let proxy = match i.proxy.as_deref().map(str::trim) {
                 None | Some("") | Some("direct") => None,
                 Some(url) => {
-                    let mut p: UpstreamProxy = url.parse()?;
-                    if i.keep_password && p.password.is_none() && p.username.is_some() {
-                        p.password = current
+                    let p: UpstreamProxy = url.parse()?;
+                    let url = p.url();
+                    let mut p = StoredProxy::new(p);
+                    if i.keep_password
+                        && !p.has_password
+                        && p.username.is_some()
+                        && let Some(c) = current
                             .iter()
                             .filter_map(|r| r.proxy.as_ref())
-                            .find(|c| c.url() == p.url())
-                            .and_then(|c| c.password.clone());
+                            .find(|c| c.has_password() && c.proxy().is_ok_and(|c| c.url() == url))
+                    {
+                        p.has_password = true;
+                        p.password.clone_from(&c.password);
                     }
                     Some(p)
                 }
             };
-            Ok(UpstreamRule { host, proxy })
+            Ok(StoredRule {
+                host: host.to_string(),
+                proxy,
+            })
         })
         .collect()
 }
@@ -493,7 +577,8 @@ impl Engine {
                 list.push(StoredCert {
                     dest: dest.clone(),
                     chain_pem: chain_pem.to_string(),
-                    key_pem: key_pem.to_string(),
+                    key_pem: None,
+                    new_key: Some(key_pem.to_string()),
                 });
                 list.sort_by(|a, b| a.dest.cmp(&b.dest));
                 Ok(())
@@ -529,21 +614,25 @@ impl Engine {
     ) -> Result<NetworkSettings, Error> {
         let settings = {
             let mut store = self.store();
-            let mut list: Vec<StoredCert> = match store.setting(SETTING_CLIENT_CERTS)? {
-                Some(v) => serde_json::from_value(v)
-                    .map_err(|e| Error::internal(format!("setting {SETTING_CLIENT_CERTS}: {e}")))?,
-                None => Vec::new(),
-            };
+            let mut list: Vec<StoredCert> = list(&store, SETTING_CLIENT_CERTS)?;
             change(&mut list)?;
-            let v = serde_json::to_value(&list).map_err(|e| Error::internal(e.to_string()))?;
-            store.set_setting(
+            let keep: Vec<KeepSecret> = list
+                .iter()
+                .map(|c| KeepSecret {
+                    owner: c.dest.clone(),
+                    name: PRIVATE_KEY,
+                    value: c.new_key.clone(),
+                })
+                .collect();
+            store.set_setting_with_secrets(
                 actor,
                 SETTING_CLIENT_CERTS,
-                &v,
+                &json(&list)?,
                 action,
                 &serde_json::json!({ "host": dest, "sha256": sha256 }),
+                vault::CLIENT_CERTIFICATE,
+                &keep,
             )?;
-            store.cut_log();
             NetworkSettings::load(&store)?
         };
         self.net_tx.send_replace(Arc::new(settings.net_config()));
@@ -559,7 +648,8 @@ impl Engine {
         self.write_upstream(actor, |current| {
             let mut rules = current.to_vec();
             for p in rules.iter_mut().filter_map(|r| r.proxy.as_mut()) {
-                if p.url() == url {
+                if p.proxy()?.url() == url {
+                    p.has_password = false;
                     p.password = None;
                 }
             }
@@ -584,23 +674,42 @@ impl Engine {
     fn write_upstream(
         &self,
         actor: &Origin,
-        change: impl FnOnce(&[UpstreamRule]) -> Result<Vec<UpstreamRule>, Error>,
+        change: impl FnOnce(&[StoredRule]) -> Result<Vec<StoredRule>, Error>,
     ) -> Result<NetworkSettings, Error> {
         let settings = {
             let mut store = self.store();
-            let current = NetworkSettings::load(&store)?;
-            let rules = change(&current.upstream_rules)?;
-            let stored: Vec<StoredRule> = rules.iter().map(StoredRule::from_rule).collect();
-            let v = serde_json::to_value(&stored).map_err(|e| Error::internal(e.to_string()))?;
-            let shown: Vec<UpstreamView> = rules.iter().map(view).collect();
-            store.set_setting(
+            let current: Vec<StoredRule> = list(&store, SETTING_UPSTREAM)?;
+            let rules = change(&current)?;
+            let mut keep: Vec<KeepSecret> = Vec::new();
+            for p in rules.iter().filter_map(|r| r.proxy.as_ref()) {
+                if !p.has_password() {
+                    continue;
+                }
+                let owner = p.proxy()?.url();
+                // One proxy has one password: a new one counts for every
+                // rule that names it.
+                match keep.iter_mut().find(|k| k.owner == owner) {
+                    Some(k) => k.value = k.value.take().or(p.new_password.clone()),
+                    None => keep.push(KeepSecret {
+                        owner,
+                        name: PASSWORD,
+                        value: p.new_password.clone(),
+                    }),
+                }
+            }
+            let shown = rules
+                .iter()
+                .map(StoredRule::view)
+                .collect::<Result<Vec<_>, _>>()?;
+            store.set_setting_with_secrets(
                 actor,
                 SETTING_UPSTREAM,
-                &v,
+                &json(&rules)?,
                 "network.upstream.set",
                 &serde_json::json!({ "rules": shown }),
+                vault::UPSTREAM_PROXY,
+                &keep,
             )?;
-            store.cut_log();
             NetworkSettings::load(&store)?
         };
         self.net_tx.send_replace(Arc::new(settings.net_config()));
@@ -638,37 +747,27 @@ mod tests {
             &[],
         )
         .unwrap();
-        assert_eq!(first[0].proxy, None);
-        assert_eq!(
-            first[1].proxy.as_ref().unwrap().password.as_deref(),
-            Some("pw")
-        );
-        let views: Vec<UpstreamView> = first.iter().map(view).collect();
-        assert!(!serde_json::to_string(&views).unwrap().contains("pw\""));
+        assert!(first[0].proxy.is_none());
+        let new = |rules: &[StoredRule], n: usize| {
+            let p = rules[n].proxy.clone().unwrap();
+            (p.has_password, p.new_password)
+        };
+        assert_eq!(new(&first, 1), (true, Some("pw".into())));
+        // Neither what is stored in the setting nor what is shown has it.
+        let views: Vec<UpstreamView> = first.iter().map(|r| r.view().unwrap()).collect();
         assert!(views[1].has_password);
+        for text in [json(&views).unwrap(), json(&first).unwrap()] {
+            assert!(!text.to_string().contains("\"pw\""), "{text}");
+        }
         // Re-sent without the password: kept only with keep_password, and
         // only for the same proxy and user.
-        let again = check_upstream(
-            vec![input("*", Some("http://me@proxy.corp:3128"), true)],
-            &first,
-        )
-        .unwrap();
-        assert_eq!(
-            again[0].proxy.as_ref().unwrap().password.as_deref(),
-            Some("pw")
-        );
-        let dropped = check_upstream(
-            vec![input("*", Some("http://me@proxy.corp:3128"), false)],
-            &first,
-        )
-        .unwrap();
-        assert_eq!(dropped[0].proxy.as_ref().unwrap().password, None);
-        let other = check_upstream(
-            vec![input("*", Some("http://me@elsewhere:3128"), true)],
-            &first,
-        )
-        .unwrap();
-        assert_eq!(other[0].proxy.as_ref().unwrap().password, None);
+        let again = |url, keep| {
+            let list = vec![input("*", Some(url), keep)];
+            new(&check_upstream(list, &first).unwrap(), 0)
+        };
+        assert_eq!(again("http://me@proxy.corp:3128", true), (true, None));
+        assert_eq!(again("http://me@proxy.corp:3128", false), (false, None));
+        assert_eq!(again("http://me@elsewhere:3128", true), (false, None));
         for bad in [
             input("http://x", Some("http://p:1"), false),
             input("*", Some("ftp://p:1"), false),

@@ -48,6 +48,7 @@ mod settings;
 pub mod sitemap;
 mod sources;
 pub mod suppress;
+pub mod vault;
 mod workflows;
 pub mod ws;
 
@@ -125,7 +126,6 @@ pub use search::{
     AlertSelection, SavedSearch, SearchAlert, SearchDoc, SearchFlow, SearchGroup,
     SearchHistoryEntry, SearchMarks, Span,
 };
-pub use secrets::{ExtensionSecret, ProfileSecret};
 pub use sends::{MAX_SEND_FLOWS, NOT_SENDS, RUN_GAP_MS, SendFilter, SendPage, SendRun};
 pub use sessions::{SessionFlowLink, StoredProfile};
 pub use sitemap::{SiteMapPage, SiteMapQuery, SiteNode, StatusCounts};
@@ -231,6 +231,7 @@ BEGIN SELECT RAISE(ABORT, 'the audit log is append-only'); END;
     note_pictures::MIGRATION,
     replay::CLOSED_MIGRATION,
     finding_base::MIGRATION,
+    vault::MIGRATION,
 ];
 
 const GENESIS: &str = "0000000000000000000000000000000000000000000000000000000000000000";
@@ -264,6 +265,10 @@ pub struct Store {
     suppress_cache: Option<(String, std::sync::Arc<suppress::CompiledSuppress>)>,
     /// The write-ahead log still has to be cut (`secrets.rs`).
     log_due: std::cell::Cell<bool>,
+    /// Encrypts and decrypts the stored secrets (`vault.rs`).
+    vault: Option<std::sync::Arc<dyn vault::Vault>>,
+    /// Secrets an older version stored could not be encrypted yet.
+    plain_left: std::cell::Cell<bool>,
 }
 
 pub(crate) fn db_err(e: rusqlite::Error) -> Error {
@@ -325,6 +330,8 @@ impl Store {
             decode_limits: oxytalon_http::DecodeLimits::default(),
             suppress_cache: None,
             log_due: std::cell::Cell::new(false),
+            vault: None,
+            plain_left: std::cell::Cell::new(false),
         };
         store.migrate()?;
         Ok(store)

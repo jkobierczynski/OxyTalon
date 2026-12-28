@@ -266,7 +266,9 @@ impl Engine {
         if let Some(d) = &rt.data {
             return Ok(d.clone());
         }
-        let d = Arc::new(Mutex::new(Store::open(&self.project)?));
+        let mut store = Store::open(&self.project)?;
+        store.set_vault(self.keys.clone());
+        let d = Arc::new(Mutex::new(store));
         rt.data = Some(d.clone());
         Ok(d)
     }

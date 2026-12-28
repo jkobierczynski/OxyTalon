@@ -128,8 +128,13 @@ impl Engine {
 
     /// The project's OAST settings (never the token).
     pub fn oast_settings(&self) -> Result<OastSettings, Error> {
-        let (config, token) = self.load_oast()?;
-        Ok(settings_of(config, token.is_some()))
+        let store = self.store();
+        let config = match store.oast_config_json()? {
+            Some(v) => serde_json::from_value(v)
+                .map_err(|e| Error::internal(format!("stored OAST settings: {e}")))?,
+            None => OastConfig::default(),
+        };
+        Ok(settings_of(config, store.oast_token_set()?))
     }
 
     /// Set the project's OAST provider (person-only). Audited as
@@ -178,10 +183,13 @@ impl Engine {
         crate::agent::human_only(actor, "configure OAST")?;
         {
             let mut store = self.store();
-            let Some(mut stored) = store.oast_config()? else {
+            let Some(config) = store.oast_config_json()? else {
                 return Ok(());
             };
-            stored.token = None;
+            let stored = StoredOast {
+                config,
+                token: None,
+            };
             let mut args = stored.config.clone();
             args["token_set"] = serde_json::Value::Bool(false);
             store.set_oast_config(actor, &stored, &args)?;

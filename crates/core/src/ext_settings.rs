@@ -68,9 +68,12 @@ pub struct SettingView {
 
 fn view(def: SettingDef, stored: Option<&SettingValue>) -> SettingView {
     let pair = stored.map(|s| (&s.value, s.secret));
-    let set = pair.is_some_and(|(v, secret)| secret == def.secret() && def.check(v).is_ok());
-    let value = def.value(pair);
+    // A secret was checked when it was filled in and is not read back here.
+    let set =
+        pair.is_some_and(|(v, secret)| secret == def.secret() && (secret || def.check(v).is_ok()));
+    let value = if def.secret() { None } else { def.value(pair) };
     let empty = match &value {
+        None if def.secret() => !set,
         None => true,
         Some(Value::String(s)) => s.is_empty(),
         Some(Value::Array(a)) => a.is_empty(),
@@ -81,7 +84,7 @@ fn view(def: SettingDef, stored: Option<&SettingValue>) -> SettingView {
         needed: def.required && empty,
         note: (stored.is_some() && !set)
             .then_some("what was set for an earlier version does not fit this one; set it again"),
-        value: if def.secret() { None } else { value },
+        value,
         def,
     }
 }
