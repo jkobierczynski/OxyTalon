@@ -107,6 +107,7 @@ oxytalon proxy listeners list
 oxytalon proxy listeners edit legacy --autostart off
 oxytalon proxy listeners stop lab</pre>
 <p>A non-loopback address needs <code>--allow-remote</code>: anyone who can reach it can send traffic through the project, within scope. Changing a running listener restarts it; removing one stops it. A listener that cannot bind at start-up is logged and audited, never fatal.</p>
+<p>In a project shared with <a href="https://github.com/jkobierczynski/OxyTalon/blob/main/docs/FEATURES.md#people-of-a-team">people of a team</a>, <code>--person NAME</code> makes a listener belong to one of them: they start and stop it, and what comes through it is recorded under their name (<code>person:NAME</code> in a filter). The name says whose listener was used, not who used it: every account of that computer can connect to a local port.</p>
 
 <h2 id="logging">25.4 What History records</h2>
 <pre>oxytalon proxy logging show

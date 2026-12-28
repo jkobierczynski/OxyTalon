@@ -550,6 +550,7 @@ impl Store {
                     job_id: None,
                     identity: Some(l.profile.clone()),
                     test: l.macro_name.clone(),
+                    person: None,
                 },
                 // The profile's session check request.
                 "check" => crate::FlowSource {
@@ -557,12 +558,14 @@ impl Store {
                     job_id: None,
                     identity: Some(l.profile.clone()),
                     test: Some("session check".into()),
+                    person: None,
                 },
                 "macro" => crate::FlowSource {
                     component: "macro".into(),
                     job_id: None,
                     identity: Some(l.profile.clone()),
                     test: l.macro_name.as_ref().map(|m| format!("{m}{step}")),
+                    person: None,
                 },
                 // A retried first attempt: the main request's source comes
                 // when it is tagged; the identity is known now.

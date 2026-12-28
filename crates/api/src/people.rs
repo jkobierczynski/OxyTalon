@@ -313,6 +313,51 @@ mod tests {
         assert_eq!(by("agent.policy.set"), ["user:lea"]);
     }
 
+    /// The proxy a person is told of, starts and stops is their own.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn the_proxy_of_a_person_is_their_own() {
+        let lab = Lab::new();
+        let owner = Origin::User("local".into());
+        let account = if cfg!(windows) { "Guest" } else { "nobody" };
+        let listed = oxytalon_core::accounts::Role::Tester;
+        let allow = lab.engine.allow_account(&owner, account, listed, "tom");
+        allow.unwrap();
+        let at = "127.0.0.1:0".parse().unwrap();
+        let shared = lab.engine.start_proxy(&owner, at, false).await.unwrap();
+
+        let mut tom = lab.open("tom", Role::Tester).await.client;
+        let mut vera = lab.open("vera", Role::Viewer).await.client;
+        let mut lea = lab.open("lea", Role::Lead).await.client;
+        let status = pb::ProxyStatusRequest::default;
+        let of = |person: Option<&str>| pb::StopProxyRequest {
+            person: person.map(str::to_string),
+        };
+        // Not told to use the owner's.
+        let s = tom.proxy_status(status()).await.unwrap().into_inner();
+        assert!(!s.running && s.listen.is_empty(), "{s:?}");
+        // No address: a free port, since the usual one is one for everybody.
+        let start = pb::StartProxyRequest::default;
+        let r = vera.start_proxy(start()).await;
+        assert_eq!(code(r), Some(ErrorCode::PermissionDenied));
+        tom.start_proxy(start()).await.unwrap();
+        let s = tom.proxy_status(status()).await.unwrap().into_inner();
+        assert_eq!((s.running, s.person.as_str()), (true, "tom"));
+        assert_ne!(s.listen, shared.to_string());
+        for c in [&mut vera, &mut lea] {
+            let other = c.proxy_status(status()).await.unwrap().into_inner();
+            assert_ne!(other.listen, s.listen);
+        }
+
+        // The shared one is named by an empty text.
+        let r = tom.stop_proxy(of(Some(""))).await;
+        assert_eq!(code(r), Some(ErrorCode::PermissionDenied));
+        assert_eq!(lab.engine.proxy_listen(), Some(shared));
+        lea.stop_proxy(of(Some("tom"))).await.unwrap();
+        let s = tom.proxy_status(status()).await.unwrap().into_inner();
+        assert!(!s.running, "{s:?}");
+        assert_eq!(lab.engine.proxy_listen(), Some(shared));
+    }
+
     /// Taking somebody off the list ends what they have open.
     #[tokio::test(flavor = "multi_thread")]
     async fn a_connection_that_is_dropped_makes_no_more_calls() {

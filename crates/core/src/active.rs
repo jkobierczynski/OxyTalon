@@ -1231,6 +1231,7 @@ impl Engine {
                     job_id: Some(job_id),
                     identity: None,
                     test: Some(format!("{rule_id}: {note}").chars().take(200).collect()),
+                    person: None,
                 };
                 verify_ids.insert(*idx, self.store_flow_as(flow, source)?);
             }

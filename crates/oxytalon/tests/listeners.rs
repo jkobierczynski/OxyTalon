@@ -59,6 +59,7 @@ async fn proxy_listeners_from_the_cli() {
                 start_with_daemon: true,
                 http1_only: false,
                 ca_page: true,
+                person: None,
             }],
         )
         .await
@@ -117,6 +118,34 @@ async fn proxy_listeners_from_the_cli() {
         2,
         "{out}"
     );
+
+    // A listener of one person: only for somebody on the project's list.
+    let ann = [
+        "proxy",
+        "listeners",
+        "add",
+        "anns",
+        "--listen",
+        "127.0.0.1:0",
+        "--person",
+        "ann",
+    ];
+    assert_ne!(run(&ann).await.0, 0);
+    let account = if cfg!(windows) { "Guest" } else { "nobody" };
+    let listed = oxytalon_core::accounts::Role::Tester;
+    engine.allow_account(&me, account, listed, "ann").unwrap();
+    let (code, out) = run(&ann).await;
+    assert_eq!(code, 0, "{out}");
+    assert_eq!(out["data"]["listeners"][2]["person"], "ann", "{out}");
+    let (code, out) = run(&["proxy", "listeners", "start", "anns"]).await;
+    assert_eq!(code, 0, "{out}");
+    let (code, out) = run(&["proxy", "stop", "--person", "ann"]).await;
+    assert_eq!(code, 0, "{out}");
+    let (_, out) = run(&["proxy", "listeners", "list"]).await;
+    assert_eq!(out["data"]["listeners"][2]["running"], "", "{out}");
+    assert_ne!(out["data"]["listeners"][0]["running"], "", "{out}");
+    let (code, out) = run(&["proxy", "listeners", "rm", "anns"]).await;
+    assert_eq!(code, 0, "{out}");
 
     let (code, out) = run(&["proxy", "listeners", "edit", "h1", "--http1-only", "off"]).await;
     assert_eq!(code, 0, "{out}");

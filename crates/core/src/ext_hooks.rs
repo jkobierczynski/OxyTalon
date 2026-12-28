@@ -280,11 +280,22 @@ impl Stage for ExtHookStage {
                 }
                 let hmsg = hook_message(msg, &head, body.as_ref(), &slot.cfg);
                 let s = slot.clone();
-                let task = tokio::task::spawn_blocking(move || s.call(&hmsg));
+                let asked = Instant::now();
+                let task = tokio::task::spawn_blocking(move || {
+                    let result = s.call(&hmsg);
+                    (result, asked.elapsed())
+                });
+                let late = |suspended| {
+                    let why = format!("no verdict within {} ms", wait.as_millis());
+                    Err((why, suspended))
+                };
+                // When the hook was done decides, not when this task got to
+                // look, which on a busy machine is later.
                 let result = match tokio::time::timeout(wait, task).await {
-                    Ok(Ok(r)) => r,
+                    Ok(Ok((r, took))) if took > wait => late(matches!(r, Err((_, true)))),
+                    Ok(Ok((r, _))) => r,
                     Ok(Err(e)) => Err((format!("the hook task failed: {e}"), false)),
-                    Err(_) => Err((format!("no verdict within {} ms", wait.as_millis()), false)),
+                    Err(_) => late(false),
                 };
                 let id = &slot.id;
                 match result {

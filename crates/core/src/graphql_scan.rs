@@ -594,6 +594,7 @@ impl Runner {
                     job_id: Some(self.id),
                     identity,
                     test: Some(label.chars().take(200).collect()),
+                    person: None,
                 },
             )
             .map_err(|e| tracing::warn!(job = self.id, "graphql_scan: flow not stored: {e}"))

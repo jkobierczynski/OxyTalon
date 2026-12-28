@@ -483,6 +483,7 @@ async fn an_agent_works_under_supervision() {
         assert_eq!(ann("proxy_listeners_list")["readOnlyHint"], true);
         let pl = m.ok("proxy_listeners_list", json!({}));
         assert_eq!(pl["listeners"], json!([]), "{pl}");
+        assert_eq!(pl["people"], json!([]), "{pl}");
         // History logging: read-only, the defaults.
         assert_eq!(ann("proxy_logging_show")["readOnlyHint"], true);
         let lg = m.ok("proxy_logging_show", json!({}));

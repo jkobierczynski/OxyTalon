@@ -563,6 +563,7 @@ impl FlowSink for Sink {
                 job_id: Some(shared.job),
                 identity: None,
                 test: Some(label.clone()),
+                person: None,
             };
             let id = match engine.record_flow_from(flow, Some(&source)) {
                 Ok(id) => id.0,

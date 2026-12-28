@@ -495,6 +495,7 @@ impl SessionUse {
             job_id: self.job.get().copied(),
             identity: Some(self.name.clone()),
             test,
+            person: None,
         }
     }
 

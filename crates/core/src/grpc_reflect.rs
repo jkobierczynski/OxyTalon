@@ -361,6 +361,7 @@ impl Runner {
                             .take(200)
                             .collect(),
                     ),
+                    person: None,
                 },
             )
             .map_err(|e| tracing::warn!(job = self.id, "grpc_reflect: flow not stored: {e}"))

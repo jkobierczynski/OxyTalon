@@ -3485,7 +3485,11 @@ message StartProxyRequest {
   // Required to listen on a non-loopback address.
   bool allow_remote = 2;
 }
-message StopProxyRequest {}
+message StopProxyRequest {
+  // Whose listeners to stop. Unset: the caller's own (for the daemon's owner
+  // the shared ones). Empty: the shared ones. Those of others are for a lead.
+  optional string person = 1;
+}
 message GetNetworkSettingsRequest {}
 message HostOverride {
   // A host name (no wildcard, no port), lower-cased by the daemon.
@@ -3550,16 +3554,21 @@ message SetTlsPassthroughRequest {
   repeated string rules = 1;
 }
 message ProxyStatusRequest {}
+// The caller's own listeners: for somebody on the project's list those of
+// that person, for the daemon's owner the shared ones. GetProxyListeners has
+// everybody's.
 message ProxyStatusReply {
   bool running = 1;
   // The first listener (the one browsers are pointed at).
   string listen = 2;
-  // Every running listener's address.
+  // The address of each that runs.
   repeated string listening = 3;
   // The request header that labels a linked browser's requests. The proxy
   // takes it out of every request it reads, so no target gets it. Empty
   // (daemons before it): the proxy would pass it on, send none.
   string page_label = 4;
+  // Whose they are; empty for the shared ones.
+  string person = 5;
 }
 message ProxyListener {
   // [a-z0-9-], 1 to 32 characters, unique.
@@ -3576,6 +3585,9 @@ message ProxyListener {
   // Serve the CA download page (http://oxytalon/) to loopback clients.
   // Unset = on.
   optional bool ca_page = 7;
+  // Whose it is, by the name on the project's list: what comes through it is
+  // recorded under that name. Empty: shared.
+  string person = 8;
 }
 message GetProxyListenersRequest {}
 message SetProxyListenersRequest {
@@ -3727,8 +3739,14 @@ message ProjectDefaults {
 }
 message ProxyListeners {
   repeated ProxyListener listeners = 1;
-  // The unnamed listener StartProxy started, while it runs.
+  // The shared unnamed listener StartProxy started, while it runs.
   string adhoc_listen = 2;
+  // The unnamed listeners people started for themselves.
+  repeated PersonListener people = 3;
+}
+message PersonListener {
+  string person = 1;
+  string listen = 2;
 }
 message CaCertificateRequest {}
 message CaCertificateReply {
@@ -3985,6 +4003,9 @@ message FlowSummary {
   // Asked for with `sort`: rows of that order compare by this text, then by
   // id.
   optional string sort_key = 38;
+  // Who sent it with a tool, or for browser traffic the person whose proxy
+  // listener it came through.
+  optional string person = 39;
 }
 
 message HighlightRule {

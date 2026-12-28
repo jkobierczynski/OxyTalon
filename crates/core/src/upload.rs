@@ -474,6 +474,7 @@ async fn run_upload(
                     job_id: Some(id),
                     identity: spec.session.as_ref().map(|s| s.profile.clone()),
                     test: Some(probe.label.chars().take(200).collect()),
+                    person: None,
                 },
             ) {
                 Ok(fid) => {

@@ -128,7 +128,7 @@ mcp_servers:
 <tr><td><code>intercept_rules_list</code></td><td>read</td><td>The request and response rule tables that decide what intercept holds, <code>on_start</code>, and the queue edit fixes.</td></tr>
 <tr><td><code>intercept_rules_set</code></td><td>change</td><td>Replace both tables, <code>on_start</code> and the edit fixes. Chooses only what is held, never what is sent.</td></tr>
 <tr><td><code>ca_info</code></td><td>read</td><td>The project CA: subject, SHA-256, validity, generated or imported, and the leaf key hash managed browsers trust. Never key material; export, import and regenerate are for people only.</td></tr>
-<tr><td><code>proxy_listeners_list</code></td><td>read</td><td>The saved proxy listeners (name, address, remote, start with the daemon, HTTP/1.1 only, CA page) and where each is bound.</td></tr>
+<tr><td><code>proxy_listeners_list</code></td><td>read</td><td>The saved proxy listeners (name, address, remote, start with the daemon, HTTP/1.1 only, CA page, whose it is), where each is bound, and the listeners people of the team started for themselves.</td></tr>
 <tr><td><code>proxy_logging_show</code></td><td>read</td><td>What the proxy records into History: paused or not, out-of-scope flows, static assets, the capture limit, and counts of what was not recorded.</td></tr>
 <tr><td><code>response_mods_show</code></td><td>read</td><td>The response modification toggles (unhide hidden fields, remove validation, remove JavaScript, …), each with its filter.</td></tr>
 <tr><td><code>proxy_connection_show</code></td><td>read</td><td>HTTP/1.0 and <code>Connection: close</code> forcing towards the server and the client.</td></tr>

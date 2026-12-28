@@ -1056,6 +1056,7 @@ async fn run(
                             job_id: Some(id),
                             identity: Some(cell.identity.clone()),
                             test: Some(format!("authz {}", cell.op_key)),
+                            person: None,
                         },
                     )
                     .ok();
@@ -1476,6 +1477,7 @@ async fn run(
                             job_id: Some(id),
                             identity: Some(cell.requester.clone()),
                             test: Some(format!("authz {}", cell.op_key)),
+                            person: None,
                         },
                     )
                     .ok();

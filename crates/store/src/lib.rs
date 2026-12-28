@@ -36,6 +36,7 @@ pub mod note_pictures;
 pub mod notes;
 mod oast;
 mod organizer;
+mod people;
 pub mod query;
 pub mod registries;
 mod replay;
@@ -113,6 +114,7 @@ pub use organizer::{
     OrganizerItemDetail, OrganizerLink, OrganizerNote, OrganizerSaved, endpoint_url,
     organizer_highlight, organizer_link, organizer_status, organizer_tag,
 };
+pub use people::person_of;
 pub use query::{Query, QueryError};
 pub use replay::{
     ClosedSession, ReplaySend, ReplaySession, ReplayUpdate, SESSION_NAME_MAX, SessionRef,
@@ -233,6 +235,7 @@ BEGIN SELECT RAISE(ABORT, 'the audit log is append-only'); END;
     finding_base::MIGRATION,
     vault::MIGRATION,
     vault::REST_MIGRATION,
+    people::MIGRATION,
 ];
 
 const GENESIS: &str = "0000000000000000000000000000000000000000000000000000000000000000";

@@ -72,6 +72,7 @@ async fn a_saved_project_becomes_the_defaults_of_the_next() {
         start_with_daemon: false,
         http1_only: true,
         ca_page: false,
+        person: None,
     };
     e.set_proxy_listeners(&me(), vec![listener.clone()])
         .await

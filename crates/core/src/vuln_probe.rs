@@ -498,6 +498,7 @@ async fn run(
                     job_id: Some(id),
                     identity: spec.session.as_ref().map(|s| s.profile.clone()),
                     test: Some(format!("version probe: {}", pt.note)),
+                    person: None,
                 },
             )
             .map_err(|e| tracing::warn!(job = id, "version_probe: flow not stored: {e}"))

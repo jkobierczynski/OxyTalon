@@ -302,6 +302,7 @@ impl Engine {
         self.store()
             .set_setting(actor, SETTING, &v, action, &json!(which))?;
         self.accounts.live.send_replace(list);
+        self.stop_listeners_of_gone(actor);
         Ok(())
     }
 }

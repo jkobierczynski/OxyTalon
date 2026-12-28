@@ -1357,7 +1357,7 @@ enum FlowsCmd {
         oldest_first: bool,
         /// Order by a column instead of by id, largest value first: method,
         /// host, path, status, length, mime, ext, params, title, comment,
-        /// extracted, time, ms, ttfb, origin, component, sent_by, tab,
+        /// extracted, time, ms, ttfb, origin, person, component, sent_by, tab,
         /// identity, test, job, req_type, req_length, server, location,
         /// cookies, ip, tls, version, resp:HEADER or req:HEADER.
         #[arg(
@@ -1490,8 +1490,15 @@ enum ProxyCmd {
         #[arg(long)]
         allow_remote: bool,
     },
-    /// Stop the proxy.
-    Stop,
+    /// Stop your proxy listeners (the owner's: the shared ones).
+    Stop {
+        /// Stop those of this person instead (for a lead).
+        #[arg(long, value_name = "NAME")]
+        person: Option<String>,
+        /// Stop the shared ones (for a lead).
+        #[arg(long, conflicts_with = "person")]
+        shared: bool,
+    },
     /// Show whether the proxy is running and where.
     Status,
     /// With --remote: forward a local loopback port to the remote proxy
@@ -2641,10 +2648,12 @@ waiting for the browser to exit..."
         Command::Proxy(ProxyCmd::Listeners(cmd)) => {
             listeners::listeners(cmd, &mut client().await?, out).await?
         }
-        Command::Proxy(ProxyCmd::Stop) => {
+        Command::Proxy(ProxyCmd::Stop { person, shared }) => {
             let r = client()
                 .await?
-                .stop_proxy(pb::StopProxyRequest {})
+                .stop_proxy(pb::StopProxyRequest {
+                    person: if shared { Some(String::new()) } else { person },
+                })
                 .await
                 .map_err(st)?
                 .into_inner();

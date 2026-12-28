@@ -7,9 +7,11 @@
 use std::net::SocketAddr;
 use std::sync::{Arc, Weak};
 
+use oxytalon_model::Role;
 use oxytalon_model::{Error, ErrorCode, NewFlow, Origin};
 pub use oxytalon_proxy::CaInfo;
 use oxytalon_proxy::{CaHandle, CertificateAuthority, FlowSink, Proxy, ProxyConfig};
+use oxytalon_store::FlowSource;
 use tokio::sync::oneshot;
 
 use crate::request_source::source_key;
@@ -43,21 +45,59 @@ pub struct BrowserLaunch {
 /// Longest field kept in the audit entry.
 const LAUNCH_FIELD_MAX: usize = 1024;
 
+/// A running listener.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Listening {
+    /// The saved listener's name; `None` for one `start_proxy` started.
+    pub name: Option<String>,
+    /// Whose it is: what comes through it is recorded under this name.
+    /// `None` for the listeners the project shares.
+    pub person: Option<String>,
+    pub listen: SocketAddr,
+}
+
+/// Whose listeners a call is about.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ListenersOf<'a> {
+    /// The caller's own; for the daemon's owner the shared ones.
+    Caller,
+    Shared,
+    Person(&'a str),
+}
+
+/// Whose listeners `actor` starts and uses: somebody on the project's list
+/// has their own, the daemon's owner the shared ones.
+pub(crate) fn own_person(actor: &Origin) -> Option<&str> {
+    match actor {
+        Origin::Member { name, .. } => Some(name),
+        _ => None,
+    }
+}
+
 pub(crate) struct Running {
-    /// The saved listener's name; `None` for the one `start_proxy` starts.
-    pub(crate) name: Option<String>,
-    pub(crate) listen: SocketAddr,
+    at: Listening,
     stop: oneshot::Sender<()>,
 }
 
 /// Hands captured flows to the engine without keeping it alive.
-struct Sink(Weak<Engine>);
+struct Sink {
+    engine: Weak<Engine>,
+    /// Whose listener they come through.
+    person: Option<String>,
+}
+
+impl Sink {
+    fn source(&self) -> Option<FlowSource> {
+        let person = self.person.as_deref()?;
+        Some(FlowSource::new("").person(Some(person)))
+    }
+}
 
 impl FlowSink for Sink {
     /// Storing is synchronous SQLite and file I/O, so it runs on the blocking
     /// pool, never on the proxy's async workers.
     fn record(&self, flow: NewFlow, label: Option<String>) {
-        let Some(engine) = self.0.upgrade() else {
+        let Some(engine) = self.engine.upgrade() else {
             return;
         };
         let mut flow = flow;
@@ -65,10 +105,13 @@ impl FlowSink for Sink {
             return;
         }
         let key = source_key(&flow, label);
-        tokio::task::spawn_blocking(move || match engine.record_flow(flow) {
-            Ok(id) => engine.flow_arrived(id, key),
-            Err(e) => tracing::warn!(error = %e, "could not record flow"),
-        });
+        let source = self.source();
+        tokio::task::spawn_blocking(
+            move || match engine.record_flow_from(flow, source.as_ref()) {
+                Ok(id) => engine.flow_arrived(id, key),
+                Err(e) => tracing::warn!(error = %e, "could not record flow"),
+            },
+        );
     }
 
     /// The handshake is recorded and the messages stored off the relay's path.
@@ -79,11 +122,16 @@ impl FlowSink for Sink {
         label: Option<String>,
     ) -> Option<Box<dyn oxytalon_proxy::WsSink>> {
         let mut flow = flow;
-        if !self.0.upgrade()?.keep_proxy_flow(&mut flow) {
+        if !self.engine.upgrade()?.keep_proxy_flow(&mut flow) {
             return None;
         }
         let key = source_key(&flow, label);
-        Some(crate::ws::capture(self.0.clone(), flow, key))
+        Some(crate::ws::capture(
+            self.engine.clone(),
+            flow,
+            self.source(),
+            key,
+        ))
     }
 }
 
@@ -204,36 +252,51 @@ impl Engine {
         Ok(info)
     }
 
-    /// The proxy's listen address, if it is running: the first listener
-    /// started (several can run, see [`crate::listeners`]).
+    /// The proxy's listen address, if it is running: the first shared
+    /// listener started (several can run, see [`crate::listeners`]).
     pub fn proxy_listen(&self) -> Option<SocketAddr> {
-        self.proxy
-            .lock()
-            .unwrap_or_else(|p| p.into_inner())
-            .first()
-            .map(|r| r.listen)
+        self.first_listening(None)
     }
 
-    /// Every running listener: its name (`None` for the one `start_proxy`
-    /// started) and address.
-    pub fn proxy_listening(&self) -> Vec<(Option<String>, SocketAddr)> {
+    /// The address `actor` is to use as their proxy: that of a listener of
+    /// their own, for the daemon's owner a shared one.
+    pub fn proxy_listen_of(&self, actor: &Origin) -> Option<SocketAddr> {
+        self.first_listening(own_person(actor))
+    }
+
+    fn first_listening(&self, person: Option<&str>) -> Option<SocketAddr> {
         self.proxy
             .lock()
             .unwrap_or_else(|p| p.into_inner())
             .iter()
-            .map(|r| (r.name.clone(), r.listen))
+            .find(|r| r.at.person.as_deref() == person)
+            .map(|r| r.at.listen)
+    }
+
+    /// Every running listener, people's own included.
+    pub fn proxy_listening(&self) -> Vec<Listening> {
+        self.proxy
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .iter()
+            .map(|r| r.at.clone())
             .collect()
     }
 
-    /// Start the proxy listener. Must be called inside a Tokio runtime.
+    /// Start the proxy listener. Somebody on the project's list starts one
+    /// of their own, whatever others have running, and what comes through it
+    /// is recorded under their name. Must be called inside a Tokio runtime.
     pub async fn start_proxy(
         self: &Arc<Self>,
         actor: &Origin,
         listen: SocketAddr,
         allow_remote: bool,
     ) -> Result<SocketAddr, Error> {
-        crate::agent::human_only(actor, "start the proxy")?;
-        if let Some(addr) = self.proxy_listen() {
+        crate::agent::person_only(actor, Role::Tester, "start the proxy")?;
+        if allow_remote || !listen.ip().is_loopback() {
+            crate::agent::human_only(actor, "let other computers use the proxy")?;
+        }
+        if let Some(addr) = self.proxy_listen_of(actor) {
             return Err(Error::new(
                 ErrorCode::Conflict,
                 format!("the proxy is already listening on {addr}"),
@@ -244,7 +307,10 @@ impl Engine {
             None,
             listen,
             allow_remote,
-            crate::listeners::ListenerOptions::default(),
+            crate::listeners::ListenerOptions {
+                person: own_person(actor).map(str::to_string),
+                ..Default::default()
+            },
         )
         .await
     }
@@ -269,7 +335,10 @@ impl Engine {
         let proxy = Proxy::with_ca_handle(
             self.ca_handle()?,
             self.connector.clone(),
-            Arc::new(Sink(Arc::downgrade(self))),
+            Arc::new(Sink {
+                engine: Arc::downgrade(self),
+                person: opts.person.clone(),
+            }),
             ProxyConfig {
                 http1_only: opts.http1_only,
                 ca_page: opts.ca_page,
@@ -286,9 +355,14 @@ impl Engine {
         let (stop, stopped) = oneshot::channel::<()>();
         {
             let mut slot = self.proxy.lock().unwrap_or_else(|p| p.into_inner());
+            // Under this lock, as an account that is taken off the list has
+            // its listeners stopped under it afterwards.
+            if let Some(p) = &opts.person {
+                self.may_have_listener(p)?;
+            }
             let taken = match name {
-                None => !slot.is_empty(),
-                Some(n) => slot.iter().any(|r| r.name.as_deref() == Some(n)),
+                None => slot.iter().any(|r| r.at.person == opts.person),
+                Some(n) => slot.iter().any(|r| r.at.name.as_deref() == Some(n)),
             };
             if taken {
                 return Err(Error::new(
@@ -297,8 +371,11 @@ impl Engine {
                 ));
             }
             slot.push(Running {
-                name: name.map(str::to_string),
-                listen: addr,
+                at: Listening {
+                    name: name.map(str::to_string),
+                    person: opts.person.clone(),
+                    listen: addr,
+                },
                 stop,
             });
         }
@@ -315,6 +392,9 @@ impl Engine {
             args["name"] = n.into();
             args["http1_only"] = opts.http1_only.into();
             args["ca_page"] = opts.ca_page.into();
+        }
+        if let Some(p) = &opts.person {
+            args["person"] = p.as_str().into();
         }
         self.store()
             .append_audit(actor, "proxy.start", &args, "ok")?;
@@ -362,14 +442,30 @@ impl Engine {
         Ok(())
     }
 
-    /// Stop every proxy listener and close their connections. Messages
-    /// intercept holds are forwarded unchanged first (and given up to
-    /// [`crate::hooks::DRAIN_TIMEOUT`] to complete), so none is lost.
-    /// Returns whether any was running.
+    /// Stop the caller's proxy listeners (see [`ListenersOf::Caller`]) and
+    /// close their connections. Returns whether any was running.
     pub async fn stop_proxy(&self, actor: &Origin) -> Result<bool, Error> {
-        crate::agent::human_only(actor, "stop the proxy")?;
-        self.forward_held_if_none_left(actor, |_| true).await;
-        Ok(self.stop_listeners(actor, |_| true)? > 0)
+        self.stop_proxy_of(actor, ListenersOf::Caller).await
+    }
+
+    /// Stop one person's proxy listeners, or the shared ones, and close
+    /// their connections. Those of others are for a lead. Messages intercept
+    /// holds are forwarded unchanged first when no listener is left (and given
+    /// up to [`crate::hooks::DRAIN_TIMEOUT`] to complete), so none is lost.
+    pub async fn stop_proxy_of(&self, actor: &Origin, of: ListenersOf<'_>) -> Result<bool, Error> {
+        crate::agent::person_only(actor, Role::Tester, "stop the proxy")?;
+        let own = own_person(actor);
+        let person = match of {
+            ListenersOf::Caller => own,
+            ListenersOf::Shared => None,
+            ListenersOf::Person(p) => Some(p),
+        };
+        if person != own {
+            crate::agent::human_only(actor, "stop a proxy listener of others")?;
+        }
+        let pick = |r: &Listening| r.person.as_deref() == person;
+        self.forward_held_if_none_left(actor, pick).await;
+        Ok(self.stop_listeners(actor, pick)? > 0)
     }
 
     /// When stopping the listeners `pick` chooses leaves none running,
@@ -379,10 +475,10 @@ impl Engine {
     pub(crate) async fn forward_held_if_none_left(
         &self,
         actor: &Origin,
-        pick: impl Fn(&Option<String>) -> bool,
+        pick: impl Fn(&Listening) -> bool,
     ) {
         let running = self.proxy_listening();
-        if running.is_empty() || !running.iter().all(|(n, _)| pick(n)) {
+        if running.is_empty() || !running.iter().all(pick) {
             return;
         }
         if self.release_held(actor, "the proxy is stopping") == 0 {
@@ -398,13 +494,13 @@ impl Engine {
     pub(crate) fn stop_listeners(
         &self,
         actor: &Origin,
-        pick: impl Fn(&Option<String>) -> bool,
+        pick: impl Fn(&Listening) -> bool,
     ) -> Result<usize, Error> {
         let picked: Vec<Running> = {
             let mut slot = self.proxy.lock().unwrap_or_else(|p| p.into_inner());
             let (picked, kept) = std::mem::take(&mut *slot)
                 .into_iter()
-                .partition(|r| pick(&r.name));
+                .partition(|r| pick(&r.at));
             *slot = kept;
             picked
         };
@@ -417,9 +513,12 @@ impl Engine {
 
     fn stopped(&self, actor: &Origin, running: Running) -> Result<(), Error> {
         let _ = running.stop.send(());
-        let mut args = serde_json::json!({ "listen": running.listen.to_string() });
-        if let Some(n) = &running.name {
+        let mut args = serde_json::json!({ "listen": running.at.listen.to_string() });
+        if let Some(n) = &running.at.name {
             args["name"] = n.as_str().into();
+        }
+        if let Some(p) = &running.at.person {
+            args["person"] = p.as_str().into();
         }
         self.store()
             .append_audit(actor, "proxy.stop", &args, "ok")?;

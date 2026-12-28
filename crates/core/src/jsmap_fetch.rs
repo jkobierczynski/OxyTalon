@@ -467,6 +467,7 @@ async fn run_js_map_fetch(
                     } else {
                         "source map".into()
                     }),
+                    person: None,
                 },
             )
             .map_err(|e| tracing::warn!(job = id, "js_map_fetch: flow not stored: {e}"))

@@ -294,6 +294,7 @@ fn own_flow(e: &Arc<Engine>, port: u16, identity: &str, token: &str, path: &str,
         job_id: None,
         identity: Some(identity.into()),
         test: None,
+        person: None,
     };
     e.record_flow_from(f, Some(&src)).unwrap();
 }

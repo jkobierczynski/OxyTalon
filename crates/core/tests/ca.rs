@@ -260,6 +260,7 @@ async fn the_proxy_serves_its_ca_page_to_local_browsers_unless_switched_off() {
             start_with_daemon: false,
             http1_only: false,
             ca_page: false,
+            person: None,
         }],
     )
     .await
