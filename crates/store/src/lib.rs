@@ -19,6 +19,7 @@ pub mod blob;
 pub mod components;
 pub mod dom;
 pub mod extensions;
+mod finding_base;
 pub mod findings;
 mod flow_sort;
 mod flows;
@@ -59,6 +60,7 @@ pub use components::{
     COMPONENT_PAGE, Component, ComponentAdvisory, ComponentNeed, ComponentQuery, HostFact,
     NewComponent, RecordedComponent,
 };
+pub use finding_base::FindingBase;
 pub use findings::{
     Finding, FindingCounts, FindingDetail, FindingDiff, FindingFilter, FindingFlow, LastRetest,
     NewVerification, Occurrence, Recorded, SOURCE_ACCESS, SOURCE_ACTIVE, SOURCE_API, SOURCE_AUTH,
@@ -226,6 +228,7 @@ BEGIN SELECT RAISE(ABORT, 'the audit log is append-only'); END;
     leads::MIGRATION,
     note_pictures::MIGRATION,
     replay::CLOSED_MIGRATION,
+    finding_base::MIGRATION,
 ];
 
 const GENESIS: &str = "0000000000000000000000000000000000000000000000000000000000000000";

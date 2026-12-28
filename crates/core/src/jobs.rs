@@ -2923,6 +2923,7 @@ struct OobWatch {
     finding: oxytalon_active::Finding,
     target: crate::active::ActiveTarget,
     rule_id: &'static str,
+    base: Option<oxytalon_store::FindingBase>,
 }
 
 /// How many times the end-of-scan sweep polls each outstanding probe, and how
@@ -3243,10 +3244,18 @@ async fn run_active(
             if !findings.is_empty() || !watch_findings.is_empty() || record_all {
                 let tgt2 = tgt.clone();
                 let recorded = tokio::task::spawn_blocking(move || {
+                    // Kept with the findings, so a retest can run the rule
+                    // again from the same request.
+                    let base = engine
+                        .store()
+                        .keep_finding_base(&tgt2.request, eff.strength.as_str())
+                        .map_err(|e| tracing::warn!(job = id, "base request not kept: {e}"))
+                        .ok();
                     let r = engine.record_active_unit(
                         id,
                         &actor,
                         &tgt2,
+                        base.clone(),
                         buffer,
                         rule_id,
                         findings,
@@ -3264,10 +3273,10 @@ async fn run_active(
                             }
                         }
                     }
-                    (r, watch_findings)
+                    (r, watch_findings, base)
                 })
                 .await;
-                if let Ok((r, watch_findings)) = recorded {
+                if let Ok((r, watch_findings, base)) = recorded {
                     if let Ok(r) = r {
                         new_findings.fetch_add(r.new, Ordering::SeqCst);
                     }
@@ -3278,6 +3287,7 @@ async fn run_active(
                             finding,
                             target: tgt.clone(),
                             rule_id,
+                            base: base.clone(),
                         });
                     }
                 }
@@ -3357,6 +3367,7 @@ fn oob_pending(
         port,
         path,
         source: oxytalon_store::OAST_SOURCE_ACTIVE.to_string(),
+        base: w.base.clone(),
     }
 }
 
