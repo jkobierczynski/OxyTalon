@@ -4099,6 +4099,14 @@ fn stored_secrets_through_the_client_layer() {
         .unwrap();
     assert_eq!(list["secrets"][0]["id"], id, "{list}");
     assert!(!list.to_string().contains("planted-session-token"));
+    let keep = |holder: &str| {
+        let r = h.backend.move_secret_key(holder);
+        r.recv_timeout(wait).unwrap()
+    };
+    assert_eq!(keep("key-file").unwrap()["holder"], "key-file");
+    assert!(keep("pocket").is_err());
+    let open = h.backend.open_secret_key().recv_timeout(wait).unwrap();
+    assert_eq!(open.unwrap()["state"], "open");
     let forget = || {
         h.backend
             .forget_secrets(serde_json::json!({ "ids": [id] }))

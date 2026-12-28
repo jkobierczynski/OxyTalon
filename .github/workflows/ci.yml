@@ -84,3 +84,17 @@ jobs:
           # The remote-daemon test over a real sshd must run on Linux.
           OXYTALON_REQUIRE_ISOLATION: ${{ runner.os == 'Linux' && '1' || '' }}
           OXYTALON_REQUIRE_SSHD: ${{ runner.os == 'Linux' && '1' || '' }}
+          # The account's real keychain (crates/core/src/keychain.rs), with
+          # entries of the test's own. Linux has none without a session: below.
+          OXYTALON_REQUIRE_KEYCHAIN: ${{ runner.os != 'Linux' && '1' || '' }}
+      # The same programs again, so nothing is built twice.
+      - name: Test with a real keyring (Linux)
+        if: runner.os == 'Linux'
+        env:
+          OXYTALON_REQUIRE_KEYCHAIN: "1"
+        run: |
+          sudo apt-get install -y --no-install-recommends gnome-keyring dbus-daemon ||
+            { sudo apt-get update && sudo apt-get install -y --no-install-recommends gnome-keyring dbus-daemon; }
+          dbus-run-session -- bash -c '
+            echo -n "for this run" | gnome-keyring-daemon --unlock --components=secrets
+            cargo test --locked --lib keychain::'
