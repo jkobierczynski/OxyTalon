@@ -12,6 +12,8 @@ use crate::state;
 pub struct SecretsUi {
     /// As last listed.
     list: Option<Vec<Row>>,
+    /// The key they are encrypted with: a line, and what is wrong with it.
+    key: (String, Option<String>),
     listing: Pending<Value>,
     forgetting: Pending<Value>,
     /// The secret whose Forget was clicked once, or [`ALL`].
@@ -29,6 +31,7 @@ struct Row {
     owner: String,
     name: String,
     set: String,
+    used: String,
     expires: String,
     /// Why it cannot be forgotten.
     keep: Option<String>,
@@ -52,10 +55,28 @@ fn rows(v: &Value) -> Vec<Row> {
                 .map_or_else(|| text(s, "owner"), str::to_string),
             name: text(s, "name"),
             set: time(s, "set_ms"),
+            used: time(s, "used_ms"),
             expires: time(s, "expires_ms"),
             keep: s["keep"].as_str().map(str::to_string),
         })
         .collect()
+}
+
+/// Where the key is, and what is wrong with it.
+fn key(v: &Value) -> (String, Option<String>) {
+    let k = &v["key"];
+    let text = |f: &str| k[f].as_str().unwrap_or_default();
+    let line = match text("state") {
+        "open" => format!("Encrypted with the {} {}", text("holder"), text("place")),
+        "unused" => format!(
+            "Nothing is encrypted yet. The {} would be {}",
+            text("holder"),
+            text("place")
+        ),
+        "locked" => "Locked: no stored secret can be read or added.".into(),
+        _ => String::new(),
+    };
+    (line, k["problem"].as_str().map(str::to_string))
 }
 
 /// One line on what a forgetting did.
@@ -82,7 +103,10 @@ impl App {
         let s = &mut self.secrets;
         if let Some(r) = answer(&mut s.listing) {
             match r {
-                Ok(v) => s.list = Some(rows(&v)),
+                Ok(v) => {
+                    s.key = key(&v);
+                    s.list = Some(rows(&v));
+                }
                 Err(e) => {
                     s.list = Some(Vec::new());
                     s.note = Some(Err(e));
@@ -105,6 +129,12 @@ impl App {
             )
             .weak(),
         );
+        if !s.key.0.is_empty() {
+            ui.label(RichText::new(&s.key.0).weak());
+        }
+        if let Some(why) = &s.key.1 {
+            ui.label(RichText::new(why).color(RED));
+        }
         let mut forget = None;
         ui.horizontal(|ui| {
             if ui.button("Refresh").clicked() {
@@ -132,10 +162,18 @@ impl App {
             Some(list) => {
                 egui::Grid::new("stored-secrets")
                     .striped(true)
-                    .num_columns(6)
+                    .num_columns(7)
                     .spacing([16.0, 4.0])
                     .show(ui, |ui| {
-                        for h in ["What", "Of", "Name", "Set (UTC)", "Expires (UTC)", ""] {
+                        for h in [
+                            "What",
+                            "Of",
+                            "Name",
+                            "Set (UTC)",
+                            "Last used (UTC)",
+                            "Expires (UTC)",
+                            "",
+                        ] {
                             ui.label(RichText::new(h).strong());
                         }
                         ui.end_row();
@@ -144,6 +182,7 @@ impl App {
                             ui.label(&r.owner);
                             ui.label(&r.name);
                             ui.label(&r.set);
+                            ui.label(&r.used);
                             ui.label(&r.expires);
                             match &r.keep {
                                 Some(why) => {
@@ -215,6 +254,12 @@ mod tests {
         );
         assert_eq!(r[1].owner, "project");
         assert_eq!(r[1].keep.as_deref(), Some("make a new one"));
+
+        let away = json!({ "key": { "state": "locked", "holder": "key-file", "problem": "gone" }});
+        let (line, why) = key(&away);
+        assert!(line.starts_with("Locked"));
+        assert_eq!(why.as_deref(), Some("gone"));
+        assert_eq!(key(&json!({})), (String::new(), None), "an older daemon");
 
         let done = json!({ "forgotten": ["a"], "kept": [{ "id": "b", "why": "because" }] });
         assert_eq!(summary(&done), "1 forgotten; kept: b (because)");

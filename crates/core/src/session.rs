@@ -67,6 +67,7 @@ pub use oxytalon_session::{
     Step as SessionStep, Trigger, Variable,
 };
 pub use oxytalon_store::SessionFlowLink;
+use oxytalon_store::vault::{self, SecretId};
 use oxytalon_store::{StoredProfile, now_ms};
 use serde::Serialize;
 
@@ -998,12 +999,32 @@ impl Engine {
             Some(c) => (**c).clone(),
             None => parse_config(&stored)?,
         };
+        if config.credential.is_some() || config.signer.is_some() {
+            self.secrets_readable(stored.id, &stored.name)?;
+        }
         Ok(Arc::new(SessionUse {
             live: self.live_of(&stored),
             name: stored.name,
             compiled: Compiled::new(config)?,
             job: std::sync::OnceLock::new(),
         }))
+    }
+
+    /// Refuse a profile whose secrets are there but cannot be read: a request
+    /// without its credential would be sent as somebody who is logged out.
+    fn secrets_readable(&self, id: i64, name: &str) -> Result<(), Error> {
+        let owner = id.to_string();
+        let store = self.store();
+        for row in store.secret_rows()? {
+            if row.kind == vault::SESSION_PROFILE && row.owner == owner {
+                store
+                    .peek_secret(&SecretId::new(vault::SESSION_PROFILE, &owner, &row.name))
+                    .map_err(|e| {
+                        Error::new(e.code, format!("session profile {name}: {}", e.message))
+                    })?;
+            }
+        }
+        Ok(())
     }
 
     /// The stored definition of a profile (what an approval snapshots).

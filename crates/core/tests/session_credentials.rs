@@ -492,6 +492,47 @@ async fn token_requests_are_kept_as_the_profile_says() {
     assert_eq!(lab.grants.lock().unwrap().len(), 2);
 }
 
+/// With the key of the stored secrets away, a profile's request is not sent
+/// without its credential.
+#[tokio::test]
+async fn a_profile_whose_secret_cannot_be_read_sends_nothing() {
+    let (port, _lab) = lab().await;
+    let dir = tempfile::tempdir().unwrap();
+    let keys = tempfile::tempdir().unwrap();
+    let e = engine(dir.path(), port);
+    let key = keys.path().join("secret.key");
+    e.use_key_file(&key).unwrap();
+    profile(&e, "keyed", {
+        serde_json::from_str(r#"{"type":"api_key","location":"header","name":"X-Api-Key"}"#)
+            .unwrap()
+    });
+    let set = SessionChange::SetSecret {
+        name: "api_key".into(),
+        value: Some("K-1".into()),
+    };
+    e.change_session(&me(), "keyed", set).unwrap();
+    let get = "GET /key HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n";
+    let s = raw_session(&e, port, "key-call", get);
+    let used = || {
+        let list = e.stored_secrets().unwrap();
+        let s = list.into_iter().find(|s| s.secret.name == "api_key");
+        s.unwrap().used_ms
+    };
+    let flows = || e.query_flows("", 1000, None, false).unwrap().flows.len();
+    assert_eq!(used(), None);
+
+    e.use_key_file(&keys.path().join("not-there")).unwrap();
+    let err = e.send_replay(&me(), &s, opts("keyed")).await.unwrap_err();
+    assert_eq!(err.code, ErrorCode::Conflict);
+    assert!(err.message.contains("keyed"), "{err}");
+    assert_eq!((flows(), used()), (0, None));
+
+    e.use_key_file(&key).unwrap();
+    let r = e.send_replay(&me(), &s, opts("keyed")).await.unwrap();
+    assert_eq!(r.flow.status, Some(200));
+    assert!(used().is_some());
+}
+
 #[tokio::test]
 async fn static_credentials_scope_and_who_may_set_secrets() {
     let (port, lab) = lab().await;
