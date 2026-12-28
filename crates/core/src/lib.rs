@@ -63,6 +63,7 @@ pub mod jschunk_fetch;
 pub mod jsmap_fetch;
 pub mod jsminer;
 pub mod jsunpack;
+pub mod keys;
 pub mod listeners;
 pub mod lock;
 mod lockwatch;
@@ -401,6 +402,8 @@ pub struct Status {
     pub engagement: Option<EngagementInfo>,
     /// The proxy's listen address, when it is running.
     pub proxy_listen: Option<String>,
+    /// Who holds the key of the stored secrets, and whether it is there.
+    pub keys: keys::KeyStatus,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -562,6 +565,8 @@ pub struct Engine {
     events: broadcast::Sender<Event>,
     seq: AtomicU64,
     connector: Connector,
+    /// The key of the stored secrets (see [`keys`]).
+    keys: Arc<keys::ProjectVault>,
     /// The network settings the connector follows (see [`network`]).
     net_tx: watch::Sender<Arc<oxytalon_net::NetConfig>>,
     started_ms: i64,
@@ -798,6 +803,8 @@ impl Engine {
         store.set_decode_limits(oxytalon_proxy::ProxyConfig::default().decode);
         let lock = lock_project(project)?;
         tighten_project(project);
+        let keys = keys::ProjectVault::new();
+        keys::open(&keys, &mut store)?;
         // Jobs a previous engine left live cannot continue.
         store.interrupt_jobs()?;
         let reader = store.flow_reader()?;
@@ -827,6 +834,7 @@ impl Engine {
             seq: AtomicU64::new(0),
             connector: Connector::new(scope_rx, resolver).with_net(net_rx),
             net_tx,
+            keys,
             started_ms: now_ms(),
             project: project.to_path_buf(),
             ca: Mutex::new(None),
@@ -982,6 +990,7 @@ impl Engine {
                 .as_ref()
                 .map(EngagementInfo::from),
             proxy_listen: self.proxy_listen().map(|a| a.to_string()),
+            keys: self.key_status(),
         })
     }
 
@@ -1416,7 +1425,17 @@ mod tests {
         let first = open().unwrap();
         assert_eq!(open().err().unwrap().code, ErrorCode::Conflict);
         drop(first);
-        open().unwrap();
+        // A worker of the first engine may hold it for a moment longer.
+        let until = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        loop {
+            match open() {
+                Ok(_) => break,
+                Err(e) if e.code == ErrorCode::Conflict && std::time::Instant::now() < until => {
+                    tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+                }
+                Err(e) => panic!("{e}"),
+            }
+        }
     }
 
     #[tokio::test]

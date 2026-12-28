@@ -13,6 +13,7 @@ use oxytalon_model::{Error, ErrorCode, Origin};
 use rusqlite::{OptionalExtension, params};
 use serde::Serialize;
 
+use crate::vault::{self, SecretId};
 use crate::{Store, append_audit_tx, db_err, now_ms};
 
 pub(crate) const MIGRATION: &str = r#"
@@ -250,6 +251,12 @@ pub struct StoredOast {
     pub token: Option<String>,
 }
 
+const TOKEN: SecretId<'static> = SecretId {
+    kind: vault::OAST,
+    owner: vault::PROJECT,
+    name: vault::OAST_TOKEN,
+};
+
 impl std::fmt::Debug for StoredOast {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("StoredOast")
@@ -262,21 +269,33 @@ impl std::fmt::Debug for StoredOast {
 impl Store {
     /// The project's OAST settings; `None` until configured (OAST is off).
     pub fn oast_config(&self) -> Result<Option<StoredOast>, Error> {
-        let row: Option<(String, Option<String>)> = self
-            .conn
+        let Some(config) = self.oast_config_json()? else {
+            return Ok(None);
+        };
+        let token = self.use_secret(&TOKEN)?;
+        Ok(Some(StoredOast { config, token }))
+    }
+
+    /// The OAST settings without the token. Works without the key.
+    pub fn oast_config_json(&self) -> Result<Option<serde_json::Value>, Error> {
+        self.conn
             .query_row(
-                "SELECT config_json, token FROM oast_config WHERE id = 1",
+                "SELECT config_json FROM oast_config WHERE id = 1",
                 [],
-                |r| Ok((r.get(0)?, r.get(1)?)),
+                |r| r.get::<_, String>(0),
             )
             .optional()
-            .map_err(db_err)?;
-        row.map(|(json, token)| {
-            let config = serde_json::from_str(&json)
-                .map_err(|e| Error::internal(format!("stored OAST settings are corrupt: {e}")))?;
-            Ok(StoredOast { config, token })
-        })
-        .transpose()
+            .map_err(db_err)?
+            .map(|json| {
+                serde_json::from_str(&json)
+                    .map_err(|e| Error::internal(format!("stored OAST settings are corrupt: {e}")))
+            })
+            .transpose()
+    }
+
+    /// Whether a token is stored. Works without the key.
+    pub fn oast_token_set(&self) -> Result<bool, Error> {
+        self.has_secret(&TOKEN)
     }
 
     /// Replace the OAST settings and audit it as `oast.configure` with
@@ -287,14 +306,24 @@ impl Store {
         stored: &StoredOast,
         audit_args: &serde_json::Value,
     ) -> Result<(), Error> {
+        let sealed = match &stored.token {
+            Some(t) => Some(self.seal(&TOKEN, t)?),
+            None => None,
+        };
         let tx = self.conn.transaction().map_err(db_err)?;
         tx.execute(
-            "INSERT INTO oast_config (id, config_json, token, updated_ms) VALUES (1, ?1, ?2, ?3)
+            "INSERT INTO oast_config (id, config_json, token, updated_ms) VALUES (1, ?1, NULL, ?2)
              ON CONFLICT(id) DO UPDATE SET config_json = excluded.config_json,
-                 token = excluded.token, updated_ms = excluded.updated_ms",
-            params![stored.config.to_string(), stored.token, now_ms()],
+                 token = NULL, updated_ms = excluded.updated_ms",
+            params![stored.config.to_string(), now_ms()],
         )
         .map_err(db_err)?;
+        match sealed {
+            Some(s) => vault::put(&tx, &TOKEN, &s, now_ms())?,
+            None => {
+                vault::delete(&tx, &TOKEN)?;
+            }
+        }
         append_audit_tx(&tx, actor, "oast.configure", audit_args, "ok")?;
         tx.commit().map_err(db_err)?;
         self.cut_log();
@@ -598,7 +627,7 @@ mod tests {
     #[test]
     fn round_trip_and_audit_without_the_token() {
         let dir = tempfile::tempdir().unwrap();
-        let mut s = Store::create(dir.path()).unwrap();
+        let mut s = crate::vault::testing::store(dir.path());
         assert_eq!(s.oast_config().unwrap(), None);
         let me = Origin::User("t".into());
         let stored = StoredOast {
@@ -625,7 +654,7 @@ mod tests {
     #[test]
     fn collaborator_payloads_and_callbacks() {
         let dir = tempfile::tempdir().unwrap();
-        let mut s = Store::create(dir.path()).unwrap();
+        let mut s = crate::vault::testing::store(dir.path());
         let me = Origin::User("t".into());
         let p = |id: &str, source: &str, job: Option<i64>| NewOastPayload {
             id: id.into(),

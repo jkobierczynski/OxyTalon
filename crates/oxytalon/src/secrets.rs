@@ -11,8 +11,8 @@ use crate::session::when;
 
 #[derive(Subcommand)]
 pub(crate) enum SecretsCmd {
-    /// Every stored secret: its name, what it is, when it was set and when it
-    /// expires, where that is known. Never its value.
+    /// Every stored secret: its name, what it is, when it was set and last
+    /// used and when it expires, where that is known. Never its value.
     List {
         /// Only this kind: upstream-proxy, client-certificate,
         /// session-profile, oast, extension or ca.
@@ -49,6 +49,22 @@ fn text<'a>(v: &'a Value, key: &str) -> &'a str {
     v[key].as_str().unwrap_or_default()
 }
 
+/// One line on the key that stored secrets are encrypted with.
+pub(crate) fn key_line(k: &pb::KeyStatus) -> String {
+    let state = match k.state.as_str() {
+        "open" => format!("encrypted with the {} {}", k.holder, k.place),
+        "unused" => format!("none encrypted yet; the {} would be {}", k.holder, k.place),
+        "locked" => "LOCKED: they cannot be read".into(),
+        // An older daemon.
+        _ => return "unknown".into(),
+    };
+    if k.problem.is_empty() {
+        state
+    } else {
+        format!("{state}\n            {}", k.problem)
+    }
+}
+
 fn human_list(list: &[Value]) -> String {
     if list.is_empty() {
         return "no stored secrets".into();
@@ -61,6 +77,9 @@ fn human_list(list: &[Value]) -> String {
         }
         if let Some(ms) = s["set_ms"].as_i64() {
             line += &format!(", set {}", when(ms));
+        }
+        if let Some(ms) = s["used_ms"].as_i64() {
+            line += &format!(", last used {}", when(ms));
         }
         if let Some(ms) = s["expires_ms"].as_i64() {
             line += &format!(", expires {}", when(ms));
@@ -109,7 +128,11 @@ pub(crate) async fn secrets(cmd: SecretsCmd, c: &mut Client, out: &Output) -> Re
                 list.retain(|s| s["kind"] == k.as_str());
             }
             out.ok(&v, || {
-                human_list(v["secrets"].as_array().map_or(&[], Vec::as_slice))
+                let list = human_list(v["secrets"].as_array().map_or(&[], Vec::as_slice));
+                match v["key"]["problem"].as_str() {
+                    Some(why) => format!("{list}\n\nATTENTION: {why}"),
+                    None => list,
+                }
             });
         }
         SecretsCmd::Forget {

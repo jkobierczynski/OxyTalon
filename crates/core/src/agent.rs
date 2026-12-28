@@ -1031,6 +1031,25 @@ fn first_line(b: &[u8]) -> String {
     clip(String::from_utf8_lossy(line).trim_end(), 200)
 }
 
+/// Words in an approval that a person would read as others: a host named
+/// `sh\u{43e}p.test` looks like the one they know.
+fn disguised(a: &Approval) -> Vec<String> {
+    const MAX: usize = 3;
+    let args = a.args.to_string();
+    let request = a.request.as_deref().map(String::from_utf8_lossy);
+    let texts = [Some(args.as_str()), a.target.as_deref(), request.as_deref()];
+    let mut out: Vec<String> = Vec::new();
+    for text in texts.into_iter().flatten() {
+        for w in oxytalon_model::text::lookalikes(text, MAX) {
+            let w = clip(&w, 80);
+            if out.len() < MAX && !out.contains(&w) {
+                out.push(w);
+            }
+        }
+    }
+    out
+}
+
 fn outcome_of(r: &Result<Outcome, Error>) -> ApprovalOutcome {
     match r {
         Ok(o) => ApprovalOutcome {
@@ -2935,6 +2954,15 @@ impl Engine {
     }
 
     fn enqueue(&self, mut approval: Approval, action: Action) -> Result<Approval, Error> {
+        let odd = disguised(&approval);
+        if !odd.is_empty() {
+            // In front, where no long summary cuts it off.
+            approval.summary = format!(
+                "LETTERS OF ANOTHER ALPHABET in {}: {}",
+                odd.join(", "),
+                approval.summary
+            );
+        }
         {
             let mut a = self.agents();
             a.next_id += 1;

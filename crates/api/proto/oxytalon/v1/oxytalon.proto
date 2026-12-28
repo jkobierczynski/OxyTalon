@@ -539,7 +539,8 @@ service OxyTalon {
 
   // Every secret the project stores, by name and never with its value:
   // {"secrets": [{id, kind, owner, name, owner_name, what, set_ms,
-  // expires_ms, keep}]}. `keep` says why one cannot be forgotten.
+  // used_ms, expires_ms, keep}], "key": {state, holder, place, problem}}.
+  // `keep` says why one cannot be forgotten; `key` is as in KeyStatus.
   rpc ListSecrets(SecretsJsonRequest) returns (OrganizerJsonReply);
   // Forget {"ids": [...]}, every one of a {"kind"}, or {"all": true};
   // {"dry_run": true} changes nothing. Person-only, audited by name. Replies
@@ -3150,6 +3151,21 @@ message StatusReply {
   // Set when the proxy is running.
   optional string proxy_listen = 7;
   LockState lock = 8;
+  KeyStatus keys = 9;
+}
+
+// The key that the project's stored secrets are encrypted with. Never the key
+// itself.
+message KeyStatus {
+  // `unused` (nothing is encrypted yet), `open` or `locked` (no stored secret
+  // can be read or added).
+  string state = 1;
+  // `key-file`.
+  string holder = 2;
+  // Where the holder keeps its key, on the daemon's host; empty when unknown.
+  string place = 3;
+  // What is wrong and what to do; empty when nothing is.
+  string problem = 4;
 }
 
 message LockStatusRequest {
