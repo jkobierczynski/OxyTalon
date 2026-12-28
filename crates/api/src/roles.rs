@@ -136,6 +136,8 @@ pub(crate) const VIEWER: &[&str] = &[
     "OrganizerCompare",
     "OrganizerExport",
     "ListNotes",
+    "SetOpen",
+    "ListOpen",
     "GetNote",
     "GetNotePicture",
     "ExportNotes",
@@ -411,6 +413,18 @@ pub fn needed(rpc: &str) -> Option<Role> {
     needed.get(rpc).copied()
 }
 
+/// Every call of the API, for tests that go through all of them.
+#[cfg(test)]
+pub(crate) fn calls() -> Vec<&'static str> {
+    let calls: Vec<&str> = include_str!("../proto/oxytalon/v1/oxytalon.proto")
+        .lines()
+        .filter_map(|l| l.trim_start().strip_prefix("rpc "))
+        .filter_map(|l| l.split(['(', ' ']).next())
+        .collect();
+    assert!(calls.len() > 300, "{} calls read", calls.len());
+    calls
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -418,13 +432,7 @@ mod tests {
     /// Every call of the API is on one list, and nothing else is.
     #[test]
     fn every_call_has_a_role() {
-        let proto = include_str!("../proto/oxytalon/v1/oxytalon.proto");
-        let calls: Vec<&str> = proto
-            .lines()
-            .filter_map(|l| l.trim_start().strip_prefix("rpc "))
-            .filter_map(|l| l.split(['(', ' ']).next())
-            .collect();
-        assert!(calls.len() > 300, "{} calls read", calls.len());
+        let calls = calls();
         for c in &calls {
             assert!(
                 needed(c).is_some(),
@@ -450,7 +458,7 @@ mod tests {
                 "Clear", "Run", "Forget", "Approve", "Install",
             ] {
                 assert!(
-                    !c.starts_with(verb) || *c == "RunMessagePanes",
+                    !c.starts_with(verb) || ["RunMessagePanes", "SetOpen"].contains(c),
                     "{c} for viewers?"
                 );
             }

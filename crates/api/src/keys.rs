@@ -5,7 +5,12 @@
 //! person ([`Asker`]). With one, a call that the daemon refuses as `locked`
 //! asks, unlocks and is sent again, so commands need no code of their own.
 //! The passphrase itself is dropped as soon as the daemon has seen it.
+//!
+//! It also remembers which version of everything editable this client has
+//! seen, and sends that with a save, so that a save over somebody's newer
+//! version is refused ([`crate::versions`]).
 
+use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 use std::task::{Context, Poll};
 use std::time::Instant;
@@ -19,6 +24,7 @@ use tower::ServiceExt;
 
 use crate::pb::UnlockRequest;
 use crate::pb::oxy_talon_client::OxyTalonClient;
+use crate::versions;
 use crate::{
     ACTOR_KEY, ASK_KEY, Client, ERROR_CODE_KEY, MAX_MESSAGE, UNLOCK_KEY, from_status, to_status,
 };
@@ -47,6 +53,27 @@ struct Inner {
     asking: tokio::sync::Mutex<Option<Instant>>,
     /// Every call is this agent's (`agent:NAME`), whatever it says itself.
     agent: Option<http::HeaderValue>,
+    versions: Mutex<Versions>,
+}
+
+/// Up to which change of the project this client has seen each thing.
+#[derive(Default)]
+struct Versions {
+    seen: HashMap<String, u64>,
+    /// What an unsaved draft was made from.
+    held: HashMap<String, u64>,
+}
+
+impl Versions {
+    fn seen(&self, thing: &str) -> Option<u64> {
+        let all = thing.split_once(':').map(|(kind, _)| format!("{kind}:*"));
+        let of = |t: &str| self.seen.get(t).copied();
+        of(thing).max(all.and_then(|a| of(&a)))
+    }
+
+    fn base(&self, thing: &str) -> Option<u64> {
+        self.held.get(thing).copied().or_else(|| self.seen(thing))
+    }
 }
 
 /// What this client knows about the owner's passphrase. Clones share it.
@@ -74,6 +101,39 @@ impl Keys {
         })))
     }
 
+    fn versions(&self) -> std::sync::MutexGuard<'_, Versions> {
+        self.0.versions.lock().unwrap_or_else(|p| p.into_inner())
+    }
+
+    /// Up to which change this client has seen `thing`; `None` before it read
+    /// it.
+    pub fn seen(&self, thing: &str) -> Option<u64> {
+        self.versions().seen(thing)
+    }
+
+    /// There is an unsaved draft of `thing`, made from the version seen last:
+    /// what is read from now on does not count for its save. Doing it again
+    /// changes nothing.
+    pub fn hold(&self, thing: &str) {
+        let mut v = self.versions();
+        if !v.held.contains_key(thing)
+            && let Some(n) = v.seen(thing)
+        {
+            v.held.insert(thing.to_string(), n);
+        }
+    }
+
+    /// The version the draft of `thing` was made from.
+    pub fn held(&self, thing: &str) -> Option<u64> {
+        self.versions().held.get(thing).copied()
+    }
+
+    /// The draft was saved or given up, or a person wants it saved over the
+    /// newer version.
+    pub fn release(&self, thing: &str) {
+        self.versions().held.remove(thing);
+    }
+
     /// The token of `Unlock` or `SetLock`, for the calls from now on.
     pub fn set_token(&self, token: Option<&str>) {
         let v = token.and_then(|t| {
@@ -85,7 +145,7 @@ impl Keys {
         *self.0.token.lock().unwrap_or_else(|p| p.into_inner()) = v;
     }
 
-    fn held(&self) -> Option<MetadataValue<tonic::metadata::Ascii>> {
+    fn token_value(&self) -> Option<MetadataValue<tonic::metadata::Ascii>> {
         self.0
             .token
             .lock()
@@ -95,7 +155,7 @@ impl Keys {
 
     /// To hand to a process that goes on with this one's work.
     pub fn token(&self) -> Option<String> {
-        self.held()?.to_str().ok().map(str::to_string)
+        self.token_value()?.to_str().ok().map(str::to_string)
     }
 
     pub(crate) fn client(&self, channel: Channel) -> Client {
@@ -116,7 +176,7 @@ impl Keys {
     ) -> Result<(), Option<Error>> {
         let mut gave_up = self.0.asking.lock().await;
         // Another call asked while this one waited.
-        if self.held() != had {
+        if self.token_value() != had {
             return Ok(());
         }
         if gave_up.is_some_and(|at| at >= began) {
@@ -186,48 +246,94 @@ impl tower::Service<http::Request<Body>> for Keyed {
         Poll::Ready(Ok(()))
     }
 
-    fn call(&mut self, mut req: http::Request<Body>) -> Self::Future {
+    fn call(&mut self, req: http::Request<Body>) -> Self::Future {
         let (channel, keys) = (self.channel.clone(), self.keys.clone());
+        let call = versions::call_of(req.uri().path()).to_string();
+        let (save, read) = (versions::is_save(&call), versions::is_read(&call));
+        if !save && !read {
+            return Box::pin(send(channel, keys, req));
+        }
         Box::pin(async move {
-            if let Some(agent) = &keys.0.agent {
-                let h = req.headers_mut();
-                h.remove(UNLOCK_KEY);
-                h.remove(ASK_KEY);
-                h.insert(ACTOR_KEY, agent.clone());
-                return Ok(channel.oneshot(req).await?);
-            }
-            let (had, began) = (keys.held(), Instant::now());
-            put_token(&mut req, had.as_ref());
-            if keys.0.asker.is_none() {
-                return Ok(channel.oneshot(req).await?);
-            }
-            // Kept to send again. No call of this API streams its request.
             let (mut parts, body) = req.into_parts();
-            parts
-                .headers
-                .insert(ASK_KEY, http::HeaderValue::from_static("1"));
-            let bytes = body.collect().await?.to_bytes();
-            let build = |parts: http::request::Parts| {
-                http::Request::from_parts(parts, Body::new(Full::new(bytes.clone())))
+            let frame = body.collect().await?.to_bytes();
+            let saved = if save {
+                versions::saves(&call, &frame)
+            } else {
+                None
             };
-            let reply = channel.clone().oneshot(build(parts.clone())).await?;
-            let locked = reply
-                .headers()
-                .get(ERROR_CODE_KEY)
-                .is_some_and(|v| v == ErrorCode::Locked.as_str());
-            if !locked {
-                return Ok(reply);
+            let base = saved.as_deref().and_then(|t| keys.versions().base(t));
+            if let Some(n) = base {
+                parts
+                    .headers
+                    .insert(versions::BASED_ON_KEY, http::HeaderValue::from(n));
             }
-            match keys.unlock(&channel, began, had).await {
-                Ok(()) => {
-                    let mut again = build(parts);
-                    put_token(&mut again, keys.held().as_ref());
-                    Ok(channel.oneshot(again).await?)
+            let things = if read {
+                versions::reads(&call, &frame)
+            } else {
+                Vec::new()
+            };
+            let req = http::Request::from_parts(parts, Body::new(Full::new(frame)));
+            let reply = send(channel, keys.clone(), req).await?;
+            if let Some(n) = versions::number(reply.headers(), versions::SEEN_KEY) {
+                let mut v = keys.versions();
+                // Who saved without having read has not seen the rest of it.
+                for t in things.into_iter().chain(saved.filter(|_| base.is_some())) {
+                    if save && let Some(h) = v.held.get_mut(&t) {
+                        *h = n;
+                    }
+                    let s = v.seen.entry(t).or_default();
+                    *s = n.max(*s);
                 }
-                Err(Some(e)) => Ok(to_status(e).into_http()),
-                Err(None) => Ok(reply),
             }
+            Ok(reply)
         })
+    }
+}
+
+/// Send a call with what the keys know, and again after a question for the
+/// passphrase.
+async fn send(
+    channel: Channel,
+    keys: Keys,
+    mut req: http::Request<Body>,
+) -> Result<Reply, BoxError> {
+    if let Some(agent) = &keys.0.agent {
+        let h = req.headers_mut();
+        h.remove(UNLOCK_KEY);
+        h.remove(ASK_KEY);
+        h.insert(ACTOR_KEY, agent.clone());
+        return Ok(channel.oneshot(req).await?);
+    }
+    let (had, began) = (keys.token_value(), Instant::now());
+    put_token(&mut req, had.as_ref());
+    if keys.0.asker.is_none() {
+        return Ok(channel.oneshot(req).await?);
+    }
+    // Kept to send again. No call of this API streams its request.
+    let (mut parts, body) = req.into_parts();
+    parts
+        .headers
+        .insert(ASK_KEY, http::HeaderValue::from_static("1"));
+    let bytes = body.collect().await?.to_bytes();
+    let build = |parts: http::request::Parts| {
+        http::Request::from_parts(parts, Body::new(Full::new(bytes.clone())))
+    };
+    let reply = channel.clone().oneshot(build(parts.clone())).await?;
+    let locked = reply
+        .headers()
+        .get(ERROR_CODE_KEY)
+        .is_some_and(|v| v == ErrorCode::Locked.as_str());
+    if !locked {
+        return Ok(reply);
+    }
+    match keys.unlock(&channel, began, had).await {
+        Ok(()) => {
+            let mut again = build(parts);
+            put_token(&mut again, keys.token_value().as_ref());
+            Ok(channel.oneshot(again).await?)
+        }
+        Err(Some(e)) => Ok(to_status(e).into_http()),
+        Err(None) => Ok(reply),
     }
 }
 

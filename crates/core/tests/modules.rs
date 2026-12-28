@@ -126,6 +126,9 @@ async fn switches_are_audited_published_and_persist() {
         .unwrap();
     assert!(m.enabled);
     assert!(e.prepare_active(&active_spec()).is_ok());
+    // The number of the saved version comes first.
+    let ev = events.recv().await.unwrap();
+    assert!(matches!(ev.kind, EventKind::Saved { .. }), "{ev:?}");
     let ev = events.recv().await.unwrap();
     assert!(matches!(ev.kind, EventKind::ModulesChanged), "{ev:?}");
     let last = e.audit(1).unwrap().pop().unwrap();

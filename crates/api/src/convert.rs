@@ -259,6 +259,8 @@ pub fn event_to_pb(e: Event) -> pb::Event {
             new,
         }),
         EventKind::NotesChanged { id } => Kind::NotesChanged(pb::NotesChanged { id }),
+        EventKind::Saved { thing, change } => Kind::Saved(pb::Saved { thing, change }),
+        EventKind::OpenChanged => Kind::OpenChanged(pb::OpenChanged {}),
         EventKind::DomLeadsChanged { new } => Kind::DomLeadsChanged(pb::DomLeadsChanged { new }),
         EventKind::FlowSourcesKnown { flows } => Kind::FlowSourcesKnown(pb::FlowSourcesKnown {
             flows: flows

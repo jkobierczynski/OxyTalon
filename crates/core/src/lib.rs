@@ -114,6 +114,7 @@ pub mod smuggle;
 pub mod source_code;
 pub mod suppress;
 pub mod templates;
+pub mod together;
 pub mod transform;
 pub mod upload;
 pub mod vuln;
@@ -381,6 +382,16 @@ pub enum EventKind {
         /// Leads that were not known before.
         new: u64,
     },
+    /// Somebody changed something that people edit; the event's actor is who.
+    /// See [`together`].
+    Saved {
+        /// A setting's key, or an item such as `replay:3`.
+        thing: String,
+        /// The number of the change.
+        change: u64,
+    },
+    /// Somebody opened or closed something (`Engine::open_now`).
+    OpenChanged,
 }
 
 /// What a flow list shows of a flow's source.
@@ -650,6 +661,7 @@ pub struct Engine {
     browsers: Mutex<page_state::Browsers>,
     /// Links that open a stored message in a browser (`browser_open`).
     opens: Mutex<browser_open::Opens>,
+    together: together::State,
     /// One new place to pause at a time, so that each gets its own number.
     pausing: tokio::sync::Mutex<()>,
     collab_ew: collab_everywhere::CollabEverywhereState,
@@ -877,6 +889,7 @@ impl Engine {
             request_sources: request_source::Sources::default(),
             browsers: Default::default(),
             opens: Default::default(),
+            together: together::State::default(),
             pausing: Default::default(),
             collab_ew: collab_everywhere::CollabEverywhereState::default(),
             registry: modules::Registry::builtin(),
@@ -900,6 +913,7 @@ impl Engine {
                 None => Ok(()),
             });
         lockwatch::start(&engine);
+        engine.tell_changes();
         engine.load_session_tracking()?;
         engine.load_workflow_hooks()?;
         engine.load_workflow_triggers()?;
@@ -969,10 +983,14 @@ impl Engine {
     }
 
     fn publish(&self, actor: &Origin, kind: EventKind) {
+        self.publish_as(actor.to_string(), kind);
+    }
+
+    fn publish_as(&self, actor: String, kind: EventKind) {
         let event = Event {
             seq: self.seq.fetch_add(1, Ordering::Relaxed) + 1,
             ts_ms: now_ms(),
-            actor: actor.to_string(),
+            actor,
             kind,
         };
         // No subscribers is not an error.
@@ -1373,6 +1391,17 @@ mod tests {
     use super::*;
     use oxytalon_model::{CapturedMessage, HttpVersion, NewFlow, Scheme};
 
+    /// The next event but for the numbers of saved versions, which come beside
+    /// the events of what was changed.
+    async fn next(events: &mut tokio::sync::broadcast::Receiver<Event>) -> EventKind {
+        loop {
+            let kind = events.recv().await.unwrap().kind;
+            if !matches!(kind, EventKind::Saved { .. }) {
+                return kind;
+            }
+        }
+    }
+
     #[tokio::test]
     async fn engagement_changes_live_scope_and_publishes() {
         let dir = tempfile::tempdir().unwrap();
@@ -1412,7 +1441,7 @@ mod tests {
                 .any_allowed()
         );
         assert!(matches!(
-            events.recv().await.unwrap().kind,
+            next(&mut events).await,
             EventKind::EngagementOpened { id: 1, .. }
         ));
 
@@ -1427,7 +1456,7 @@ mod tests {
                 .any_allowed()
         );
         assert!(matches!(
-            events.recv().await.unwrap().kind,
+            next(&mut events).await,
             EventKind::WorkingScopeChanged
         ));
         assert_eq!(engine.verify_audit().unwrap(), 4);
