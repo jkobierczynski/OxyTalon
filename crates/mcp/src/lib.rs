@@ -21,7 +21,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use oxytalon_api::Client;
-use oxytalon_api::doors::{AgentConnection, ServeAgent};
+use oxytalon_api::doors::{AgentConnection, END, ServeAgent};
 use serde_json::{Value, json};
 use tokio::io::{
     AsyncBufRead, AsyncBufReadExt, AsyncReadExt, AsyncWrite, AsyncWriteExt, BufReader,
@@ -432,7 +432,8 @@ async fn read_message<R: AsyncBufRead + Unpin>(
         .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))
 }
 
-/// Serve newline-delimited JSON-RPC on `input`/`output` until `input` ends.
+/// Serve newline-delimited JSON-RPC on `input`/`output` until `input` ends or
+/// says so ([`END`]).
 /// Requests run concurrently (a call waiting for an approval does not block
 /// others); `notifications/cancelled` stops the named request, which then
 /// gets no response. Dropping the future stops everything it started and
@@ -454,6 +455,9 @@ where
         while tasks.try_join_next().is_some() {}
         if line.trim().is_empty() {
             continue;
+        }
+        if line.trim() == END {
+            break;
         }
         match jsonrpc::parse(&line) {
             Incoming::Request { id, method, params } => {

@@ -25,6 +25,10 @@ use tokio::task::{AbortHandle, JoinSet};
 pub use crate::transport::account::Stream;
 use crate::{Client, Keys, pb, transport};
 
+/// The line that ends an agent's side of a connection. A Windows pipe cannot
+/// be closed in one direction only, so the end is said; no message is this.
+pub const END: &str = "\u{4}";
+
 /// Connections one account may have at a time.
 pub const MAX_CONNECTIONS: u32 = 16;
 
@@ -248,5 +252,6 @@ async fn client(project: &std::path::Path, name: &str) -> Result<Client, Error> 
 /// agent's MCP configuration starts. It needs no project and no rights.
 pub async fn connect_stdio(address: &str) -> Result<(), Error> {
     let stream = transport::account::dial(address).await?;
-    crate::join_stdio(stream).await
+    // On a line of its own, whatever came before it.
+    crate::join_stdio(stream, format!("\n{END}\n").as_bytes()).await
 }

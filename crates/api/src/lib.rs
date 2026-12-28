@@ -5721,18 +5721,20 @@ pub async fn bridge_stdio(project: &Path) -> Result<(), Error> {
             format!("no daemon is running for this project ({e})"),
         )
     })?;
-    join_stdio(stream).await
+    join_stdio(stream, b"").await
 }
 
 /// Join this process's standard input and output to `stream`. The end of the
-/// input is passed on and the rest of the answers still come; the end of
-/// `stream` ends it, also while the input is open.
+/// input is passed on, after `end`, and the rest of the answers still come;
+/// the end of `stream` ends it, also while the input is open.
 async fn join_stdio(
     stream: impl tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin,
+    end: &[u8],
 ) -> Result<(), Error> {
     let (mut from, mut to) = tokio::io::split(stream);
     let send = async {
         tokio::io::copy(&mut tokio::io::stdin(), &mut to).await?;
+        tokio::io::AsyncWriteExt::write_all(&mut to, end).await?;
         tokio::io::AsyncWriteExt::shutdown(&mut to).await?;
         std::io::Result::Ok(())
     };
