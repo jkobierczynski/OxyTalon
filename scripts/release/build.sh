@@ -33,6 +33,13 @@ case "$CLI_TARGET" in
     maps="-ffile-prefix-map=$SOURCE=/oxytalon -ffile-prefix-map=$CARGO=/cargo"
     export CFLAGS="${CFLAGS:+$CFLAGS }$maps" CXXFLAGS="${CXXFLAGS:+$CXXFLAGS }$maps" ;;
 esac
+case "$CLI_TARGET" in
+  *-apple-darwin)
+    # The linker makes the binary's LC_UUID from what it writes. That has the
+    # paths of all object files (the debug map), which `strip` removes only
+    # afterwards, and their times (rust-lang/rust#167781): leave both out.
+    flags+="$SEP-Clink-arg=-Wl,-S$SEP-Clink-arg=-Wl,-reproducible" ;;
+esac
 export CARGO_ENCODED_RUSTFLAGS=$flags
 unset RUSTFLAGS
 export CARGO_INCREMENTAL=0
@@ -47,3 +54,16 @@ else
   cargo build --release --locked --target "$CLI_TARGET" -p oxytalon
   cargo build --release --locked --target "$DESKTOP_TARGET" -p oxytalon-desktop
 fi
+set +x
+
+# A path of this machine in a binary is what most often makes a rebuild differ.
+exe=; case "$CLI_TARGET" in *-windows-*) exe=.exe ;; esac
+for bin in "target/$CLI_TARGET/release/oxytalon$exe" \
+  "target/$DESKTOP_TARGET/release/oxytalon-desktop$exe"; do
+  for path in "$SOURCE" "$CARGO"; do
+    if LC_ALL=C grep -aqF -- "$path" "$bin"; then
+      echo "warning: $bin names $path: another directory gives other bytes" >&2
+    fi
+  done
+  if command -v dwarfdump >/dev/null && [ "$(uname)" = Darwin ]; then dwarfdump --uuid "$bin"; fi
+done
