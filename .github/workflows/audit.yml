@@ -58,13 +58,18 @@ jobs:
       - name: Check
         id: check
         run: |
-          clean=true
+          clean=true wrong=false
           for manifest in Cargo.toml extensions/Cargo.toml; do
             echo "== $manifest"
-            "$RUNNER_TEMP/cargo-deny" --color never --config deny.toml --locked \
-              --manifest-path "$manifest" check --disable-fetch advisories licenses sources || clean=false
+            "$RUNNER_TEMP/cargo-deny" --color never --config deny.toml --locked --offline \
+              --manifest-path "$manifest" \
+              check advisories licenses sources && continue
+            # 1, 4 and 8 stand for what was found; 2 is a wrong command line.
+            [ $? -ne 2 ] || wrong=true
+            clean=false
           done > report.txt 2>&1
           cat report.txt
+          if $wrong; then exit 2; fi
           { echo '```'; head -c 500000 report.txt; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
           echo "clean=$clean" >> "$GITHUB_OUTPUT"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
