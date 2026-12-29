@@ -226,6 +226,30 @@ oxytalon pipe run jq --flow 42 --response</pre>
 <li>The CA's private key leaves the project only with a second confirmation (<code>--yes</code>, or a second click).</li>
 </ul>
 
+<h2 id="secrets">25.14 Stored secrets</h2>
+<p>Proxy passwords, client certificate keys, the CA's keys, session profiles with their credentials, tokens, cookies and login macros, the OAST token and extension secrets are encrypted (AES-256-GCM) with a key of the project's own. What opens that key is never in the project:</p>
+<table>
+<tr><th>Place</th><th>Used for</th></tr>
+<tr><td><strong>The keychain</strong>: Windows Credential Manager, the macOS login keychain, or the keyring of a Linux desktop</td><td>New projects, wherever the system has one</td></tr>
+<tr><td><strong>The key file</strong> <code>secret.key</code> in your OxyTalon configuration directory on the daemon's computer</td><td>New projects without a keychain (most servers), and projects that already use it</td></tr>
+<tr><td><strong>A passphrase</strong> of at least 12 characters</td><td>Projects you put under one, for example to take them to another computer</td></tr>
+</table>
+<pre>oxytalon secrets list                    <span class="c"># names, where each is used and when; never a value</span>
+oxytalon secrets forget --all --dry-run  <span class="c"># or one by its name, or --kind; then --yes</span>
+oxytalon secrets key                     <span class="c"># where this project's key is, and whether it can be used</span>
+oxytalon secrets key keychain            <span class="c"># move it: keychain, key-file or passphrase</span>
+oxytalon secrets unlock                  <span class="c"># give the passphrase, or let the system ask for your password</span>
+oxytalon secrets rotate-key              <span class="c"># a new key; everything is encrypted again</span></pre>
+<p>The desktop app has the same under <strong>Stored secrets</strong> in the Project view. All of it is for people; an agent can only read the names.</p>
+<ul>
+<li><strong>Back up what opens them.</strong> Keep a copy of the key file apart from your projects. A key in the keychain can't be copied: put the project under a passphrase before you back it up or move it. Nobody can bring back a forgotten passphrase.</li>
+<li><strong>Without its key</strong> a project still opens, but what needs a secret is refused with the reason, and nothing is stored unencrypted instead. If the key is gone for good, <code>secrets forget --all --yes</code> clears the way for new secrets.</li>
+<li><strong>To another computer:</strong> <code>secrets key passphrase</code>, <code>oxytalon stop</code>, copy the directory, and there <code>secrets unlock</code>, then <code>secrets key keychain</code> or <code>key-file</code>.</li>
+<li><strong>Not encrypted:</strong> recorded traffic, notes and Replay sessions. Programs of your own account can read the key file or ask the keychain as you can.</li>
+<li><strong>Older projects</strong> are moved when 1.0.0 first opens them, and an older OxyTalon can't open them afterwards. Backups made before still hold the secrets as they were.</li>
+</ul>
+<p>More detail is in <a href="https://github.com/jkobierczynski/OxyTalon/blob/main/docs/FEATURES.md#stored-secrets">docs/FEATURES.md</a>.</p>
+
 <div class="pager"><a href="logger.html">← Logger</a><a href="tools.html">Next: Transform tags &amp; Auth workbench →</a></div>
 </main>
 </div>

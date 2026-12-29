@@ -100,6 +100,7 @@ Each module links to its section in **[docs/FEATURES.md](docs/FEATURES.md)**, wh
 | [**Proxy settings**](docs/FEATURES.md#proxy-settings) | Named listeners, CA import/export, logging filters, response modification, HTTP version forcing, upstream proxies, TLS pass-through, client certificates, PwnFox container colours. |
 | [**WebSockets**](docs/FEATURES.md#websockets) | Captured, intercepted, rewritten, resent and fuzzed. |
 | [**Site map**](docs/FEATURES.md#site-map) | Hosts and paths built from traffic, coloured by scope. |
+| [**Isolated browser**](docs/FEATURES.md#isolated-browser) | The managed browser inside a sandbox without your files or network, for targets that may attack the browser (Linux). |
 | [**Managed browser**](docs/FEATURES.md#managed-browser) | A throwaway Chromium profile wired to the proxy, trusting only the project's leaf key. Shows which code sent each request, risky page code as it runs, and an open page's storage and console; pauses a page before a request leaves. |
 
 ### 🛠️ Manual testing
@@ -157,8 +158,16 @@ Each module links to its section in **[docs/FEATURES.md](docs/FEATURES.md)**, wh
 
 | Module | What it does |
 | --- | --- |
-| [**MCP server**](docs/FEATURES.md#ai-agents-mcp) | 219 tools for Claude Code, Codex, Cursor or any MCP client, with bounded results. |
+| [**MCP server**](docs/FEATURES.md#ai-agents-mcp) | 221 tools for Claude Code, Codex, Cursor or any MCP client, with bounded results. |
 | [**Agent policy**](docs/FEATURES.md#approvals-and-agent-policy) | Ask or auto mode, approval queue with exact bytes, hourly budgets, kill switch; every action attributed and audited; text from targets marked as untrusted, and a passphrase lock for agents that share your account. |
+| [**Accounts for agents**](docs/FEATURES.md#ai-agents-mcp) | An agent with a shell gets an account of its own on Linux, macOS or Windows: it reaches the project over MCP only, and its network is closed except for the hosts you list. |
+
+### 👥 Teams and secrets
+
+| Module | What it does |
+| --- | --- |
+| [**People of a team**](docs/FEATURES.md#people-of-a-team) | Several people in one project, over SSH, each as viewer, tester or lead, with a proxy listener, an Intercept queue and AI agents of their own; nobody overwrites another's newer version. |
+| [**Stored secrets**](docs/FEATURES.md#stored-secrets) | Passwords, tokens, session profiles and CA keys encrypted with a key in the system's keychain, a key file or under a passphrase; exports hide credentials unless you include them. |
 
 ### 🧩 Modules and extensibility
 
@@ -205,7 +214,7 @@ shasum -a 256 -c SHA256SUMS --ignore-missing    # macOS
 (Get-FileHash .\oxytalon-VERSION-windows-x86_64.zip).Hash   # Windows: compare with the line in SHA256SUMS
 ```
 
-Every file also has a build provenance attestation: proof that it was built by this repository's release workflow from the tagged commit. Check it with the GitHub CLI: `gh attestation verify oxytalon-VERSION-linux-x86_64.tar.gz --repo jkobierczynski/OxyTalon`. Each release after 0.9.1 also has an SBOM per archive (`.cdx.json`, CycloneDX) and a `BUILDINFO.json` to [reproduce the build](docs/RELEASES.md#reproduce-a-build). [docs/RELEASES.md](docs/RELEASES.md) has the full check.
+Every file also has a build provenance attestation: proof that it was built by this repository's release workflow from the tagged commit. Check it with the GitHub CLI: `gh attestation verify oxytalon-VERSION-linux-x86_64.tar.gz --repo jkobierczynski/OxyTalon`. Each release from 1.0.0 on also has an SBOM per archive (`.cdx.json`, CycloneDX) and a `BUILDINFO.json` to [reproduce the build](docs/RELEASES.md#reproduce-a-build). [docs/RELEASES.md](docs/RELEASES.md) has the full check.
 
 `README.txt` in the archive says whether its programs are code-signed. Where they are not, the first launch asks:
 

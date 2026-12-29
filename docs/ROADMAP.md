@@ -1,6 +1,6 @@
 # Roadmap
 
-Last revised 2026-12-20 (release 0.7.0). First written 2026-12-05 after an outside comparison with GulpSuite, Brainproxy, Burp Suite and Caido; the phases below keep their original order, with what has been built marked *Done*.
+Last revised 2026-12-29 (release 1.0.0). First written 2026-12-05 after an outside comparison with GulpSuite, Brainproxy, Burp Suite and Caido; the phases below keep their original order, with what has been built marked *Done*.
 
 ## Position
 
@@ -122,13 +122,16 @@ Asked for along the way and built in the same way (pure crate, engine job or sta
 - **Session check and re-login** (0.6.0). *Done: a request that tells whether a session profile is still logged in, run every N requests or on demand, with a login macro; the browser crawler logs in again mid-crawl and repeats the interrupted action.*
 
 - **Browser link** (0.9.0). *Done: the managed browser runs on a private DevTools pipe: which code sent each request, that code in History, live leads of risky page code, the storage, cookies and console of an open page, and pauses before a request leaves; the desktop **Browser** view and `oxytalon dom leads|page-state|pause`. Open: IndexedDB, stepping while paused, changing a page.*
-- **Isolated browser.** *Done on Linux: `oxytalon browser --isolated` runs the managed browser for hostile targets in a second sandbox, without your files and with no network but the proxy. Open: Windows and macOS, the Render tab and the crawlers.*
+- **Isolated browser** (1.0.0). *Done on Linux: `oxytalon browser --isolated` runs the managed browser for hostile targets in a second sandbox, without your files and with no network but the proxy. Open: Windows and macOS, the Render tab and the crawlers.*
 - **JavaScript readability** (0.9.0). *Done: a beautifier, script files a site loads only later, bundles split into modules and obfuscated strings decoded, without running any of it; `oxytalon js beautify|fetch-chunks|unpack`. Open: source maps in positions, JSFuck and similar.*
 - **Agent safety** (0.9.0). *Done: text from targets is marked untrusted in every MCP result and searched for injected orders, unknown names are not looked up for an agent, tokens do not travel to another site unasked, deleting and switching off always asks; a guide for an agent with a shell, and the passphrase lock (`oxytalon lock`).*
 - **Your own desktop** (0.9.0). *Done: every shortcut can be changed and workflows can have one, both menu bars with your own choice of items, a Stepper view, external tools, Notes and Replay collections.*
 - **Quick tricks from Burp and Caido** (0.9.1). *Done: Burp's default shortcuts, a URL or curl command pasted as a Replay session, "don't intercept this", several held messages at once, the response of one request held, values changed in the Inspector, reflections and body encodings in Replay, a recorded message opened live in the browser, filters with a name, deleted Replay sessions brought back. Open: names and new rows in the Inspector, reflections past 4 MiB.*
 - **History, findings and Dashboard** (0.9.1). *Done: History in the order of any column, findings written by hand, everything OxyTalon sends on the Dashboard with filters, line numbers in the message panes. Open: sorting in the Logger table, pictures on a finding written by hand.*
-- **Multiuser.** *Done (`docs/design/OxyTalon multiuser design and choices.md`): people with roles, opening a project over SSH, a proxy listener and an Intercept queue per person, no overwriting of newer versions, agents of a person's own, a Team section in the desktop app and a request rate the team shares.*
+- **Multiuser** (1.0.0). *Done (`docs/design/OxyTalon multiuser design and choices.md`): people with roles, opening a project over SSH, a proxy listener and an Intercept queue per person, no overwriting of newer versions, agents of a person's own, a Team section in the desktop app and a request rate the team shares.*
+- **Accounts for AI agents** (1.0.0). *Done: an operating system account for an agent with a shell, set up and checked with `oxytalon accounts setup|check`, which reaches the project over MCP only and has no network except the hosts a person lists; credentials that stay with their site through macros and workflows. Open: Windows does not filter local ports.*
+- **Stored secrets** (1.0.0). *Done: secrets, session profiles and CA keys encrypted with a key in the keychain, a key file or under a passphrase; a list to forget them from; credentials hidden in exports. Open: recorded traffic, notes and Replay sessions are not encrypted.*
+- **Release security** (1.0.0). *Done: reproducible builds, an SBOM per archive, provenance checked before and after publishing, a daily check of the dependencies. Open: code signing for Windows and macOS, which is prepared but not switched on.*
 
 ### Deferred
-Cargo features per built-in module (deferred 2026-12-08; the per-project switches cover engagements), HTTP/3 and QUIC, a visual workflow editor, PDF or Word reports, CVSS 4.0, and Burp extension compatibility (won't do).
+Cargo features per built-in module (deferred 2026-12-08; the per-project switches cover engagements), HTTP/3 and QUIC, PDF or Word reports, CVSS 4.0, and Burp extension compatibility (won't do).
