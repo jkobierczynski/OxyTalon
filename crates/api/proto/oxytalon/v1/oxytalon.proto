@@ -3153,6 +3153,9 @@ message Approval {
   // A background workflow run a trigger held (the trigger's id): its cost
   // counts against the workflow's daily cap, not the agent budget.
   optional string trigger = 19;
+  // Why the caller may not decide on it: a viewer on none, a tester only on
+  // those of their own agents. Unset when they may.
+  optional string not_yours = 20;
 }
 message ApprovalOutcome {
   bool ok = 1;
@@ -3646,6 +3649,9 @@ message ResourcePool {
   uint32 max_concurrency = 2;
   double rate_per_s = 3;
   string description = 4;
+  // Jobs that name no pool stay under this one, on top of their own limits.
+  // At most one pool has it.
+  bool default_pool = 5;
 }
 message GetResourcePoolsRequest {}
 message SetResourcePoolsRequest {

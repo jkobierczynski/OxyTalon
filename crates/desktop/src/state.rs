@@ -440,10 +440,12 @@ impl Agents {
         v
     }
 
+    /// How many wait for the person at the app: what only a colleague may
+    /// decide on is not counted.
     pub fn pending_count(&self) -> usize {
         self.approvals
             .iter()
-            .filter(|a| a.state == "pending")
+            .filter(|a| a.state == "pending" && a.not_yours.is_none())
             .count()
     }
 
@@ -999,6 +1001,11 @@ mod tests {
         assert_eq!(a.decided().count(), 2);
         a.on_approval(ap(9, "pending"));
         assert_eq!(a.approvals[0].id, 9);
+        // One that a colleague decides on is listed and does not call.
+        let mut theirs = ap(10, "pending");
+        theirs.not_yours = Some("a lead does".into());
+        a.on_approval(theirs);
+        assert_eq!((a.pending().len(), a.pending_count()), (3, 2));
 
         let flow = pb::FlowSummary {
             id: 5,

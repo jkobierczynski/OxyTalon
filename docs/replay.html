@@ -51,10 +51,11 @@
 <div class="grp">Automate</div>
 <a href="agents.html">37. MCP &amp; AI agents</a>
 <a href="agents.html#remote">38. Remote daemon</a>
+<a href="agents.html#team">39. Working with a team</a>
 <div class="grp">Reference</div>
-<a href="reference.html">39. CLI reference</a>
-<a href="reference.html#query">40. Query language</a>
-<a href="reference.html#limits">41. Limits &amp; gaps</a>
+<a href="reference.html">40. CLI reference</a>
+<a href="reference.html#query">41. Query language</a>
+<a href="reference.html#limits">42. Limits &amp; gaps</a>
 </nav>
 <main>
 
@@ -289,7 +290,9 @@ oxytalon pools edit msf --rate 3                     <span class="c"># a pool in
 oxytalon fuzz start --from-flow 42 --payloads file:sqli.txt --pool msf
 oxytalon active scan --subtree 192.168.56.101/dvwa --pool msf --no-wait
 oxytalon pools rm msf</pre>
-<p>Names are <code>[a-z0-9-]</code>, at most 32 pools, concurrency 1 to 64, rate up to 1000/s. Changing pools is person-only and audited; agents can read them (<code>resource_pools_list</code>) and name one in a job. A job whose pool is removed while it runs carries on with a budget of its own. In the desktop, pools are edited in the <strong>Project</strong> view; the Dashboard shows their live use, and every job dialog has a pool picker.</p>
+<p>Names are <code>[a-z0-9-]</code>, at most 32 pools, concurrency 1 to 64, rate up to 1000/s. Changing pools is person-only and audited; agents can read them (<code>resource_pools_list</code>) and name one in a job. A job whose pool is removed while it runs carries on with a budget of its own.</p>
+<p><strong>A default for everybody.</strong> <code>oxytalon pools edit msf --default on</code> makes one pool what every job uses that names none, access checks and workflow requests included, so people who share a project stay within one agreed rate together. Races, single sends by hand and the macros and token requests of session profiles do not draw from it.</p>
+<p>In the desktop, pools are edited in the <strong>Project</strong> view; the Dashboard shows their live use, and every job dialog has a pool picker.</p>
 
 <h3 id="script">10.8 Scripted attacks</h3>
 <p>When payload sets are not enough, write the attack as a short <strong>JavaScript</strong> program, as Turbo Intruder does with Python. The script queues requests, sees every answer and can queue more because of what it saw: stop at the first hit, use a token from one answer in the next request, or walk an id until it ends.</p>

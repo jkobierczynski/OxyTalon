@@ -51,10 +51,11 @@
 <div class="grp">Automate</div>
 <a href="agents.html">37. MCP &amp; AI agents</a>
 <a href="agents.html#remote">38. Remote daemon</a>
+<a href="agents.html#team">39. Working with a team</a>
 <div class="grp">Reference</div>
-<a href="reference.html">39. CLI reference</a>
-<a href="reference.html#query">40. Query language</a>
-<a href="reference.html#limits">41. Limits &amp; gaps</a>
+<a href="reference.html">40. CLI reference</a>
+<a href="reference.html#query">41. Query language</a>
+<a href="reference.html#limits">42. Limits &amp; gaps</a>
 </nav>
 <main>
 
@@ -108,7 +109,7 @@ oxytalon proxy listeners list
 oxytalon proxy listeners edit legacy --autostart off
 oxytalon proxy listeners stop lab</pre>
 <p>A non-loopback address needs <code>--allow-remote</code>: anyone who can reach it can send traffic through the project, within scope. Changing a running listener restarts it; removing one stops it. A listener that cannot bind at start-up is logged and audited, never fatal.</p>
-<p>In a project shared with <a href="https://github.com/jkobierczynski/OxyTalon/blob/main/docs/FEATURES.md#people-of-a-team">people of a team</a>, <code>--person NAME</code> makes a listener belong to one of them: they start and stop it, and what comes through it is recorded under their name (<code>person:NAME</code> in a filter). The name says whose listener was used, not who used it: every account of that computer can connect to a local port.</p>
+<p>In a project shared with <a href="agents.html#team">people of a team</a>, <code>--person NAME</code> makes a listener belong to one of them: they start and stop it, and what comes through it is recorded under their name (<code>person:NAME</code> in a filter). The name says whose listener was used, not who used it: every account of that computer can connect to a local port.</p>
 
 <h2 id="logging">25.4 What History records</h2>
 <pre>oxytalon proxy logging show

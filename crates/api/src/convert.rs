@@ -1234,6 +1234,7 @@ pub fn approval_to_pb(a: oxytalon_core::agent::Approval) -> pb::Approval {
         cost: a.cost,
         budget_warning: a.budget_warning,
         trigger: a.trigger,
+        not_yours: None,
         extra_requests: a
             .extra_requests
             .into_iter()
@@ -4302,6 +4303,7 @@ pub fn resource_pool_from_pb(p: pb::ResourcePool) -> oxytalon_core::pools::Resou
         max_concurrency: p.max_concurrency,
         rate_per_s: p.rate_per_s,
         description: p.description,
+        default: p.default_pool,
     }
 }
 
@@ -4316,6 +4318,7 @@ pub fn resource_pools_to_pb(p: oxytalon_core::pools::ResourcePools) -> pb::Resou
                     max_concurrency: v.pool.max_concurrency,
                     rate_per_s: v.pool.rate_per_s,
                     description: v.pool.description,
+                    default_pool: v.pool.default,
                 }),
                 in_flight: v.in_flight,
                 concurrency: v.concurrency,

@@ -558,6 +558,9 @@ impl Runner {
                 _ = cancelled(self.ctl.clone()) => { return Err(Halt::Cancelled); }
             }
         }
+        if !self.engine.team_turn(&self.ctl).await {
+            return Err(Halt::Cancelled);
+        }
         self.last_send = Instant::now();
         let (session, identity) = match who {
             As::Job => (self.session.clone(), self.job_identity.clone()),

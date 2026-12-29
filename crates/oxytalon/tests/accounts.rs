@@ -1163,7 +1163,9 @@ fn desktop_at_an_entrance(lab: &Lab, ssh: &Path, url: &str) {
             Msg::Conn(ConnState::Connected) => b.status(),
             Msg::Conn(ConnState::Failed(e)) => panic!("{e}"),
             Msg::Reply(Reply::Status(s)) => {
-                assert_eq!(Path::new(&s.project), lab.project);
+                // `/tmp` is a link on macOS, and the daemon names the real path.
+                let full = std::fs::canonicalize(&lab.project).unwrap();
+                assert_eq!(Path::new(&s.project), full);
                 break;
             }
             Msg::Error { op, err } => panic!("{op}: {err}"),

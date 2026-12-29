@@ -393,6 +393,15 @@ fn admission(
 type AskStream = Pin<Box<dyn Stream<Item = Result<pb::BrowserAsk, Status>> + Send>>;
 type EventStream = Pin<Box<dyn Stream<Item = Result<pb::Event, Status>> + Send>>;
 
+/// An approval as `actor` reads it: with whether it is theirs to decide.
+fn approval_for(actor: &Origin, a: oxytalon_core::agent::Approval) -> pb::Approval {
+    let not_yours = Engine::not_theirs(actor, &a);
+    pb::Approval {
+        not_yours,
+        ..convert::approval_to_pb(a)
+    }
+}
+
 /// Run a store-bound engine call off the async workers: flow queries can scan.
 async fn blocking<T: Send + 'static>(
     engine: &Arc<Engine>,
@@ -2008,13 +2017,14 @@ impl OxyTalon for Service {
         &self,
         req: Request<pb::ListApprovalsRequest>,
     ) -> Result<Response<pb::ListApprovalsReply>, Status> {
+        let actor = self.actor(&req);
         let pending_only = req.into_inner().pending_only;
         Ok(Response::new(pb::ListApprovalsReply {
             approvals: self
                 .engine
                 .approvals(pending_only)
                 .into_iter()
-                .map(convert::approval_to_pb)
+                .map(|a| approval_for(&actor, a))
                 .collect(),
         }))
     }
@@ -2023,11 +2033,12 @@ impl OxyTalon for Service {
         &self,
         req: Request<pb::GetApprovalRequest>,
     ) -> Result<Response<pb::Approval>, Status> {
+        let actor = self.actor(&req);
         let a = self
             .engine
             .approval(req.into_inner().id)
             .map_err(to_status)?;
-        Ok(Response::new(convert::approval_to_pb(a)))
+        Ok(Response::new(approval_for(&actor, a)))
     }
 
     async fn approve(

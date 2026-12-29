@@ -556,6 +556,10 @@ async fn run(
                 _ = cancelled(ctl.clone()) => { was_cancelled = true; break; }
             }
         }
+        if !engine.team_turn(&ctl).await {
+            was_cancelled = true;
+            break;
+        }
         last_send = Instant::now();
 
         let raw = raw_request(&method, &path, &target);

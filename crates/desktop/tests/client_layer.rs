@@ -4184,6 +4184,8 @@ fn agent_accounts_through_the_client_layer() {
     let allow = |account: &str| AccountCall::Allow {
         account: account.into(),
         name: "sandbox".into(),
+        role: "agent".into(),
+        person: String::new(),
     };
     assert!(change(allow("no-such-account-here")).is_err());
     // An account that every such system has.
@@ -4200,6 +4202,25 @@ fn agent_accounts_through_the_client_layer() {
     assert_eq!(list()[0].hosts, ["api.example.com:443"]);
     change(hosts(&[], &["api.example.com:443"])).unwrap();
     assert!(list()[0].hosts.is_empty());
+
+    // The Team section: the account of a person, whose role changes and who
+    // keeps their name. An agent can only work for somebody of the list.
+    let person = |role: &str, person: &str| AccountCall::Allow {
+        account: account.into(),
+        name: "anna".into(),
+        role: role.into(),
+        person: person.into(),
+    };
+    assert!(change(person("agent", "tom")).is_err());
+    for role in ["viewer", "tester", "lead"] {
+        change(person(role, "")).unwrap();
+        let l = list();
+        assert_eq!((l.len(), l[0].role.as_str()), (1, role));
+        assert_eq!(l[0].name, "anna");
+    }
+    for role in ["owner", "root"] {
+        assert!(change(person(role, "")).is_err(), "{role}");
+    }
     change(AccountCall::Remove(a.id.clone())).unwrap();
     assert!(list().is_empty());
 }

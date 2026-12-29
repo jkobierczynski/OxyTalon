@@ -194,6 +194,53 @@ pub(crate) fn endpoint_key(raw: &[u8]) -> String {
     )
 }
 
+/// The project's default pool (`ResourcePool::default`), as it is now: the
+/// budget every job draws from that names no pool, on top of its own limits.
+/// One place that all of them look at, so a default that is set, changed or
+/// taken away while they run is felt at their next request.
+#[derive(Clone, Default)]
+pub(crate) struct Team(Arc<Mutex<Option<Arc<PoolBudget>>>>);
+
+impl Team {
+    fn current(&self) -> Option<Arc<PoolBudget>> {
+        self.0.lock().unwrap_or_else(|p| p.into_inner()).clone()
+    }
+
+    pub(crate) fn set(&self, budget: Option<Arc<PoolBudget>>) {
+        *self.0.lock().unwrap_or_else(|p| p.into_inner()) = budget;
+    }
+
+    /// Whether there is a default pool.
+    pub(crate) fn is_set(&self) -> bool {
+        self.current().is_some()
+    }
+
+    /// Whether `budget` is the default pool's.
+    pub(crate) fn is(&self, budget: &Arc<PoolBudget>) -> bool {
+        self.current().is_some_and(|b| Arc::ptr_eq(&b, budget))
+    }
+
+    /// Running jobs whose own budget is tied to this one.
+    pub(crate) fn jobs(&self) -> u32 {
+        // One Arc is the engine's.
+        (Arc::strong_count(&self.0) as u32).saturating_sub(1)
+    }
+
+    /// Wait for the default pool's pace, if there is a default pool.
+    pub(crate) async fn pace(&self, stopped: &(dyn Fn() -> bool + Sync)) {
+        if let Some(b) = self.current() {
+            b.pace_own("", stopped).await;
+        }
+    }
+}
+
+/// A slot of a budget and, for a job without a pool, one of the default
+/// pool's. Both are free again when it drops.
+pub(crate) struct Slot {
+    _own: GatePermit,
+    _team: Option<GatePermit>,
+}
+
 /// A concurrency and rate budget: how many requests are in flight at once
 /// (the [`Gate`]), the pace to the host and per endpoint (the [`Pacer`]) and
 /// the adaptive control that halves and grows them under throttling. A fuzz
@@ -205,6 +252,9 @@ pub(crate) struct PoolBudget {
     pub(crate) pacer: Mutex<Pacer>,
     pub(crate) adaptive: Mutex<Adaptive>,
     pub(crate) adaptive_on: bool,
+    /// The default pool, which a job's private budget stays under as well.
+    /// `None` for a pool's own budget.
+    team: Option<Team>,
 }
 
 impl PoolBudget {
@@ -213,22 +263,25 @@ impl PoolBudget {
         rate_per_s: f64,
         endpoint_rate: Option<f64>,
         adaptive: bool,
+        team: Option<Team>,
     ) -> Arc<Self> {
         Arc::new(Self {
             gate: Gate::new(concurrency),
             pacer: Mutex::new(Pacer::new(rate_per_s, endpoint_rate)),
             adaptive: Mutex::new(Adaptive::new(concurrency, rate_per_s)),
             adaptive_on: adaptive,
+            team,
         })
     }
 
     /// A private budget sized from a job's own limits.
-    pub(crate) fn from_limits(limits: &JobLimits) -> Arc<Self> {
+    pub(crate) fn from_limits(limits: &JobLimits, team: Team) -> Arc<Self> {
         Self::new(
             limits.concurrency,
             limits.rate_per_s,
             limits.endpoint_rate,
             limits.adaptive,
+            Some(team),
         )
     }
 
@@ -261,8 +314,16 @@ impl PoolBudget {
     /// Take one concurrency slot of the budget, held until the permit drops.
     /// Jobs other than the fuzzer use this in place of their own semaphore, so
     /// every job on one pool competes for the pool's slots.
-    pub(crate) async fn slot(self: &Arc<Self>) -> GatePermit {
-        self.gate.acquire().await
+    pub(crate) async fn slot(self: &Arc<Self>) -> Slot {
+        let own = self.gate.acquire().await;
+        let team = match self.team.as_ref().and_then(Team::current) {
+            Some(b) => Some(b.gate.acquire().await),
+            None => None,
+        };
+        Slot {
+            _own: own,
+            _team: team,
+        }
     }
 
     /// Wait until a request keyed `key` (the target host, say) may be sent,
@@ -273,6 +334,14 @@ impl PoolBudget {
     /// on the pacer. `stopped` ends the wait early, checked at least every
     /// 250 ms so a cancelled job does not wait out a long pause.
     pub(crate) async fn pace(&self, key: &str, stopped: &(dyn Fn() -> bool + Sync)) {
+        self.pace_own(key, stopped).await;
+        if let Some(team) = &self.team {
+            team.pace(stopped).await;
+        }
+    }
+
+    /// The pace of this budget alone.
+    async fn pace_own(&self, key: &str, stopped: &(dyn Fn() -> bool + Sync)) {
         loop {
             if stopped() {
                 return;
@@ -333,7 +402,8 @@ pub(crate) struct Reliability {
 
 impl Reliability {
     pub(crate) fn new(engine: Arc<Engine>, host_key: String, limits: &JobLimits) -> Arc<Self> {
-        Self::with_budget(engine, host_key, limits, PoolBudget::from_limits(limits))
+        let budget = PoolBudget::from_limits(limits, engine.team.clone());
+        Self::with_budget(engine, host_key, limits, budget)
     }
 
     /// Build a job's reliability state over a given budget (a resource pool's
@@ -395,7 +465,11 @@ impl Reliability {
                 }
             }
             if done {
-                return true;
+                let stop = || *ctl.borrow() == Control::Cancel;
+                if let Some(team) = &self.budget.team {
+                    team.pace(&stop).await;
+                }
+                return !stop();
             }
         }
     }

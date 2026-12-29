@@ -25,6 +25,10 @@ pub(crate) enum PoolsCmd {
         /// A note for people.
         #[arg(long, default_value = "")]
         description: String,
+        /// Make it the default: every job that names no pool stays under it,
+        /// on top of its own limits. Takes the place of the default before.
+        #[arg(long)]
+        default: bool,
     },
     /// Change a pool; a pool in use is retuned to its new ceiling at once.
     Edit {
@@ -38,6 +42,9 @@ pub(crate) enum PoolsCmd {
         /// Rename it.
         #[arg(long)]
         rename: Option<String>,
+        /// Make it the default pool, or no longer.
+        #[arg(long, value_name = "on|off", value_parser = crate::listeners::on_off)]
+        default: Option<bool>,
     },
     /// Remove a pool.
     Rm { name: String },
@@ -66,12 +73,17 @@ pub(crate) async fn pools(cmd: PoolsCmd, c: &mut Client, out: &Output) -> Result
             concurrency,
             rate,
             description,
+            default,
         } => {
+            if default {
+                no_default(&mut rows);
+            }
             rows.push(pb::ResourcePool {
                 name,
                 max_concurrency: concurrency,
                 rate_per_s: rate,
                 description,
+                default_pool: default,
             });
             set(c, rows).await?
         }
@@ -81,8 +93,12 @@ pub(crate) async fn pools(cmd: PoolsCmd, c: &mut Client, out: &Output) -> Result
             rate,
             description,
             rename,
+            default,
         } => {
             let i = find(&rows, &name)?;
+            if default == Some(true) {
+                no_default(&mut rows);
+            }
             let r = &mut rows[i];
             if let Some(v) = concurrency {
                 r.max_concurrency = v;
@@ -96,6 +112,9 @@ pub(crate) async fn pools(cmd: PoolsCmd, c: &mut Client, out: &Output) -> Result
             if let Some(v) = rename {
                 r.name = v;
             }
+            if let Some(v) = default {
+                r.default_pool = v;
+            }
             set(c, rows).await?
         }
         PoolsCmd::Rm { name } => {
@@ -106,6 +125,13 @@ pub(crate) async fn pools(cmd: PoolsCmd, c: &mut Client, out: &Output) -> Result
     };
     out.ok(&reply, || text(&reply));
     Ok(())
+}
+
+/// Only one pool is the default, so the one before makes way.
+fn no_default(rows: &mut [pb::ResourcePool]) {
+    for r in rows {
+        r.default_pool = false;
+    }
 }
 
 async fn set(c: &mut Client, pools: Vec<pb::ResourcePool>) -> Result<pb::ResourcePools, Error> {
@@ -136,9 +162,14 @@ fn text(r: &pb::ResourcePools) -> String {
             } else {
                 format!("  — {}", p.description)
             };
+            let default = if p.default_pool {
+                "default for every job without a pool, "
+            } else {
+                ""
+            };
             format!(
-                "{:<16} concurrency {:<4} {:>6}/s  {}{}",
-                p.name, p.max_concurrency, p.rate_per_s, use_, note
+                "{:<16} concurrency {:<4} {:>6}/s  {}{}{}",
+                p.name, p.max_concurrency, p.rate_per_s, default, use_, note
             )
         })
         .collect::<Vec<_>>()

@@ -651,6 +651,9 @@ impl Sender<'_> {
                 _ = cancelled(ctl.clone()) => return Err("cancelled".into()),
             }
         }
+        if !self.engine.team_turn(ctl).await {
+            return Err("cancelled".into());
+        }
         self.last = Instant::now();
         let mut opts = self.opts.clone();
         if let Some(t) = timeout {

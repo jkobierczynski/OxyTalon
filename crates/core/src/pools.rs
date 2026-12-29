@@ -6,7 +6,16 @@
 //! shared budget ([`crate::fuzz_run::PoolBudget`]) instead of its own
 //! `limits.concurrency` and `limits.rate_per_s`, so every job on the pool
 //! competes for the same slots and the same rate. A job that names no pool
-//! keeps a private budget of its own (a pool of one), exactly as before.
+//! keeps a private budget of its own (a pool of one).
+//!
+//! One pool can be the **default** (`default`): what every job that names no
+//! pool stays under together, so several people testing at once do not send
+//! several times the rate that was agreed. It is a limit on top of a job's
+//! own: a job that asked for less keeps its lower rate. The rate holds for
+//! every tool that runs as a job, for workflows and for access checks; the slots only for the
+//! tools that send several requests at once. Not under it: races (sent
+//! together by design), requests sent by hand, and what a session profile
+//! sends besides (macros, checks, tokens).
 //!
 //! Pools are the project setting `resource.pools` (absent = no pools).
 //! Changing the table is person-only and audited (`resource.pools.set`); a
@@ -24,9 +33,10 @@ use std::sync::Arc;
 
 use oxytalon_model::{Error, Origin};
 use serde::{Deserialize, Serialize};
+use tokio::sync::watch;
 
 use crate::fuzz_run::{PoolBudget, Reliability};
-use crate::jobs::{JobLimits, MAX_CONCURRENCY, MAX_RATE};
+use crate::jobs::{Control, JobLimits, MAX_CONCURRENCY, MAX_RATE};
 use crate::{Engine, EventKind};
 
 pub(crate) const SETTING: &str = "resource.pools";
@@ -47,6 +57,9 @@ pub struct ResourcePool {
     /// A note for people (never used for scheduling).
     #[serde(default)]
     pub description: String,
+    /// Jobs that name no pool stay under this one. At most one pool has it.
+    #[serde(default)]
+    pub default: bool,
 }
 
 /// A pool and, when one or more jobs are running on it, a read of its live
@@ -105,6 +118,14 @@ pub(crate) fn check(list: &[ResourcePool]) -> Result<(), Error> {
         if list[..i].iter().any(|o| o.name == p.name) {
             return Err(Error::invalid(format!("pool {} is named twice", p.name)));
         }
+        if p.default
+            && let Some(o) = list[..i].iter().find(|o| o.default)
+        {
+            return Err(Error::invalid(format!(
+                "pools {} and {} are both the default; only one can be",
+                o.name, p.name
+            )));
+        }
     }
     Ok(())
 }
@@ -138,8 +159,14 @@ impl Engine {
                 let (in_flight, concurrency, rate_per_s, jobs) = match live.get(&pool.name) {
                     Some(b) => {
                         let s = b.snapshot();
-                        // One Arc is the map's; the rest are running jobs.
+                        // One Arc is the map's, and the default pool has one
+                        // more; the rest are running jobs.
                         let jobs = (Arc::strong_count(b) as u32).saturating_sub(1);
+                        let jobs = if self.team.is(b) {
+                            jobs.saturating_sub(1) + self.team.jobs()
+                        } else {
+                            jobs
+                        };
                         (s.in_flight, s.concurrency, s.rate_per_s, jobs)
                     }
                     None => (0, pool.max_concurrency, pool.rate_per_s, 0),
@@ -184,8 +211,43 @@ impl Engine {
                 None => false,
             });
         }
+        self.use_default_pool(&list);
         self.publish(actor, EventKind::ResourcePoolsChanged);
         self.resource_pools()
+    }
+
+    /// Take up the saved default pool when the project opens.
+    pub(crate) fn load_default_pool(&self) -> Result<(), Error> {
+        self.use_default_pool(&self.saved_pools()?);
+        Ok(())
+    }
+
+    /// Put jobs without a pool, the running ones too, under the default pool
+    /// of `list`, or under none.
+    fn use_default_pool(&self, list: &[ResourcePool]) {
+        self.team.set(
+            list.iter()
+                .find(|p| p.default)
+                .map(|p| self.shared_budget(p)),
+        );
+    }
+
+    /// Wait until the default pool lets one more request go, for jobs that
+    /// keep their own rate. `false` when the job was cancelled meanwhile.
+    pub(crate) async fn team_turn(&self, ctl: &watch::Receiver<Control>) -> bool {
+        let stop = || *ctl.borrow() == Control::Cancel;
+        self.team.pace(&stop).await;
+        !stop()
+    }
+
+    /// The live budget of a saved pool, made on first use.
+    fn shared_budget(&self, cfg: &ResourcePool) -> Arc<PoolBudget> {
+        let mut live = self.pool_budgets.lock().unwrap_or_else(|p| p.into_inner());
+        live.entry(cfg.name.clone())
+            .or_insert_with(|| {
+                PoolBudget::new(cfg.max_concurrency, cfg.rate_per_s, None, true, None)
+            })
+            .clone()
     }
 
     /// The shared budget for a named pool (created from its configuration on
@@ -194,12 +256,9 @@ impl Engine {
     /// deleted after it started still runs, unpooled.
     fn pool_budget_for(&self, name: &str, limits: &JobLimits) -> Arc<PoolBudget> {
         let Ok(cfg) = self.pool(name) else {
-            return PoolBudget::from_limits(limits);
+            return PoolBudget::from_limits(limits, self.team.clone());
         };
-        let mut live = self.pool_budgets.lock().unwrap_or_else(|p| p.into_inner());
-        live.entry(cfg.name.clone())
-            .or_insert_with(|| PoolBudget::new(cfg.max_concurrency, cfg.rate_per_s, None, true))
-            .clone()
+        self.shared_budget(&cfg)
     }
 
     /// The concurrency and rate budget for a job that is not the fuzzer: the
@@ -219,13 +278,15 @@ impl Engine {
         if let Some(name) = pool
             && let Ok(cfg) = self.pool(name)
         {
-            let mut live = self.pool_budgets.lock().unwrap_or_else(|p| p.into_inner());
-            return live
-                .entry(cfg.name.clone())
-                .or_insert_with(|| PoolBudget::new(cfg.max_concurrency, cfg.rate_per_s, None, true))
-                .clone();
+            return self.shared_budget(&cfg);
         }
-        PoolBudget::new(concurrency.max(1), rate_per_s, None, false)
+        PoolBudget::new(
+            concurrency.max(1),
+            rate_per_s,
+            None,
+            false,
+            Some(self.team.clone()),
+        )
     }
 
     /// A fuzz job's reliability state over the right budget: a shared pool's
@@ -256,6 +317,7 @@ mod tests {
             max_concurrency: c,
             rate_per_s: rate,
             description: String::new(),
+            default: false,
         }
     }
 
@@ -271,6 +333,14 @@ mod tests {
         assert!(check(&[p(&"x".repeat(MAX_NAME + 1), 1, 1.0)]).is_err());
         // Duplicates.
         assert!(check(&[p("dup", 1, 1.0), p("dup", 2, 1.0)]).is_err());
+        // One default at most.
+        let default = |name| ResourcePool {
+            default: true,
+            ..p(name, 1, 1.0)
+        };
+        assert!(check(&[default("a"), p("b", 1, 1.0)]).is_ok());
+        let e = check(&[default("a"), p("b", 1, 1.0), default("c")]).unwrap_err();
+        assert!(e.to_string().contains("pools a and c"), "{e}");
         // Concurrency bounds.
         assert!(check(&[p("z", 0, 1.0)]).is_err());
         assert!(check(&[p("z", MAX_CONCURRENCY + 1, 1.0)]).is_err());

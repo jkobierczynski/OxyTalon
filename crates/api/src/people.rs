@@ -588,6 +588,36 @@ mod tests {
             let r = tom.approve(by(&format!("agent:{call}"), r)).await;
             assert_eq!(code(r), Some(ErrorCode::PermissionDenied));
         }
+        // Who may not decide on what it asks for is told so before they try,
+        // and is right to believe it.
+        let made = tom.save_note(note("held")).await.unwrap().into_inner();
+        let made: serde_json::Value = serde_json::from_str(&made.json).unwrap();
+        let id = made["id"].as_i64().unwrap();
+        let delete = pb::NotesJsonRequest {
+            json: format!(r#"{{"id":{id}}}"#),
+        };
+        let r = tom.delete_note(by("agent:claude", delete)).await;
+        assert_eq!(code(r), Some(ErrorCode::PendingApproval));
+        for (name, role, may) in [
+            ("tom", Role::Tester, true),
+            ("tina", Role::Tester, false),
+            ("vera", Role::Viewer, false),
+            ("lea", Role::Lead, true),
+        ] {
+            let mut c = lab.open(name, role).await.client;
+            let all = pb::ListApprovalsRequest { pending_only: true };
+            let l = c.list_approvals(all).await.unwrap().into_inner();
+            let [a] = &l.approvals[..] else {
+                panic!("{l:?}")
+            };
+            assert_eq!(a.not_yours.is_none(), may, "{name}: {a:?}");
+            let one = c.get_approval(pb::GetApprovalRequest { id: a.id }).await;
+            assert_eq!(one.unwrap().into_inner().not_yours, a.not_yours);
+            if !may {
+                let r = c.approve(pb::ApproveRequest { id: a.id }).await;
+                assert_eq!(code(r), Some(ErrorCode::PermissionDenied), "{name}");
+            }
+        }
         // The kill switch stops it, not its person.
         lab.engine.stop_agents(&owner, "enough").unwrap();
         let r = tom.save_note(by("agent:claude", note("c"))).await;

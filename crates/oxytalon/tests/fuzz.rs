@@ -151,6 +151,31 @@ async fn fuzz_and_race_from_the_cli() {
     assert_eq!(v["data"]["total"], 2);
     assert!(received.lock().unwrap().is_empty());
 
+    // One pool at most is what every job uses that names none.
+    for (args, default) in [
+        (&["add", "team", "--default"][..], Some("team")),
+        (&["add", "slow", "--default"], Some("slow")),
+        (&["edit", "slow", "--default", "off"], None),
+        (&["edit", "team", "--default", "on"], Some("team")),
+        (&["rm", "team"], None),
+    ] {
+        let (code, v) = blocking({
+            let pp = pp.clone();
+            let args: Vec<_> = ["pools"].iter().chain(args).copied().collect();
+            move || oxy(&pp, &args)
+        })
+        .await;
+        assert_eq!(code, 0, "{args:?}: {v}");
+        let pools = v["data"]["pools"].as_array().unwrap();
+        let defaults: Vec<_> = pools
+            .iter()
+            .map(|p| &p["pool"])
+            .filter(|p| p["default_pool"] == true)
+            .filter_map(|p| p["name"].as_str())
+            .collect();
+        assert_eq!(defaults, Vec::from_iter(default), "{args:?}: {v}");
+    }
+
     // A real run, waited for: file payloads, URL-encoded, a baseline.
     let (code, v) = blocking({
         let (pp, req, w, u) = (pp.clone(), req.clone(), w.clone(), u.clone());

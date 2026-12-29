@@ -11,21 +11,25 @@ use oxytalon_api::remote::RemoteUrl;
 
 use super::extensions::{Pending, answer};
 use super::secrets::confirm_button;
+use super::team::{ONLY_LEADS, people};
 use super::{App, GREEN, RED};
 use crate::client::{AccountCall, Endpoint};
 
 #[derive(Default)]
 pub struct AccountsUi {
-    /// As last listed.
-    list: Option<Vec<pb::Account>>,
+    /// As last listed, people and agents.
+    pub(super) list: Option<Vec<pb::Account>>,
     listing: Pending<Vec<pb::Account>>,
     changing: Pending<pb::Account>,
     /// What the last change did, or why it or the list failed.
-    note: Option<Result<String, String>>,
+    pub(super) note: Option<Result<String, String>>,
     /// The account whose Remove was clicked once.
-    confirm: Option<String>,
+    pub(super) confirm: Option<String>,
+    pub(super) team: super::team::TeamForm,
     account: String,
     name: String,
+    /// Who a new agent works for; empty: the project.
+    person: String,
     /// The account whose hosts are shown, by id, and the host typed.
     open: Option<String>,
     host: String,
@@ -61,7 +65,7 @@ fn setup_command(endpoint: &Endpoint, account: &str) -> String {
 }
 
 /// What an account's row says about its entrance.
-fn state(a: &pb::Account) -> (String, egui::Color32) {
+pub(super) fn state(a: &pb::Account) -> (String, egui::Color32) {
     if !a.problem.is_empty() {
         return (format!("no entrance: {}", a.problem), RED);
     }
@@ -73,11 +77,9 @@ fn state(a: &pb::Account) -> (String, egui::Color32) {
 }
 
 impl App {
-    pub(super) fn accounts_section(&mut self, ui: &mut egui::Ui) {
-        let endpoint = self.project.clone();
-        let local = endpoint
-            .as_ref()
-            .is_none_or(|e| e.local_project().is_some());
+    /// Take in what was listed and changed. The Team section and the one for
+    /// agents show the same list.
+    pub(super) fn poll_accounts(&mut self) {
         let s = &mut self.accounts;
         if let Some(r) = answer(&mut s.listing) {
             match r {
@@ -91,6 +93,9 @@ impl App {
         if let Some(r) = answer(&mut s.changing) {
             if r.is_ok() {
                 s.host.clear();
+                s.account.clear();
+                s.name.clear();
+                s.team = Default::default();
             }
             s.note = Some(r.map(|a| format!("Saved: {}", a.account)));
             s.list = None;
@@ -98,6 +103,23 @@ impl App {
         if s.list.is_none() && s.listing.is_none() {
             s.listing = Some(self.backend.list_accounts());
         }
+    }
+
+    pub(super) fn change_accounts(&mut self, call: Option<AccountCall>) {
+        if let Some(call) = call.filter(|_| self.accounts.changing.is_none()) {
+            self.accounts.note = None;
+            self.accounts.changing = Some(self.backend.change_account(call));
+        }
+    }
+
+    pub(super) fn accounts_section(&mut self, ui: &mut egui::Ui) {
+        self.poll_accounts();
+        let leads = self.me().leads();
+        let endpoint = self.project.clone();
+        let local = endpoint
+            .as_ref()
+            .is_none_or(|e| e.local_project().is_some());
+        let s = &mut self.accounts;
         ui.heading("Accounts for AI agents");
         ui.label(
             RichText::new(
@@ -137,57 +159,81 @@ impl App {
                     .desired_width(crate::panes::z(120.0)),
             )
             .on_hover_text("Its name in flows, approvals and the audit log");
-            let typed = !s.account.trim().is_empty();
+            if let Some(list) = s.list.as_deref().filter(|l| people(l).next().is_some()) {
+                ui.label("Works for");
+                person_picker(ui, "agent-new-person", &mut s.person, list, true);
+            }
+            let typed = !s.account.trim().is_empty() && leads;
             if ui
                 .add_enabled(typed, egui::Button::new("Allow"))
                 .on_hover_text(
                     "Let an account that exists use this project. Setup does this too, and checks \
                      what the account can reach.",
                 )
+                .on_disabled_hover_text(if leads { "Name an account" } else { ONLY_LEADS })
                 .clicked()
             {
                 call = Some(AccountCall::Allow {
                     account: s.account.trim().into(),
                     name: s.name.trim().into(),
+                    role: "agent".into(),
+                    person: s.person.clone(),
                 });
             }
             if ui.button("Refresh").clicked() {
                 s.list = None;
                 s.note = None;
             }
-            match &s.note {
-                Some(Ok(t)) => ui.label(t),
-                Some(Err(e)) => ui.label(RichText::new(e).color(RED)),
-                None => ui.label(""),
-            };
         });
         match s.list.as_deref() {
             None => {
                 ui.label(RichText::new("Listing…").weak());
             }
-            Some([]) => {
-                ui.label(RichText::new("No other account may use this project.").weak());
+            Some(list) if !list.iter().any(is_agent) => {
+                ui.label(RichText::new("No agent has an account of its own here.").weak());
             }
             Some(list) => {
                 egui::Grid::new("agent-accounts")
                     .striped(true)
-                    .num_columns(6)
+                    .num_columns(7)
                     .spacing([16.0, 4.0])
                     .show(ui, |ui| {
-                        for h in ["Account", "Name", "State", "May reach", "Start", ""] {
+                        for h in [
+                            "Account",
+                            "Name",
+                            "Works for",
+                            "State",
+                            "May reach",
+                            "Start",
+                            "",
+                        ] {
                             ui.label(RichText::new(h).strong());
                         }
                         ui.end_row();
-                        for a in list {
+                        for a in list.iter().filter(|a| is_agent(a)) {
                             ui.label(&a.account).on_hover_text(&a.id);
-                            let agent = a.role == "agent";
-                            ui.label(match agent {
-                                true if !a.person.is_empty() => {
-                                    format!("agent:{}/{}", a.person, a.name)
-                                }
-                                true => format!("agent:{}", a.name),
-                                false => format!("{} ({})", a.name, a.role),
+                            ui.label(match a.person.as_str() {
+                                "" => format!("agent:{}", a.name),
+                                person => format!("agent:{person}/{}", a.name),
                             });
+                            let mut person = a.person.clone();
+                            ui.add_enabled_ui(leads, |ui| {
+                                person_picker(
+                                    ui,
+                                    ("agent-person", &a.id),
+                                    &mut person,
+                                    list,
+                                    a.person.is_empty(),
+                                );
+                            });
+                            if person != a.person {
+                                call = Some(AccountCall::Allow {
+                                    account: a.account.clone(),
+                                    name: a.name.clone(),
+                                    role: "agent".into(),
+                                    person,
+                                });
+                            }
                             let (text, color) = state(a);
                             ui.label(RichText::new(text).color(color));
                             let shown = s.open.as_ref() == Some(&a.id);
@@ -196,18 +242,18 @@ impl App {
                                 1 => a.hosts[0].clone(),
                                 n => format!("{n} hosts…"),
                             };
-                            // A person has a network of their own.
                             let hosts = egui::Button::new(hosts).selected(shown);
-                            if !agent {
-                                ui.label("");
-                            } else if ui.add(hosts).clicked() {
+                            if ui.add(hosts).clicked() {
                                 s.open = (!shown).then(|| a.id.clone());
                                 s.host.clear();
                             }
                             ui.horizontal(|ui| copies(ui, a, endpoint.as_ref()));
-                            if confirm_button(ui, &mut s.confirm, &a.id, "Remove", "Shut it out?") {
-                                call = Some(AccountCall::Remove(a.id.clone()));
-                            }
+                            ui.add_enabled_ui(leads, |ui| {
+                                let c = &mut s.confirm;
+                                if confirm_button(ui, c, &a.id, "Remove", "Shut it out?") {
+                                    call = Some(AccountCall::Remove(a.id.clone()));
+                                }
+                            });
                             ui.end_row();
                         }
                     });
@@ -222,15 +268,50 @@ impl App {
                 }
             }
         }
-        if let Some(call) = call.filter(|_| s.changing.is_none()) {
-            s.note = None;
-            s.changing = Some(self.backend.change_account(call));
-        }
+        self.change_accounts(call);
     }
 }
 
-/// What to give the agent: how it is started and configured.
-fn copies(ui: &mut egui::Ui, a: &pb::Account, endpoint: Option<&Endpoint>) {
+fn is_agent(a: &pb::Account) -> bool {
+    a.role == "agent"
+}
+
+/// Who an agent works for: somebody of the list or, where `project` allows
+/// it, nobody in particular. An agent that has a person keeps one, so that
+/// what it may do never grows by a slip.
+fn person_picker(
+    ui: &mut egui::Ui,
+    id: impl egui::AsIdSalt,
+    person: &mut String,
+    list: &[pb::Account],
+    project: bool,
+) {
+    let text = match person.as_str() {
+        "" => "the project",
+        p => p,
+    }
+    .to_string();
+    egui::ComboBox::from_id_salt(id)
+        .selected_text(text)
+        .width(crate::panes::z(100.0))
+        .show_ui(ui, |ui| {
+            if project {
+                ui.selectable_value(person, String::new(), "the project")
+                    .on_hover_text("A lead decides on what it asks for");
+            }
+            for a in people(list) {
+                ui.selectable_value(person, a.name.clone(), &a.name)
+                    .on_hover_text(format!(
+                        "It may do what {} may as a {}, and {} decides on what it asks for",
+                        a.name, a.role, a.name
+                    ));
+            }
+        });
+}
+
+/// What to give somebody: the address they open, or how their agent is
+/// started and configured.
+pub(super) fn copies(ui: &mut egui::Ui, a: &pb::Account, endpoint: Option<&Endpoint>) {
     let server = endpoint.and_then(Endpoint::remote_project).map(|r| &r.url);
     let local = server.is_none();
     if a.address.is_empty() {

@@ -443,6 +443,11 @@ async fn run_upload(
                     _ = cancelled(ctl.clone()) => { was_cancelled = true; stop_all = true; break; }
                 }
             }
+            if !engine.team_turn(&ctl).await {
+                was_cancelled = true;
+                stop_all = true;
+                break;
+            }
             last_send = Instant::now();
 
             let result = match &session {

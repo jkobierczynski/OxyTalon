@@ -434,6 +434,10 @@ async fn run(
                 _ = cancelled(ctl.clone()) => { was_cancelled = true; break; }
             }
         }
+        if !engine.team_turn(&ctl).await {
+            was_cancelled = true;
+            break;
+        }
         last_send = Instant::now();
 
         let url = format!("{}{}", spec.base, pt.path);

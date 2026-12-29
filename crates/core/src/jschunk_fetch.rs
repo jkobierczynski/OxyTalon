@@ -782,6 +782,10 @@ async fn run_js_chunk_fetch(
                     _ = cancelled(ctl.clone()) => { was_cancelled = true; break; }
                 }
             }
+            if !engine.team_turn(&ctl).await {
+                was_cancelled = true;
+                break;
+            }
             last_send = Instant::now();
             fetch.one(&target, &mut counts, &mut fetched).await
         };

@@ -579,13 +579,20 @@ impl Stage for Gate {
             *next = at + g.interval;
             at - now
         };
-        if wait.is_zero() {
+        let team = g
+            .engine
+            .upgrade()
+            .map(|e| e.team.clone())
+            .unwrap_or_default();
+        let shared = self.0.clone();
+        if wait.is_zero() && !team.is_set() {
             return Box::pin(async move { verdict });
         }
         Box::pin(async move {
             Verdict {
                 outcome: StageOutcome::Hold(Box::pin(async move {
                     tokio::time::sleep(wait).await;
+                    team.pace(&|| shared.stopped.load(Ordering::SeqCst)).await;
                     verdict
                 })),
                 event: None,

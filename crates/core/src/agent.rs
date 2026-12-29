@@ -1272,6 +1272,16 @@ impl Engine {
         Ok(())
     }
 
+    /// Why `actor` may not decide on `approval`, for clients to show before
+    /// somebody tries. `None` for who may, and for callers this is no question
+    /// for: agents, and a person who still has to give the passphrase.
+    pub fn not_theirs(actor: &Origin, approval: &Approval) -> Option<String> {
+        actor.role()?;
+        Self::may_decide(actor, approval, "decide on actions")
+            .err()
+            .map(|e| e.message)
+    }
+
     /// Whether `actor` may decide on `approval`: a lead on every one, a
     /// tester on those of their own agents.
     fn may_decide(actor: &Origin, approval: &Approval, what: &str) -> Result<(), Error> {

@@ -266,6 +266,11 @@ pub enum AccountCall {
         account: String,
         /// Empty: the account's.
         name: String,
+        /// `agent`, or a person's: `viewer`, `tester`, `lead`.
+        role: String,
+        /// For an agent: the name of who it works for; empty leaves it as it
+        /// is.
+        person: String,
     },
     Remove(String),
     Hosts {
@@ -2579,13 +2584,17 @@ impl Backend {
     pub fn change_account(&self, call: AccountCall) -> Receiver<Result<pb::Account, String>> {
         self.polled(move |mut c| async move {
             let reply = match call {
-                AccountCall::Allow { account, name } => {
-                    let role = "agent".into();
+                AccountCall::Allow {
+                    account,
+                    name,
+                    role,
+                    person,
+                } => {
                     let r = pb::AllowAccountRequest {
                         account,
                         name,
                         role,
-                        ..Default::default()
+                        person,
                     };
                     c.allow_account(r).await?
                 }
