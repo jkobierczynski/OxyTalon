@@ -156,7 +156,7 @@ oxytalon upload results                                           <span class="c
 <p><strong>In the lab.</strong> DVWA's upload page (<code>/dvwa/vulnerabilities/upload/</code>) on <em>low</em> accepts anything: capture one upload and scan that flow. In the desktop, use <strong>Upload scan…</strong> on the flow in History or on a Site map node, or the <strong>Upload</strong> view. Agents use <code>upload_scan_start</code>, with approval. Remember to remove the files from a real target afterwards; each one is in History.</p>
 
 <h2 id="passive">13. Passive checks</h2>
-<p><strong>64 checks</strong> look at every stored flow and send nothing. 58 of them are ports of ZAP passive scan rules (almost all of the <code>pscanrules</code> add-on, most of <code>pscanrulesBeta</code>, and the Retire.js vulnerable-library check), with ZAP's data files embedded. They cover:</p>
+<p><strong>71 checks</strong> look at every stored flow and send nothing. 58 of them are ports of ZAP passive scan rules (almost all of the <code>pscanrules</code> add-on, most of <code>pscanrulesBeta</code>, and the Retire.js vulnerable-library check), with ZAP's data files embedded. They cover:</p>
 <ul>
 <li>security headers (HSTS, CSP, X-Content-Type-Options, clickjacking, Permissions-Policy, site isolation) and CORS;</li>
 <li>cookie flags and scope; session ids in URLs; sensitive data in URLs and Referer headers;</li>
@@ -164,7 +164,7 @@ oxytalon upload results                                           <span class="c
 <li>error and debug pages, stack traces, source code, comments, PII, hashes, timestamps, ViewState and Java serialisation;</li>
 <li>charsets and content types, mixed content, insecure forms, missing CSRF tokens, reflected parameters, reverse tabnabbing.</li>
 </ul>
-<p>OxyTalon adds its own: <code>referrer-policy</code>, <code>stack-trace</code>, <code>debug-page</code>, <code>secret-in-response</code> (private keys and API key formats), <code>jwt-in-response</code> and <code>cacheable-credentials</code>. Findings keep ZAP's alert id, CWE, WASC and references.</p>
+<p>OxyTalon adds its own: <code>referrer-policy</code>, <code>stack-trace</code>, <code>debug-page</code>, <code>secret-in-response</code> (private keys and API key formats), <code>jwt-in-response</code>, <code>db-connection-string</code>, <code>cacheable-credentials</code>, <code>password-autocomplete</code>, <code>password-field-cleartext</code>, <code>duplicate-set-cookie</code>, <code>content-type-mismatch</code>, <code>wsdl-file</code> and <code>ai-instructions</code> (text aimed at AI agents). Findings keep ZAP's alert id, CWE, WASC and references.</p>
 <pre>oxytalon checks list                     <span class="c"># every check, its ZAP rule, enabled or not</span>
 oxytalon checks show csp                 <span class="c"># what one check looks at</span>
 oxytalon checks disable vulnerable-js-library   <span class="c"># per project; enable to turn back on</span>
