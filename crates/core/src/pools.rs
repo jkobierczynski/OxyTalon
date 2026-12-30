@@ -266,9 +266,9 @@ impl Engine {
     /// from the job's own `concurrency` and `rate_per_s` otherwise (a pool of
     /// one, exactly as before). A `pool` that is not saved falls back to the
     /// private budget too, so a job whose pool was deleted after it started
-    /// still runs, unpooled. Unlike the fuzzer, these jobs do not drive the
-    /// adaptive controller; a shared pool's one is still driven by any fuzz
-    /// job on the same pool, which the scanners then feel through the gate.
+    /// still runs, unpooled. The active scanner slows the budget down when a
+    /// target limits its rate; the other jobs only feel what a job on the
+    /// same pool did to it.
     pub(crate) fn job_budget(
         &self,
         pool: Option<&str>,
@@ -284,7 +284,7 @@ impl Engine {
             concurrency.max(1),
             rate_per_s,
             None,
-            false,
+            true,
             Some(self.team.clone()),
         )
     }
