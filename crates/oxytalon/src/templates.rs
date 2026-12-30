@@ -128,6 +128,11 @@ pub(crate) enum TemplatesCmd {
         /// (oxytalon pools). Omit to keep the scan's own budget.
         #[arg(long, value_name = "NAME")]
         pool: Option<String>,
+        /// Run every template request through this session profile (its
+        /// cookie jar, injection rules and credential, and its due macros),
+        /// so templates run authenticated.
+        #[arg(long = "session-profile", value_name = "NAME")]
+        session_profile: Option<String>,
     },
     /// A scan's state and progress.
     Status {
@@ -435,6 +440,7 @@ pub(crate) async fn templates(
             wait: wait_for,
             verify,
             pool,
+            session_profile,
         } => {
             let req = pb::StartTemplateScanRequest {
                 dirs: absolute(&templates)?,
@@ -455,6 +461,7 @@ pub(crate) async fn templates(
                 dry_run,
                 verification: verify,
                 pool: pool.unwrap_or_default(),
+                session_profile,
             };
             let mut j = c.start_template_scan(req).await.map_err(st)?.into_inner();
             if dry_run {

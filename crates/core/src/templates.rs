@@ -156,6 +156,10 @@ pub struct TemplateScanSpec {
     /// A resource pool to draw concurrency and rate from, shared with every
     /// other job on it; `None` uses the scan's own `limits`.
     pub pool: Option<String>,
+    /// When set, every template request goes through this session profile
+    /// (its cookie jar, injection rules and credential, and its due macros),
+    /// so templates run authenticated.
+    pub session: Option<crate::session::SessionSel>,
 }
 
 /// What a scan will run.
@@ -724,6 +728,11 @@ impl Engine {
         spec: TemplateScanSpec,
     ) -> Result<JobRecord, Error> {
         let plan = self.plan_template_scan(&spec).await?;
+        let session = spec
+            .session
+            .as_ref()
+            .map(|s| self.session_use(s))
+            .transpose()?;
         let listing = plan_listing(&plan);
         let args = serde_json::json!({
             "targets": plan.targets.iter().take(50).collect::<Vec<_>>(),
@@ -736,6 +745,7 @@ impl Engine {
             "planned": plan.planned,
             "limits": plan.limits,
             "templates_sha256": sha256_hex(&listing),
+            "session": spec.session.as_ref().map(|s| &s.profile),
         });
         let job = self.store().create_job(
             actor,
@@ -748,11 +758,12 @@ impl Engine {
             &args,
         )?;
         let (live, rx) = self.register_job(job.id, actor);
+        crate::session::use_for_job(&session, job.id);
         self.publish_job(&job.actor, job.id, "template_scan", &progress_of(&job));
         let engine = self.clone();
         let id = job.id;
         tokio::spawn(async move {
-            run_scan(engine, id, plan, live, rx).await;
+            run_scan(engine, id, plan, session, live, rx).await;
         });
         Ok(job)
     }
@@ -1014,6 +1025,8 @@ struct Shared {
     verify_max: u64,
     /// What stood in front of the targets.
     waf: WafState,
+    /// When set, every request goes through this session profile.
+    session: Option<Arc<crate::session::SessionUse>>,
 }
 
 /// What a request belongs to.
@@ -1133,11 +1146,26 @@ impl Shared {
                 "note": verify,
             }));
         }
+        // With a session profile the request carries its cookies, injection
+        // rules and credential, and the profile's due macros run (once); the
+        // macro steps come back as `links` to associate with the flow.
+        let send = async {
+            match &self.session {
+                Some(u) => self
+                    .engine
+                    .session_send(u, &opts.origin, &target, &req.bytes, &opts, true)
+                    .await
+                    .map(|s| (s.sent, s.links)),
+                None => oxytalon_replay::send(self.engine.connector(), &target, &req.bytes, &opts)
+                    .await
+                    .map(|s| (s, Vec::new())),
+            }
+        };
         let sent = tokio::select! {
-            r = oxytalon_replay::send(self.engine.connector(), &target, &req.bytes, &opts) => r,
+            r = send => r,
             _ = cancelled(self.ctl.clone()) => return Err(SendError::Stopped),
         };
-        let sent = match sent {
+        let (sent, links) = match sent {
             Ok(s) => s,
             Err(e) => {
                 // Not sendable (cannot happen for HTTP/1.1, which is sent as written).
@@ -1174,7 +1202,7 @@ impl Shared {
                     actor: &self.actor,
                     target: &target,
                     opts: &self.opts,
-                    session: None,
+                    session: self.session.as_deref(),
                     budget: &self.budget,
                     spend: &spend,
                     stop: &stop,
@@ -1186,6 +1214,11 @@ impl Shared {
         };
         if let Judged::Lost(why) = &judged {
             result.error = Some(why.clone());
+        }
+        if !links.is_empty() {
+            // Macro flows are already recorded; associate them with this scan
+            // (they back no single template request).
+            let _ = self.engine.link_session(&links, None);
         }
         let r = match verify {
             None => record(&self.engine, sent, result, &[], None).await,
@@ -1449,6 +1482,7 @@ async fn run_scan(
     engine: Arc<Engine>,
     id: i64,
     plan: Arc<TemplatePlan>,
+    session: Option<Arc<crate::session::SessionUse>>,
     live: Arc<LiveJob>,
     mut ctl: watch::Receiver<Control>,
 ) {
@@ -1489,6 +1523,7 @@ async fn run_scan(
         verify_used: AtomicU64::new(0),
         verify_max: plan.verify_budget,
         waf: WafState::default(),
+        session,
     });
     let matches: Arc<Mutex<Vec<MatchSummary>>> = Arc::default();
     let counts: Arc<Mutex<(u64, u64)>> = Arc::default(); // (matches, runs done)

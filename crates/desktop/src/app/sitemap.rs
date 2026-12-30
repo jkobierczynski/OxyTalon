@@ -85,6 +85,8 @@ pub struct TemplateDialog {
     /// Index into [`super::active::VERIFICATION`].
     verification: usize,
     pool: String,
+    /// Session profile name (empty = none): templates run authenticated.
+    session_profile: String,
     busy: bool,
     plan: Option<Result<pb::Job, String>>,
 }
@@ -109,6 +111,7 @@ impl TemplateDialog {
             max_requests: 10_000,
             verification: 1,
             pool: String::new(),
+            session_profile: String::new(),
             busy: false,
             plan: None,
         }
@@ -168,6 +171,8 @@ impl TemplateDialog {
             dry_run,
             verification: super::active::VERIFICATION[self.verification].into(),
             pool: self.pool.trim().to_string(),
+            session_profile: Some(self.session_profile.trim().to_string())
+                .filter(|s| !s.is_empty()),
         }
     }
 }
@@ -599,6 +604,13 @@ impl App {
                     ui.end_row();
                     ui.label("Resource pool");
                     super::pools::pool_picker(ui, "templates-pool", &mut d.pool, &pool_names);
+                    ui.end_row();
+                    ui.label("Session profile");
+                    ui.add(
+                        egui::TextEdit::singleline(&mut d.session_profile)
+                            .desired_width(crate::panes::z(260.0))
+                            .hint_text("optional: scan authenticated"),
+                    );
                     ui.end_row();
                 });
             if !d.include_tags.trim().is_empty() {

@@ -4995,6 +4995,9 @@ message StartTemplateScanRequest {
   // Draw concurrency and rate from this named resource pool, shared with every
   // other job on it; empty uses the scan's own limits.
   string pool = 7;
+  // Run every template request through this session profile (its cookie jar,
+  // injection rules and credential, and its due macros); empty means none.
+  optional string session_profile = 8;
 }
 message GetTemplateSettingsRequest {}
 message SetTemplateSettingsRequest {

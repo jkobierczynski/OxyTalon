@@ -386,6 +386,7 @@ async fn template(front: Front, tags: &str, request: &str) -> Scanned {
         resolved: None,
         verification: VerifyLevel::Standard,
         pool: None,
+        session: None,
     };
     let job = engine.start_template_scan(&me(), spec).await.unwrap();
     let job = wait_done(&engine, job.id).await;
