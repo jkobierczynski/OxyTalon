@@ -564,6 +564,15 @@ impl Pacer {
         })
     }
 
+    /// Whether `key` is paused now: what is refused meanwhile was sent before
+    /// the pause.
+    pub fn is_paused(&self, key: &str, now: Instant) -> bool {
+        self.lanes
+            .get(key)
+            .and_then(|l| l.until)
+            .is_some_and(|u| now < u)
+    }
+
     /// A throttled answer from `key`: pause it for `wait`. The host as a
     /// whole is paused when a WAF answered, or when [`HOST_ENDPOINTS`]
     /// endpoints were throttled within [`HOST_WINDOW`].

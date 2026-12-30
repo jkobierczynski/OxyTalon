@@ -340,12 +340,19 @@ impl PoolBudget {
     }
 
     /// A request was throttled: hold the next ones to `key` back for `wait`
-    /// and halve the concurrency and rate. Says whether they went down.
+    /// and halve the concurrency and rate, once for all the requests that
+    /// were under way together. Says whether they went down.
     pub(crate) fn slow_down(&self, key: &str, wait: Duration) -> bool {
-        self.pacer
-            .lock()
-            .unwrap_or_else(|p| p.into_inner())
-            .throttled(key, false, wait, Instant::now());
+        let same_burst = {
+            let mut p = self.pacer.lock().unwrap_or_else(|p| p.into_inner());
+            let now = Instant::now();
+            let paused = p.is_paused(key, now);
+            p.throttled(key, false, wait, now);
+            paused
+        };
+        if same_burst {
+            return false;
+        }
         self.adapt(|a| {
             let before = (a.concurrency(), a.rate());
             a.throttled();

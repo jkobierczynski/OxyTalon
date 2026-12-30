@@ -32,10 +32,10 @@ pub(crate) const FORBIDDEN_BYPASS: &str = "active/forbidden-bypass";
 /// (which waiting seldom lifts).
 const THROTTLE_RETRIES: u32 = 3;
 const CHALLENGE_RETRIES: u32 = 1;
-/// Probes given up in a row, with no ordinary answer between them, after
-/// which the scan stops.
-const GIVEN_UP_IN_A_ROW: u32 = 10;
-/// Blocked probes in a row after which the ordinary request is sent, to see
+/// Rate limited probes given up in a row, each after all its retries and with
+/// no ordinary answer between them, after which the scan stops.
+const GIVEN_UP_IN_A_ROW: u32 = 3;
+/// Blocked or challenged probes in a row after which the ordinary request is sent, to see
 /// whether the scanner itself is blocked by now.
 const BLOCKED_IN_A_ROW: u32 = 10;
 /// How long the scan waits before it asks again whether it is blocked.
@@ -410,15 +410,16 @@ impl ActiveProbe {
         let (ask, keep) = {
             let mut s = self.shared.waf.lock();
             match i.kind {
-                Kind::Blocked => {
-                    s.blocked += 1;
-                    s.blocked_row += 1;
-                }
+                Kind::Blocked => s.blocked += 1,
                 Kind::Challenged => s.challenged += 1,
                 Kind::Throttled => s.throttled += 1,
             }
-            if i.kind != Kind::Blocked {
+            // A rate limit is about the scan's pace; the others can be about
+            // the payload, which the ordinary request tells apart.
+            if i.kind == Kind::Throttled {
                 s.given_up_row += 1;
+            } else {
+                s.blocked_row += 1;
             }
             if let Some(p) = i.product {
                 s.products.insert(p);
@@ -426,8 +427,8 @@ impl ActiveProbe {
             s.last_reason = i.reason.clone();
             if s.given_up_row >= GIVEN_UP_IN_A_ROW && s.stop.is_none() {
                 s.stop = Some(format!(
-                    "stopped: {GIVEN_UP_IN_A_ROW} probes in a row were not let through ({}); \
-                     scan slower or from an address that is allowed",
+                    "stopped: {GIVEN_UP_IN_A_ROW} probes in a row were refused each time \
+                     they were sent again ({}); scan at a lower rate",
                     i.reason
                 ));
                 self.shared.stopped.store(true, Ordering::SeqCst);
@@ -435,7 +436,7 @@ impl ActiveProbe {
             let keep = s.samples < MAX_SAMPLES;
             s.samples += u64::from(keep);
             (
-                i.kind == Kind::Blocked && s.blocked_row >= BLOCKED_IN_A_ROW,
+                i.kind != Kind::Throttled && s.blocked_row >= BLOCKED_IN_A_ROW,
                 keep,
             )
         };
@@ -463,7 +464,7 @@ impl ActiveProbe {
         av::ProbeError::Failed(format!("not tested: {}", i.reason))
     }
 
-    /// Many blocks in a row: see whether the ordinary request still gets
+    /// Many blocks or challenges in a row: see whether the ordinary request still gets
     /// through, and stop the scan when it does not, because nothing after it
     /// would be tested.
     async fn ask_whether_blocked(&self) {
@@ -499,7 +500,7 @@ impl ActiveProbe {
         if s.stop.is_none() {
             let reason = s.last_reason.clone();
             s.stop = Some(format!(
-                "stopped: the target now blocks even the ordinary request ({reason}), \
+                "stopped: even the ordinary request does not get through any more ({reason}), \
                  so the scanner itself is probably blocked"
             ));
         }
