@@ -11,9 +11,9 @@ Time-based rules run at Low strength (one 5 s delay, the fewest templates). Out-
 | | Cases | Found | Recall / false-positive rate |
 |---|---|---|---|
 | Vulnerable endpoints | 44 | 44 | recall 100% |
-| Lookalikes | 81 | 1 | false positives 1% |
+| Lookalikes | 84 | 0 | false positives 0% |
 
-Precision over these cases: 98% (44 true of 45 raised). Verification confirmed 30 of the 44 found and refuted 4 lookalike finding(s).
+Precision over these cases: 100% (44 true of 44 raised). Verification confirmed 30 of the 44 found and refuted 4 lookalike finding(s).
 
 ## Per rule
 
@@ -23,8 +23,11 @@ Precision over these cases: 98% (44 true of 45 raised). Verification confirmed 3
 | `active/xss-reflected` | lookalike `escaped` | echoes `q` HTML-escaped | quiet |
 | `active/xss-reflected` | lookalike `plain` | echoes `q` unescaped, as `text/plain` | quiet |
 | `active/xss-reflected` | lookalike `json` | echoes `q` unescaped inside a JSON string | quiet |
+| `active/xss-reflected` | lookalike `waf` | markup gives a 200 block page of a WAF that quotes `q` unescaped | quiet |
 | `active/sql-injection` | vulnerable | a quote in `id` gives a MySQL syntax error | found (confirmed high) |
-| `active/sql-injection` | lookalike `waf` | a quote gives a WAF block page naming "SQL syntax" | **false positive** (tentative high) |
+| `active/sql-injection` | lookalike `waf` | a quote gives a WAF block page naming "SQL syntax" | quiet |
+| `active/sql-injection` | lookalike `bare-waf` | a quote in any parameter gives a bare 403 that names no WAF | quiet |
+| `active/sql-injection` | lookalike `challenge` | a quote gives a browser challenge that quotes a MySQL error | quiet |
 | `active/sql-injection` | lookalike `always-sql` | every page quotes a MySQL error (a help page) | quiet |
 | `active/sql-injection` | lookalike `random` | every page carries a fresh random token | quiet |
 | `active/sql-injection` | lookalike `echo` | echoes `id` HTML-escaped | quiet |

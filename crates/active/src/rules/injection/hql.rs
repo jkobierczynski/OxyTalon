@@ -200,7 +200,7 @@ async fn unknown_property(cx: &Cx<'_>, param: &str, value: &str, budget: usize) 
             .replace("{A}", &alias)
             .replace("{P}", &property);
         let Ok(resp) = cx.send_payload(&attack).await else {
-            return true;
+            continue;
         };
         if let Some((orm, evidence, entity)) = property_error(resp.body_str(), &[&alias, &property])
         {
@@ -232,7 +232,7 @@ async fn parser_errors(cx: &Cx<'_>, param: &str, value: &str, budget: usize) {
         }
         let attack = template.replace("{V}", value);
         let Ok(resp) = cx.send_payload(&attack).await else {
-            return;
+            continue;
         };
         if let Some((orm, evidence)) = parser_error(resp.body_str()) {
             let token = control_token(value.parse::<f64>().is_ok());

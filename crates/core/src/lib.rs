@@ -105,6 +105,7 @@ pub mod retest;
 mod rule_transform;
 pub mod scan;
 mod scan_verify;
+mod scan_waf;
 pub mod script;
 pub mod search;
 pub mod secrets;
