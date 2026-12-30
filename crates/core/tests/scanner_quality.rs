@@ -396,6 +396,24 @@ const CASES: &[Case] = &[
         strength: Some(Strength::Low),
         ..PLAIN
     },
+    Case {
+        rule: "active/nosql-mongodb-timing",
+        case: "mongo-time",
+        target: "/item?id=1",
+        vulnerable: "`sleep(N)` in `id` runs in MongoDB's `$where` and waits N milliseconds",
+        lookalikes: TIMING_ECHO,
+        strength: Some(Strength::Low),
+        ..PLAIN
+    },
+    Case {
+        rule: "active/ssti-blind",
+        case: "erb-time",
+        target: "/item?id=1",
+        vulnerable: "`%x(sleep N)` inside an ERB tag in `id` runs in the shell",
+        lookalikes: TIMING_ECHO,
+        strength: Some(Strength::Low),
+        ..PLAIN
+    },
     // Out-of-band: the lab makes the callback a vulnerable server would, to
     // the project's self-hosted OAST listener (HTTP, or a DNS query).
     Case {
@@ -1202,6 +1220,8 @@ fn requested_delay(case: &str, value: &str) -> Duration {
         "oracle-time" => one(r"(?i)DBMS_SESSION\.SLEEP\((\d+)\)", 1.0),
         "hsql-time" => one(r#"(?i)Thread\.sleep"\((\d+)\)"#, 0.001),
         "sqlite-time" => one(r"(?i)\blimit (\d+)\)", 1.0 / 2_000_000.0),
+        "mongo-time" => one(r"(?:^|[;|])\s*sleep\((\d+)\)", 0.001),
+        "erb-time" => one(r"<%=\s*%x\(sleep (\d+)\)\s*%>", 1.0),
         "cmd-time" => one(r"(?:^|[;&|`\n])sleep (\d+)", 1.0),
         "mssql-time" => re(r"(?i)WAITFOR DELAY '(\d+):(\d+):(\d+)'")
             .captures(value)

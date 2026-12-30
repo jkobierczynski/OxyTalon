@@ -10,10 +10,10 @@ Time-based rules run at Low strength (one 5 s delay, the fewest templates). Out-
 
 | | Cases | Found | Recall / false-positive rate |
 |---|---|---|---|
-| Vulnerable endpoints | 40 | 40 | recall 100% |
-| Lookalikes | 79 | 0 | false positives 0% |
+| Vulnerable endpoints | 42 | 42 | recall 100% |
+| Lookalikes | 81 | 0 | false positives 0% |
 
-Precision over these cases: 100% (40 true of 40 raised). Verification confirmed 18 of the 40 found and refuted 4 lookalike finding(s).
+Precision over these cases: 100% (42 true of 42 raised). Verification confirmed 27 of the 42 found and refuted 4 lookalike finding(s).
 
 ## Per rule
 
@@ -77,21 +77,25 @@ Precision over these cases: 100% (40 true of 40 raised). Verification confirmed 
 | `active/spring-actuator` | vulnerable | `actuator/health` answers | found (confirmed medium) |
 | `active/spring-actuator` | lookalike `catch-all-json` | every path answers the same JSON | quiet (raised, then refuted: refuted medium) |
 | `active/spring-actuator` | lookalike `echo-json` | every path answers JSON naming the path | quiet (raised, then refuted: refuted medium) |
-| `active/sqli-mysql-timing` | vulnerable | `sleep(N)` in `id` makes MySQL wait N seconds | found (tentative high) |
+| `active/sqli-mysql-timing` | vulnerable | `sleep(N)` in `id` makes MySQL wait N seconds | found (confirmed high) |
 | `active/sqli-mysql-timing` | lookalike `echo` | echoes the value HTML-escaped, at once, delay function and all | quiet |
-| `active/sqli-postgresql-timing` | vulnerable | `pg_sleep(N)` in `id` makes PostgreSQL wait N seconds | found (tentative high) |
+| `active/sqli-postgresql-timing` | vulnerable | `pg_sleep(N)` in `id` makes PostgreSQL wait N seconds | found (confirmed high) |
 | `active/sqli-postgresql-timing` | lookalike `echo` | echoes the value HTML-escaped, at once, delay function and all | quiet |
-| `active/sqli-oracle-timing` | vulnerable | `DBMS_SESSION.SLEEP(N)` in `id` makes Oracle wait N seconds | found (tentative high) |
+| `active/sqli-oracle-timing` | vulnerable | `DBMS_SESSION.SLEEP(N)` in `id` makes Oracle wait N seconds | found (confirmed high) |
 | `active/sqli-oracle-timing` | lookalike `echo` | echoes the value HTML-escaped, at once, delay function and all | quiet |
-| `active/sqli-mssql-timing` | vulnerable | `WAITFOR DELAY 'h:m:s'` in `id` makes SQL Server wait | found (tentative high) |
+| `active/sqli-mssql-timing` | vulnerable | `WAITFOR DELAY 'h:m:s'` in `id` makes SQL Server wait | found (confirmed high) |
 | `active/sqli-mssql-timing` | lookalike `echo` | echoes the value HTML-escaped, at once, delay function and all | quiet |
-| `active/sqli-hypersonic-timing` | vulnerable | `"java.lang.Thread.sleep"(ms)` in `id` makes HSQLDB wait | found (tentative high) |
+| `active/sqli-hypersonic-timing` | vulnerable | `"java.lang.Thread.sleep"(ms)` in `id` makes HSQLDB wait | found (confirmed high) |
 | `active/sqli-hypersonic-timing` | lookalike `echo` | echoes the value HTML-escaped, at once, delay function and all | quiet |
-| `active/sqli-sqlite-timing` | vulnerable | a recursive CTE of N rows in `id` takes N / 2,000,000 seconds | found (tentative high) |
+| `active/sqli-sqlite-timing` | vulnerable | a recursive CTE of N rows in `id` takes N / 2,000,000 seconds | found (confirmed high) |
 | `active/sqli-sqlite-timing` | lookalike `echo` | echoes the value HTML-escaped, at once, delay function and all | quiet |
 | `active/sqli-sqlite-timing` | lookalike `slow` | every answer takes 5.5 s, whatever the value | quiet |
-| `active/command-injection-timing` | vulnerable | `sleep N` right after a shell separator runs | found (tentative high) |
+| `active/command-injection-timing` | vulnerable | `sleep N` right after a shell separator runs | found (confirmed high) |
 | `active/command-injection-timing` | lookalike `echo` | echoes the value HTML-escaped, at once, delay function and all | quiet |
+| `active/nosql-mongodb-timing` | vulnerable | `sleep(N)` in `id` runs in MongoDB's `$where` and waits N milliseconds | found (confirmed high) |
+| `active/nosql-mongodb-timing` | lookalike `echo` | echoes the value HTML-escaped, at once, delay function and all | quiet |
+| `active/ssti-blind` | vulnerable | `%x(sleep N)` inside an ERB tag in `id` runs in the shell | found (confirmed high) |
+| `active/ssti-blind` | lookalike `echo` | echoes the value HTML-escaped, at once, delay function and all | quiet |
 | `active/ssrf` | vulnerable | fetches the URL in `url` (an HTTP callback) | found (confirmed high) |
 | `active/ssrf` | lookalike `echo` | says "could not fetch <url>" with the value unescaped | quiet |
 | `active/ssrf` | lookalike `allowlist` | fetches only `example.test` URLs | quiet |
@@ -141,6 +145,6 @@ Precision over these cases: 100% (40 true of 40 raised). Verification confirmed 
 
 ## Not in the benchmark yet
 
-Time-based rules (each confirmation waits seconds): `active/nosql-mongodb-timing`, `active/ssti-blind`.
+Time-based rules (each confirmation waits seconds): .
 
 Other rules: `active/buffer-overflow`, `active/code-injection`, `active/cross-domain-policy`, `active/elmah`, `active/expression-language`, `active/file-upload`, `active/forbidden-bypass`, `active/format-string`, `active/get-for-post`, `active/hidden-files`, `active/hql-injection`, `active/insecure-http-methods`, `active/padding-oracle`, `active/parameter-pollution`, `active/parameter-tamper`, `active/rce-cve-2012-1823`, `active/relative-path-confusion`, `active/remote-file-include`, `active/server-side-include`, `active/shellshock`, `active/slacker-cookie`, `active/soap-action-spoofing`, `active/soap-xml-injection`, `active/spring4shell`, `active/trace-axd`, `active/user-agent`, `active/web-cache-deception`, `active/web-inf`, `active/xslt-injection`.

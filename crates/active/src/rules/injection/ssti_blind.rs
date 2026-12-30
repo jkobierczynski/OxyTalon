@@ -11,14 +11,12 @@
 //! out of scope: it needs an out-of-band listener. Intrusive (it makes the
 //! server wait).
 
-use std::time::Duration;
-
 use oxytalon_model::{Confidence, Severity};
 
-use super::super::common::point;
-use crate::probe::{BoxFuture, Response};
+use super::super::common::{confirm_delay, point};
+use crate::probe::BoxFuture;
 use crate::rule::{ActiveRule, AlertDef, Category, Cx, RuleScope};
-use crate::timing::{self, Timing};
+use crate::verify::{Proof, ProofKind};
 
 static ALERT: AlertDef = AlertDef {
     alert_ref: "90036",
@@ -35,7 +33,6 @@ static ALERT: AlertDef = AlertDef {
 
 static ALERTS: [&AlertDef; 1] = [&ALERT];
 
-const SECONDS: &str = "X_SECONDS_X";
 const COMMAND: &str = "X_COMMAND_X";
 
 const JAVA_PAYLOADS: &[&str] = &[
@@ -67,12 +64,8 @@ const LANGUAGES: [&[&str]; 5] = [
     PHP_PAYLOADS,
 ];
 
-fn payload_format(p: &str) -> String {
-    p.replace(COMMAND, "sleep X_SECONDS_X")
-}
-
-fn payload_for(format: &str, secs: u64) -> String {
-    format.replace(SECONDS, &secs.to_string())
+fn template(p: &str) -> String {
+    p.replace(COMMAND, "sleep {delay}")
 }
 
 pub struct SstiBlind;
@@ -113,11 +106,12 @@ impl ActiveRule for SstiBlind {
                     if cx.stopped() {
                         return;
                     }
-                    let format = payload_format(p);
-                    if let Some((payload, resp)) =
-                        confirm(cx, |secs| payload_for(&format, secs)).await
-                    {
-                        let finding = ALERT.raise(Some(param.clone()), "").payload(payload);
+                    let template = template(p);
+                    if let Some((payload, resp)) = confirm_delay(cx, &template).await {
+                        let finding = ALERT
+                            .raise(Some(param.clone()), "")
+                            .payload(payload)
+                            .proof(Proof::new(ProofKind::Timing { template }));
                         cx.report(finding, &resp);
                         return;
                     }
@@ -127,37 +121,18 @@ impl ActiveRule for SstiBlind {
     }
 }
 
-async fn confirm(cx: &Cx<'_>, make: impl Fn(u64) -> String) -> Option<(String, Response)> {
-    const ROUNDS: usize = 2;
-    for &secs in timing::delays(cx.strength()) {
-        let delay = Duration::from_secs(secs);
-        let mut rounds = Vec::new();
-        let mut last_slow = None;
-        let mut payload = String::new();
-        for _ in 0..ROUNDS {
-            if cx.stopped() {
-                return None;
-            }
-            payload = make(secs);
-            let slow = cx.send_payload_delayed(&payload, delay).await.ok()?;
-            let control = cx.send_payload(&make(0)).await.ok()?;
-            rounds.push((slow.duration, control.duration));
-            last_slow = Some(slow);
-        }
-        if timing::attributable(delay, &rounds) == Timing::Confirmed {
-            return Some((payload, last_slow?));
-        }
-    }
-    None
-}
-
 #[cfg(test)]
 mod tests {
+    use crate::probe::Response;
+    use std::time::Duration;
+
+    use super::super::super::common::delay_proof_fits;
     use super::*;
     use crate::points::{PointKind, PointOptions, points};
     use crate::policy::{Strength, Threshold};
     use crate::probe::FakeProbe;
     use crate::raw::target;
+    use crate::verify::proof::delayed;
 
     fn resp(secs: u64) -> Response {
         let mut r = Response::new(
@@ -195,7 +170,9 @@ mod tests {
             Threshold::Low,
         );
         SstiBlind.scan(&cx).await;
-        cx.take_findings().len()
+        let found = cx.take_findings();
+        assert!(found.iter().all(delay_proof_fits));
+        found.len()
     }
 
     #[tokio::test]
@@ -218,12 +195,9 @@ mod tests {
 
     #[test]
     fn payloads() {
+        assert_eq!(delayed(&template(RUBY_PAYLOADS[1]), 2), "#{%x(sleep 2)}");
         assert_eq!(
-            payload_for(&payload_format(RUBY_PAYLOADS[1]), 2),
-            "#{%x(sleep 2)}"
-        );
-        assert_eq!(
-            payload_for(&payload_format(PHP_PAYLOADS[0]), 1),
+            delayed(&template(PHP_PAYLOADS[0]), 1),
             "{system(\"sleep 1\")}"
         );
         assert_eq!(LANGUAGES.iter().map(|l| l.len()).sum::<usize>(), 12);

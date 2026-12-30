@@ -316,7 +316,7 @@ mcp_servers:
 <tr><td><code>workflow_get</code></td><td>read</td><td>One saved workflow.</td></tr>
 <tr><td><code>workflow_check</code></td><td>read</td><td>Check a definition without saving or running it; every problem names its step.</td></tr>
 <tr><td><code>pipes_list</code></td><td>read</td><td>The project's saved external tools and whether they may run (agents never run them).</td></tr>
-<tr><td><code>workflow_hooks_list</code></td><td>read</td><td>Workflows run as passive hooks on every scanned flow (only a person changes them).</td></tr>
+<tr><td><code>workflow_hooks_list</code></td><td>read</td><td>Workflows that run by themselves on every scanned flow (only a person changes them).</td></tr>
 <tr><td><code>workflow_ports</code></td><td>read</td><td>The typed inputs and outputs of every workflow step.</td></tr>
 <tr><td><code>workflow_debug</code></td><td>read</td><td>Step through a workflow that never sends or runs commands (others: <code>workflow_run</code> with a trace).</td></tr>
 <tr><td><code>workflow_triggers_list</code></td><td>read</td><td>Workflows a person set to start by themselves on an event.</td></tr>
