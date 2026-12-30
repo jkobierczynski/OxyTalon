@@ -104,6 +104,7 @@ pub(super) fn tools() -> Vec<Tool> {
                         "dry_run": { "type": "boolean", "description": "Return the plan; send nothing." },
                         "verification": { "type": "string", "enum": ["off", "standard", "thorough"], "description": "How matches are verified, which sets their tier (confirmed, likely, tentative, refuted): the template runs again, then below a path that does not exist (a catch-all that matches there too is refuted). standard (default) verifies Medium and above within a fifth of max_requests; thorough every match within half; off none." },
                         "pool": { "type": "string", "description": "Draw concurrency and rate from this named resource pool (resource_pools_list), shared with every other job on it, instead of concurrency/rate_per_s. Omit to keep the scan's own budget." },
+                        "session_profile": { "type": "string", "description": "Run every template request through this session profile (sessions_list): its cookie jar, injection rules and credential, and its due macros, so templates run authenticated. Omit for none." },
                         "wait_s": { "type": "integer", "minimum": 0, "description": WAIT_S }
                     }),
                 ),
@@ -256,6 +257,7 @@ async fn template_scan_start(ctx: &Ctx, a: &Args<'_>) -> R {
         dry_run,
         verification: a.str("verification")?.unwrap_or_default(),
         pool: a.str("pool")?.unwrap_or_default(),
+        session_profile: a.str("session_profile")?,
     };
     let r = ctx.client().start_template_scan(ctx.req(req)).await;
     if dry_run {

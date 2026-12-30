@@ -3321,6 +3321,7 @@ pub fn template_scan_spec_from_pb(
         resolved: None,
         verification: verify_level(&r.verification)?,
         pool: Some(r.pool).filter(|p| !p.is_empty()),
+        session: session_sel(r.session_profile),
     })
 }
 

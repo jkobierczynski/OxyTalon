@@ -11,6 +11,7 @@ use std::time::{Duration, Instant};
 use oxytalon_core::active::VerifyLevel;
 use oxytalon_core::agent::{Action, Performed, PolicyMode};
 use oxytalon_core::jobs::JobOp;
+use oxytalon_core::session::SessionSel;
 use oxytalon_core::templates::{TemplateFilter, TemplateLimits, TemplateScanSpec, TemplateTargets};
 use oxytalon_core::{Engine, SystemScopeSource};
 use oxytalon_model::scope::SystemScope;
@@ -121,6 +122,20 @@ async fn origin(planted: bool) -> (u16, Seen) {
                         (302, "Location: /landed\r\n".into(), String::new())
                     }
                     (true, "/landed") => (200, String::new(), "landed-ok".into()),
+                    // The login macro gets a session cookie here.
+                    (true, "/auth/login") if method == "POST" => (
+                        200,
+                        "Set-Cookie: sid=ok; Path=/\r\n".into(),
+                        "welcome".into(),
+                    ),
+                    // The admin config leaks a token, but only to a session
+                    // that is logged in; otherwise it is the login page.
+                    (true, "/admin/config") if header("cookie").contains("sid=ok") => {
+                        (200, String::new(), "ADMIN-ACCESS-TOKEN=s3cr3t".into())
+                    }
+                    (true, "/admin/config") => {
+                        (403, String::new(), "<html>Please sign in</html>".into())
+                    }
                     (_, "/slow") => {
                         tokio::time::sleep(Duration::from_millis(500)).await;
                         (200, String::new(), "slow".into())
@@ -225,11 +240,55 @@ http:
           - never-there
 "#;
 
+/// Matches the admin token, which only a logged-in session is shown.
+const ADMIN: &str = r#"id: admin-config
+info:
+  name: Admin config token
+  author: oxytalon
+  severity: high
+  tags: test
+http:
+  - method: GET
+    path:
+      - "{{BaseURL}}/admin/config"
+    matchers:
+      - type: word
+        words:
+          - "ADMIN-ACCESS-TOKEN="
+"#;
+
 fn fast() -> TemplateLimits {
     TemplateLimits {
         rate_per_s: 1000.0,
         ..TemplateLimits::default()
     }
+}
+
+/// A profile that logs in (a `before` macro posting to `/auth/login`, which
+/// sets the session cookie), so template requests carry it.
+fn login_profile(e: &Engine, port: u16) {
+    use oxytalon_core::jobs::JobSource;
+    use oxytalon_core::session::{SessionChange, Trigger};
+    let src = JobSource::Raw {
+        url: format!("http://127.0.0.1:{port}"),
+        request: b"POST /auth/login HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Length: 0\r\n\r\n"
+            .to_vec(),
+        sni: None,
+        http_version: None,
+    };
+    e.change_session(&me(), "auth", SessionChange::Create)
+        .unwrap();
+    e.change_session(
+        &me(),
+        "auth",
+        SessionChange::AddMacro {
+            name: "login".into(),
+            trigger: Trigger::Before,
+            steps: vec![src],
+            extract: Vec::new(),
+        },
+    )
+    .unwrap();
 }
 
 fn spec(dirs: Vec<PathBuf>, urls: Vec<String>) -> TemplateScanSpec {
@@ -245,6 +304,7 @@ fn spec(dirs: Vec<PathBuf>, urls: Vec<String>) -> TemplateScanSpec {
         // Request counts below are exact; verification has its own test.
         verification: VerifyLevel::Off,
         pool: None,
+        session: None,
     }
 }
 
@@ -878,5 +938,40 @@ async fn a_version_comparison_is_low_and_never_confirmed() {
             .unwrap_or("")
             .contains("only compares versions"),
         "{v:?}"
+    );
+}
+
+#[tokio::test]
+async fn a_template_scan_with_a_session_profile_runs_authenticated() {
+    let (planted, _seen) = origin(true).await;
+    let dir = tempfile::tempdir().unwrap();
+    let engine = engine(dir.path(), &[planted]);
+    project_check(dir.path(), "admin", ADMIN);
+    login_profile(&engine, planted);
+    let url = format!("http://127.0.0.1:{planted}/");
+
+    // Without the profile the template sees the 403 login page, not the token.
+    let job = engine
+        .start_template_scan(&me(), spec(vec![], vec![url.clone()]))
+        .await
+        .unwrap();
+    wait_done(&engine, job.id).await;
+    assert!(
+        template_findings(&engine).is_empty(),
+        "an unauthenticated scan reaches only the login page"
+    );
+
+    // With the profile the login macro sets the session cookie, so the
+    // template request reaches the admin config and the token matches.
+    let mut auth = spec(vec![], vec![url]);
+    auth.session = Some(SessionSel::named("auth"));
+    let job = engine.start_template_scan(&me(), auth).await.unwrap();
+    let done = wait_done(&engine, job.id).await;
+    assert_eq!(done.state, "done", "{:?}", done.message);
+    let f = template_findings(&engine);
+    assert!(
+        f.iter().any(|f| f.check_id == "template:admin-config"),
+        "the authenticated scan found the admin token: {:?}",
+        f.iter().map(|f| f.check_id.clone()).collect::<Vec<_>>()
     );
 }

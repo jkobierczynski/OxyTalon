@@ -1601,8 +1601,11 @@ impl Engine {
             Action::TemplateScanStart(spec) => {
                 crate::templates::agent_dirs(actor, &spec.dirs)?;
                 let plan = self.plan_template_scan(spec).await?;
-                spec.resolved = Some(plan.clone());
-                plan.cost()
+                let planned = plan.cost();
+                spec.resolved = Some(plan);
+                let extra = snapshot_session(self, &mut spec.session)?
+                    .map_or(0, |c| c.extra_requests(planned));
+                planned.saturating_add(extra)
             }
             Action::ScopeCheck { host, port, .. } => {
                 hold = self.name_standing(host, *port)? == Standing::New;
@@ -1843,6 +1846,7 @@ impl Engine {
             Action::SequencerCapture(spec) => spec.session.as_ref(),
             Action::WsReplay(spec) => spec.session.as_ref(),
             Action::PlaybookStart(spec) => spec.session.as_ref(),
+            Action::TemplateScanStart(spec) => spec.session.as_ref(),
             _ => None,
         };
         let session_info =

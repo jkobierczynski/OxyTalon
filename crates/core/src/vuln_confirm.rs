@@ -650,6 +650,7 @@ async fn start_template_child(
         resolved: None,
         verification: spec.verification,
         pool: None,
+        session: None,
     };
     Ok(engine.start_template_scan(actor, tspec).await?.id)
 }
