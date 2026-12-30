@@ -1155,11 +1155,6 @@ impl Engine {
         Ok(())
     }
 
-    /// Persist the probe flows that back a unit's findings and out-of-band
-    /// watches (or all, with `record_all`), tag them to the job, and record
-    /// the findings. Each watch's `evidence_flow_ids` become real flow ids.
-    /// Runs on a blocking thread (store access).
-    #[allow(clippy::too_many_arguments)]
     /// Store answers of a WAF or rate limiter as flows and job results, so a
     /// person can see what stood in the way.
     pub(crate) fn record_waf_answers(
@@ -1192,6 +1187,11 @@ impl Engine {
         Ok(())
     }
 
+    /// Persist the probe flows that back a unit's findings and out-of-band
+    /// watches (or all, with `record_all`), tag them to the job, and record
+    /// the findings. Each watch's `evidence_flow_ids` become real flow ids.
+    /// Runs on a blocking thread (store access).
+    #[allow(clippy::too_many_arguments)]
     pub(crate) fn record_active_unit(
         &self,
         job_id: i64,
