@@ -195,13 +195,13 @@ const WAFS: [(&str, &[&str], &[&str]); 9] = [
 /// At most this much of a body is looked at.
 const BODY_SCAN: usize = 64 * 1024;
 
-fn lower(b: &[u8], max: usize) -> String {
+pub(crate) fn lower(b: &[u8], max: usize) -> String {
     String::from_utf8_lossy(&b[..b.len().min(max)]).to_ascii_lowercase()
 }
 
 /// Header lines of a raw head (HTTP/1.x or a rendered HTTP/2 head), lower
 /// case, with the space after the colon kept as one.
-fn header_lines(head: &[u8]) -> Vec<String> {
+pub(crate) fn header_lines(head: &[u8]) -> Vec<String> {
     lower(head, 64 * 1024)
         .split('\n')
         .skip(1)
@@ -215,12 +215,17 @@ fn header_lines(head: &[u8]) -> Vec<String> {
         .collect()
 }
 
-fn header<'a>(lines: &'a [String], name: &str) -> Option<&'a str> {
+pub(crate) fn header<'a>(lines: &'a [String], name: &str) -> Option<&'a str> {
     lines.iter().find_map(|l| {
         l.strip_prefix(name)
             .and_then(|r| r.strip_prefix(": "))
             .map(str::trim)
     })
+}
+
+/// Whether a page (lower case) talks of a rate limit.
+pub(crate) fn says_rate_limit(text: &str) -> bool {
+    RATE_WORDS.iter().any(|w| text.contains(w))
 }
 
 /// The WAF or CDN a response came from, when it says so.
