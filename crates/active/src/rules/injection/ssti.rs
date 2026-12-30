@@ -124,7 +124,9 @@ impl TemplateFormat {
     /// [`Computed`](crate::verify::ProofKind::Computed) proof that the verifier
     /// fills with fresh numbers.
     fn exploit_template(&self) -> String {
-        self.format.replacen("%d", "{a}", 1).replacen("%d", "{b}", 1)
+        self.format
+            .replacen("%d", "{a}", 1)
+            .replacen("%d", "{b}", 1)
     }
 
     fn engine_specific_check(&self, output: &str, render_test: &str) -> bool {

@@ -939,7 +939,9 @@ fn a_fresh_sum_is_confirmed_without_a_delimiter() {
 
 #[test]
 fn a_page_that_never_evaluates_the_sum_is_refuted() {
-    let out = run(&computed_add(), &Options::default(), |_, _| ok("<p>no maths here</p>"));
+    let out = run(&computed_add(), &Options::default(), |_, _| {
+        ok("<p>no maths here</p>")
+    });
     assert_eq!(out.verdict, Verdict::Refuted, "{}", out.note);
 }
 

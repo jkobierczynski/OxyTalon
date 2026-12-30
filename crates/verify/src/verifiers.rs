@@ -870,7 +870,10 @@ impl Machine for Computed {
             for r in 0..self.rounds {
                 let a = cx.rng.range(lo, hi);
                 let b = cx.rng.range(lo, hi);
-                let value = render(&self.template, &[("a", &a.to_string()), ("b", &b.to_string())]);
+                let value = render(
+                    &self.template,
+                    &[("a", &a.to_string()), ("b", &b.to_string())],
+                );
                 let result = self.op.apply(a, b).to_string();
                 let id = cx.push(
                     Role::Confirm,
