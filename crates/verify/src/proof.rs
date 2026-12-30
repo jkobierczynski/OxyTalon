@@ -8,8 +8,9 @@
 //!
 //! Templates hold placeholders the verifier fills with fresh values:
 //! `{canary}` (a random marker), `{a}` and `{b}` (numbers for boolean pairs),
-//! `{delay}` (seconds for timing) and `{oob}` (left for the engine, which
-//! puts an out-of-band payload id there).
+//! `{delay}` (seconds for timing; [`delayed`] has the other ways to write one)
+//! and `{oob}` (left for the engine, which puts an out-of-band payload id
+//! there).
 
 use serde::{Deserialize, Serialize};
 
@@ -127,7 +128,8 @@ pub enum ProofKind {
         true_template: String,
         false_template: String,
     },
-    /// The payload makes the server wait `{delay}` seconds.
+    /// The payload makes the server wait `{delay}` seconds, written as the
+    /// target reads it (see [`delayed`]).
     Timing { template: String },
     /// The payload makes the server call back to `{oob}`.
     Oob { template: String },
@@ -251,8 +253,9 @@ impl Proof {
                  numbers: it differs."
             ),
             ProofKind::Timing { template } => format!(
-                "Send `{template}`{at} with `{{delay}}` set to 3, then 6: the response comes that \
-                 many seconds later."
+                "Send `{}`{at}, then `{}`: the response comes 3 seconds later, then 6.",
+                delayed(template, 3),
+                delayed(template, 6)
             ),
             ProofKind::Oob { template } => format!(
                 "Send `{template}`{at} with `{{oob}}` replaced by a host you watch (an OAST \
@@ -381,7 +384,12 @@ impl Proof {
                 needs("the false template", false_template, "{a}")?;
                 needs("the false template", false_template, "{b}")?;
             }
-            ProofKind::Timing { template } => needs("the timing template", template, "{delay}")?,
+            ProofKind::Timing { template } => {
+                len("the timing template", template)?;
+                if delayed(template, 3) == delayed(template, 6) {
+                    return Err("the timing template has no {delay}".into());
+                }
+            }
             ProofKind::Oob { template } => needs("the out-of-band template", template, "{oob}")?,
             ProofKind::Content { signature } => {
                 len("the content signature", signature)?;
@@ -418,6 +426,52 @@ pub(crate) fn regex(pattern: &str) -> Result<regex::Regex, String> {
         .dfa_size_limit(REGEX_SIZE)
         .build()
         .map_err(|e| format!("bad pattern {pattern:?}: {e}"))
+}
+
+/// Fills a timing template for a delay of `secs` seconds: `{delay}` is the
+/// seconds, `{delay*N}` that times N (1000 for milliseconds), `{delay+N}` that
+/// plus N, and `{delay:hms}` hours, minutes and seconds as `0:0:3`. Anything
+/// else in braces stays as it is.
+pub fn delayed(template: &str, secs: u64) -> String {
+    const OPEN: &str = "{delay";
+    let mut out = String::with_capacity(template.len());
+    let mut rest = template;
+    while let Some(at) = rest.find(OPEN) {
+        let (before, tail) = rest.split_at(at);
+        out.push_str(before);
+        let inner = &tail[OPEN.len()..];
+        let written = inner
+            .split_once('}')
+            .and_then(|(how, after)| Some((written_delay(how, secs)?, after)));
+        match written {
+            Some((text, after)) => {
+                out.push_str(&text);
+                rest = after;
+            }
+            None => {
+                out.push_str(OPEN);
+                rest = inner;
+            }
+        }
+    }
+    out.push_str(rest);
+    out
+}
+
+fn written_delay(how: &str, secs: u64) -> Option<String> {
+    if how.is_empty() {
+        return Some(secs.to_string());
+    }
+    if how == ":hms" {
+        let (h, m, s) = (secs / 3600, secs % 3600 / 60, secs % 60);
+        return Some(format!("{h}:{m}:{s}"));
+    }
+    let n: u64 = how.get(1..)?.parse().ok()?;
+    match how.as_bytes()[0] {
+        b'*' => Some(secs.saturating_mul(n).to_string()),
+        b'+' => Some(secs.saturating_add(n).to_string()),
+        _ => None,
+    }
 }
 
 /// Fills `{name}` placeholders.
