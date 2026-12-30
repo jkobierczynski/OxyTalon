@@ -118,6 +118,8 @@ and race jobs):
   only: they cannot name other paths, change the defaults, or `templates
   check` arbitrary paths.
 
+**Behind a WAF.** A block page, a browser challenge or a rate limit answered by something in front of the target is not matched against: rate limits are waited out, and the job's `waf` summary (`templates status`) lists the templates that were not, or only partly, tested. Templates tagged `waf` are matched against block pages, since they look for them. Such a job sends a few requests more: the target's ordinary request and, for a refusal that names no WAF, an attack and a harmless word in a parameter nobody reads.
+
 ## Supported
 
 - **Templates:** `id`; `info` (`name`, `author`, `severity`, `description`,

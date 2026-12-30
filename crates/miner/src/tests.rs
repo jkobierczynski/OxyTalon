@@ -781,3 +781,62 @@ fn flaky_places_and_shared_effects_make_weak_finds() {
             .all(Option::is_none)
     );
 }
+
+/// Like [`run`], with a filter that refuses requests holding one of `names`.
+fn run_filtered(m: &mut Miner, names: &[&str], site: impl Fn(&Seen) -> Answer) -> usize {
+    let mut sent = 0;
+    while let Step::Send(p) = m.step() {
+        sent += 1;
+        let seen = see(&p.raw);
+        if names.iter().any(|n| seen.query.contains_key(*n)) {
+            m.blocked(p.id);
+            continue;
+        }
+        let a = site(&seen);
+        m.record(
+            p.id,
+            &Observation {
+                status: Some(a.status),
+                headers: &a.headers,
+                body: a.body.as_bytes(),
+            },
+        );
+    }
+    sent
+}
+
+#[test]
+fn a_name_a_filter_refuses_does_not_take_the_others_with_it() {
+    let opts = Options {
+        params: ["a1", "cmd", "a2", "debug", "a3", "exec", "a4"]
+            .map(String::from)
+            .to_vec(),
+        locations: vec![LocationKind::Query],
+        builtin: false,
+        ..Options::default()
+    };
+    let mut m = Miner::new(SEARCH, &opts).unwrap();
+    let sent = run_filtered(&mut m, &["cmd", "exec"], shop);
+    assert_eq!(found(&m), [("query".into(), "debug".into(), "body")]);
+    let mut blocked = m.report().locations[0].stats.blocked.clone();
+    blocked.sort();
+    assert_eq!(blocked, ["cmd", "exec"]);
+    assert!(sent < 40, "{sent}");
+}
+
+#[test]
+fn an_endpoint_that_is_refused_as_it_is_ends_the_search() {
+    let opts = Options {
+        params: vec!["debug".into()],
+        locations: vec![LocationKind::Query],
+        builtin: false,
+        ..Options::default()
+    };
+    let mut m = Miner::new(SEARCH, &opts).unwrap();
+    assert_eq!(run_filtered(&mut m, &["q"], shop), 1);
+    let r = m.report();
+    assert_eq!(
+        r.locations[0].stats.stopped.as_deref(),
+        Some("the request itself is blocked")
+    );
+}

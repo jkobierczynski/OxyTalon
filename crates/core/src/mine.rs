@@ -18,7 +18,8 @@
 //! `discover` module, the agent budget counts its request cap.
 
 use std::collections::{BTreeSet, HashMap};
-use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use oxytalon_miner::cache::{Cache, CacheObs, CacheStep, Candidate as CacheCandidate, Unkeyed};
@@ -36,6 +37,8 @@ use crate::Engine;
 use crate::active::{ActiveTarget, ActiveTargetSel, VerifyLevel};
 use crate::crawl::{header_value, response_parts};
 use crate::jobs::{Control, LiveJob, Tracker, cancelled, progress_of, runnable};
+use crate::scan_front::{Answer, Front, Judged, Line};
+use crate::scan_waf::{Tally, WafState};
 use crate::session::{SessionSel, SessionUse};
 
 pub use oxytalon_miner::{
@@ -57,7 +60,7 @@ const DEFAULT_TIMEOUT_MS: u64 = 15_000;
 pub const LEARNED_NAMES: usize = 2_000;
 /// Most custom names of each kind.
 pub const MAX_CUSTOM: usize = 50_000;
-/// A throttled answer (429, 503) is retried this often before it counts.
+/// A 503 that names no rate limit is retried this often before it counts.
 const THROTTLE_RETRIES: u32 = 3;
 /// Endpoint reports kept in the summary.
 const SUMMARY_ENDPOINTS: usize = 50;
@@ -545,6 +548,7 @@ async fn run_mine(
     let mut weak_total = 0u64;
     let verify_cap = crate::active::verify_budget(spec.verification, budget as u64) as usize;
     let mut verify_sent = 0usize;
+    let waf = WafState::default();
     let summary = |reports: &[EndpointSummary], done: usize, found: u64, weak: u64, rate: f64| {
         serde_json::json!({
             "endpoints": targets.len(),
@@ -554,6 +558,7 @@ async fn run_mine(
             // one effect. Recorded with low confidence.
             "weak": weak,
             "rate_per_s": rate,
+            "waf": waf.summary(),
             "reports": reports.iter().take(SUMMARY_ENDPOINTS).collect::<Vec<_>>(),
         })
     };
@@ -586,6 +591,24 @@ async fn run_mine(
             )
         };
         let target = crate::replay::target_of(&base.target);
+        let front = Front::new(&base.target.host, base.target.port, base.request.clone());
+        let tally = Mutex::new(Tally::default());
+        let cx = ProbeCx {
+            engine: &engine,
+            id,
+            live: &live,
+            t: &t,
+            session: session.as_deref(),
+            identity: spec.session.as_ref().map(|s| s.profile.clone()),
+            target: &target,
+            send_opts: &send_opts,
+            limits: &limits,
+            pool_budget: &pool_budget,
+            host: &base.target.host,
+            front: &front,
+            waf: &waf,
+            tally: &tally,
+        };
         // Probe id to the flow that recorded it.
         let mut flows: HashMap<u64, i64> = HashMap::new();
         let mut here = 0usize;
@@ -616,18 +639,27 @@ async fn run_mine(
                 Step::Send(p) => p,
             };
 
-            let mut tries = 0;
+            let (mut tries, mut held_up) = (0, 0);
+            let mut blocked = false;
             let answer = loop {
                 let _slot = tokio::select! {
                     p = pool_budget.slot() => p,
                     _ = cancelled(ctl.clone()) => { was_cancelled = true; break 'mining; }
                 };
                 {
-                    let stop = || *ctl.borrow() == Control::Cancel || t.stop_reason().is_some();
+                    let stop = || {
+                        *ctl.borrow() == Control::Cancel
+                            || t.stop_reason().is_some()
+                            || deadline.is_some_and(|d| Instant::now() >= d)
+                    };
                     pool_budget.pace(&base.target.host, &stop).await;
-                    if stop() {
+                    if *ctl.borrow() == Control::Cancel || t.stop_reason().is_some() {
                         was_cancelled = true;
                         break 'mining;
+                    }
+                    if stop() {
+                        // The next step sees that the time is up.
+                        break None;
                     }
                 }
                 let result = match &session {
@@ -682,10 +714,26 @@ async fn run_mine(
                     errors += 1;
                     break None;
                 };
+                if let Some(a) = Answer::of(&sent_flow.flow, &limits) {
+                    let judged = cx.judge(&a, held_up, &mut sent, budget, &ctl).await;
+                    match judged {
+                        Judged::Answer => {}
+                        Judged::Again if (sent as usize) < budget => {
+                            held_up += 1;
+                            rate = pool_budget.snapshot().rate_per_s;
+                            continue;
+                        }
+                        Judged::Again => break None,
+                        Judged::Lost(_) => {
+                            blocked = !a.is_rate_limit();
+                            break None;
+                        }
+                    }
+                }
                 let (status, _, body) = response_parts(&sent_flow.flow, &limits);
-                if matches!(status, 429 | 503) && tries < THROTTLE_RETRIES {
-                    // Throttled: wait, slow down and ask again, so the
-                    // throttling is not taken for an answer.
+                if status == 503 && tries < THROTTLE_RETRIES {
+                    // Overloaded, perhaps: wait, slow down and ask again, so
+                    // it is not taken for an answer.
                     tries += 1;
                     let secs = header_value(&resp.head, "retry-after")
                         .trim()
@@ -717,6 +765,9 @@ async fn run_mine(
                 break Some((status, headers, body));
             };
             here += 1;
+            if let Some(why) = front.closed() {
+                miner.stop(&why);
+            }
             let finds = match &answer {
                 Some((status, headers, body)) => miner.record(
                     probe.id,
@@ -726,6 +777,10 @@ async fn run_mine(
                         body,
                     },
                 ),
+                None if blocked => {
+                    miner.blocked(probe.id);
+                    Vec::new()
+                }
                 None => miner.record(
                     probe.id,
                     &Observation {
@@ -777,12 +832,14 @@ async fn run_mine(
         if was_cancelled {
             break 'endpoints;
         }
+        note_untested(&waf, &endpoint, &miner.report(), &front, &tally);
+        *tally.lock().unwrap_or_else(|p| p.into_inner()) = Tally::default();
         // Cache-key analysis on this endpoint, if asked for: is it cached,
         // and is any input (those just found, plus the built-in suspects)
         // unkeyed? Every probe carries its own random cache buster, so a
         // response it causes to be stored sits only at a URL nobody else
         // asks for; the bare URL is never written to.
-        if spec.cache && !was_cancelled {
+        if spec.cache && !was_cancelled && front.closed().is_none() {
             let left = budget.saturating_sub(sent as usize);
             if left >= 2 {
                 let cands: Vec<CacheCandidate> = miner
@@ -798,19 +855,6 @@ async fn run_mine(
                     ^ (now_ms() as u64);
                 let cmax = CACHE_PER_ENDPOINT.min(left);
                 if let Ok(mut cache) = Cache::new(&base.request, &cands, seed, cmax) {
-                    let cx = CacheCx {
-                        engine: &engine,
-                        id,
-                        live: &live,
-                        t: &t,
-                        session: session.as_deref(),
-                        identity: spec.session.as_ref().map(|s| s.profile.clone()),
-                        target: &target,
-                        send_opts: &send_opts,
-                        limits: &limits,
-                        pool_budget: &pool_budget,
-                        host: &base.target.host,
-                    };
                     let mut n = Counts {
                         sent,
                         refused,
@@ -824,6 +868,11 @@ async fn run_mine(
                         break 'endpoints;
                     }
                     let creport = cache.report();
+                    if !creport.refused.is_empty() {
+                        let point = Some(creport.refused.join("; "));
+                        let tally = tally.lock().unwrap_or_else(|p| p.into_inner()).clone();
+                        waf.unit_done("cache keys", &endpoint, point, tally);
+                    }
                     for uf in &creport.findings {
                         found += 1;
                         seq += 1;
@@ -957,7 +1006,44 @@ async fn run_mine(
         p.errors = errors;
         p.summary = Some(summary(&reports, done, found, weak_total, rate));
     }
+    if let Some(why) = waf.stop_reason() {
+        t.request_stop(why);
+    }
     t.finish(&live, was_cancelled, None);
+}
+
+/// Blocked names named per place in the summary.
+const BLOCKED_NAMES_SHOWN: usize = 10;
+
+/// Note in the summary what of an endpoint was not mined because something in
+/// front of it answered: the names refused at each place, or all of it.
+fn note_untested(
+    waf: &WafState,
+    endpoint: &str,
+    report: &oxytalon_miner::Report,
+    front: &Front,
+    tally: &Mutex<Tally>,
+) {
+    let tally = tally.lock().unwrap_or_else(|p| p.into_inner()).clone();
+    let places: Vec<String> = report
+        .locations
+        .iter()
+        .filter(|l| !l.stats.blocked.is_empty())
+        .map(|l| {
+            let names = &l.stats.blocked;
+            let shown = names[..names.len().min(BLOCKED_NAMES_SHOWN)].join(", ");
+            match names.len().saturating_sub(BLOCKED_NAMES_SHOWN) {
+                0 => format!("{}: {shown}", l.location),
+                more => format!("{}: {shown} and {more} more", l.location),
+            }
+        })
+        .collect();
+    // Batches that got through once they were cut in halves lost nothing.
+    if places.is_empty() && !tally.gave_up() && front.closed().is_none() {
+        return;
+    }
+    let point = (!places.is_empty()).then(|| places.join("; "));
+    waf.unit_done("parameter mining", endpoint, point, tally);
 }
 
 /// Whether an unkeyed input is verified at `level`.
@@ -966,8 +1052,8 @@ fn wants_cache(level: VerifyLevel, _uf: &Unkeyed) -> bool {
     level != VerifyLevel::Off
 }
 
-/// What every cache probe of a job shares.
-struct CacheCx<'a> {
+/// What the probes of one endpoint share.
+struct ProbeCx<'a> {
     engine: &'a Arc<Engine>,
     id: i64,
     live: &'a LiveJob,
@@ -981,6 +1067,48 @@ struct CacheCx<'a> {
     pool_budget: &'a Arc<crate::fuzz_run::PoolBudget>,
     /// The endpoint host, the pacing key.
     host: &'a str,
+    /// What stands in front of the endpoint, and how it answered.
+    front: &'a Front,
+    waf: &'a WafState,
+    tally: &'a Mutex<Tally>,
+}
+
+impl ProbeCx<'_> {
+    /// Whether an answer is the endpoint's own. The requests that takes are
+    /// added to `sent`, which stays within `max`.
+    async fn judge(
+        &self,
+        a: &Answer,
+        attempt: u32,
+        sent: &mut u64,
+        max: usize,
+        ctl: &tokio::sync::watch::Receiver<Control>,
+    ) -> Judged {
+        let asked = AtomicU64::new(*sent);
+        let spend = || {
+            let left = asked.load(Ordering::SeqCst) < max as u64;
+            asked.fetch_add(u64::from(left), Ordering::SeqCst);
+            left
+        };
+        let stop = || *ctl.borrow() == Control::Cancel || self.t.stop_reason().is_some();
+        let line = Line {
+            engine: self.engine,
+            job: self.id,
+            component: "miner",
+            identity: self.identity.clone(),
+            actor: &self.live.actor,
+            target: self.target,
+            opts: self.send_opts,
+            session: self.session,
+            budget: self.pool_budget,
+            spend: &spend,
+            stop: &stop,
+            waf: self.waf,
+        };
+        let judged = self.front.judge(&line, a, attempt, self.tally).await;
+        *sent = asked.load(Ordering::SeqCst);
+        judged
+    }
 }
 
 /// The job's running counts.
@@ -1003,7 +1131,7 @@ struct CacheRun {
 /// test the probe's note after `prefix`.
 async fn drive_cache(
     cache: &mut Cache,
-    cx: &CacheCx<'_>,
+    cx: &ProbeCx<'_>,
     ctl: &mut tokio::sync::watch::Receiver<Control>,
     n: &mut Counts,
     max: usize,
@@ -1014,6 +1142,8 @@ async fn drive_cache(
         flows: HashMap::new(),
         cancelled: false,
     };
+    // A probe a rate limit refused, to send again.
+    let mut again = None;
     loop {
         if !runnable(ctl, cx.t).await {
             run.cancelled = true;
@@ -1026,9 +1156,12 @@ async fn drive_cache(
         if n.sent as usize >= max {
             break;
         }
-        let probe = match cache.step() {
-            CacheStep::Done | CacheStep::Wait => break,
-            CacheStep::Send(p) => p,
+        let (probe, attempt) = match again.take() {
+            Some(held_up) => held_up,
+            None => match cache.step() {
+                CacheStep::Done | CacheStep::Wait => break,
+                CacheStep::Send(p) => (p, 0),
+            },
         };
         let _slot = tokio::select! {
             p = cx.pool_budget.slot() => p,
@@ -1100,7 +1233,15 @@ async fn drive_cache(
             body: &body,
             elapsed_ms: 0,
         };
-        cache.record(probe.id, &obs);
+        let judged = match Answer::of(&sent_flow.flow, cx.limits) {
+            Some(a) => cx.judge(&a, attempt, &mut n.sent, max, ctl).await,
+            None => Judged::Answer,
+        };
+        match judged {
+            Judged::Answer => cache.record(probe.id, &obs),
+            Judged::Again => again = Some((probe, attempt + 1)),
+            Judged::Lost(_) => cache.refused(probe.id, &obs),
+        }
         {
             let mut p = cx.t.lock();
             p.sent = n.sent;
@@ -1108,6 +1249,9 @@ async fn drive_cache(
             p.errors = n.errors;
         }
         cx.t.flush(false);
+        if cx.front.closed().is_some() {
+            break;
+        }
     }
     run
 }

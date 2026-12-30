@@ -210,3 +210,49 @@ fn every_probe_carries_a_fresh_buster_so_the_bare_url_is_never_written() {
         "every test probe carries a cache buster: {urls:?}"
     );
 }
+
+/// Drive a cache in front of a filter that refuses `X-Forwarded-Host`;
+/// `keeps` says whether the cache stores the refusal.
+fn run_refusing(keeps: bool) -> CacheReport {
+    let raw = b"GET /page HTTP/1.1\r\nHost: lab.test\r\n\r\n";
+    let mut c = Cache::new(raw, &[], 7, 200).unwrap();
+    let mut store: HashMap<String, Resp> = HashMap::new();
+    while let CacheStep::Send(p) = c.step() {
+        let url = url_of(&p.raw);
+        let refused = header_of(&p.raw, "X-Forwarded-Host").is_some();
+        let hit = store.get(&url).cloned();
+        let (mut resp, mark) = match hit {
+            Some(r) => (r, "HIT"),
+            None if refused => ((403, vec![], b"blocked".to_vec()), "MISS"),
+            None => ((200, vec![], b"a page".to_vec()), "MISS"),
+        };
+        if resp.0 == 200 || keeps {
+            store.entry(url).or_insert_with(|| resp.clone());
+        }
+        resp.1 = vec![("X-Cache".into(), mark.into())];
+        let obs = CacheObs {
+            status: Some(resp.0),
+            headers: &resp.1,
+            body: &resp.2,
+            elapsed_ms: 1,
+        };
+        if resp.0 == 403 {
+            c.refused(p.id, &obs);
+        } else {
+            c.record(p.id, &obs);
+        }
+    }
+    c.report()
+}
+
+#[test]
+fn a_refused_input_is_not_tested_unless_the_cache_keeps_the_refusal() {
+    let r = run_refusing(false);
+    assert!(r.cached && r.findings.is_empty(), "{r:?}");
+    assert_eq!(r.refused.len(), 1, "{r:?}");
+    assert!(r.refused[0].to_lowercase().contains("x-forwarded-host"));
+
+    let r = run_refusing(true);
+    assert_eq!(r.findings.len(), 1, "{r:?}");
+    assert!(r.findings[0].name.eq_ignore_ascii_case("x-forwarded-host"));
+}

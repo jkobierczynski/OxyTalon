@@ -430,6 +430,7 @@ fn human_job(j: &pb::Job) -> String {
             text += &line;
         }
     }
+    text += &crate::active::waf_lines(j.summary_json.as_deref().unwrap_or_default());
     text
 }
 

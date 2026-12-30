@@ -227,6 +227,7 @@ fn human_job(j: &pb::Job) -> String {
             s["matches"], s["runs_done"], s["runs"]
         );
     }
+    text += &crate::active::waf_lines(j.summary_json.as_deref().unwrap_or_default());
     text
 }
 
