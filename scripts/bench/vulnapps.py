@@ -404,6 +404,10 @@ def write_report(path, by, meta, results):
     lines.append("All misses are \"probed but not detected\" (see the breakdown")
     lines.append("below), so insertion-point coverage is complete; the gap is")
     lines.append("in oracle and payload reach, not in where the scanner looks.")
+    lines.append("Recall above counts a detection (a finding raised); the")
+    lines.append("\"Verification of detections\" section below splits those by")
+    lines.append("tier, including detections the scanner's own verifier refuted")
+    lines.append("and hid below the default reporting tier.")
     lines.append("These are OxyTalon's own measured numbers; the benchmark")
     lines.append("makes no claim about any other scanner.")
     lines.append("")
@@ -437,6 +441,48 @@ def write_report(path, by, meta, results):
         lines.append("scanned, or the request could not be built. \"Probed but")
         lines.append("not detected\" means the rule sent its payloads and the")
         lines.append("oracle did not fire.")
+        lines.append("")
+    # verification of detections (tier coverage), computed from the per-case
+    # confirmed/refuted verdicts the scan recorded (verification: standard)
+    vt = {}
+    v_conf = v_rep = v_ref = 0
+    for r in results:
+        if "error" in r or not r.get("real"):
+            continue
+        if (r.get("raised", 0) or 0) <= 0:
+            continue
+        key = (r["app"], r["cat"])
+        vt.setdefault(key, [0, 0, 0])
+        if (r.get("confirmed", 0) or 0) > 0:
+            vt[key][0] += 1; v_conf += 1
+        elif (r.get("refuted", 0) or 0) > 0:
+            vt[key][2] += 1; v_ref += 1
+        else:
+            vt[key][1] += 1; v_rep += 1
+    if v_conf + v_rep + v_ref:
+        tot = v_conf + v_rep + v_ref
+        lines.append("## Verification of detections")
+        lines.append("")
+        lines.append("Each scan ran with verification standard, which re-tests a")
+        lines.append("finding with an independent oracle. Of the %d true-positive"
+                     % tot)
+        lines.append("detections: **%s** were independently confirmed, %d were"
+                     % (pct(v_conf, tot), v_rep))
+        lines.append("reported on the detector's own evidence (tier likely or")
+        lines.append("tentative), and %d were raised and then **refuted** by the"
+                     % v_ref)
+        lines.append("scanner's own verifier. A refuted finding is listed below")
+        lines.append("the default reporting tier, so a reader filtering to")
+        lines.append("likely-and-up would see %d of these %d detections."
+                     % (v_conf + v_rep, tot))
+        lines.append("")
+        lines.append("| app | category | confirmed | reported only | refuted | confirmed share |")
+        lines.append("| --- | --- | --- | --- | --- | --- |")
+        for key in sorted(vt):
+            c, rep, ref = vt[key]
+            n = c + rep + ref
+            lines.append("| %s | %s | %d | %d | %d | %s |"
+                         % (key[0], key[1], c, rep, ref, pct(c, n)))
         lines.append("")
     if SEED_NOTES:
         lines.append("## Lab setup")

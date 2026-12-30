@@ -37,6 +37,10 @@ category, recall is 82.8% (569 of 687).
 All misses are "probed but not detected" (see the breakdown
 below), so insertion-point coverage is complete; the gap is
 in oracle and payload reach, not in where the scanner looks.
+Recall above counts a detection (a finding raised); the
+"Verification of detections" section below splits those by
+tier, including detections the scanner's own verifier refuted
+and hid below the default reporting tier.
 These are OxyTalon's own measured numbers; the benchmark
 makes no claim about any other scanner.
 
@@ -66,9 +70,26 @@ scanned, or the request could not be built. "Probed but
 not detected" means the rule sent its payloads and the
 oracle did not fire.
 
-## Lab setup
+## Verification of detections
 
-- seeded /etc/passwd in bench (176 bytes)
+Each scan ran with verification standard, which re-tests a
+finding with an independent oracle. Of the 591 true-positive
+detections: **74.3%** were independently confirmed, 13 were
+reported on the detector's own evidence (tier likely or
+tentative), and 139 were raised and then **refuted** by the
+scanner's own verifier. A refuted finding is listed below
+the default reporting tier, so a reader filtering to
+likely-and-up would see 452 of these 591 detections.
+
+| app | category | confirmed | reported only | refuted | confirmed share |
+| --- | --- | --- | --- | --- | --- |
+| benchmark | cmdi | 0 | 0 | 111 | 0.0% |
+| benchmark | ldapi | 24 | 0 | 0 | 100.0% |
+| benchmark | pathtraver | 21 | 0 | 1 | 95.5% |
+| benchmark | sqli | 207 | 0 | 27 | 88.5% |
+| benchmark | xpathi | 0 | 13 | 0 | 0.0% |
+| benchmark | xss | 186 | 0 | 0 | 100.0% |
+| vampi | sqli | 1 | 0 | 0 | 100.0% |
 
 Categories the OWASP Benchmark marks but an external scanner
 cannot judge (code-level) are left out: crypto, hash, securecookie, trustbound, weakrand.
