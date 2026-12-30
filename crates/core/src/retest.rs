@@ -1453,7 +1453,10 @@ async fn retest_proof(
     };
     let mut v = Verifier::new(proof, &opts)?;
     let point = proof.point.as_deref().and_then(|l| point_for(raw, l));
-    let needs_point = !matches!(proof.kind, ProofKind::Content { .. } | ProofKind::Generic);
+    let needs_point = !matches!(
+        proof.kind,
+        ProofKind::Content { .. } | ProofKind::Disclosure | ProofKind::Generic
+    );
     if needs_point && point.is_none() {
         return Ok(Judged {
             outcome: VerifyOutcome::Inconclusive,

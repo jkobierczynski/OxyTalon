@@ -601,6 +601,61 @@ fn content_that_is_gone_is_refuted() {
     assert_eq!(out.verdict, Verdict::Refuted);
 }
 
+// ---- disclosure
+
+fn disclosure() -> Proof {
+    Proof {
+        target: Some("/app/page.php.bak".into()),
+        ..Proof::new(ProofKind::Disclosure)
+    }
+}
+
+#[test]
+fn a_served_file_with_quiet_siblings_is_confirmed() {
+    for opts in [Options::default(), thorough()] {
+        let out = run(&disclosure(), &opts, |p, g| match (p.role, g) {
+            (Role::Confirm, _) => ok("<?php $password = 'hunter2'; ?>"),
+            (_, Got::Sibling(name)) => {
+                assert!(name.ends_with(".bak"), "{name}");
+                Resp {
+                    status: 404,
+                    ..ok("<h1>Not Found</h1>")
+                }
+            }
+            _ => unreachable!(),
+        });
+        assert_eq!(out.verdict, Verdict::Confirmed, "{}", out.note);
+        assert_eq!(out.verifier, "disclosure");
+    }
+}
+
+#[test]
+fn a_catch_all_disclosure_is_refuted() {
+    // The same page for any name, naming it: masking must see through it.
+    let page = |name: &str| {
+        ok(format!(
+            "<html><title>Shop</title><p>Sorry, we could not find {name}. \
+             Browse our catalogue instead, with many fine products and offers.</p></html>"
+        ))
+    };
+    let out = run(&disclosure(), &Options::default(), |p, g| match g {
+        Got::Sibling(name) => page(name),
+        _ if p.role == Role::Confirm => page("page.php.bak"),
+        _ => unreachable!(),
+    });
+    assert_eq!(out.verdict, Verdict::Refuted, "{}", out.note);
+    assert!(out.note.contains("catch-all"), "{}", out.note);
+}
+
+#[test]
+fn a_disclosure_that_is_gone_is_refuted() {
+    let out = run(&disclosure(), &Options::default(), |_, _| Resp {
+        status: 404,
+        ..ok("gone")
+    });
+    assert_eq!(out.verdict, Verdict::Refuted, "{}", out.note);
+}
+
 // ---- generic
 
 #[test]

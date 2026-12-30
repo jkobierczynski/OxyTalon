@@ -87,7 +87,15 @@ fn raise(cx: &Cx, resp: &Response, name: &str, ext: Option<&str>) -> bool {
     let f = ALERT
         .raise(None::<String>, evidence)
         .payload(url.clone())
-        .other_info(format!("The source code for [{name}] was found at [{url}]"));
+        .other_info(format!("The source code for [{name}] was found at [{url}]"))
+        .proof(crate::verify::Proof::new(
+            crate::verify::ProofKind::Content {
+                // The pristine copy is source of a known type (the extension
+                // checks): one of these markers is in it, and a made-up name next
+                // to it 404s, so a catch-all serving the same page is ruled out.
+                signature: r"(?i)(<\?php|<\?=|<%|\bclass\b|<html)".to_string(),
+            },
+        ));
     cx.report(f, resp);
     true
 }
