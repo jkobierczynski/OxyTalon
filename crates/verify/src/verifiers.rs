@@ -194,8 +194,9 @@ pub(crate) fn planned(proof: &Proof, opts: &Options) -> usize {
 }
 
 /// A fresh canary in the payload's shape must come back unescaped: in the
-/// answer to the injection, or for a stored value in the page requested
-/// again with the original value right after it.
+/// answer to the injection (head or body, so a value reflected into a
+/// response header confirms too), or for a stored value in the page
+/// requested again with the original value right after it.
 struct Reflection {
     template: String,
     marker: String,
@@ -245,7 +246,10 @@ impl Machine for Reflection {
         let back = self
             .probes
             .iter()
-            .filter(|(id, m)| cx.get(*id).body.contains(m.as_str()))
+            .filter(|(id, m)| {
+                let s = cx.get(*id);
+                s.body.contains(m.as_str()) || s.head.contains(m.as_str())
+            })
             .count();
         if back == self.probes.len() {
             return Some((

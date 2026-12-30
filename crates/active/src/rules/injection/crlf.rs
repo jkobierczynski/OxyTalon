@@ -12,6 +12,7 @@ use oxytalon_model::{Confidence, Severity};
 use crate::probe::BoxFuture;
 use crate::rule::{ActiveRule, AlertDef, Category, Cx, RuleScope};
 use crate::util::rand_u64;
+use crate::verify::{Proof, ProofKind};
 
 static ALERT: AlertDef = AlertDef {
     alert_ref: "40003",
@@ -43,6 +44,26 @@ fn uuid_like() -> String {
         (b >> 48) & 0x3fff | 0x8000,
         b & 0xffff_ffff_ffff
     )
+}
+
+/// How to re-test a CRLF split independently: the winning attack with a fresh
+/// canary in place of the marker, which must come back as a `Set-Cookie` line
+/// in the response head. A value the detector never sent, so a cached or
+/// static echo of the original marker cannot pass it.
+fn crlf_proof(attack: &str, marker: &str, evidence: &str) -> Option<Proof> {
+    const CANARY_MARKER: &str = "Tamper={canary}";
+    let template = attack.replacen(marker, CANARY_MARKER, 1);
+    if !template.contains(CANARY_MARKER) {
+        return None;
+    }
+    let mut p = Proof::new(ProofKind::Reflection {
+        template,
+        marker: CANARY_MARKER.to_string(),
+        stored: false,
+    });
+    p.payload = Some(attack.to_string());
+    p.evidence = Some(evidence.to_string());
+    p.check().ok().map(|()| p)
 }
 
 pub struct CrlfInjection;
@@ -97,9 +118,13 @@ impl ActiveRule for CrlfInjection {
                 if let Some(i) = head.to_ascii_lowercase().find(&needle) {
                     let evidence = head[i + 1..i + needle.len()].to_string();
                     let finding = ALERT
-                        .raise(Some(cx.point().label()), evidence)
-                        .payload(attack)
+                        .raise(Some(cx.point().label()), evidence.clone())
+                        .payload(attack.clone())
                         .confidence(Confidence::Medium);
+                    let finding = match crlf_proof(&attack, &marker, &evidence) {
+                        Some(p) => finding.proof(p),
+                        None => finding,
+                    };
                     cx.report(finding, &resp);
                     return;
                 }

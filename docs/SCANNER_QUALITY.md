@@ -13,7 +13,7 @@ Time-based rules run at Low strength (one 5 s delay, the fewest templates). Out-
 | Vulnerable endpoints | 44 | 44 | recall 100% |
 | Lookalikes | 84 | 0 | false positives 0% |
 
-Precision over these cases: 100% (44 true of 44 raised). Verification confirmed 30 of the 44 found and refuted 4 lookalike finding(s).
+Precision over these cases: 100% (44 true of 44 raised). Verification confirmed 32 of the 44 found and refuted 4 lookalike finding(s).
 
 ## Per rule
 
@@ -51,10 +51,10 @@ Precision over these cases: 100% (44 true of 44 raised). Verification confirmed 
 | `active/expression-language` | lookalike `random` | every page carries a fresh random number | quiet |
 | `active/code-injection` | vulnerable | `response.write(a*b)` in `x` is evaluated | found (confirmed high) |
 | `active/code-injection` | lookalike `echo` | echoes `x` unescaped | quiet |
-| `active/crlf-injection` | vulnerable | `name` goes into a response header as it is | found (likely medium) |
+| `active/crlf-injection` | vulnerable | `name` goes into a response header as it is | found (confirmed medium) |
 | `active/crlf-injection` | lookalike `sanitized` | CR and LF are replaced before the header | quiet |
 | `active/crlf-injection` | lookalike `body` | `name` is echoed in the body, unescaped | quiet |
-| `active/external-redirect` | vulnerable | `url` becomes the `Location` unchecked | found (likely high) |
+| `active/external-redirect` | vulnerable | `url` becomes the `Location` unchecked | found (confirmed high) |
 | `active/external-redirect` | lookalike `relative` | only relative URLs are followed | quiet |
 | `active/external-redirect` | lookalike `link` | `url` is shown as a link; the redirect is fixed | quiet |
 | `active/env-file` | vulnerable | `/.env` holds settings | found (confirmed medium) |
