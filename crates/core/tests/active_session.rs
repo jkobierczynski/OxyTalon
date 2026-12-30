@@ -84,7 +84,7 @@ impl Lab {
         let page = |text: String| (200, String::new(), format!("<html>{text}</html>"));
         match path {
             "/login" if line.starts_with("POST") => {
-                self.logins.fetch_add(1, Ordering::SeqCst);
+                let n = self.logins.fetch_add(1, Ordering::SeqCst) + 1;
                 if !self.login_works {
                     return (403, String::new(), "<p>Wrong password</p>".into());
                 }
@@ -93,7 +93,12 @@ impl Lab {
                 if self.single {
                     live.clear();
                 }
-                live.insert(sid.clone(), self.uses);
+                // The first login (the scan's starting session) is good for
+                // `uses` requests, so it runs out mid-scan; a login after that
+                // (a re-login the scan drove) is unlimited, so once the scan
+                // logs back in it can finish.
+                let grant = if n > 1 { u64::MAX } else { self.uses };
+                live.insert(sid.clone(), grant);
                 (
                     200,
                     format!(
@@ -275,8 +280,10 @@ fn source(port: u16, request: &str) -> JobSource {
 }
 
 /// A profile that can log in; with `check`, one that can also tell whether it
-/// still is (never by itself: `every` is 0).
-fn profile(e: &Engine, port: u16, check: bool) {
+/// still is. `check` is `Some(every)`: 0 means the check runs only by hand or
+/// on a logged-out answer, a positive number means before every `every`-th
+/// unit of a scan.
+fn profile(e: &Engine, port: u16, check: Option<u32>) {
     let change = |c| e.change_session(&me(), "jo", c).unwrap();
     change(SessionChange::Create);
     change(SessionChange::AddMacro {
@@ -288,13 +295,13 @@ fn profile(e: &Engine, port: u16, check: bool) {
         )],
         extract: Vec::new(),
     });
-    if check {
+    if let Some(every) = check {
         change(SessionChange::SetCheck(Some(Box::new(CheckSpec {
             step: source(port, "GET /me HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n"),
             expect: SessionCheckExpect::LoggedIn,
             statuses: vec![],
             pattern: Some("Logged in".into()),
-            every: 0,
+            every,
             login: "login".into(),
         }))));
     }
@@ -410,7 +417,7 @@ async fn an_attack_on_a_cookie_the_profile_keeps_reaches_the_target() {
     let (port, _) = serve(Lab::new(u64::MAX)).await;
     let dir = tempfile::tempdir().unwrap();
     let e = engine(dir.path(), port);
-    profile(&e, port, true);
+    profile(&e, port, Some(0));
     e.run_session_check(&me(), "jo", true, None).await.unwrap();
     let flow = visit(&e, port, "/theme", "").await;
     scan(&e, spec(vec![flow], &[XSS])).await;
@@ -422,7 +429,7 @@ async fn a_dropped_session_cookie_stays_dropped() {
     let (port, _) = serve(Lab::new(u64::MAX)).await;
     let dir = tempfile::tempdir().unwrap();
     let e = engine(dir.path(), port);
-    profile(&e, port, true);
+    profile(&e, port, Some(0));
     e.run_session_check(&me(), "jo", true, None).await.unwrap();
     let flow = visit(&e, port, "/account", "").await;
     scan(&e, spec(vec![flow], &["active/slacker-cookie"])).await;
@@ -431,6 +438,56 @@ async fn a_dropped_session_cookie_stays_dropped() {
     for f in findings(&e) {
         assert_eq!(f.severity, oxytalon_model::Severity::Info, "{}", f.title);
     }
+}
+
+/// The XSS scan of one `/vuln/` target, strictly one unit at a time so the
+/// session state is settled when the guard's pre-unit check runs.
+fn one_at_a_time(flow: i64) -> ActiveSpec {
+    let mut s = spec(vec![flow], &[XSS]);
+    s.limits.concurrency = 1;
+    s
+}
+
+#[tokio::test]
+async fn an_active_scan_logged_out_midway_logs_in_again() {
+    // The starting session is good for just enough requests to reach the
+    // scan's baseline, so it is logged out by the time the first unit runs.
+    let (port, lab) = serve(Lab::new(2)).await;
+    let dir = tempfile::tempdir().unwrap();
+    let e = engine(dir.path(), port);
+    // A check that runs before every unit and logs in again when it says so.
+    profile(&e, port, Some(1));
+    e.run_session_check(&me(), "jo", true, None).await.unwrap();
+    let flow = visit(&e, port, "/vuln/a?q=1", "").await;
+    let j = scan(&e, one_at_a_time(flow)).await;
+    // The scan noticed the logout and logged in again, so the flaw was still
+    // found on the authenticated page.
+    assert_eq!(paths(&e), BTreeSet::from(["/vuln/a".to_string()]));
+    let relogins = j.summary.as_ref().unwrap()["relogins"].as_u64().unwrap();
+    assert!(
+        relogins >= 1,
+        "expected a re-login, summary {:?}",
+        j.summary
+    );
+    assert!(lab.logins.load(Ordering::SeqCst) >= 2, "logged in again");
+}
+
+#[tokio::test]
+async fn without_a_check_a_logged_out_scan_finds_nothing() {
+    // The same target and the same short-lived session, but a profile with no
+    // check: the scan cannot tell it was logged out, so it never logs back in
+    // and the flaw on the authenticated page is missed.
+    let (port, _) = serve(Lab::new(2)).await;
+    let dir = tempfile::tempdir().unwrap();
+    let e = engine(dir.path(), port);
+    profile(&e, port, None);
+    e.run_session_macro(&me(), "jo", "login", None)
+        .await
+        .unwrap();
+    let flow = visit(&e, port, "/vuln/a?q=1", "").await;
+    let j = scan(&e, one_at_a_time(flow)).await;
+    assert!(paths(&e).is_empty(), "nothing is found while logged out");
+    assert_eq!(j.summary.as_ref().unwrap()["relogins"].as_u64().unwrap(), 0);
 }
 
 #[tokio::test]

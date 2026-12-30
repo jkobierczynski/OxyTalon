@@ -503,6 +503,12 @@ impl SessionUse {
     pub(crate) fn compiled(&self) -> &Compiled {
         &self.compiled
     }
+
+    /// The profile's session check, compiled, when it has one. A scan uses it
+    /// to tell whether a probe's answer means the session was logged out.
+    pub(crate) fn check(&self) -> Option<&oxytalon_session::CompiledCheck> {
+        self.compiled.check()
+    }
 }
 
 /// The main exchange of a send with a profile, not yet recorded, and the
