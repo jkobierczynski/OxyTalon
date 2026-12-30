@@ -5,7 +5,7 @@ use std::collections::{BTreeMap, VecDeque};
 
 use regex::Regex;
 
-use crate::proof::{Proof, ProofKind, Role, regex, render};
+use crate::proof::{Proof, ProofKind, Role, delayed, regex, render};
 use crate::{Differential, Options, Probe, Rng, Seen, Send, Verdict};
 
 /// Extra wait for a timing probe, above its delay.
@@ -499,7 +499,7 @@ impl Machine for Timing {
             delays.sort_unstable();
             for r in 0..self.repeats {
                 for d in &delays {
-                    let value = render(&self.template, &[("delay", &d.to_string())]);
+                    let value = delayed(&self.template, *d);
                     let slow = cx.push_with(
                         Role::Confirm,
                         Send::Inject { value },
@@ -557,6 +557,17 @@ impl Machine for Timing {
             return Some((
                 Verdict::Refuted,
                 "the control was as slow as the delayed request".into(),
+            ));
+        }
+        // A filter that turned a payload away says nothing about the delay.
+        let blocked = |s: &Seen| matches!(s.status, Some(403 | 406 | 418 | 429));
+        if self.pairs.iter().any(|(d, s, c)| {
+            let (slow, control) = (cx.get(*s), cx.get(*c));
+            blocked(slow) && !blocked(control) && ms(slow, *d) < d * 900
+        }) {
+            return Some((
+                Verdict::Inconclusive,
+                "a delayed request was blocked, so the delay could not be measured".into(),
             ));
         }
         if never_slow {

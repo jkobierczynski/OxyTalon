@@ -9,14 +9,12 @@
 //! not reported. It is `intrusive` (it makes the server wait) and off by
 //! default.
 
-use std::time::Duration;
-
 use oxytalon_model::{Confidence, Severity};
 
-use super::super::common::{grouped, point};
-use crate::probe::{BoxFuture, Response};
+use super::super::common::{confirm_delay, grouped, point};
+use crate::probe::BoxFuture;
 use crate::rule::{ActiveRule, AlertDef, Category, Cx, RuleScope};
-use crate::timing::{self, Timing};
+use crate::verify::{Proof, ProofKind};
 
 const DESCRIPTION: &str = "Attack technique used for unauthorized execution of operating system commands. This is \
     possible when an application accepts untrusted input to build operating system commands in an insecure manner. \
@@ -44,11 +42,9 @@ static ALERT: AlertDef = AlertDef {
 
 static ALERTS: [&AlertDef; 1] = [&ALERT];
 
-/// `<<<<SLEEP>>>>` is replaced by the whole-second delay the payload asks for.
-const SLEEP: &str = "<<<<SLEEP>>>>";
-
 /// Blind payloads for one OS family, newline/metacharacter wrappers around a
-/// pause command. Mirrors ZAP's blind payload lists.
+/// pause command. Mirrors ZAP's blind payload lists. `{delay}` is the seconds
+/// asked for; `ping -n N` waits about N-1, so it is sent one higher.
 struct Os {
     name: &'static str,
     payloads: &'static [&'static str],
@@ -57,80 +53,40 @@ struct Os {
 static NIX: Os = Os {
     name: "Unix",
     payloads: &[
-        "&sleep <<<<SLEEP>>>>&",
-        ";sleep <<<<SLEEP>>>>;",
-        "&sleep <<<<SLEEP>>>>&'\"`0&sleep <<<<SLEEP>>>>&`'",
-        "\"&sleep <<<<SLEEP>>>>&\"",
-        "'&sleep <<<<SLEEP>>>>&'",
-        "\nsleep <<<<SLEEP>>>>\n",
-        "`sleep <<<<SLEEP>>>>`",
-        "|sleep <<<<SLEEP>>>>",
-        "||sleep <<<<SLEEP>>>>",
-        "&&sleep <<<<SLEEP>>>>",
+        "&sleep {delay}&",
+        ";sleep {delay};",
+        "&sleep {delay}&'\"`0&sleep {delay}&`'",
+        "\"&sleep {delay}&\"",
+        "'&sleep {delay}&'",
+        "\nsleep {delay}\n",
+        "`sleep {delay}`",
+        "|sleep {delay}",
+        "||sleep {delay}",
+        "&&sleep {delay}",
     ],
 };
 
 static WIN: Os = Os {
     name: "Windows",
     payloads: &[
-        "&timeout /T <<<<SLEEP>>>>",
-        "|timeout /T <<<<SLEEP>>>>",
-        "\"&timeout /T <<<<SLEEP>>>>&\"",
-        "'&timeout /T <<<<SLEEP>>>>&'",
-        "&ping -n <<<<SLEEP>>>> 127.0.0.1",
-        "|ping -n <<<<SLEEP>>>> 127.0.0.1",
+        "&timeout /T {delay}",
+        "|timeout /T {delay}",
+        "\"&timeout /T {delay}&\"",
+        "'&timeout /T {delay}&'",
+        "&ping -n {delay+1} 127.0.0.1",
+        "|ping -n {delay+1} 127.0.0.1",
     ],
 };
 
 static PS: Os = Os {
     name: "PowerShell",
     payloads: &[
-        ";start-sleep -s <<<<SLEEP>>>>",
-        "&start-sleep -s <<<<SLEEP>>>>",
-        "\";start-sleep -s <<<<SLEEP>>>>",
-        "';start-sleep -s <<<<SLEEP>>>>",
+        ";start-sleep -s {delay}",
+        "&start-sleep -s {delay}",
+        "\";start-sleep -s {delay}",
+        "';start-sleep -s {delay}",
     ],
 };
-
-/// Build one payload: `value` then the wrapper with its sleep token filled in.
-/// `ping -n N` waits about N-1 seconds, so it is sent one higher.
-fn assemble(template: &str, value: &str, secs: u64) -> String {
-    let n = if template.contains("ping -n") {
-        secs.saturating_add(1)
-    } else {
-        secs
-    };
-    format!("{value}{}", template.replace(SLEEP, &n.to_string()))
-}
-
-/// Confirm one template controls the response time: alternate a slow payload and
-/// an instant control (`sleep 0`) over repeated rounds and require the timing
-/// helper to attribute the delay to the payload.
-async fn confirm(cx: &Cx<'_>, template: &str, value: &str) -> Option<(String, Response, u128)> {
-    const ROUNDS: usize = 2;
-    for &secs in timing::delays(cx.strength()) {
-        let delay = Duration::from_secs(secs);
-        let mut rounds = Vec::new();
-        let mut last_slow = None;
-        let mut payload = String::new();
-        for _ in 0..ROUNDS {
-            if cx.stopped() {
-                return None;
-            }
-            payload = assemble(template, value, secs);
-            let slow = cx.send_payload_delayed(&payload, delay).await.ok()?;
-            let control = cx.send_payload(&assemble(template, value, 0)).await.ok()?;
-            rounds.push((slow.duration, control.duration));
-            last_slow = Some(slow);
-        }
-        if timing::attributable(delay, &rounds) == Timing::Confirmed {
-            let slow = last_slow?;
-            let ms = slow.duration.as_millis();
-            return Some((payload, slow, ms));
-        }
-    }
-    None
-}
 
 async fn scan(cx: &Cx<'_>) {
     let (param, value) = point(cx);
@@ -140,20 +96,22 @@ async fn scan(cx: &Cx<'_>) {
             if cx.stopped() {
                 return;
             }
-            if let Some((payload, resp, slow_ms)) = confirm(cx, template, &value).await {
+            let template = format!("{value}{template}");
+            if let Some((payload, resp)) = confirm_delay(cx, &template).await {
                 let base_ms = cx.base_response().duration.as_millis();
                 let info = format!(
                     "The response time is controllable using {} parameter value [{payload}], which caused the \
                      request to take [{}] milliseconds, when the unmodified request took [{}] milliseconds.",
                     os.name,
-                    grouped(slow_ms as i64),
+                    grouped(resp.duration.as_millis() as i64),
                     grouped(base_ms as i64),
                 );
                 let finding = ALERT
                     .raise(Some(param.clone()), "")
                     .payload(payload)
                     .confidence(Confidence::Medium)
-                    .other_info(info);
+                    .other_info(info)
+                    .proof(Proof::new(ProofKind::Timing { template }));
                 cx.report(finding, &resp);
                 return;
             }
@@ -198,6 +156,10 @@ impl ActiveRule for CommandInjectionTiming {
 
 #[cfg(test)]
 mod tests {
+    use crate::probe::Response;
+    use std::time::Duration;
+
+    use super::super::super::common::delay_proof_fits;
     use super::*;
     use crate::points::{PointKind, PointOptions, points};
     use crate::policy::{Strength, Threshold};
@@ -255,7 +217,9 @@ mod tests {
             Threshold::Low,
         );
         CommandInjectionTiming.scan(&cx).await;
-        cx.take_findings().len()
+        let found = cx.take_findings();
+        assert!(found.iter().all(delay_proof_fits));
+        found.len()
     }
 
     #[tokio::test]

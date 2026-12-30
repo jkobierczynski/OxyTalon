@@ -50,12 +50,16 @@ macro_rules! probe_rule {
     };
 }
 
+use std::time::Duration;
+
 use crate::diff::{strip_off_both, word_distance};
 use crate::encode::unescape_html4;
 use crate::policy::Strength;
 use crate::probe::Response;
 use crate::rule::Cx;
+use crate::timing::{self, Timing};
 use crate::util::rand_u64;
+use crate::verify::proof::delayed;
 
 /// Pick the value for an attack strength from `[LOW, MEDIUM, HIGH, INSANE]`.
 pub(crate) fn by_strength<T: Copy>(s: Strength, v: [T; 4]) -> T {
@@ -572,6 +576,44 @@ pub(crate) async fn param_oob_check(
         }
         _ => cx.watch_oast(probe.clone(), finding(""), &resp),
     }
+}
+
+/// Asks for a delay with a timing `template` (see [`delayed`]) and for none, in
+/// alternating rounds. The payload and its answer when every asked-for delay,
+/// and only those, came. A proof with the same template has the verifier ask
+/// for other delays than these.
+pub(crate) async fn confirm_delay(cx: &Cx<'_>, template: &str) -> Option<(String, Response)> {
+    const ROUNDS: usize = 2;
+    for &secs in timing::delays(cx.strength()) {
+        let delay = Duration::from_secs(secs);
+        let payload = delayed(template, secs);
+        let mut rounds = Vec::new();
+        let mut last = None;
+        for _ in 0..ROUNDS {
+            if cx.stopped() {
+                return None;
+            }
+            let slow = cx.send_payload_delayed(&payload, delay).await.ok()?;
+            let control = cx.send_payload(&delayed(template, 0)).await.ok()?;
+            rounds.push((slow.duration, control.duration));
+            last = Some(slow);
+        }
+        if timing::attributable(delay, &rounds) == Timing::Confirmed {
+            return Some((payload, last?));
+        }
+    }
+    None
+}
+
+/// The finding's timing proof gives the payload the rule sent.
+#[cfg(test)]
+pub(crate) fn delay_proof_fits(f: &crate::rule::Finding) -> bool {
+    use crate::verify::ProofKind;
+    let Some(proof) = &f.proof else { return false };
+    let ProofKind::Timing { template } = &proof.kind else {
+        return false;
+    };
+    proof.check().is_ok() && f.payload == delayed(template, 5)
 }
 
 /// The proof of a finding whose payload already called back: the payload
