@@ -842,3 +842,130 @@ fn proofs_say_what_to_look_for_and_the_control() {
     );
     assert_eq!(g.control().unwrap(), "With the original value it does not.");
 }
+
+// ---- computed (fresh arithmetic the detector never sent)
+
+/// Evaluate the first `a op b` the injected value carries, as a vulnerable
+/// template/EL/ASP engine would: pull the first two digit runs and the operator.
+fn evaluate(value: &str, op: char) -> Option<u64> {
+    let mut nums = Vec::new();
+    let mut cur = String::new();
+    for c in value.chars() {
+        if c.is_ascii_digit() {
+            cur.push(c);
+        } else if !cur.is_empty() {
+            nums.push(cur.parse::<u64>().ok()?);
+            cur.clear();
+        }
+    }
+    if !cur.is_empty() {
+        nums.push(cur.parse().ok()?);
+    }
+    let (a, b) = (*nums.first()?, *nums.get(1)?);
+    Some(if op == '*' { a * b } else { a + b })
+}
+
+fn computed_multiply() -> Proof {
+    Proof {
+        point: Some("query:q".into()),
+        ..Proof::new(ProofKind::Computed {
+            template: "zj{{{a}*{b}}}zj".into(),
+            op: ComputeOp::Multiply,
+            delimiter: "zj".into(),
+        })
+    }
+}
+
+fn computed_add() -> Proof {
+    Proof {
+        point: Some("query:q".into()),
+        ..Proof::new(ProofKind::Computed {
+            template: "${{a}+{b}}".into(),
+            op: ComputeOp::Add,
+            delimiter: String::new(),
+        })
+    }
+}
+
+#[test]
+fn a_fresh_product_between_delimiters_is_confirmed() {
+    for opts in [Options::default(), thorough()] {
+        let out = run(&computed_multiply(), &opts, |_, g| {
+            let r = evaluate(value(g), '*').unwrap();
+            ok(format!("<p>zj{r}zj</p>"))
+        });
+        assert_eq!(out.verdict, Verdict::Confirmed, "{}", out.note);
+    }
+}
+
+#[test]
+fn an_engine_that_groups_thousands_still_confirms() {
+    // 1234 * 5678 style products are seven digits; a locale that prints them
+    // as `1.234.567` must still confirm.
+    let out = run(&computed_multiply(), &Options::default(), |_, g| {
+        let r = evaluate(value(g), '*').unwrap();
+        let mut grouped = String::new();
+        let digits = r.to_string();
+        for (i, c) in digits.chars().enumerate() {
+            if i > 0 && (digits.len() - i).is_multiple_of(3) {
+                grouped.push('.');
+            }
+            grouped.push(c);
+        }
+        ok(format!("<p>zj{grouped}zj</p>"))
+    });
+    assert_eq!(out.verdict, Verdict::Confirmed, "{}", out.note);
+}
+
+#[test]
+fn a_page_that_only_reflects_the_expression_is_refuted() {
+    // The payload comes back verbatim (operands shown, never their product).
+    let out = run(&computed_multiply(), &Options::default(), |_, g| {
+        ok(format!("<p>{}</p>", value(g)))
+    });
+    assert_eq!(out.verdict, Verdict::Refuted, "{}", out.note);
+}
+
+#[test]
+fn a_fresh_sum_is_confirmed_without_a_delimiter() {
+    for opts in [Options::default(), thorough()] {
+        let out = run(&computed_add(), &opts, |_, g| {
+            let r = evaluate(value(g), '+').unwrap();
+            ok(format!("<p>total {r}</p>"))
+        });
+        assert_eq!(out.verdict, Verdict::Confirmed, "{}", out.note);
+    }
+}
+
+#[test]
+fn a_page_that_never_evaluates_the_sum_is_refuted() {
+    let out = run(&computed_add(), &Options::default(), |_, _| {
+        ok("<p>no maths here</p>")
+    });
+    assert_eq!(out.verdict, Verdict::Refuted, "{}", out.note);
+}
+
+#[test]
+fn a_computed_check_that_fails_is_inconclusive() {
+    let out = run(&computed_multiply(), &Options::default(), |_, _| Resp {
+        error: Some("reset"),
+        ..Resp::default()
+    });
+    assert_eq!(out.verdict, Verdict::Inconclusive, "{}", out.note);
+}
+
+#[test]
+fn the_computed_result_must_match_every_round() {
+    // The engine evaluates only the first round; later fresh numbers do not
+    // come back, so the finding is not confirmed.
+    let mut seen = false;
+    let out = run(&computed_multiply(), &Options::default(), |_, g| {
+        if seen {
+            return ok("<p>zj0zj</p>");
+        }
+        seen = true;
+        let r = evaluate(value(g), '*').unwrap();
+        ok(format!("<p>zj{r}zj</p>"))
+    });
+    assert_ne!(out.verdict, Verdict::Confirmed, "{}", out.note);
+}

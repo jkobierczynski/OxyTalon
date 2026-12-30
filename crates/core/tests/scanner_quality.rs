@@ -206,6 +206,25 @@ const CASES: &[Case] = &[
         ..PLAIN
     },
     Case {
+        rule: "active/expression-language",
+        case: "expr",
+        target: "/calc?name=world",
+        vulnerable: "`${a+b}` in `name` is evaluated",
+        lookalikes: &[
+            ("echo", "echoes `name` unescaped"),
+            ("random", "every page carries a fresh random number"),
+        ],
+        ..PLAIN
+    },
+    Case {
+        rule: "active/code-injection",
+        case: "aspcode",
+        target: "/render?x=1",
+        vulnerable: "`response.write(a*b)` in `x` is evaluated",
+        lookalikes: &[("echo", "echoes `x` unescaped")],
+        ..PLAIN
+    },
+    Case {
         rule: "active/crlf-injection",
         case: "crlf",
         target: "/lang?name=en",
@@ -1685,6 +1704,64 @@ fn more(
                     escape(&host),
                     escape(rest)
                 )),
+                _ => not_found(),
+            }
+        }
+        "expr" if rest == "/calc" => {
+            let name = param(target, "name");
+            match variant {
+                // `${a+b}` is evaluated by the expression-language engine.
+                "vuln" => {
+                    let mut out = name.clone();
+                    while let Some(s) = out.find("${") {
+                        let Some(len) = out[s + 2..].find('}') else {
+                            break;
+                        };
+                        let inner = out[s + 2..s + 2 + len].to_string();
+                        let v = inner
+                            .split_once('+')
+                            .and_then(|(a, b)| {
+                                Some(a.trim().parse::<u64>().ok()? + b.trim().parse::<u64>().ok()?)
+                            })
+                            .map(|v| v.to_string())
+                            .unwrap_or_default();
+                        out.replace_range(s..s + 2 + len + 1, &v);
+                    }
+                    html(format!("<p>Hi {out}</p>"))
+                }
+                "echo" => html(format!("<p>Hi {}</p>", escape(&name))),
+                "random" => html(format!(
+                    "<p>Hi {}</p><p>{}</p>",
+                    escape(&name),
+                    random() % 10_000_000
+                )),
+                _ => not_found(),
+            }
+        }
+        "aspcode" if rest == "/render" => {
+            let x = param(target, "x");
+            match variant {
+                // `response.write(a*b)` is evaluated by the ASP engine.
+                "vuln" => {
+                    let mut out = x.clone();
+                    while let Some(s) = out.find("response.write(") {
+                        let open = s + "response.write(".len();
+                        let Some(len) = out[open..].find(')') else {
+                            break;
+                        };
+                        let inner = out[open..open + len].to_string();
+                        let v = inner
+                            .split_once('*')
+                            .and_then(|(a, b)| {
+                                Some(a.trim().parse::<u64>().ok()? * b.trim().parse::<u64>().ok()?)
+                            })
+                            .map(|v| v.to_string())
+                            .unwrap_or_default();
+                        out.replace_range(s..open + len + 1, &v);
+                    }
+                    html(format!("<p>{out}</p>"))
+                }
+                "echo" => html(format!("<p>{}</p>", escape(&x))),
                 _ => not_found(),
             }
         }

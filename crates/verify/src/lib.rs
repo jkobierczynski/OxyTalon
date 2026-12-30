@@ -31,7 +31,7 @@ use std::collections::{BTreeMap, VecDeque};
 use serde::{Deserialize, Serialize};
 
 pub use diff::{DIFFERS, Differential, KEEP_BODY, SAME, Seen};
-pub use proof::{Oracle, Proof, ProofKind, ProofStep, Role};
+pub use proof::{ComputeOp, Oracle, Proof, ProofKind, ProofStep, Role};
 
 /// Requests a verifier may send by default.
 pub const DEFAULT_MAX_REQUESTS: usize = 16;

@@ -5,7 +5,7 @@ use std::collections::{BTreeMap, VecDeque};
 
 use regex::Regex;
 
-use crate::proof::{Proof, ProofKind, Role, delayed, regex, render};
+use crate::proof::{ComputeOp, Proof, ProofKind, Role, delayed, regex, render};
 use crate::{Differential, Options, Probe, Rng, Seen, Send, Verdict};
 
 /// Extra wait for a timing probe, above its delay.
@@ -152,6 +152,17 @@ pub(crate) fn machine(
                 probes: None,
             })
         }
+        ProofKind::Computed {
+            template,
+            op,
+            delimiter,
+        } => Box::new(Computed {
+            template: template.clone(),
+            op: *op,
+            delimiter: delimiter.clone(),
+            rounds: level.pick(2, 3),
+            probes: Vec::new(),
+        }),
         ProofKind::Generic => Box::new(Generic {
             evidence: proof.evidence_pattern(),
             resends: level.pick(2, 3),
@@ -171,6 +182,7 @@ pub(crate) fn planned(proof: &Proof, opts: &Options) -> usize {
         ProofKind::Timing { .. } => 1 + 2 * opts.delays.len() * l.pick(1, 2),
         ProofKind::Oob { .. } => usize::from(l == crate::Level::Thorough || !proof.oob_seen),
         ProofKind::Content { .. } => l.pick(1, 2) + l.pick(2, 3),
+        ProofKind::Computed { .. } => l.pick(2, 3),
         ProofKind::Generic => {
             if proof.evidence_pattern().is_some() {
                 l.pick(2, 3) + l.pick(1, 2)
@@ -821,4 +833,120 @@ impl Machine for Generic {
             )
         })
     }
+}
+
+/// The server evaluates a fresh expression the detector never sent, so a mere
+/// reflection (which shows the operands, not their result) does not match:
+/// only genuine evaluation produces the fresh result.
+struct Computed {
+    template: String,
+    op: ComputeOp,
+    delimiter: String,
+    rounds: usize,
+    /// (probe id, the result string it must show)
+    probes: Vec<(u32, String)>,
+}
+
+impl Computed {
+    fn shows(&self, s: &Seen, result: &str) -> bool {
+        number_forms(result).iter().any(|form| {
+            if self.delimiter.is_empty() {
+                s.body.contains(form.as_str())
+            } else {
+                between_delimiters(&s.body, form, &self.delimiter)
+            }
+        })
+    }
+}
+
+impl Machine for Computed {
+    fn name(&self) -> &'static str {
+        "computed"
+    }
+
+    fn advance(&mut self, cx: &mut Cx<'_>) -> Judged {
+        if self.probes.is_empty() {
+            let (lo, hi) = self.op.range();
+            for r in 0..self.rounds {
+                let a = cx.rng.range(lo, hi);
+                let b = cx.rng.range(lo, hi);
+                let value = render(
+                    &self.template,
+                    &[("a", &a.to_string()), ("b", &b.to_string())],
+                );
+                let result = self.op.apply(a, b).to_string();
+                let id = cx.push(
+                    Role::Confirm,
+                    Send::Inject { value },
+                    format!("computed round {}", r + 1),
+                );
+                self.probes.push((id, result));
+            }
+            return None;
+        }
+        let ids: Vec<u32> = self.probes.iter().map(|(id, _)| *id).collect();
+        if let Some(why) = cx.failed(&ids) {
+            return Some((Verdict::Inconclusive, why));
+        }
+        let hits = self
+            .probes
+            .iter()
+            .filter(|(id, result)| self.shows(cx.get(*id), result))
+            .count();
+        let total = self.probes.len();
+        Some(if hits == total {
+            (
+                Verdict::Confirmed,
+                format!(
+                    "a fresh {} came back computed in {hits} of {hits} rounds",
+                    self.op.what()
+                ),
+            )
+        } else if hits == 0 {
+            (
+                Verdict::Refuted,
+                "a fresh expression was not evaluated (the result did not come back)".into(),
+            )
+        } else {
+            (
+                Verdict::Inconclusive,
+                format!("the fresh result came back in {hits} of {total} rounds"),
+            )
+        })
+    }
+}
+
+/// A number's plain form and the usual grouped forms, so an engine that prints
+/// `1,234,567` (or `1.234.567`) for the same result is still matched.
+fn number_forms(result: &str) -> Vec<String> {
+    let mut forms = vec![result.to_string()];
+    if result.len() > 3 && result.bytes().all(|b| b.is_ascii_digit()) {
+        for sep in [',', '.', ' ', '\''] {
+            forms.push(group_thousands(result, sep));
+        }
+    }
+    forms
+}
+
+/// `digits` with `sep` every three from the right.
+fn group_thousands(digits: &str, sep: char) -> String {
+    let n = digits.len();
+    let mut out = String::new();
+    for (i, c) in digits.chars().enumerate() {
+        if i > 0 && (n - i).is_multiple_of(3) {
+            out.push(sep);
+        }
+        out.push(c);
+    }
+    out
+}
+
+/// The result between two `delimiter`s on one line.
+fn between_delimiters(body: &str, result: &str, delimiter: &str) -> bool {
+    body.split(['\n', '\r', '\u{85}', '\u{2028}', '\u{2029}'])
+        .any(|line| {
+            line.match_indices(result).any(|(p, _)| {
+                line[..p].contains(delimiter) && line[p + result.len()..].contains(delimiter)
+            })
+        })
 }

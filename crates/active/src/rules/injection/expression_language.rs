@@ -13,6 +13,7 @@ use oxytalon_model::{Confidence, Severity};
 use crate::probe::BoxFuture;
 use crate::rule::{ActiveRule, AlertDef, Category, Cx, RuleScope};
 use crate::util::rand_u64;
+use crate::verify::{ComputeOp, Proof, ProofKind};
 
 static ALERT: AlertDef = AlertDef {
     alert_ref: "90025",
@@ -87,8 +88,20 @@ impl ActiveRule for ExpressionLanguage {
                 return;
             };
             if resp.body_str().contains(&sum) {
+                // Confirm with a fresh sum the detector never sent: a page that
+                // only reflects the payload shows `${x+y}`, not the total. The
+                // template's `{a}`/`{b}` are the verifier's placeholders, so the
+                // literal braces stay single (no `format!`).
+                let proof = Proof::new(ProofKind::Computed {
+                    template: "${{a}+{b}}".to_string(),
+                    op: ComputeOp::Add,
+                    delimiter: String::new(),
+                });
                 cx.report(
-                    ALERT.raise(Some(cx.point().label()), sum).payload(payload),
+                    ALERT
+                        .raise(Some(cx.point().label()), sum)
+                        .payload(payload)
+                        .proof(proof),
                     &resp,
                 );
             }
