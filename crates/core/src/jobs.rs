@@ -3171,6 +3171,7 @@ async fn run_active(
                 shared: shared.clone(),
                 target: target_for(&tgt.target),
                 host: tgt.target.host.clone(),
+                base: tgt.request.clone(),
                 buffer: Mutex::new(Vec::new()),
             };
             let unit_oast = shared.oast.as_deref().map(|o| crate::active::UnitOast {

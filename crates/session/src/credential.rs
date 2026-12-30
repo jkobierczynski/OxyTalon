@@ -421,6 +421,28 @@ impl Credential {
         }
     }
 
+    /// Whether a [`Keep`](crate::Keep) set already covers where this
+    /// credential writes: the request set its own value there (an active-scan
+    /// rule attacking the `Authorization` header or a session cookie), so the
+    /// profile must leave it alone. A query-parameter API key is never kept
+    /// (the keep set covers cookies and headers only).
+    pub fn is_kept(&self, keep: &crate::Keep) -> bool {
+        match self {
+            Credential::Bearer { header, .. } => {
+                keep.keeps_header(header.as_deref().unwrap_or("Authorization"))
+            }
+            Credential::Oauth2(o) => {
+                keep.keeps_header(o.header.as_deref().unwrap_or("Authorization"))
+            }
+            Credential::Basic { .. } => keep.keeps_header("Authorization"),
+            Credential::ApiKey { location, name } => match location {
+                KeyLocation::Header => keep.keeps_header(name),
+                KeyLocation::Cookie => keep.keeps_cookie(name),
+                KeyLocation::Query => false,
+            },
+        }
+    }
+
     /// Statuses that make the engine get a new token and send again.
     pub fn refresh_on(&self) -> &[u16] {
         match self {
