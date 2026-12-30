@@ -55,19 +55,21 @@ use oxytalon_dom::{
     Probe, REDIRECT_HOST, SeedSource, Signal, Source, Step, redirects,
 };
 use oxytalon_model::{
-    Confidence, Dedup, Error, ErrorCode, Evidence, Issue, Location, NewFlow, Origin, Severity,
-    Taxonomy,
+    Confidence, Dedup, Error, ErrorCode, Evidence, HttpVersion, Issue, Location, NewFlow, Origin,
+    Scheme, Severity, Taxonomy,
 };
 use oxytalon_proxy::{
     BoxFuture, Direction, FlowSink, Interest, Message, Outcome as StageOutcome, Pipeline, Proxy,
     ProxyConfig, Stage, Verdict,
 };
+use oxytalon_replay::{SendOptions, Target};
 use oxytalon_store::{FindingFlow, FlowSource, JobRecord, JobResult, VerifyOutcome, now_ms};
 use serde_json::{Value, json};
 use tokio::sync::oneshot;
 
 use crate::Engine;
 use crate::jobs::{Control, LiveJob, Tracker, cancelled, progress_of, runnable};
+use crate::session::{SessionSel, SessionUse};
 
 /// The module that owns DOM scans.
 pub const MODULE: &str = "dom";
@@ -150,6 +152,10 @@ pub struct DomScanSpec {
     pub quiet_ms: u64,
     /// Stop after this long (0: no limit).
     pub max_duration_ms: u64,
+    /// Scan logged in with this session profile (its jar, injection rules and
+    /// credential authenticate the browser's requests; its due macros run
+    /// once before the first page).
+    pub session: Option<SessionSel>,
 }
 
 impl Default for DomScanSpec {
@@ -163,6 +169,7 @@ impl Default for DomScanSpec {
             nav_timeout_ms: 15_000,
             quiet_ms: 500,
             max_duration_ms: 0,
+            session: None,
         }
     }
 }
@@ -219,6 +226,7 @@ impl DomScanSpec {
             "nav_timeout_ms": self.nav_timeout_ms,
             "quiet_ms": self.quiet_ms,
             "max_duration_ms": self.max_duration_ms,
+            "session": self.session.as_ref().map(|s| &s.profile),
         })
     }
 }
@@ -229,13 +237,21 @@ impl Engine {
     pub fn preview_dom_scan(&self, actor: &Origin, spec: &DomScanSpec) -> Result<JobRecord, Error> {
         self.require_module(MODULE)?;
         let urls = spec.validate()?;
+        // Check the profile exists (and is readable) before previewing.
+        if let Some(sel) = &spec.session {
+            self.session_use(sel)?;
+        }
         let browser = oxytalon_cdp::find(None).map(|b| b.name);
         let message = format!(
-            "DOM security scan of {} page(s), up to {} probes each and {} requests at {}/s; browser: {}",
+            "DOM security scan of {} page(s), up to {} probes each and {} requests at {}/s{}; browser: {}",
             urls.len(),
             spec.per_page,
             spec.max_requests(),
             spec.rate,
+            spec.session
+                .as_ref()
+                .map(|s| format!(", as session profile {}", s.profile))
+                .unwrap_or_default(),
             browser.unwrap_or_else(|e| format!("none found ({})", e.message)),
         );
         Ok(JobRecord {
@@ -268,6 +284,11 @@ impl Engine {
     ) -> Result<JobRecord, Error> {
         self.require_module(MODULE)?;
         let urls = spec.validate()?;
+        let session = spec
+            .session
+            .as_ref()
+            .map(|s| self.session_use(s))
+            .transpose()?;
         let browser = oxytalon_cdp::find(None).map_err(|e| {
             Error::new(
                 ErrorCode::NotFound,
@@ -300,11 +321,12 @@ impl Engine {
             &audit,
         )?;
         let (live, rx) = self.register_job(job.id, actor);
+        crate::session::use_for_job(&session, job.id);
         self.publish_job(&job.actor, job.id, "dom_scan", &progress_of(&job));
         let engine = self.clone();
         let id = job.id;
         tokio::spawn(async move {
-            run(engine, id, spec, urls, browser, live, rx).await;
+            run(engine, id, spec, urls, browser, session, live, rx).await;
         });
         Ok(job)
     }
@@ -444,6 +466,8 @@ struct Shared {
     base_host: Mutex<String>,
     /// The id of a document flow of the current page, to anchor findings.
     doc_flow: Mutex<Option<i64>>,
+    /// The session profile that authenticates the browser's requests.
+    session: Option<Arc<SessionUse>>,
 }
 
 impl Shared {
@@ -474,9 +498,12 @@ impl Stage for Gate {
     }
 
     fn interest(&self, msg: &Message) -> Interest {
-        match msg.direction {
-            Direction::Request => Interest::Head,
-            Direction::Response => Interest::None,
+        match (msg.direction, &self.0.session) {
+            (Direction::Response, _) => Interest::None,
+            // With a session profile the body may carry a placeholder or a
+            // form field the profile injects into.
+            (Direction::Request, Some(_)) => Interest::Body,
+            (Direction::Request, None) => Interest::Head,
         }
     }
 
@@ -499,6 +526,42 @@ impl Stage for Gate {
             g.over.fetch_add(1, Ordering::SeqCst);
             return Box::pin(async move { drop("the DOM scan's request budget is used up") });
         }
+        // The session profile: cookies from its jar, headers, placeholders and
+        // the credential, so the browser's requests go out authenticated.
+        let verdict = match &g.session {
+            Some(u) => match g.engine.upgrade() {
+                Some(engine) => {
+                    let raw = msg.raw();
+                    let p = engine.session_prepare_proxied(
+                        u,
+                        &g.actor,
+                        &raw,
+                        &msg.host,
+                        msg.scheme == Scheme::Https,
+                    );
+                    if p.bytes == raw {
+                        Verdict::pass()
+                    } else {
+                        let (head, body) = split_message(&p.bytes);
+                        Verdict {
+                            outcome: StageOutcome::Replace {
+                                head,
+                                body: msg.body.is_some().then_some(body),
+                            },
+                            event: Some(oxytalon_model::HookEvent {
+                                stage: "session".into(),
+                                action: "applied".into(),
+                                direction: "request".into(),
+                                actor: None,
+                                detail: Some(format!("profile {}: {}", u.name, p.notes.join("; "))),
+                            }),
+                        }
+                    }
+                }
+                None => Verdict::pass(),
+            },
+            None => Verdict::pass(),
+        };
         // Rate: each request takes the next free slot.
         let wait = {
             let mut next = g.next_slot.lock().unwrap_or_else(|p| p.into_inner());
@@ -514,19 +577,30 @@ impl Stage for Gate {
             .unwrap_or_default();
         let shared = self.0.clone();
         if wait.is_zero() && !team.is_set() {
-            return Box::pin(async { Verdict::pass() });
+            return Box::pin(async move { verdict });
         }
         Box::pin(async move {
             Verdict {
                 outcome: StageOutcome::Hold(Box::pin(async move {
                     tokio::time::sleep(wait).await;
                     team.pace(&|| shared.stopped.load(Ordering::SeqCst)).await;
-                    Verdict::pass()
+                    verdict
                 })),
                 event: None,
             }
         })
     }
+}
+
+/// Head (with its blank line) and body of a message.
+fn split_message(raw: &[u8]) -> (Vec<u8>, Vec<u8>) {
+    let end = raw
+        .windows(4)
+        .position(|w| w == b"\r\n\r\n")
+        .map(|i| i + 4)
+        .or_else(|| raw.windows(2).position(|w| w == b"\n\n").map(|i| i + 2))
+        .unwrap_or(raw.len());
+    (raw[..end].to_vec(), raw[end..].to_vec())
 }
 
 /// Records what the scan listener captured, as the job's flows.
@@ -559,6 +633,21 @@ impl FlowSink for Sink {
                 .as_ref()
                 .is_some_and(|r| head_is_html(&r.head));
         tokio::task::spawn_blocking(move || {
+            // Learn Set-Cookie back into the profile's jar, so later requests
+            // keep the session the response just handed out.
+            if let Some(u) = &shared.session
+                && flow.response.is_some()
+            {
+                let target = Target {
+                    scheme: flow.scheme,
+                    host: flow.host.clone(),
+                    port: flow.port,
+                    sni: None,
+                    http_version: flow.http_version,
+                };
+                let sent = flow.request.head.clone();
+                engine.session_learn_response(u, &sent, &target, &flow);
+            }
             let status = flow.status;
             let length = flow.response.as_ref().map(|r| r.body.len() as u64);
             let time_ms = flow.duration_ms;
@@ -568,7 +657,7 @@ impl FlowSink for Sink {
             let source = FlowSource {
                 component: COMPONENT.into(),
                 job_id: Some(shared.job),
-                identity: None,
+                identity: shared.session.as_ref().map(|u| u.name.clone()),
                 test: Some(label.clone()),
                 person: None,
             };
@@ -936,6 +1025,7 @@ async fn run(
     spec: DomScanSpec,
     urls: Vec<String>,
     browser: oxytalon_cdp::Browser,
+    session: Option<Arc<SessionUse>>,
     live: Arc<LiveJob>,
     mut ctl: tokio::sync::watch::Receiver<Control>,
 ) {
@@ -970,6 +1060,7 @@ async fn run(
         current: Mutex::new("start".into()),
         base_host: Mutex::new(String::new()),
         doc_flow: Mutex::new(None),
+        session,
     });
     let mut done = Tally::default();
     let result = scan(
@@ -1126,6 +1217,25 @@ async fn drive(
             ("Page.setDownloadBehavior", json!({ "behavior": "deny" })),
         ] {
             page.call(m, p).await.map_err(|e| format!("{m}: {e}"))?;
+        }
+        // Log in first: the profile's macros that are due, once, before any
+        // page loads, so the browser's requests go out authenticated.
+        if let Some(u) = &shared.session
+            && let Some(first) = urls.first().and_then(|s| oxytalon_crawl::Url::parse(s))
+        {
+            let target = Target {
+                scheme: first.scheme,
+                host: first.host.clone(),
+                port: first.port,
+                sni: None,
+                http_version: HttpVersion::Http11,
+            };
+            let opts = SendOptions::new(live.actor.clone());
+            let (_, links, _) = engine
+                .session_prepare_batch(u, &live.actor, &target, &[], &opts)
+                .await
+                .map_err(|e| format!("session profile {}: {}", u.name, e.message))?;
+            let _ = engine.link_session(&links, None);
         }
         let quiet = Duration::from_millis(spec.quiet_ms);
         let timeout = Duration::from_millis(spec.nav_timeout_ms);

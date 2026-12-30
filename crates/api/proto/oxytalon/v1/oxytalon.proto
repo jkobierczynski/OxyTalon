@@ -1971,6 +1971,9 @@ message StartDomScanRequest {
   // Stop after this long (0: no limit).
   uint64 max_duration_ms = 8;
   bool dry_run = 9;
+  // Scan logged in with this session profile (its jar, injection rules and
+  // credential authenticate the browser; its due macros run once first).
+  optional string session_profile = 10;
 }
 message StartDiscoveryRequest {
   // Absolute http(s) URLs; each one's directory is searched.

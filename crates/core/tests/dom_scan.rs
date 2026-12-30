@@ -61,6 +61,20 @@ const SAFE: &str = r##"<!doctype html><html><head><title>Safe</title></head><bod
   document.getElementById('view').textContent = decodeURIComponent(h);
 </script></body></html>"##;
 
+// A page behind a login: the `innerHTML` sink is served only to a request that
+// carries the session cookie; a request without it gets a login wall with no
+// sink. So an unauthenticated scan finds nothing and a scan through a session
+// profile (whose `before` macro logs in) reaches the vulnerable page.
+const GATED: &str = r##"<!doctype html><html><head><title>Gated</title></head><body>
+<div id="view"></div>
+<script>
+  var h = location.hash.slice(1);
+  document.getElementById('view').innerHTML = decodeURIComponent(h);
+</script></body></html>"##;
+
+const WALL: &str = r##"<!doctype html><html><head><title>Login</title></head><body>
+<p>Please log in.</p></body></html>"##;
+
 // Client-side open redirection: the fragment sets an anchor's `href`, so the
 // source controls the navigation destination. The href is set but never
 // followed, so the browser does not leave the page.
@@ -212,6 +226,17 @@ async fn origin() -> u16 {
                     let head = String::from_utf8_lossy(&buf).into_owned();
                     let target = head.split(' ').nth(1).unwrap_or("/").to_string();
                     let path = target.split(['?', '#']).next().unwrap_or("/");
+                    let has_cookie =
+                        head.to_lowercase().contains("cookie:") && head.contains("sess=ok");
+                    // The session profile's `before` macro posts here; the
+                    // reply sets the cookie its jar then carries.
+                    if path == "/auth/login" {
+                        let resp = "HTTP/1.1 200 OK\r\nSet-Cookie: sess=ok; Path=/\r\nContent-Type: text/html\r\nContent-Length: 0\r\n\r\n";
+                        if c.write_all(resp.as_bytes()).await.is_err() {
+                            return;
+                        }
+                        continue;
+                    }
                     // Prefix routing: the scan seeds a path segment too, so
                     // `/vuln/<tracer>` must still serve the vulnerable page and
                     // every other path (including path-seeded `/safe/...`) the
@@ -236,6 +261,8 @@ async fn origin() -> u16 {
                         VULN_PROTO
                     } else if path.starts_with("/safe-proto") {
                         SAFE_PROTO
+                    } else if path.starts_with("/gated") {
+                        if has_cookie { GATED } else { WALL }
                     } else if path.starts_with("/vuln") {
                         VULN
                     } else if path.starts_with("/openredir") {
@@ -284,6 +311,33 @@ fn engine(dir: &Path, port: u16) -> Arc<Engine> {
 
 fn me() -> Origin {
     Origin::User("tester".into())
+}
+
+/// A profile that logs in (a `before` macro posting to `/auth/login`, which
+/// sets the session cookie), so the browser's proxied requests carry it.
+fn login_profile(e: &Engine, port: u16) {
+    use oxytalon_core::jobs::JobSource;
+    use oxytalon_core::session::{SessionChange, Trigger};
+    let src = JobSource::Raw {
+        url: format!("http://127.0.0.1:{port}"),
+        request: b"POST /auth/login HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Length: 0\r\n\r\n"
+            .to_vec(),
+        sni: None,
+        http_version: None,
+    };
+    e.change_session(&me(), "auth", SessionChange::Create)
+        .unwrap();
+    e.change_session(
+        &me(),
+        "auth",
+        SessionChange::AddMacro {
+            name: "login".into(),
+            trigger: Trigger::Before,
+            steps: vec![src],
+            extract: Vec::new(),
+        },
+    )
+    .unwrap();
 }
 
 fn spec(port: u16, path: &str) -> DomScanSpec {
@@ -714,4 +768,42 @@ async fn same_structure_pages_consolidate_and_a_different_one_stands_apart() {
     let tree = oxytalon_dom::parse_shape(&shape_str).expect("shape parses");
     assert_eq!(tree.tag, "html");
     assert!(tree.count() > 1, "the structure has elements: {shape_str}");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_session_profile_scans_a_page_behind_a_login() {
+    if !browser_or_skip() {
+        return;
+    }
+    let port = origin().await;
+    let dir = tempfile::tempdir().unwrap();
+    let e = engine(dir.path(), port);
+
+    // Without a session profile the browser gets the login wall, which has no
+    // sink, so the DOM XSS on `/gated` is never reached.
+    let plain = e.start_dom_scan(&me(), spec(port, "/gated")).unwrap();
+    let j = wait_done(&e, plain.id).await;
+    assert_eq!(j.state, "done", "{j:?}");
+    assert!(
+        !dom_findings(&e).iter().any(|f| f.path == "/gated"),
+        "an unauthenticated scan should find nothing on /gated: {:?}",
+        dom_findings(&e)
+    );
+
+    // With a profile whose `before` macro logs in, the browser's requests carry
+    // the session cookie, the gated page serves its `innerHTML` sink, and the
+    // fragment DOM XSS is confirmed.
+    login_profile(&e, port);
+    let mut s = spec(port, "/gated");
+    s.session = Some(oxytalon_core::session::SessionSel::named("auth"));
+    let job = e.start_dom_scan(&me(), s).unwrap();
+    let j = wait_done(&e, job.id).await;
+    assert_eq!(j.state, "done", "{j:?}");
+
+    let f = dom_findings(&e);
+    let xss = f
+        .iter()
+        .find(|f| f.check_id == "dom/xss" && f.path == "/gated")
+        .unwrap_or_else(|| panic!("no dom/xss on /gated through the profile: {f:?}"));
+    assert_eq!(xss.tier, Tier::Confirmed, "{xss:?}");
 }

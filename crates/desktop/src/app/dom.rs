@@ -20,6 +20,8 @@ pub struct DomDialog {
     max_requests: u64,
     rate: f64,
     max_minutes: u64,
+    /// The session profile to scan through, blank for none.
+    session_profile: String,
     busy: bool,
     plan: Option<Result<pb::Job, String>>,
 }
@@ -33,6 +35,7 @@ impl DomDialog {
             max_requests: 2000,
             rate: 10.0,
             max_minutes: 0,
+            session_profile: String::new(),
             busy: false,
             plan: None,
         }
@@ -57,6 +60,8 @@ impl DomDialog {
             quiet_ms: 0,
             max_duration_ms: self.max_minutes * 60_000,
             dry_run,
+            session_profile: Some(self.session_profile.trim().to_string())
+                .filter(|s| !s.is_empty()),
         }
     }
 }
@@ -257,6 +262,13 @@ impl App {
                         ui.label("max minutes (0: none)");
                         ui.add(egui::DragValue::new(&mut d.max_minutes).range(0..=10_000));
                     });
+                    ui.end_row();
+                    ui.label("Session profile");
+                    ui.add(
+                        egui::TextEdit::singleline(&mut d.session_profile)
+                            .hint_text("none")
+                            .desired_width(crate::panes::z(220.0)),
+                    );
                     ui.end_row();
                 });
             ui.label(
@@ -586,6 +598,7 @@ mod tests {
         let mut d = DomDialog::new("https://a.test/#x\n\nhttps://b.test/p?q=1\n".into());
         d.max_minutes = 2;
         d.max_pages = 10;
+        d.session_profile = " staff ".into();
         let r = d.request(true);
         assert!(r.dry_run);
         assert_eq!(
@@ -597,6 +610,13 @@ mod tests {
         );
         assert_eq!(r.max_duration_ms, 120_000);
         assert_eq!(r.max_pages, 10);
+        assert_eq!(r.session_profile.as_deref(), Some("staff"));
+    }
+
+    #[test]
+    fn a_blank_session_profile_is_none() {
+        let d = DomDialog::new("https://a.test/".into());
+        assert!(d.request(false).session_profile.is_none());
     }
 
     #[test]

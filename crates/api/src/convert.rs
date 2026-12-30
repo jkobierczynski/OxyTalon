@@ -2196,6 +2196,7 @@ pub fn dom_scan_spec_from_pb(r: pb::StartDomScanRequest) -> oxytalon_core::dom_s
         nav_timeout_ms: or(r.nav_timeout_ms, d.nav_timeout_ms),
         quiet_ms: or(r.quiet_ms, d.quiet_ms),
         max_duration_ms: r.max_duration_ms,
+        session: session_sel(r.session_profile),
     }
 }
 

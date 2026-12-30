@@ -686,6 +686,7 @@ pub(super) fn tools() -> Vec<Tool> {
                         "nav_timeout_ms": { "type": "integer", "minimum": 100, "maximum": 120000, "description": "Longest one page load may take (default 15000)." },
                         "quiet_ms": { "type": "integer", "minimum": 50, "maximum": 10000, "description": "Quiet network after a page load before reading it (default 500)." },
                         "max_duration_s": { "type": "number", "minimum": 0, "description": "Stop after this long (0: no limit)." },
+                        "session_profile": { "type": "string", "description": super::SESSION_PROFILE },
                         "dry_run": { "type": "boolean", "description": "Describe it (pages, limits, the browser found); send nothing." }
                     }),
                     wait.clone(),
@@ -2597,6 +2598,7 @@ async fn dom_scan_start(ctx: &Ctx, a: &Args<'_>) -> R {
             Some(s) if s > 0.0 => (s * 1000.0).round() as u64,
             _ => 0,
         },
+        session_profile: a.str("session_profile")?,
         dry_run,
     };
     let r = ctx.client().start_dom_scan(ctx.req(req)).await;
