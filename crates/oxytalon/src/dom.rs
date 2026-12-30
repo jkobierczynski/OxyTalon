@@ -41,6 +41,10 @@ pub(crate) enum DomCmd {
         /// Stop after this long, ms (0: no limit).
         #[arg(long, default_value_t = 0)]
         max_duration: u64,
+        /// Scan logged in with this session profile (its jar, injection rules
+        /// and credential authenticate the browser; its macros run once first).
+        #[arg(long)]
+        session_profile: Option<String>,
         /// Check and describe the scan without starting a browser.
         #[arg(long)]
         dry_run: bool,
@@ -284,6 +288,7 @@ pub(crate) async fn dom(cmd: DomCmd, c: &mut Client, out: &Output) -> Result<(),
             nav_timeout,
             quiet,
             max_duration,
+            session_profile,
             dry_run,
             no_wait,
         } => {
@@ -297,6 +302,7 @@ pub(crate) async fn dom(cmd: DomCmd, c: &mut Client, out: &Output) -> Result<(),
                 quiet_ms: quiet.unwrap_or(0),
                 max_duration_ms: max_duration,
                 dry_run,
+                session_profile,
             };
             let job = c.start_dom_scan(req).await.map_err(st)?.into_inner();
             if dry_run || no_wait {

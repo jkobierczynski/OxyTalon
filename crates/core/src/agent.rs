@@ -1540,8 +1540,14 @@ impl Engine {
                 planned.saturating_add(extra)
             }
             // DOM scans send no requests of their own (the browser does);
-            // the budget is the request cap the gate enforces.
-            Action::DomScanStart(spec) => spec.max_requests(),
+            // the budget is the request cap the gate enforces, plus the
+            // session profile's macros if one logs the browser in.
+            Action::DomScanStart(spec) => {
+                let planned = spec.max_requests();
+                let extra =
+                    snapshot_session(self, &mut spec.session)?.map_or(0, |c| c.extra_requests(1));
+                planned.saturating_add(extra)
+            }
             Action::DiscoverStart(spec) => {
                 let planned = spec.planned_requests() as u64;
                 let extra = snapshot_session(self, &mut spec.session)?
@@ -1840,6 +1846,7 @@ impl Engine {
             Action::RetestStart(spec) => spec.session.as_ref(),
             Action::CrawlStart(spec) => spec.session.as_ref(),
             Action::BrowserCrawlStart(spec) => spec.session.as_ref(),
+            Action::DomScanStart(spec) => spec.session.as_ref(),
             Action::UploadScanStart(spec) => spec.session.as_ref(),
             Action::DiscoverStart(spec) => spec.session.as_ref(),
             Action::MineStart(spec) => spec.session.as_ref(),
