@@ -255,6 +255,76 @@ def vampi_cases(vuln_port, safe_port):
     return out
 
 
+# ---- modern frameworks and API architectures ------------------------------
+# Curated known-vulnerability spot-checks against a GraphQL API (DVGA) and a
+# Node/Express + Angular single-page app with a REST and GraphQL backend
+# (OWASP Juice Shop). Unlike the OWASP Benchmark these ship no machine-readable
+# ground truth, so each case is a documented, black-box-confirmable injectable
+# operation (a SQL error or boolean oracle) paired, per app, with a safe
+# control (a parameterized endpoint the scanner must not flag). This measures
+# that OxyTalon's GraphQL-, REST- and JSON-body insertion points reach and
+# detect injection in modern stacks; it is not a full ground-truth corpus.
+
+def _post(host, path, body, ctype="application/json"):
+    return (b"POST " + path + b" HTTP/1.1\r\nHost: " + host +
+            b"\r\nContent-Type: " + ctype.encode() +
+            b"\r\nContent-Length: " + str(len(body)).encode() +
+            b"\r\n\r\n" + body)
+
+
+def modern_cases(dvga_port, juice_port):
+    out = []
+    if dvga_port:
+        host = b"127.0.0.1:%d" % dvga_port
+        target = "http://127.0.0.1:%d" % dvga_port
+        # SQLi in the `pastes(filter:)` string argument (sqlite error oracle),
+        # reached through a GraphQL insertion point. Safe twin: the integer
+        # `paste(id:)` argument, which is not string-injectable.
+        for real, query in ((True, b'{ pastes(filter:"test") { id } }'),
+                            (False, b'{ paste(id: 1) { title } }')):
+            body = b'{"query":"' + query.replace(b'"', b'\\"') + b'"}'
+            out.append({
+                "app": "dvga",
+                "name": "graphql-sqli-%s" % ("vuln" if real else "safe"),
+                "cat": "sqli", "real": real, "db": "sqlite",
+                "target": target, "raw": _post(host, b"/graphql", body),
+                "points": "graphql",
+            })
+    if juice_port:
+        host = b"127.0.0.1:%d" % juice_port
+        target = "http://127.0.0.1:%d" % juice_port
+        # REST query SQLi: GET /rest/products/search?q= (sqlite error oracle).
+        out.append({
+            "app": "juice", "name": "rest-search-sqli-vuln",
+            "cat": "sqli", "real": True, "db": "sqlite", "target": target,
+            "raw": (b"GET /rest/products/search?q=test HTTP/1.1\r\nHost: " +
+                    host + b"\r\nAccept: application/json\r\n\r\n"),
+            "points": "query",
+        })
+        # JSON-body login SQLi: POST /rest/user/login email (bypass + error).
+        body = b'{"email":"test@juice-sh.op","password":"pw"}'
+        out.append({
+            "app": "juice", "name": "rest-login-sqli-vuln",
+            "cat": "sqli", "real": True, "db": "sqlite", "target": target,
+            "raw": _post(host, b"/rest/user/login", body), "points": "json",
+        })
+        # Safe control: GET /api/Products/1 (Sequelize findByPk, parameterized).
+        out.append({
+            "app": "juice", "name": "rest-product-byid-safe",
+            "cat": "sqli", "real": False, "db": "sqlite", "target": target,
+            "raw": (b"GET /api/Products/1 HTTP/1.1\r\nHost: " + host +
+                    b"\r\nAccept: application/json\r\n\r\n"),
+            "points": "path",
+        })
+    if out:
+        SEED_NOTES.append(
+            "modern-stack cases (dvga, juice) are curated known-vulnerability "
+            "spot-checks with safe controls, not a ground-truth corpus: DVGA is "
+            "a GraphQL API, Juice Shop a Node/Express + Angular SPA with a REST "
+            "and GraphQL backend.")
+    return out
+
+
 # ---- running the suite -----------------------------------------------------
 
 def rules_for(case, intrusive):
@@ -508,7 +578,8 @@ def main():
     ap.add_argument("--oxytalon", default=os.environ.get("OXYTALON_BIN", "oxytalon"))
     ap.add_argument("--project", default="/tmp/oxybench-proj")
     ap.add_argument("--apps", default="benchmark,vampi",
-                    help="comma list: benchmark, vampi")
+                    help="comma list: benchmark, vampi, modern "
+                         "(modern = dvga GraphQL + juice Node SPA)")
     ap.add_argument("--benchmark-data", default="/tmp/lab/bench",
                     help="dir with expectedresults-1.2.csv and benchmark-crawler-http.xml")
     ap.add_argument("--benchmark-host", default="localhost:8443")
@@ -520,6 +591,8 @@ def main():
                     help="do not seed /etc/passwd in the benchmark container")
     ap.add_argument("--vampi-vuln-port", type=int, default=5001)
     ap.add_argument("--vampi-safe-port", type=int, default=5002)
+    ap.add_argument("--dvga-port", type=int, default=5013)
+    ap.add_argument("--juice-port", type=int, default=3000)
     ap.add_argument("--limit", type=int, default=0,
                     help="sample this many true and this many false per Benchmark category (0 = all)")
     ap.add_argument("--strength", default="medium")
@@ -557,6 +630,10 @@ def main():
             SEED_NOTES.append(note)
     if "vampi" in apps:
         cases += vampi_cases(args.vampi_vuln_port, args.vampi_safe_port)
+    if "modern" in apps or "dvga" in apps or "juice" in apps:
+        dvga = args.dvga_port if ("modern" in apps or "dvga" in apps) else None
+        juice = args.juice_port if ("modern" in apps or "juice" in apps) else None
+        cases += modern_cases(dvga, juice)
 
     if not cases:
         print("no cases to run", file=sys.stderr)

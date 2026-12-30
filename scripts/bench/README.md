@@ -31,7 +31,7 @@ across scans, so a reused project would under-count new findings.
 
 ## Apps
 
-### VAmPI and DVGA (lightweight, CI-friendly)
+### VAmPI (lightweight, CI-friendly)
 
 ```
 docker compose -f scripts/bench/docker-compose.yml up -d
@@ -41,7 +41,34 @@ docker compose -f scripts/bench/docker-compose.yml down
 
 VAmPI is a Flask REST API with a vulnerable mode (port 5001) and a safe mode
 (port 5002), so the benchmark measures false positives as well as recall on a
-modern API. DVGA (GraphQL, `--profile graphql`) is optional.
+modern API.
+
+### Modern frameworks and API architectures (DVGA + Juice Shop)
+
+```
+docker compose -f scripts/bench/docker-compose.yml --profile modern up -d
+python3 -I scripts/bench/vulnapps.py --apps modern
+docker compose -f scripts/bench/docker-compose.yml --profile modern down
+```
+
+These exercise insertion points the OWASP Benchmark (Java servlets) and VAmPI
+(path-segment REST) do not:
+
+- **DVGA** (`dolevf/dvga`, port 5013): a GraphQL API. The driver tests SQL
+  injection in a GraphQL string argument (`pastes(filter:)`, a SQLite error
+  oracle) through OxyTalon's GraphQL insertion point, with the integer
+  `paste(id:)` argument as a safe control. It needs `WEB_HOST=0.0.0.0`
+  (set in the compose file) or its published port never reaches it.
+- **Juice Shop** (`bkimminich/juice-shop`, port 3000): a Node/Express +
+  Angular single-page app with a REST and GraphQL backend. The driver tests
+  SQL injection in a REST query parameter (`/rest/products/search?q=`) and in
+  a JSON request body (`/rest/user/login` email), with the parameterized
+  `/api/Products/1` as a safe control.
+
+Unlike the OWASP Benchmark, these ship no machine-readable ground truth, so
+each case is a documented, black-box-confirmable injectable operation paired
+with a safe control. They are curated spot-checks of modern-stack insertion
+points, not a full corpus; `docs/SCANNER_APPS.md` labels them so.
 
 ### OWASP Benchmark 1.2 (large corpus)
 

@@ -13,26 +13,26 @@ the app's ground truth.
 
 | metric | value |
 | --- | --- |
-| true positives (hits) | 591 |
+| true positives (hits) | 594 |
 | false negatives (misses) | 229 |
 | false positives (false alarms) | 0 |
-| true negatives | 754 |
-| recall (hits / real vulns) | 72.1% |
+| true negatives | 756 |
+| recall (hits / real vulns) | 72.2% |
 | false-positive rate (alarms / safe) | 0.0% |
 | precision (hits / all findings) | 100.0% |
 
 ## What these numbers mean
 
 Precision is 100.0% and the false-positive rate is 0.0%: across
-the 754 safe cases the scanner raised 0 false alarm(s).
+the 756 safe cases the scanner raised 0 false alarm(s).
 Every finding it reported was a real vulnerability.
 
-Recall is 72.1% overall (591 of 820 real vulnerabilities).
+Recall is 72.2% overall (594 of 823 real vulnerabilities).
 Path traversal is the outlier at 16.5% (22 of 133): many
 OWASP Benchmark path-traversal cases are write-sinks that
 return no file content (see the note below), so no
 black-box scanner can confirm them. Excluding that
-category, recall is 82.8% (569 of 687).
+category, recall is 82.9% (572 of 690).
 
 All misses are "probed but not detected" (see the breakdown
 below), so insertion-point coverage is complete; the gap is
@@ -54,6 +54,8 @@ makes no claim about any other scanner.
 | benchmark | sqli | 504 | 86.0% | 0.0% | 100.0% | 234 | 38 | 0 | 232 |
 | benchmark | xpathi | 35 | 86.7% | 0.0% | 100.0% | 13 | 2 | 0 | 20 |
 | benchmark | xss | 455 | 75.6% | 0.0% | 100.0% | 186 | 60 | 0 | 209 |
+| dvga | sqli | 2 | 100.0% | 0.0% | 100.0% | 1 | 0 | 0 | 1 |
+| juice | sqli | 3 | 100.0% | 0.0% | 100.0% | 2 | 0 | 0 | 1 |
 | vampi | sqli | 2 | 100.0% | 0.0% | 100.0% | 1 | 0 | 0 | 1 |
 
 ## False negatives by cause
@@ -73,13 +75,13 @@ oracle did not fire.
 ## Verification of detections
 
 Each scan ran with verification standard, which re-tests a
-finding with an independent oracle. Of the 591 true-positive
-detections: **74.3%** were independently confirmed, 13 were
+finding with an independent oracle. Of the 594 true-positive
+detections: **74.2%** were independently confirmed, 14 were
 reported on the detector's own evidence (tier likely or
 tentative), and 139 were raised and then **refuted** by the
 scanner's own verifier. A refuted finding is listed below
 the default reporting tier, so a reader filtering to
-likely-and-up would see 452 of these 591 detections.
+likely-and-up would see 455 of these 594 detections.
 
 | app | category | confirmed | reported only | refuted | confirmed share |
 | --- | --- | --- | --- | --- | --- |
@@ -89,7 +91,14 @@ likely-and-up would see 452 of these 591 detections.
 | benchmark | sqli | 207 | 0 | 27 | 88.5% |
 | benchmark | xpathi | 0 | 13 | 0 | 0.0% |
 | benchmark | xss | 186 | 0 | 0 | 100.0% |
+| dvga | sqli | 1 | 0 | 0 | 100.0% |
+| juice | sqli | 1 | 1 | 0 | 50.0% |
 | vampi | sqli | 1 | 0 | 0 | 100.0% |
+
+## Lab setup
+
+- seeded a readable /etc/passwd in the OWASP Benchmark container so the read-sink path-traversal cases have content to confirm.
+- modern-stack cases (dvga, juice) are curated known-vulnerability spot-checks with safe controls, not a ground-truth corpus: DVGA is a GraphQL API, Juice Shop a Node/Express + Angular SPA with a REST and GraphQL backend.
 
 Categories the OWASP Benchmark marks but an external scanner
 cannot judge (code-level) are left out: crypto, hash, securecookie, trustbound, weakrand.

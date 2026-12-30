@@ -29,11 +29,26 @@ services:
       - "127.0.0.1:5002:5000"
     restart: unless-stopped
 
-  # DVGA: a deliberately vulnerable GraphQL app, for GraphQL-style testing.
-  # Optional (enable with: docker compose --profile graphql up -d).
+  # Modern frameworks and API architectures (heavier; opt-in profile):
+  #   docker compose -f scripts/bench/docker-compose.yml --profile modern up -d
+  #   python3 -I scripts/bench/vulnapps.py --apps modern
+  #
+  # DVGA: a deliberately vulnerable GraphQL API. It binds to 127.0.0.1 inside
+  # the container by default, so WEB_HOST=0.0.0.0 is required or the published
+  # port never reaches it.
   dvga:
     image: dolevf/dvga:latest
-    profiles: ["graphql"]
+    profiles: ["modern", "graphql"]
+    environment:
+      - WEB_HOST=0.0.0.0
     ports:
       - "127.0.0.1:5013:5013"
+    restart: unless-stopped
+  # OWASP Juice Shop: a Node/Express + Angular single-page app with a REST and
+  # GraphQL backend (SQLite via Sequelize), for modern SPA/API testing.
+  juiceshop:
+    image: bkimminich/juice-shop:latest
+    profiles: ["modern"]
+    ports:
+      - "127.0.0.1:3000:3000"
     restart: unless-stopped
