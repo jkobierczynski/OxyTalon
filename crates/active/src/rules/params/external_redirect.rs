@@ -18,6 +18,7 @@ use crate::policy::Strength;
 use crate::probe::{BoxFuture, Response};
 use crate::rule::{ActiveRule, AlertDef, Category, Cx, RuleScope};
 use crate::util::rand_u64;
+use crate::verify::{Proof, ProofKind};
 
 const DESCRIPTION: &str = "URL redirectors represent common functionality employed by web sites to forward an incoming \
     request to an alternate resource. URL redirectors do not necessarily represent a direct security vulnerability \
@@ -255,6 +256,30 @@ fn attack(payload: &str, placeholder: bool, redirect_url: &str, value: &str) -> 
     }
 }
 
+/// How to re-test an open redirect independently: the winning injection with a
+/// fresh canary host in place of the made-up `.redirect.invalid` one, which
+/// must come back in the `Location`/`Refresh` header, a meta tag or a JS
+/// redirect. A host the detector never sent, so a cached or fixed redirect to
+/// the original made-up host cannot pass it. Skipped (left to the generic
+/// proof) when the winning payload encoded the host (the `%2e` form), where the
+/// literal host is not in the injection to swap.
+fn redirect_proof(injection: &str, evidence: &str) -> Option<Proof> {
+    const CANARY_HOST: &str = "{canary}.redirect.invalid";
+    let site = REDIRECT_SITE.as_str();
+    if !injection.contains(site) {
+        return None;
+    }
+    let template = injection.replace(site, CANARY_HOST);
+    let mut p = Proof::new(ProofKind::Reflection {
+        template,
+        marker: CANARY_HOST.to_string(),
+        stored: false,
+    });
+    p.payload = Some(injection.to_string());
+    p.evidence = Some(evidence.to_string());
+    p.check().ok().map(|()| p)
+}
+
 pub struct ExternalRedirect;
 
 impl ActiveRule for ExternalRedirect {
@@ -298,9 +323,13 @@ impl ActiveRule for ExternalRedirect {
                 };
                 if let Some((alert, reason, evidence)) = redirect_type(&resp, &redirect_url) {
                     let f = alert
-                        .raise(Some(cx.point().label()), evidence)
-                        .payload(injection)
+                        .raise(Some(cx.point().label()), evidence.clone())
+                        .payload(injection.clone())
                         .other_info(reason);
+                    let f = match redirect_proof(&injection, &evidence) {
+                        Some(p) => f.proof(p),
+                        None => f,
+                    };
                     cx.report(f, &resp);
                     return;
                 }
