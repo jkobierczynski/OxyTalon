@@ -119,6 +119,19 @@ Notes on the Benchmark that the driver handles or works around:
 --no-fresh                    reuse the project (faster, but under-counts)
 ```
 
+## Authenticated scanning
+
+This benchmark measures unauthenticated accuracy: the vulnerable apps here
+(OWASP Benchmark, VAmPI, DVGA, Juice Shop) expose their injectable endpoints
+without a login, so there is no authentication-gated injection for the driver
+to score, and the report carries no authenticated row. Authenticated scanning
+(active, template and DOM scans taking a session profile) is measured instead
+by the deterministic lab tests in `crates/core/tests/active_session.rs`,
+`templates.rs` and `dom_scan.rs`. See
+[`docs/AUTHENTICATED_SCANNING.md`](../../docs/AUTHENTICATED_SCANNING.md) for the
+before/after those tests measure and how to scan your own logged-in target with
+`--session-profile`.
+
 ## CI
 
 `.github/workflows/scanner-apps.yml` runs the lightweight apps on a schedule
