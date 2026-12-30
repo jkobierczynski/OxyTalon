@@ -10,10 +10,10 @@ Time-based rules run at Low strength (one 5 s delay, the fewest templates). Out-
 
 | | Cases | Found | Recall / false-positive rate |
 |---|---|---|---|
-| Vulnerable endpoints | 42 | 42 | recall 100% |
-| Lookalikes | 78 | 1 | false positives 1% |
+| Vulnerable endpoints | 44 | 44 | recall 100% |
+| Lookalikes | 81 | 1 | false positives 1% |
 
-Precision over these cases: 98% (42 true of 43 raised). Verification confirmed 27 of the 42 found and refuted 4 lookalike finding(s).
+Precision over these cases: 98% (44 true of 45 raised). Verification confirmed 30 of the 44 found and refuted 4 lookalike finding(s).
 
 ## Per rule
 
@@ -40,9 +40,14 @@ Precision over these cases: 98% (42 true of 43 raised). Verification confirmed 2
 | `active/backslash` | vulnerable | a bare `<` in `q` makes the markup malformed (a 400); its entity `&lt;` is fine — narrows to a markup context (the backslash never breaks it) | found (confirmed medium) |
 | `active/backslash` | lookalike `escaped` | reflects `q` HTML-escaped | quiet |
 | `active/backslash` | lookalike `plain` | echoes `q` as text/plain | quiet |
-| `active/ssti` | vulnerable | `{{a*b}}` and `${a*b}` in `name` are evaluated | found (likely high) |
+| `active/ssti` | vulnerable | `{{a*b}}` and `${a*b}` in `name` are evaluated | found (confirmed high) |
 | `active/ssti` | lookalike `echo` | echoes `name` unescaped | quiet |
 | `active/ssti` | lookalike `random` | every page carries fresh random numbers | quiet |
+| `active/expression-language` | vulnerable | `${a+b}` in `name` is evaluated | found (confirmed high) |
+| `active/expression-language` | lookalike `echo` | echoes `name` unescaped | quiet |
+| `active/expression-language` | lookalike `random` | every page carries a fresh random number | quiet |
+| `active/code-injection` | vulnerable | `response.write(a*b)` in `x` is evaluated | found (confirmed high) |
+| `active/code-injection` | lookalike `echo` | echoes `x` unescaped | quiet |
 | `active/crlf-injection` | vulnerable | `name` goes into a response header as it is | found (likely medium) |
 | `active/crlf-injection` | lookalike `sanitized` | CR and LF are replaced before the header | quiet |
 | `active/crlf-injection` | lookalike `body` | `name` is echoed in the body, unescaped | quiet |
@@ -144,4 +149,4 @@ Precision over these cases: 98% (42 true of 43 raised). Verification confirmed 2
 
 Time-based rules (each confirmation waits seconds): .
 
-Other rules: `active/buffer-overflow`, `active/code-injection`, `active/cross-domain-policy`, `active/elmah`, `active/expression-language`, `active/file-upload`, `active/forbidden-bypass`, `active/format-string`, `active/get-for-post`, `active/hidden-files`, `active/hql-injection`, `active/insecure-http-methods`, `active/padding-oracle`, `active/parameter-pollution`, `active/parameter-tamper`, `active/rce-cve-2012-1823`, `active/relative-path-confusion`, `active/remote-file-include`, `active/server-side-include`, `active/shellshock`, `active/slacker-cookie`, `active/soap-action-spoofing`, `active/soap-xml-injection`, `active/spring4shell`, `active/trace-axd`, `active/user-agent`, `active/web-cache-deception`, `active/web-inf`, `active/xslt-injection`.
+Other rules: `active/buffer-overflow`, `active/cross-domain-policy`, `active/elmah`, `active/file-upload`, `active/forbidden-bypass`, `active/format-string`, `active/get-for-post`, `active/hidden-files`, `active/hql-injection`, `active/insecure-http-methods`, `active/padding-oracle`, `active/parameter-pollution`, `active/parameter-tamper`, `active/rce-cve-2012-1823`, `active/relative-path-confusion`, `active/remote-file-include`, `active/server-side-include`, `active/shellshock`, `active/slacker-cookie`, `active/soap-action-spoofing`, `active/soap-xml-injection`, `active/spring4shell`, `active/trace-axd`, `active/user-agent`, `active/web-cache-deception`, `active/web-inf`, `active/xslt-injection`.

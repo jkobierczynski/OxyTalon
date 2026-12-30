@@ -104,6 +104,54 @@ pub struct ProofStep {
     pub note: String,
 }
 
+/// How a [`ProofKind::Computed`] forms its expected result from the two
+/// numbers `{a}` and `{b}`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ComputeOp {
+    /// `a * b`.
+    Multiply,
+    /// `a + b`.
+    Add,
+}
+
+impl ComputeOp {
+    /// The inclusive range the verifier picks the two numbers from. Multiply
+    /// keeps them small so the product fits a 32-bit integer (template engines
+    /// often use one) and never turns into scientific notation; add uses
+    /// larger numbers so the sum is distinctive enough without a delimiter.
+    pub(crate) fn range(self) -> (u64, u64) {
+        match self {
+            ComputeOp::Multiply => (1_000, 9_999),
+            ComputeOp::Add => (100_000, 999_999),
+        }
+    }
+
+    /// The result of the operation on two numbers.
+    pub(crate) fn apply(self, a: u64, b: u64) -> u64 {
+        match self {
+            ComputeOp::Multiply => a.saturating_mul(b),
+            ComputeOp::Add => a.saturating_add(b),
+        }
+    }
+
+    /// The operator as written in the expression, for a person reproducing it.
+    pub(crate) fn symbol(self) -> &'static str {
+        match self {
+            ComputeOp::Multiply => "*",
+            ComputeOp::Add => "+",
+        }
+    }
+
+    /// A word for the result, for a person reproducing the finding.
+    pub(crate) fn what(self) -> &'static str {
+        match self {
+            ComputeOp::Multiply => "product",
+            ComputeOp::Add => "sum",
+        }
+    }
+}
+
 /// How a proof is re-tested.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
@@ -135,6 +183,19 @@ pub enum ProofKind {
     Oob { template: String },
     /// A file or page with this signature (regex) exists at the target.
     Content { signature: String },
+    /// The server evaluates arithmetic on two numbers the verifier picks fresh
+    /// each round, so a mere reflection of the expression (which shows the
+    /// operands, not their result) does not match: only genuine evaluation
+    /// produces the fresh result (template, expression-language and code
+    /// injection). `template` holds `{a}` and `{b}` for the two numbers; `op`
+    /// forms the expected result; it must appear in the response, between
+    /// `delimiter` on one line when one is set.
+    Computed {
+        template: String,
+        op: ComputeOp,
+        #[serde(default, skip_serializing_if = "String::is_empty")]
+        delimiter: String,
+    },
     /// No kind of its own: the evidence must come back on a re-send and not
     /// with the original value.
     Generic,
@@ -149,6 +210,7 @@ impl ProofKind {
             ProofKind::Timing { .. } => "timing",
             ProofKind::Oob { .. } => "oob",
             ProofKind::Content { .. } => "content",
+            ProofKind::Computed { .. } => "computed",
             ProofKind::Generic => "generic",
         }
     }
@@ -268,6 +330,24 @@ impl Proof {
                     .map(|t| format!("`{t}`"))
                     .unwrap_or_else(|| "the URL".into())
             ),
+            ProofKind::Computed {
+                template,
+                op,
+                delimiter,
+            } => {
+                let between = if delimiter.is_empty() {
+                    String::new()
+                } else {
+                    format!(" between `{delimiter}` on one line")
+                };
+                format!(
+                    "Send `{template}`{at} with `{{a}}` and `{{b}}` replaced by two random \
+                     numbers: the response contains their {} result ({{a}} {} {{b}}){between}, so \
+                     the expression was evaluated, not reflected.",
+                    op.what(),
+                    op.symbol(),
+                )
+            }
             ProofKind::Generic => match &self.evidence {
                 Some(e) => format!(
                     "Send {}{at}: the response shows {}.",
@@ -308,6 +388,11 @@ impl Proof {
             ProofKind::Content { .. } => Some(
                 "A made-up name with the same extension next to it does not match, and does not \
                  look like this page."
+                    .into(),
+            ),
+            ProofKind::Computed { .. } => Some(
+                "Fresh numbers every round: a server that only reflects the payload shows the \
+                 expression, not the result."
                     .into(),
             ),
             ProofKind::Generic => self
@@ -394,6 +479,17 @@ impl Proof {
             ProofKind::Content { signature } => {
                 len("the content signature", signature)?;
                 regex(signature)?;
+            }
+            ProofKind::Computed {
+                template,
+                delimiter,
+                ..
+            } => {
+                needs("the computed template", template, "{a}")?;
+                needs("the computed template", template, "{b}")?;
+                if !delimiter.is_empty() {
+                    len("the computed delimiter", delimiter)?;
+                }
             }
             ProofKind::Generic => {}
         }

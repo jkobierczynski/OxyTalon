@@ -14,6 +14,7 @@ use super::super::common::point;
 use crate::probe::BoxFuture;
 use crate::rule::{ActiveRule, AlertDef, Category, Cx, RuleScope};
 use crate::util::rand_u64;
+use crate::verify::{ComputeOp, Proof, ProofKind};
 
 const DESCRIPTION: &str = "A code injection may be possible including custom code that will be evaluated by the scripting engine.";
 const SOLUTION: &str = "Do not trust client side input, even if there is client side validation in place.\n\
@@ -149,12 +150,26 @@ async fn test_asp(cx: &Cx<'_>) -> bool {
         if cx.stopped() {
             break;
         }
-        let Ok(resp) = cx.send_payload(&asp_payload(template, n1, n2)).await else {
+        let payload = asp_payload(template, n1, n2);
+        let Ok(resp) = cx.send_payload(&payload).await else {
             continue;
         };
         if resp.body_str().contains(&evidence) {
+            // Confirm with a fresh product the detector never sent: a page that
+            // reflects the payload shows `response.write(x*y)`, not the result.
+            // The verifier picks its own numbers, so `{0}`/`{1}` become its
+            // `{a}`/`{b}` placeholders.
+            let proof_template = template.replace("{0}", "{a}").replace("{1}", "{b}");
+            let proof = Proof::new(ProofKind::Computed {
+                template: proof_template,
+                op: ComputeOp::Multiply,
+                delimiter: String::new(),
+            });
             cx.report(
-                ASP_ALERT.raise(Some(param), evidence).payload(template),
+                ASP_ALERT
+                    .raise(Some(param), evidence)
+                    .payload(payload)
+                    .proof(proof),
                 &resp,
             );
             return true;

@@ -17,6 +17,7 @@ use crate::policy::Strength;
 use crate::probe::{BoxFuture, Response};
 use crate::rule::{ActiveRule, AlertDef, Category, Cx, RuleScope};
 use crate::util::rand_u64;
+use crate::verify::{ComputeOp, Proof, ProofKind};
 
 static ALERT: AlertDef = AlertDef {
     alert_ref: "90035",
@@ -117,6 +118,13 @@ impl TemplateFormat {
             group_thousands(result, ','),
             group_thousands(result, '.'),
         ]
+    }
+
+    /// The exploit with `{a}` and `{b}` where the two numbers go, for a
+    /// [`Computed`](crate::verify::ProofKind::Computed) proof that the verifier
+    /// fills with fresh numbers.
+    fn exploit_template(&self) -> String {
+        self.format.replacen("%d", "{a}", 1).replacen("%d", "{b}", 1)
     }
 
     fn engine_specific_check(&self, output: &str, render_test: &str) -> bool {
@@ -225,10 +233,25 @@ async fn search_for_maths_execution(cx: &Cx<'_>, fix_syntax: bool) {
                     && format.engine_specific_check(&output, &render_test)
                 {
                     let other = format!("Proof found at render; content contains [{result}]");
-                    let f = ALERT
+                    let mut f = ALERT
                         .raise(Some(cx.point().label()), result.clone())
-                        .payload(render_test)
+                        .payload(render_test.clone())
                         .other_info(other);
+                    // A plain-arithmetic engine confirms with a fresh product the
+                    // detector never sent; a mere reflection shows the expression,
+                    // not the result. Django's ×10-and-add and Go's concatenation
+                    // are not plain multiplies, so they keep the generic proof.
+                    if format.engine == Engine::Generic {
+                        let template = format!(
+                            "{code_fix_prefix}{template_fixing_prefix}{DELIMITER}{}{DELIMITER}",
+                            format.exploit_template()
+                        );
+                        f = f.proof(Proof::new(ProofKind::Computed {
+                            template,
+                            op: ComputeOp::Multiply,
+                            delimiter: DELIMITER.into(),
+                        }));
+                    }
                     cx.report(f, &resp);
                     return;
                 }
