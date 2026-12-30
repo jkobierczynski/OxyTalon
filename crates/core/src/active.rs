@@ -365,7 +365,23 @@ pub(crate) struct ActiveShared {
     pub verdicts: Mutex<std::collections::BTreeMap<&'static str, u64>>,
     /// What stood in front of the target, and what it kept from being tested.
     pub waf: crate::scan_waf::WafState,
+    /// The session profile's logged-out check, compiled, when it has one. A
+    /// probe answer that it reads as logged out sets `logged_out`, so the scan
+    /// logs the profile in again before it carries on (see [`run_active`]).
+    pub check: Option<oxytalon_session::CompiledCheck>,
+    /// A probe answer said the session was logged out since the last re-login.
+    pub logged_out: AtomicBool,
+    /// Times the scan logged the profile in again, the requests that took, and
+    /// how often logging in again failed, for the summary.
+    pub relogins: AtomicU64,
+    pub relogin_requests: AtomicU64,
+    pub relogin_failures: AtomicU64,
+    pub relogin_notes: Mutex<Vec<String>>,
 }
+
+/// The most times one active scan logs its session profile in again, so a
+/// target that logs the scanner out on every request cannot loop forever.
+pub(crate) const MAX_RELOGINS: u64 = 20;
 
 /// Adapts the daemon's OAST backend to the active crate's I/O-free
 /// [`av::oast::Oast`] shape. An [`av::oast::OastProbe`] carries the id, url
@@ -747,6 +763,14 @@ impl ActiveProbe {
                 return Err(self.give_up(i, sent.flow).await);
             }
             self.note_answered();
+            // When the profile has a logged-out check, a probe answer it reads
+            // as logged out raises the flag the scan loop watches, so the
+            // profile is logged in again before the next units go out.
+            if let Some(check) = &self.shared.check
+                && !check.logged_in(resp.status, &resp.raw, &resp.body)
+            {
+                self.shared.logged_out.store(true, Ordering::SeqCst);
+            }
             let idx = {
                 let mut buf = self.buffer.lock().unwrap_or_else(|p| p.into_inner());
                 buf.push(sent.flow);

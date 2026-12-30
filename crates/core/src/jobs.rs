@@ -2949,6 +2949,66 @@ fn oob_finding(
     finding
 }
 
+/// Between two units of an active scan with a session profile that has a
+/// logged-out check, run the check (when it is due or a probe answer read as
+/// logged out) and log the profile in again through the check's login macro.
+/// It reuses the browser crawler's re-login path ([`Engine::session_relogin`]),
+/// is capped at [`crate::active::MAX_RELOGINS`] per scan, and the requests it
+/// sends count against the scan's budget. A re-login the budget cannot afford
+/// is skipped, not truncated.
+async fn active_relogin(
+    engine: &Arc<Engine>,
+    shared: &Arc<ActiveShared>,
+    session: &Arc<SessionUse>,
+    probe_units: u64,
+) {
+    let Some(check) = &shared.check else { return };
+    let due = check.check.due(probe_units) || shared.logged_out.load(Ordering::SeqCst);
+    if !due || shared.relogins.load(Ordering::SeqCst) >= crate::active::MAX_RELOGINS {
+        return;
+    }
+    let need = session.compiled().config.relogin_requests();
+    let room = shared
+        .max_requests
+        .saturating_sub(shared.sent.load(Ordering::SeqCst));
+    if room < need {
+        return;
+    }
+    let signal = crate::session::ReloginSignal {
+        check: true,
+        ..Default::default()
+    };
+    let note = |shared: &ActiveShared, s: String| {
+        let mut n = shared
+            .relogin_notes
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
+        if n.len() < crate::active::MAX_BASELINE_NOTES {
+            n.push(s);
+        }
+    };
+    match engine
+        .session_relogin(session, &shared.opts.origin, &shared.opts, &signal)
+        .await
+    {
+        Ok(r) => {
+            shared.logged_out.store(false, Ordering::SeqCst);
+            shared.sent.fetch_add(r.requests, Ordering::SeqCst);
+            shared
+                .relogin_requests
+                .fetch_add(r.requests, Ordering::SeqCst);
+            if r.relogged {
+                shared.relogins.fetch_add(1, Ordering::SeqCst);
+                note(shared, r.notes.join("; "));
+            }
+        }
+        Err(e) => {
+            shared.relogin_failures.fetch_add(1, Ordering::SeqCst);
+            note(shared, format!("logging in again failed: {}", e.message));
+        }
+    }
+}
+
 async fn run_active(
     engine: Arc<Engine>,
     id: i64,
@@ -3028,6 +3088,12 @@ async fn run_active(
         verify_budget: crate::active::verify_budget(spec.verification, spec.limits.max_requests),
         verdicts: Mutex::new(std::collections::BTreeMap::new()),
         waf: crate::scan_waf::WafState::default(),
+        check: session.as_ref().and_then(|u| u.check().cloned()),
+        logged_out: AtomicBool::new(false),
+        relogins: std::sync::atomic::AtomicU64::new(0),
+        relogin_requests: std::sync::atomic::AtomicU64::new(0),
+        relogin_failures: std::sync::atomic::AtomicU64::new(0),
+        relogin_notes: Mutex::new(Vec::new()),
     });
     let prep = Arc::new(prep);
     let spec = Arc::new(spec);
@@ -3157,6 +3223,8 @@ async fn run_active(
     let mut was_cancelled = false;
     let done = Arc::new(std::sync::atomic::AtomicU64::new(0));
     let new_findings = Arc::new(std::sync::atomic::AtomicU64::new(0));
+    // Probe units dispatched so far, for the session check's `every` count.
+    let mut probe_units: u64 = 0;
 
     for unit in &prep.units {
         let unit = *unit;
@@ -3187,6 +3255,13 @@ async fn run_active(
         if baselines[unit.target].is_none() {
             done.fetch_add(1, Ordering::SeqCst);
             continue;
+        }
+        // Before a real probe unit, when the profile has a logged-out check,
+        // log it in again if the check is due or a probe answer read as logged
+        // out, so the units that follow are authenticated.
+        if let Some(u) = &session {
+            probe_units += 1;
+            active_relogin(&engine, &shared, u, probe_units).await;
         }
         let permit = tokio::select! {
             p = sem.clone().acquire_owned() => p.expect("the semaphore stays open"),
@@ -3614,6 +3689,10 @@ fn update_active_progress(
                 "budget": shared.verify_budget,
                 "verdicts": shared.verdicts.lock().unwrap_or_else(|p| p.into_inner()).clone(),
             },
+            "relogins": shared.relogins.load(Ordering::SeqCst),
+            "relogin_requests": shared.relogin_requests.load(Ordering::SeqCst),
+            "relogin_failures": shared.relogin_failures.load(Ordering::SeqCst),
+            "relogin_notes": shared.relogin_notes.lock().unwrap_or_else(|p| p.into_inner()).clone(),
         }));
     }
     t.flush(false);
