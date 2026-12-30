@@ -164,7 +164,7 @@ async fn run(cx: &Cx<'_>) {
         }
         let payload = format!("{}<foo>&zapxxe;</foo>", header_for(file));
         let Ok(resp) = cx.send(with_body(cx.base_request(), &payload)).await else {
-            return;
+            continue;
         };
         if let Some(m) = LOCAL_FILE_PATTERNS[i].find(resp.body_str()) {
             let evidence = m.as_str().to_string();
@@ -243,7 +243,7 @@ async fn reflection_test(cx: &Cx<'_>, body: &str) -> bool {
     for (i, file) in LOCAL_FILE_TARGETS.iter().enumerate() {
         let payload = format!("{}{body}", header_for(file));
         let Ok(resp) = cx.send(with_body(cx.base_request(), &payload)).await else {
-            return true;
+            continue;
         };
         if let Some(m) = LOCAL_FILE_PATTERNS[i].find(resp.body_str()) {
             let evidence = m.as_str().to_string();

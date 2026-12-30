@@ -31,6 +31,7 @@ pub mod payload;
 pub mod rate;
 pub mod template;
 pub mod throttle;
+pub mod waf;
 
 pub use attack::{Attack, Plan, Slot};
 pub use generate::{CaseMode, DateUnit, VariantKind};

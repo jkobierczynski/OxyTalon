@@ -219,7 +219,7 @@ pub(super) fn tools() -> Vec<Tool> {
         ro(
             "job_status",
             "Job status",
-            "A job's state, progress (sent, refused by scope, errors, of total), why it stopped, its configuration and summary (fuzz baseline; race mode and timing). With wait_s, waits up to that long (max 120) for the job to end.",
+            "A job's state, progress (sent, refused by scope, errors, of total), why it stopped, its configuration and summary (fuzz baseline; race mode and timing; for an active scan, waf: what a WAF, challenge or rate limit kept from being tested). With wait_s, waits up to that long (max 120) for the job to end.",
             obj(
                 json!({
                     "id": { "type": "integer" },
@@ -290,7 +290,7 @@ pub(super) fn tools() -> Vec<Tool> {
         Tool {
             name: "active_scan_start",
             title: "Start an active scan",
-            description: "Start an active scan (kind active_scan): run the attack rules (active_rules_list) over the chosen targets, varying each insertion point, through the scope-checked connector; redirects are never followed. Targets: from_flows (captured flow ids), subtree (every flow under a site-map host and path prefix, newest per route) or raw (url with request). Rules found so far: reflected XSS, SQL injection, path traversal and OS command injection. Points default to query, form, json, multipart and xml (path, cookies and parameter names are opt-in). Findings land in the findings store with source \"active\" (findings_list source=active) with the rule, ZAP alert, CWE, insertion point and the payload. Under policy ask a person approves the whole scan once (targets, policy, request estimate); your hourly budget must cover every estimated request, and a policy with intrusive rules must set include_intrusive. Out-of-scope requests are refused, counted and never sent. Use dry_run first to see the plan and the request estimate. Returns the job; follow it with job_status and read findings_list source=active.",
+            description: "Start an active scan (kind active_scan): run the attack rules (active_rules_list) over the chosen targets, varying each insertion point, through the scope-checked connector; redirects are never followed. Targets: from_flows (captured flow ids), subtree (every flow under a site-map host and path prefix, newest per route) or raw (url with request). Rules found so far: reflected XSS, SQL injection, path traversal and OS command injection. Points default to query, form, json, multipart and xml (path, cookies and parameter names are opt-in). Findings land in the findings store with source \"active\" (findings_list source=active) with the rule, ZAP alert, CWE, insertion point and the payload. Under policy ask a person approves the whole scan once (targets, policy, request estimate); your hourly budget must cover every estimated request, and a policy with intrusive rules must set include_intrusive. Out-of-scope requests are refused, counted and never sent. Use dry_run first to see the plan and the request estimate. Returns the job; follow it with job_status and read findings_list source=active. When the summary has waf, a WAF, browser challenge or rate limit got in the way: the checks in waf.untested were not really tested, so no finding there does not mean no vulnerability.",
             input_schema: obj(
                 merge(
                     json!({

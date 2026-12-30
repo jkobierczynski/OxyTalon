@@ -629,7 +629,43 @@ struct Sender<'a> {
 }
 
 impl Sender<'_> {
+    /// Send a request. What a WAF or a rate limiter answers in the target's
+    /// place is an error, not an answer: it would make a finding look gone.
+    /// A rate limit or a challenge is waited out first.
     async fn send(
+        &mut self,
+        ctl: &tokio::sync::watch::Receiver<Control>,
+        target: &Target,
+        raw: &[u8],
+        finding: i64,
+        note: &str,
+        timeout: Option<Duration>,
+    ) -> Result<Answer, String> {
+        let mut attempt = 0;
+        loop {
+            let a = self
+                .send_once(ctl, target, raw, finding, note, timeout)
+                .await?;
+            if a.flow.response.is_none() {
+                return Ok(a);
+            }
+            let resp = response_from_flow(&a.flow, &self.engine.decode_limits());
+            let Some(i) = crate::scan_waf::judge(&a.flow, &resp) else {
+                return Ok(a);
+            };
+            if attempt >= crate::scan_waf::retries(i.kind) {
+                self.errors += 1;
+                return Err(format!("not tested: {}", i.reason));
+            }
+            tokio::select! {
+                _ = tokio::time::sleep(crate::scan_waf::wait_after(&i, attempt)) => {}
+                _ = cancelled(ctl.clone()) => return Err("cancelled".into()),
+            }
+            attempt += 1;
+        }
+    }
+
+    async fn send_once(
         &mut self,
         ctl: &tokio::sync::watch::Receiver<Control>,
         target: &Target,
@@ -1223,6 +1259,10 @@ struct RuleProbe<'a, 'b> {
     failed: AtomicU64,
     refused: AtomicU64,
     flows: std::sync::Mutex<Vec<i64>>,
+    /// The status of the first answer, the baseline's.
+    ordinary: std::sync::OnceLock<u16>,
+    /// Why some probes may not have reached the application.
+    hindered: std::sync::Mutex<Option<String>>,
 }
 
 impl av::Probe for RuleProbe<'_, '_> {
@@ -1242,7 +1282,11 @@ impl av::Probe for RuleProbe<'_, '_> {
                     None,
                 )
                 .await
-                .map_err(av::ProbeError::Failed)?
+                .map_err(|e| {
+                    let mut h = self.hindered.lock().unwrap();
+                    h.get_or_insert_with(|| e.clone());
+                    av::ProbeError::Failed(e)
+                })?
             };
             if let Some(id) = a.flow_id {
                 self.flows.lock().unwrap().push(id);
@@ -1258,7 +1302,19 @@ impl av::Probe for RuleProbe<'_, '_> {
                 ));
             }
             self.answered.fetch_add(1, Ordering::Relaxed);
-            Ok(response_from_flow(&a.flow, &self.limits))
+            let resp = response_from_flow(&a.flow, &self.limits);
+            // A bare refusal that the baseline (the first answer) did not get
+            // may be a filter's as well as the application's.
+            let ordinary = *self.ordinary.get_or_init(|| resp.status);
+            if resp.status != ordinary && matches!(resp.status, 403 | 406 | 418 | 444 | 493 | 999) {
+                self.hindered.lock().unwrap().get_or_insert_with(|| {
+                    format!(
+                        "probes were answered with {}, perhaps by a filter",
+                        resp.status
+                    )
+                });
+            }
+            Ok(resp)
         })
     }
 
@@ -1310,6 +1366,8 @@ async fn retest_rule(
         failed: AtomicU64::new(0),
         refused: AtomicU64::new(0),
         flows: std::sync::Mutex::new(Vec::new()),
+        ordinary: std::sync::OnceLock::new(),
+        hindered: std::sync::Mutex::new(None),
     };
     // Baseline: the request as it started, unchanged.
     let baseline = match probe.send(base).await {
@@ -1359,6 +1417,12 @@ async fn retest_rule(
     }
     if failed > 0 && answered == 0 {
         return Ok(inconclusive(&format!("no answer ({failed} failed)"), flows));
+    }
+    if let Some(why) = probe.hindered.into_inner().unwrap() {
+        return Ok(inconclusive(
+            &format!("nothing found again, but not everything was tested: {why}"),
+            flows,
+        ));
     }
     Ok(Judged {
         outcome: VerifyOutcome::NotReproduced,

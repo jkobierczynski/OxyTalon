@@ -423,6 +423,52 @@ fn an_always_slow_endpoint_is_refuted() {
 }
 
 #[test]
+fn a_blocked_delay_is_inconclusive() {
+    let blocked = |p: &Probe| Resp {
+        status: if p.role == Role::Confirm { 403 } else { 200 },
+        ..ok("ok")
+    };
+    let out = run(&timing(), &Options::default(), |p, _| blocked(p));
+    assert_eq!(out.verdict, Verdict::Inconclusive, "{}", out.note);
+    // A page that answers 403 to everything still shows a delay.
+    let out = run(&timing(), &Options::default(), |_, g| Resp {
+        status: 403,
+        ..sleeps(value(g))
+    });
+    assert_eq!(out.verdict, Verdict::Confirmed, "{}", out.note);
+    let out = run(&timing(), &Options::default(), |_, _| Resp {
+        status: 403,
+        ..ok("ok")
+    });
+    assert_eq!(out.verdict, Verdict::Refuted, "{}", out.note);
+}
+
+#[test]
+fn a_delay_is_written_as_the_target_reads_it() {
+    let at = |t: &str| proof::delayed(t, 65);
+    assert_eq!(at("sleep({delay}) {delay}"), "sleep(65) 65");
+    assert_eq!(at("sleep({delay*1000})"), "sleep(65000)");
+    assert_eq!(at("ping -n {delay+1} x"), "ping -n 66 x");
+    assert_eq!(at("'{delay:hms}'"), "'0:1:5'");
+    for same in [
+        "{delay",
+        "{delay/2}",
+        "{delay*}",
+        "{delay*x}",
+        "{delays}",
+        "{a} {é",
+    ] {
+        assert_eq!(at(same), same);
+    }
+    assert_eq!(at("{delay{delay}"), "{delay65");
+    let p = Proof::new(ProofKind::Timing {
+        template: "sleep({delay*1000})".into(),
+    });
+    assert!(p.check().is_ok());
+    assert!(p.look_for().contains("sleep(3000)"), "{}", p.look_for());
+}
+
+#[test]
 fn no_delay_is_refuted() {
     let out = run(&timing(), &Options::default(), |_, _| ok("ok"));
     assert_eq!(out.verdict, Verdict::Refuted);
@@ -679,6 +725,9 @@ fn proofs_are_checked() {
         }),
         Proof::new(ProofKind::Timing {
             template: "sleep(5)".into(),
+        }),
+        Proof::new(ProofKind::Timing {
+            template: "sleep({delay/2})".into(),
         }),
         Proof::new(ProofKind::Oob {
             template: "x".into(),

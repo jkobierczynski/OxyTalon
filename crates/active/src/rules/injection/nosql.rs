@@ -12,18 +12,16 @@
 //! brainproxy's record-similarity helper is replaced by the engine's word
 //! distance (`alike` = distance ≤ 0.1). The timing rule is intrusive.
 
-use std::time::Duration;
-
 use oxytalon_model::{Confidence, Severity};
 use serde_json::{Value, json};
 
-use super::super::common::{by_strength, control_token, point};
+use super::super::common::{by_strength, confirm_delay, control_token, point};
 use crate::diff::word_distance;
 use crate::points::{self, PointKind};
 use crate::policy::Strength;
 use crate::probe::{BoxFuture, Response};
 use crate::rule::{ActiveRule, AlertDef, Category, Cx, RuleScope};
-use crate::timing::{self, Timing};
+use crate::verify::{Proof, ProofKind};
 
 const DESC: &str = "MongoDB query injection may be possible.";
 const SOLN: &str = "Do not trust client side input and escape all data on the server side.\nAvoid to use the query \
@@ -143,7 +141,7 @@ async fn all_data(cx: &Cx<'_>, param: &str, value: &str) -> Step {
             return Step::Next;
         };
         let Ok(resp) = cx.send(request).await else {
-            return Step::Done;
+            continue;
         };
         if !changed(&resp, base) {
             continue;
@@ -174,7 +172,7 @@ async fn crash(cx: &Cx<'_>, param: &str) -> Step {
             return Step::Done;
         }
         let Ok(resp) = cx.send_payload(injected).await else {
-            return Step::Done;
+            continue;
         };
         if new_error(&base, resp.body_str()) {
             let control = format!("{}{injected}", control_token(false));
@@ -216,7 +214,7 @@ async fn json_query(cx: &Cx<'_>, param: &str) {
             return;
         };
         let Ok(resp) = cx.send(attack).await else {
-            return;
+            continue;
         };
         if !changed(&resp, base) {
             continue;
@@ -311,26 +309,23 @@ static TIMING_ALERTS: [&AlertDef; 1] = [&TIMING_ALERT];
 const TIMING_INFO: &str =
     "Through the where or group MongoDB clauses, Javascript sleep function is probably executable.";
 
+// The server's `sleep` counts milliseconds.
 const SLEEP_INJECTION: [&str; 13] = [
-    "\"); sleep({0}); print(\"",
-    "'; sleep({0}); print('",
-    "0); sleep({0}); print(\"",
-    "'; sleep({0}); var x='",
-    "\"; sleep({0}); var x=\"",
-    "0; sleep({0})",
-    "zap' || sleep({0}) && 'zap'=='zap",
-    "zap\" || sleep({0}) && \"zap\"==\"zap",
-    "0 || sleep({0})",
-    "zap') || sleep({0}) && hex_md5('zap",
-    "zap\") || sleep({0}) && md5(\"zap",
-    "0)  || sleep({0})",
-    "_id);}, function(inj) { sleep({0});return 1;}, { out: 'x'}); db.injection.mapReduce(function() { emit(1,1",
+    "\"); sleep({delay*1000}); print(\"",
+    "'; sleep({delay*1000}); print('",
+    "0); sleep({delay*1000}); print(\"",
+    "'; sleep({delay*1000}); var x='",
+    "\"; sleep({delay*1000}); var x=\"",
+    "0; sleep({delay*1000})",
+    "zap' || sleep({delay*1000}) && 'zap'=='zap",
+    "zap\" || sleep({delay*1000}) && \"zap\"==\"zap",
+    "0 || sleep({delay*1000})",
+    "zap') || sleep({delay*1000}) && hex_md5('zap",
+    "zap\") || sleep({delay*1000}) && md5(\"zap",
+    "0)  || sleep({delay*1000})",
+    "_id);}, function(inj) { sleep({delay*1000});return 1;}, { out: 'x'}); db.injection.mapReduce(function() { emit(1,1",
 ];
 const TIMING_LIMITS: [usize; 4] = [6, 10, 12, 13];
-
-fn sleep_payload(template: &str, secs: u64) -> String {
-    template.replace("{0}", &format!("{:?}", secs as f64))
-}
 
 pub struct MongoDbInjectionTiming;
 
@@ -370,13 +365,14 @@ impl ActiveRule for MongoDbInjectionTiming {
                 if cx.stopped() {
                     return;
                 }
-                let make = |secs: u64| format!("{value}{}", sleep_payload(template, secs));
-                if let Some((payload, resp)) = confirm(cx, make).await {
+                let template = format!("{value}{template}");
+                if let Some((payload, resp)) = confirm_delay(cx, &template).await {
                     cx.report(
                         TIMING_ALERT
                             .raise(Some(param.clone()), "")
                             .payload(payload)
-                            .other_info(TIMING_INFO),
+                            .other_info(TIMING_INFO)
+                            .proof(Proof::new(ProofKind::Timing { template })),
                         &resp,
                     );
                     return;
@@ -386,32 +382,11 @@ impl ActiveRule for MongoDbInjectionTiming {
     }
 }
 
-async fn confirm(cx: &Cx<'_>, make: impl Fn(u64) -> String) -> Option<(String, Response)> {
-    const ROUNDS: usize = 2;
-    for &secs in timing::delays(cx.strength()) {
-        let delay = Duration::from_secs(secs);
-        let mut rounds = Vec::new();
-        let mut last_slow = None;
-        let mut payload = String::new();
-        for _ in 0..ROUNDS {
-            if cx.stopped() {
-                return None;
-            }
-            payload = make(secs);
-            let slow = cx.send_payload_delayed(&payload, delay).await.ok()?;
-            let control = cx.send_payload(&make(0)).await.ok()?;
-            rounds.push((slow.duration, control.duration));
-            last_slow = Some(slow);
-        }
-        if timing::attributable(delay, &rounds) == Timing::Confirmed {
-            return Some((payload, last_slow?));
-        }
-    }
-    None
-}
-
 #[cfg(test)]
 mod tests {
+    use std::time::Duration;
+
+    use super::super::super::common::delay_proof_fits;
     use super::*;
     use crate::points::{PointOptions, points};
     use crate::policy::Threshold;
@@ -488,13 +463,13 @@ mod tests {
             let t = target(raw);
             let v = t.split("q=").nth(1).unwrap_or("");
             let decoded = crate::encode::url_decode(v);
-            let secs = decoded
+            let ms = decoded
                 .find("sleep(")
                 .and_then(|i| decoded[i + 6..].split(')').next())
-                .and_then(|s| s.trim().parse::<f64>().ok())
-                .unwrap_or(0.0) as u64;
+                .and_then(|s| s.trim().parse::<u64>().ok())
+                .unwrap_or(0);
             let mut r = resp(200, "ok");
-            r.duration = Duration::from_millis(secs * 1000 + 40);
+            r.duration = Duration::from_millis(ms + 40);
             Ok(r)
         });
         let base = {
@@ -511,7 +486,9 @@ mod tests {
             Threshold::Low,
         );
         MongoDbInjectionTiming.scan(&cx).await;
-        assert_eq!(cx.take_findings().len(), 1);
+        let found = cx.take_findings();
+        assert_eq!(found.len(), 1);
+        assert!(delay_proof_fits(&found[0]));
     }
 
     #[test]
@@ -524,6 +501,5 @@ mod tests {
             "MongoResultException in the docs",
             "MongoResultException in the docs"
         ));
-        assert_eq!(sleep_payload("0; sleep({0})", 5), "0; sleep(5.0)");
     }
 }

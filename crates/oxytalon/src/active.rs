@@ -336,7 +336,49 @@ fn human_job(j: &pb::Job) -> String {
         text += &format!("\nmessage  {m}");
     }
     if let Some(s) = &j.summary_json {
+        text += &waf_lines(s);
         text += &format!("\nsummary  {s}");
+    }
+    text
+}
+
+/// Untested parts of a scan listed for people; the JSON has them all.
+const UNTESTED_SHOWN: usize = 10;
+
+/// What a WAF or rate limit kept the scan from testing, when one did.
+fn waf_lines(summary: &str) -> String {
+    let v: serde_json::Value = serde_json::from_str(summary).unwrap_or_default();
+    let waf = &v["waf"];
+    let Some(note) = waf["note"].as_str() else {
+        return String::new();
+    };
+    let mut text = format!("\nwaf      {note}");
+    let rows = waf["untested"].as_array().map_or(&[][..], Vec::as_slice);
+    for u in rows.iter().take(UNTESTED_SHOWN) {
+        let s = |k: &str| u[k].as_str().unwrap_or("-");
+        text += &format!(
+            "\n         {} {} on {} ({}): {}",
+            if s("tested") == "no" {
+                "not tested   "
+            } else {
+                "partly tested"
+            },
+            s("rule"),
+            s("target"),
+            s("point"),
+            s("reason"),
+        );
+    }
+    let all = [&waf["not_tested"], &waf["partly_tested"]]
+        .iter()
+        .filter_map(|n| n.as_u64())
+        .sum::<u64>() as usize;
+    if all > rows.len().min(UNTESTED_SHOWN) {
+        text += &format!(
+            "\n         and {} more (`--json` lists up to {} of them)",
+            all - rows.len().min(UNTESTED_SHOWN),
+            rows.len()
+        );
     }
     text
 }
@@ -549,4 +591,22 @@ fn human_policy(p: &pb::ActivePolicy) -> String {
         text += &format!("\nrules     {}", rules.join(", "));
     }
     text
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn what_a_waf_kept_from_being_tested_is_listed() {
+        assert_eq!(waf_lines(r#"{"waf":null}"#), "");
+        let row = r#"{"rule":"active/x","target":"GET http://a.test/","point":"query:id","tested":"no","reason":"blocked"}"#;
+        let rows = [row; 12].join(",");
+        let t = waf_lines(&format!(
+            r#"{{"waf":{{"note":"Blocked 12.","not_tested":12,"partly_tested":3,"untested":[{rows}]}}}}"#
+        ));
+        assert!(t.starts_with("\nwaf      Blocked 12."), "{t}");
+        assert_eq!(t.matches("active/x on GET http://a.test/").count(), 10);
+        assert!(t.contains("and 5 more"), "{t}");
+    }
 }

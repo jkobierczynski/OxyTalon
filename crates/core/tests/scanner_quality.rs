@@ -112,6 +112,10 @@ const CASES: &[Case] = &[
             ("escaped", "echoes `q` HTML-escaped"),
             ("plain", "echoes `q` unescaped, as `text/plain`"),
             ("json", "echoes `q` unescaped inside a JSON string"),
+            (
+                "waf",
+                "markup gives a 200 block page of a WAF that quotes `q` unescaped",
+            ),
         ],
         ..PLAIN
     },
@@ -124,6 +128,14 @@ const CASES: &[Case] = &[
             (
                 "waf",
                 "a quote gives a WAF block page naming \"SQL syntax\"",
+            ),
+            (
+                "bare-waf",
+                "a quote in any parameter gives a bare 403 that names no WAF",
+            ),
+            (
+                "challenge",
+                "a quote gives a browser challenge that quotes a MySQL error",
             ),
             (
                 "always-sql",
@@ -380,6 +392,24 @@ const CASES: &[Case] = &[
         case: "cmd-time",
         target: "/ping?host=example.com",
         vulnerable: "`sleep N` right after a shell separator runs",
+        lookalikes: TIMING_ECHO,
+        strength: Some(Strength::Low),
+        ..PLAIN
+    },
+    Case {
+        rule: "active/nosql-mongodb-timing",
+        case: "mongo-time",
+        target: "/item?id=1",
+        vulnerable: "`sleep(N)` in `id` runs in MongoDB's `$where` and waits N milliseconds",
+        lookalikes: TIMING_ECHO,
+        strength: Some(Strength::Low),
+        ..PLAIN
+    },
+    Case {
+        rule: "active/ssti-blind",
+        case: "erb-time",
+        target: "/item?id=1",
+        vulnerable: "`%x(sleep N)` inside an ERB tag in `id` runs in the shell",
         lookalikes: TIMING_ECHO,
         strength: Some(Strength::Low),
         ..PLAIN
@@ -781,6 +811,11 @@ fn app(target: &str, head: &[String], body: &[u8]) -> Answer {
                         q.replace('\\', "\\\\").replace('"', "\\\"")
                     ),
                 ),
+                "waf" if q.contains('<') => html(format!(
+                    "<html><body>The requested URL was rejected. Please consult with your \
+                     administrator.<br>Your support ID is: 1842<br>{q}</body></html>"
+                )),
+                "waf" => html("<p>You searched for something</p>"),
                 _ => not_found(),
             }
         }
@@ -804,7 +839,20 @@ fn app(target: &str, head: &[String], body: &[u8]) -> Answer {
                 ),
                 "random" => html(format!("<p>Item 1</p><p>request {:016x}</p>", random())),
                 "echo" => html(format!("<p>Item {}</p>", escape(&id))),
-                "vuln" | "waf" => html("<p>Item 1</p>"),
+                "bare-waf" if target.contains("%27") || target.contains("%22") => {
+                    answer(403, "text/html", "<h1>403 Forbidden</h1>")
+                }
+                "challenge" if quote => {
+                    let mut a = answer(
+                        403,
+                        "text/html",
+                        "<title>Just a moment...</title>You have an error in your SQL syntax; check \
+                         the manual that corresponds to your MySQL server version",
+                    );
+                    a.headers = vec![("cf-mitigated".into(), "challenge".into())];
+                    a
+                }
+                "vuln" | "waf" | "bare-waf" | "challenge" => html("<p>Item 1</p>"),
                 _ => not_found(),
             }
         }
@@ -1172,6 +1220,8 @@ fn requested_delay(case: &str, value: &str) -> Duration {
         "oracle-time" => one(r"(?i)DBMS_SESSION\.SLEEP\((\d+)\)", 1.0),
         "hsql-time" => one(r#"(?i)Thread\.sleep"\((\d+)\)"#, 0.001),
         "sqlite-time" => one(r"(?i)\blimit (\d+)\)", 1.0 / 2_000_000.0),
+        "mongo-time" => one(r"(?:^|[;|])\s*sleep\((\d+)\)", 0.001),
+        "erb-time" => one(r"<%=\s*%x\(sleep (\d+)\)\s*%>", 1.0),
         "cmd-time" => one(r"(?:^|[;&|`\n])sleep (\d+)", 1.0),
         "mssql-time" => re(r"(?i)WAITFOR DELAY '(\d+):(\d+):(\d+)'")
             .captures(value)

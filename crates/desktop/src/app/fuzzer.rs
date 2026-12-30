@@ -936,6 +936,51 @@ fn opt<T: ToString>(v: Option<T>) -> String {
     v.map(|v| v.to_string()).unwrap_or_default()
 }
 
+/// What a WAF or rate limit did to a scan, as the daemon says it, and the
+/// checks it kept from being tested.
+fn waf_report(ui: &mut egui::Ui, waf: &serde_json::Value) {
+    let Some(note) = waf["note"].as_str() else {
+        return;
+    };
+    ui.label(RichText::new(note).color(AMBER));
+    let rows = untested_rows(waf);
+    if rows.is_empty() {
+        return;
+    }
+    egui::CollapsingHeader::new("Not really tested")
+        .id_salt("waf-untested")
+        .show(ui, |ui| {
+            egui::ScrollArea::vertical()
+                .id_salt("waf-untested-rows")
+                .max_height(crate::panes::z(160.0))
+                .auto_shrink([false, true])
+                .show(ui, |ui| {
+                    for (what, reason) in rows {
+                        ui.label(what).on_hover_text(reason);
+                    }
+                });
+        });
+}
+
+/// One line and its reason per check that was not, or only partly, tested.
+fn untested_rows(waf: &serde_json::Value) -> Vec<(String, String)> {
+    let rows = waf["untested"].as_array().map_or(&[][..], Vec::as_slice);
+    rows.iter()
+        .map(|u| {
+            let s = |k: &str| u[k].as_str().unwrap_or("-");
+            let how = if s("tested") == "no" {
+                "not tested"
+            } else {
+                "partly tested"
+            };
+            (
+                format!("{how}: {} on {} ({})", s("rule"), s("target"), s("point")),
+                s("reason").to_string(),
+            )
+        })
+        .collect()
+}
+
 /// A result row for a request that was never tested (throttled,
 /// unreachable or not sent): it says nothing about the payload.
 fn untested(r: &pb::JobResult) -> bool {
@@ -2362,6 +2407,7 @@ impl App {
             if !text.is_empty() {
                 ui.label(RichText::new(text).monospace());
             }
+            waf_report(ui, &v["waf"]);
         }
     }
 
@@ -3166,6 +3212,20 @@ fn race_summary(v: &serde_json::Value, rows: &[pb::JobResult]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn untested_checks_of_a_scan_are_listed() {
+        assert!(untested_rows(&serde_json::Value::Null).is_empty());
+        let rows = untested_rows(&serde_json::json!({ "untested": [
+            { "rule": "active/x", "target": "GET /a", "point": "query:id", "tested": "no", "reason": "403" },
+            { "rule": "active/y", "target": "GET /a", "point": null, "tested": "partly", "reason": "429" },
+        ]}));
+        assert_eq!(rows[0].0, "not tested: active/x on GET /a (query:id)");
+        assert_eq!(
+            rows[1],
+            ("partly tested: active/y on GET /a (-)".into(), "429".into())
+        );
+    }
 
     fn no_files(_: &str) -> std::io::Result<Vec<u8>> {
         Err(std::io::Error::other("no files here"))

@@ -101,6 +101,7 @@ mod together;
 mod transform;
 mod upload;
 mod vuln;
+mod waf;
 mod websocket;
 mod workflow_chain;
 mod workflow_commands;

@@ -174,12 +174,13 @@ oxytalon access horizontal --flow 42 --swap unauthenticated=51 --similarity 0.95
 <pre>oxytalon access vertical --flow 77 --profile dvwa-gordon --profile unauthenticated
 oxytalon access vertical --flow 77 --profile dvwa-gordon --methods GET,DELETE --expect-denied</pre>
 
-<h2 id="matrix">20.5 The dialog and the matrix</h2>
-<p>In History, select a flow and press <strong>Access check…</strong>. The dialog has the three modes: <strong>Identity replay</strong>, <strong>Horizontal IDOR</strong> and <strong>Vertical checks</strong>. Identities are comma-separated (the built-in <code>unauthenticated</code> included); the horizontal mode takes one swap per line (<code>profile=flow[,flow…]</code>); the vertical mode a method list. Tick <strong>These identities should be denied</strong> for the identity-replay and vertical modes to rate matches High. <strong>Run</strong> fills the <strong>matrix</strong>: rows are what was replayed, columns the identities, and each cell is <code>verdict · status · similarity</code>, <span class="bad">same resource</span> in red, <span class="good">enforced</span> in green, amber for different content.</p>
+<h2 id="matrix">20.5 The Access control view and the matrix</h2>
+<p>In History, select a flow and press <strong>Access check…</strong>: the <strong>Access control</strong> view opens with that flow filled in. It has three modes: <strong>Identity replay</strong>, <strong>Horizontal IDOR</strong> and <strong>Vertical checks</strong>. Identities are separated by commas (the built-in <code>unauthenticated</code> included), and the <strong>Profiles</strong> buttons fill in a session profile's name. The horizontal mode takes one swap per line (<code>profile=flow[,flow…]</code>); the vertical mode a method list. Tick <strong>These identities should be denied</strong> for the identity-replay and vertical modes to rate matches High.</p>
 <figure>
-<img src="screenshots/access-dialog.png" alt="The Access check dialog" style="max-width:100%;border:1px solid #2a3550;border-radius:8px">
-<figcaption>The Access check dialog (Identity replay mode) on a lab flow.</figcaption>
+<img src="screenshots/access-control.png" alt="The Access control view, Identity replay mode" style="max-width:100%;border:1px solid #2a3550;border-radius:8px">
+<figcaption>The Access control view: Identity replay set up with the anonymous identity, the session profiles to replay as, and the broken-access findings from this session.</figcaption>
 </figure>
+<p><strong>Run</strong> fills the <strong>matrix</strong>: rows are what was replayed, columns the identities, and each cell is <code>verdict · status · similarity</code>, <span class="bad">same resource</span> in red, <span class="good">enforced</span> in green, amber for different content. Click a cell to open that replay in History. The matrices of every run stay under <strong>Runs this session</strong> until you close the app; the findings are stored, and listed below them.</p>
 <figure>
 <img src="screenshots/access-matrix.png" alt="The verdict matrix after a run" style="max-width:100%;border:1px solid #2a3550;border-radius:8px">
 <figcaption>The matrix after a run: <code>flow #738</code> (<code>GET /api/v1/orders</code>) replayed as <code>unauthenticated</code> came back <span class="bad">same resource · 200 · 100%</span>, broken access control, one new finding recorded.</figcaption>
