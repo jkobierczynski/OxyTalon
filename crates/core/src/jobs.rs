@@ -3218,6 +3218,7 @@ async fn run_active(
                 shared: shared.clone(),
                 target: target_for(&tgt.target),
                 host: tgt.target.host.clone(),
+                base: tgt.request.clone(),
                 buffer: Mutex::new(Vec::new()),
                 ordinary: crate::scan_waf::Ordinary {
                     request: tgt.request.clone(),

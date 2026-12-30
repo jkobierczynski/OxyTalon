@@ -647,6 +647,11 @@ pub(crate) struct ActiveProbe {
     pub shared: std::sync::Arc<ActiveShared>,
     pub target: Target,
     pub host: String,
+    /// The target's own request, before any insertion point was attacked. A
+    /// probe's raw bytes are compared against it so the session profile leaves
+    /// a cookie or header the rule set its own value for alone (see
+    /// [`session_send_keep`](crate::Engine::session_send_keep)).
+    pub base: Vec<u8>,
     pub buffer: Mutex<Vec<NewFlow>>,
     /// The target's ordinary request and answer.
     pub ordinary: crate::scan_waf::Ordinary,
@@ -788,12 +793,17 @@ impl ActiveProbe {
         let stop = || self.shared.is_stopped();
         self.shared.budget.pace(&self.host, &stop).await;
         let sent = match &self.shared.session {
-            Some(u) => self
-                .shared
-                .engine
-                .session_send(u, &opts.origin, &self.target, raw, opts, true)
-                .await
-                .map(|s| (s.sent, s.links)),
+            Some(u) => {
+                // Leave the cookies and headers this probe set its own value
+                // for (the attacked insertion point) alone, so the attack
+                // reaches the target while the rest of the session is kept.
+                let keep = oxytalon_session::Keep::from_diff(&self.base, raw);
+                self.shared
+                    .engine
+                    .session_send_keep(u, &opts.origin, &self.target, raw, opts, true, &keep)
+                    .await
+                    .map(|s| (s.sent, s.links))
+            }
             None => oxytalon_replay::send(self.shared.engine.connector(), &self.target, raw, opts)
                 .await
                 .map(|s| (s, Vec::new())),

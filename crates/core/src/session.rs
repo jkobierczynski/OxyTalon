@@ -1184,6 +1184,7 @@ impl Engine {
         raw: &[u8],
         target: &Target,
         auth: Option<Option<&str>>,
+        keep: &oxytalon_session::Keep,
     ) -> Result<oxytalon_session::Prepared, Error> {
         let view = {
             let mut v = run.u.live.lock().clone();
@@ -1196,14 +1197,21 @@ impl Engine {
                 let now = now_ms();
                 let keys = self.signer_keys(run.u.live.id, run.u.compiled.config.signer.as_ref());
                 let k = keys.as_ref().map(|k| k.keys(now));
-                run.u
-                    .compiled
-                    .prepare_auth(raw, &target.host, https, &view, now, a, k.as_ref())
+                run.u.compiled.prepare_auth(
+                    raw,
+                    &target.host,
+                    https,
+                    &view,
+                    now,
+                    a,
+                    k.as_ref(),
+                    keep,
+                )
             }
             None => run
                 .u
                 .compiled
-                .prepare(raw, &target.host, https, &view, now_ms()),
+                .prepare(raw, &target.host, https, &view, now_ms(), keep),
         };
         let vetted = self.vet_profile(
             run.actor,
@@ -1705,7 +1713,13 @@ impl Engine {
         let n = m.steps.len();
         for (k, step) in m.steps.iter().enumerate() {
             let target = step_target(step);
-            let prepared = self.session_prepare(run, &step.request, &target, None)?;
+            let prepared = self.session_prepare(
+                run,
+                &step.request,
+                &target,
+                None,
+                &oxytalon_session::Keep::default(),
+            )?;
             let mut step_opts = opts.clone();
             step_opts.origin = run.actor.clone();
             // Macro steps are sent as prepared: Content-Length was fixed if needed.
@@ -1845,6 +1859,7 @@ impl Engine {
             &step.request,
             &target,
             Some(auth.as_ref().and_then(|a| a.as_deref())),
+            &oxytalon_session::Keep::default(),
         )?;
         let mut step_opts = opts.clone();
         step_opts.origin = run.actor.clone();
@@ -1961,6 +1976,7 @@ impl Engine {
     /// Run the macros `due` (after the session check when `check`), then
     /// prepare and send one main request; learn from its response. The
     /// macros and the preparing hold the profile's turn; the send doesn't.
+    #[allow(clippy::too_many_arguments)]
     async fn session_send_once(
         self: &Arc<Self>,
         run: &mut Run<'_>,
@@ -1969,6 +1985,7 @@ impl Engine {
         target: &Target,
         raw: &[u8],
         opts: &SendOptions,
+        keep: &oxytalon_session::Keep,
     ) -> Result<Sent, Error> {
         let u = run.u;
         let prepared = {
@@ -1987,6 +2004,7 @@ impl Engine {
                 raw,
                 target,
                 Some(auth.as_ref().and_then(|a| a.as_deref())),
+                keep,
             )?
         };
         let mut sent =
@@ -2013,6 +2031,33 @@ impl Engine {
         opts: &SendOptions,
         retry: bool,
     ) -> Result<SessionSent, Error> {
+        self.session_send_keep(
+            u,
+            actor,
+            target,
+            raw,
+            opts,
+            retry,
+            &oxytalon_session::Keep::default(),
+        )
+        .await
+    }
+
+    /// Like [`session_send`](Self::session_send), but `keep` names the cookies
+    /// and headers the request set its own value for (an active-scan rule's
+    /// attack on an insertion point): the profile's jar, credential and
+    /// injection rules leave those alone, so the payload reaches the target.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) async fn session_send_keep(
+        self: &Arc<Self>,
+        u: &SessionUse,
+        actor: &Origin,
+        target: &Target,
+        raw: &[u8],
+        opts: &SendOptions,
+        retry: bool,
+        keep: &oxytalon_session::Keep,
+    ) -> Result<SessionSent, Error> {
         let mut run = Run::new(u, actor);
         let n = {
             let mut st = u.live.lock();
@@ -2020,7 +2065,7 @@ impl Engine {
             st.requests
         };
         let result = self
-            .session_send_inner(&mut run, n, target, raw, opts, retry)
+            .session_send_inner(&mut run, n, target, raw, opts, retry, keep)
             .await;
         self.save_state(&u.live);
         let mut sent = match result {
@@ -2041,6 +2086,7 @@ impl Engine {
         })
     }
 
+    #[allow(clippy::too_many_arguments)]
     async fn session_send_inner(
         self: &Arc<Self>,
         run: &mut Run<'_>,
@@ -2049,11 +2095,12 @@ impl Engine {
         raw: &[u8],
         opts: &SendOptions,
         retry: bool,
+        keep: &oxytalon_session::Keep,
     ) -> Result<Sent, Error> {
         let due = run.u.compiled.before_macros(n);
         let check = run.u.compiled.check().is_some_and(|c| c.check.due(n));
         let mut sent = self
-            .session_send_once(run, &due, check, target, raw, opts)
+            .session_send_once(run, &due, check, target, raw, opts, keep)
             .await?;
         if !retry || sent.refusal.is_some() {
             return Ok(sent);
@@ -2093,7 +2140,7 @@ impl Engine {
                 self.session_auth(run, opts, Some(generation)).await?;
             }
             sent = self
-                .session_send_once(run, &[], false, target, raw, opts)
+                .session_send_once(run, &[], false, target, raw, opts, keep)
                 .await?;
             if sent.refusal.is_some() {
                 return Ok(sent);
@@ -2136,7 +2183,7 @@ impl Engine {
             role: "attempt".into(),
         });
         run.notes = vec![format!("retry of flow {id}")];
-        self.session_send_once(run, &[i], false, target, raw, opts)
+        self.session_send_once(run, &[i], false, target, raw, opts, keep)
             .await
     }
 
@@ -2196,6 +2243,7 @@ impl Engine {
                 r,
                 target,
                 Some(auth.as_ref().and_then(|a| a.as_deref())),
+                &oxytalon_session::Keep::default(),
             );
             let p = match p {
                 Ok(p) => p,
@@ -2235,13 +2283,22 @@ impl Engine {
         let auth = self.current_auth(u);
         let prepare = |view: &ProfileState, credential: bool| {
             let now = now_ms();
+            let keep = oxytalon_session::Keep::default();
             if !credential {
-                return u.compiled.prepare(raw, host, https, view, now);
+                return u.compiled.prepare(raw, host, https, view, now, &keep);
             }
             let keys = self.signer_keys(u.live.id, config.signer.as_ref());
             let k = keys.as_ref().map(|k| k.keys(now));
-            u.compiled
-                .prepare_auth(raw, host, https, view, now, auth.as_deref(), k.as_ref())
+            u.compiled.prepare_auth(
+                raw,
+                host,
+                https,
+                view,
+                now,
+                auth.as_deref(),
+                k.as_ref(),
+                &keep,
+            )
         };
         let credential = config.credential.is_some() || config.signer.is_some();
         let mut p = prepare(&view, credential);

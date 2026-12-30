@@ -897,6 +897,117 @@ pub struct Prepared {
     pub credential: bool,
 }
 
+/// Cookie and header names the request already carries a value for that the
+/// profile must not overwrite or re-add. An active-scan rule puts its attack
+/// value on an insertion point (a cookie, the `Authorization` header); the
+/// profile's jar, credential and injection rules would otherwise clobber it,
+/// so the probe would never reach the target with its payload. The caller
+/// builds this by diffing the probe request against the unmodified base, and
+/// `prepare`/`prepare_auth` leave the named cookies and headers alone.
+///
+/// Cookie names compare exactly (RFC 6265 cookie names are case-sensitive);
+/// header names compare case-insensitively.
+#[derive(Debug, Clone, Default)]
+pub struct Keep {
+    cookies: BTreeSet<String>,
+    headers: BTreeSet<String>,
+}
+
+impl Keep {
+    /// Names whose value the probe request changed from the base request
+    /// (a changed value, a removed one, or a newly added one): those are the
+    /// rule's doing and must survive the profile. `Host`, `Content-Length`
+    /// and `Cookie` are never header entries (the jar and the engine own
+    /// them; cookies are compared as cookies).
+    pub fn from_diff(base: &[u8], probe: &[u8]) -> Self {
+        let b = Message::parse(base);
+        let p = Message::parse(probe);
+        let header_value = |m: &Message<'_>, name: &str| -> Option<String> {
+            let vals: Vec<String> = m
+                .headers_named(name)
+                .iter()
+                .map(|h| String::from_utf8_lossy(&m.raw[h.value.clone()]).into_owned())
+                .collect();
+            if vals.is_empty() {
+                None
+            } else {
+                Some(vals.join("\n"))
+            }
+        };
+        let managed = |n: &str| {
+            n.eq_ignore_ascii_case("cookie")
+                || n.eq_ignore_ascii_case("host")
+                || n.eq_ignore_ascii_case("content-length")
+        };
+        let mut header_names: BTreeSet<String> = BTreeSet::new();
+        for m in [&b, &p] {
+            for h in m.headers() {
+                let name = String::from_utf8_lossy(&m.raw[h.name.clone()]).to_ascii_lowercase();
+                if !managed(&name) {
+                    header_names.insert(name);
+                }
+            }
+        }
+        let mut headers = BTreeSet::new();
+        for name in header_names {
+            if header_value(&b, &name) != header_value(&p, &name) {
+                headers.insert(name);
+            }
+        }
+        let bc = cookie_pairs(&b);
+        let pc = cookie_pairs(&p);
+        let mut cookies = BTreeSet::new();
+        for name in bc.keys().chain(pc.keys()) {
+            if bc.get(name) != pc.get(name) {
+                cookies.insert(name.clone());
+            }
+        }
+        Self { cookies, headers }
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.cookies.is_empty() && self.headers.is_empty()
+    }
+
+    /// The jar must not send this cookie (the request sets its own value).
+    pub fn keeps_cookie(&self, name: &str) -> bool {
+        self.cookies.contains(name)
+    }
+
+    /// The profile must not write this header (the request set its own value).
+    pub fn keeps_header(&self, name: &str) -> bool {
+        self.headers.contains(&name.to_ascii_lowercase())
+    }
+}
+
+/// The `name=value` pairs of a request's `Cookie` headers (last value wins,
+/// as a server reads them).
+fn cookie_pairs(m: &Message<'_>) -> BTreeMap<String, String> {
+    let mut out = BTreeMap::new();
+    for h in m.headers_named("cookie") {
+        let value = &m.raw[h.value.clone()];
+        for part in value.split(|b| *b == b';') {
+            let part = part
+                .iter()
+                .skip_while(|b| matches!(b, b' ' | b'\t'))
+                .copied()
+                .collect::<Vec<u8>>();
+            if part.is_empty() {
+                continue;
+            }
+            let (name, val) = match part.iter().position(|b| *b == b'=') {
+                Some(i) => (&part[..i], &part[i + 1..]),
+                None => (&part[..], &[][..]),
+            };
+            out.insert(
+                String::from_utf8_lossy(name).trim().to_string(),
+                String::from_utf8_lossy(val).to_string(),
+            );
+        }
+    }
+    out
+}
+
 impl Compiled {
     pub fn new(config: ProfileConfig) -> Result<Self, Error> {
         config.validate()?;
@@ -980,8 +1091,9 @@ impl Compiled {
         https: bool,
         state: &ProfileState,
         now_ms: i64,
+        keep: &Keep,
     ) -> Prepared {
-        self.prepare_inner(raw, fallback_host, https, state, now_ms, None)
+        self.prepare_inner(raw, fallback_host, https, state, now_ms, None, keep)
     }
 
     /// Build the request to send from `raw` (see the crate docs) with the
@@ -998,8 +1110,9 @@ impl Compiled {
         now_ms: i64,
         auth: Option<&str>,
         sign: Option<&SignKeys<'_>>,
+        keep: &Keep,
     ) -> Prepared {
-        let mut p = self.prepare_inner(raw, fallback_host, https, state, now_ms, Some(auth));
+        let mut p = self.prepare_inner(raw, fallback_host, https, state, now_ms, Some(auth), keep);
         if let Some(sg) = &self.config.signer {
             match sign {
                 Some(k) => {
@@ -1017,6 +1130,7 @@ impl Compiled {
         p
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn prepare_inner(
         &self,
         raw: &[u8],
@@ -1025,6 +1139,7 @@ impl Compiled {
         state: &ProfileState,
         now_ms: i64,
         auth: Option<Option<&str>>,
+        keep: &Keep,
     ) -> Prepared {
         let mut notes = Vec::new();
         let (e, unknown) =
@@ -1051,8 +1166,22 @@ impl Compiled {
                 .jar
                 .matching(&url, now_ms)
                 .into_iter()
+                .filter(|c| !keep.keeps_cookie(&c.name))
                 .map(|c| (c.name.clone(), c.value.clone()))
                 .collect();
+            let held = state
+                .jar
+                .matching(&url, now_ms)
+                .into_iter()
+                .filter(|c| keep.keeps_cookie(&c.name))
+                .map(|c| c.name.clone())
+                .collect::<Vec<_>>();
+            if !held.is_empty() {
+                notes.push(format!(
+                    "cookie jar: left {} for the request's own value",
+                    held.join(", ")
+                ));
+            }
             if !cookies.is_empty() {
                 let e = inject::set_cookies(&bytes, &cookies);
                 notes.push(format!(
@@ -1076,6 +1205,18 @@ impl Compiled {
                 notes.push(format!("{}: no value yet", r.describe()));
                 continue;
             };
+            let kept = match r.location {
+                Location::Header => keep.keeps_header(&r.name),
+                Location::Cookie => keep.keeps_cookie(&r.name),
+                _ => false,
+            };
+            if kept {
+                notes.push(format!(
+                    "{}: left for the request's own value",
+                    r.describe()
+                ));
+                continue;
+            }
             let into = match r.location {
                 Location::Query => inject::Into::Query,
                 Location::Body => inject::Into::Body,
@@ -1094,17 +1235,24 @@ impl Compiled {
             bytes = e.bytes;
         }
         if let (Some(c), Some(auth)) = (&self.config.credential, auth) {
-            match auth {
-                Some(v) => {
-                    let e = c.apply(&bytes, v);
-                    match e.note {
-                        Some(n) => notes.push(format!("credential ({}): {n}", c.describe())),
-                        None => notes.push(format!("credential: {}", c.describe())),
+            if c.is_kept(keep) {
+                notes.push(format!(
+                    "credential ({}): left for the request's own value",
+                    c.describe()
+                ));
+            } else {
+                match auth {
+                    Some(v) => {
+                        let e = c.apply(&bytes, v);
+                        match e.note {
+                            Some(n) => notes.push(format!("credential ({}): {n}", c.describe())),
+                            None => notes.push(format!("credential: {}", c.describe())),
+                        }
+                        bytes = e.bytes;
+                        credential = true;
                     }
-                    bytes = e.bytes;
-                    credential = true;
+                    None => notes.push(format!("credential ({}): no value yet", c.describe())),
                 }
-                None => notes.push(format!("credential ({}): no value yet", c.describe())),
             }
         }
         Prepared {
@@ -1395,7 +1543,7 @@ mod tests {
         st.set_var("csrf", "T1", "test".into(), Came::Person, now);
 
         let req = b"POST /my-account/change-email HTTP/1.1\r\nHost: lab.test\r\nContent-Type: application/x-www-form-urlencoded\r\nContent-Length: 30\r\n\r\nemail=a%40b.test&csrf=OLDTOKEN";
-        let p = c.prepare(req, "fallback", true, &st, now);
+        let p = c.prepare(req, "fallback", true, &st, now, &Keep::default());
         assert_eq!(
             String::from_utf8_lossy(&p.bytes),
             "POST /my-account/change-email HTTP/1.1\r\nHost: lab.test\r\nContent-Type: application/x-www-form-urlencoded\r\nContent-Length: 24\r\nCookie: session=S1\r\n\r\nemail=a%40b.test&csrf=T1"
@@ -1411,6 +1559,7 @@ mod tests {
             true,
             &st,
             now,
+            &Keep::default(),
         );
         assert_eq!(p.bytes, b"GET / HTTP/1.1\r\nHost: other.test\r\n\r\n");
         // Seeding from a browser request.
@@ -1463,7 +1612,7 @@ mod tests {
         let mut st = ProfileState::default();
         st.set_var("t", "from-rule", "x".into(), Came::Person, 0);
         let req = b"GET / HTTP/1.1\r\nHost: h\r\n\r\n";
-        let p = c.prepare_auth(req, "h", true, &st, 0, Some("TOK"), None);
+        let p = c.prepare_auth(req, "h", true, &st, 0, Some("TOK"), None, &Keep::default());
         assert_eq!(
             p.bytes,
             b"GET / HTTP/1.1\r\nHost: h\r\nAuthorization: Bearer TOK\r\n\r\n"
@@ -1472,10 +1621,10 @@ mod tests {
             p.notes.last().unwrap(),
             "credential: bearer token in Authorization"
         );
-        let p = c.prepare_auth(req, "h", true, &st, 0, None, None);
+        let p = c.prepare_auth(req, "h", true, &st, 0, None, None, &Keep::default());
         assert!(p.notes.last().unwrap().ends_with("no value yet"));
         // Without the credential (macro steps): the rule's value stays.
-        let p = c.prepare(req, "h", true, &st, 0);
+        let p = c.prepare(req, "h", true, &st, 0, &Keep::default());
         assert!(String::from_utf8_lossy(&p.bytes).contains("Authorization: from-rule"));
         // OAuth 2 costs token requests.
         cfg.credential = Some(
@@ -1514,7 +1663,16 @@ mod tests {
             secret: Some("k"),
             ..Default::default()
         };
-        let p = c.prepare_auth(req, "h", true, &st, 0, Some("TOK"), Some(&keys));
+        let p = c.prepare_auth(
+            req,
+            "h",
+            true,
+            &st,
+            0,
+            Some("TOK"),
+            Some(&keys),
+            &Keep::default(),
+        );
         let want = hex::encode(signer::hmac_sha256(b"k", b"GET\nauthorization:Bearer TOK"));
         assert!(
             String::from_utf8_lossy(&p.bytes).contains(&format!("X-Sig: {want}\r\n")),
@@ -1522,10 +1680,10 @@ mod tests {
             String::from_utf8_lossy(&p.bytes)
         );
         assert!(p.notes.last().unwrap().starts_with("signed: HMAC-SHA256"));
-        let p = c.prepare_auth(req, "h", true, &st, 0, Some("TOK"), None);
+        let p = c.prepare_auth(req, "h", true, &st, 0, Some("TOK"), None, &Keep::default());
         assert_eq!(p.notes.last().unwrap(), "signer (hmac): no keys");
         // Macro steps are not signed.
-        let p = c.prepare(req, "h", true, &st, 0);
+        let p = c.prepare(req, "h", true, &st, 0, &Keep::default());
         assert_eq!(p.bytes, req);
         // Re-signing hosts need a signer.
         cfg.resign_hosts = vec!["*.api.example".into()];
