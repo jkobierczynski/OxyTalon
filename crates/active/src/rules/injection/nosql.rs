@@ -143,7 +143,7 @@ async fn all_data(cx: &Cx<'_>, param: &str, value: &str) -> Step {
             return Step::Next;
         };
         let Ok(resp) = cx.send(request).await else {
-            return Step::Done;
+            continue;
         };
         if !changed(&resp, base) {
             continue;
@@ -174,7 +174,7 @@ async fn crash(cx: &Cx<'_>, param: &str) -> Step {
             return Step::Done;
         }
         let Ok(resp) = cx.send_payload(injected).await else {
-            return Step::Done;
+            continue;
         };
         if new_error(&base, resp.body_str()) {
             let control = format!("{}{injected}", control_token(false));
@@ -216,7 +216,7 @@ async fn json_query(cx: &Cx<'_>, param: &str) {
             return;
         };
         let Ok(resp) = cx.send(attack).await else {
-            return;
+            continue;
         };
         if !changed(&resp, base) {
             continue;
