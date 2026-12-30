@@ -132,7 +132,7 @@ oxytalon ws send 42 --handshake hs.txt 'hello'</pre>
 oxytalon fuzz start --ws --from-flow 42 --ws-message msg.json --payloads list:admin,staff,ops --dry-run
 oxytalon fuzz start --ws --from-flow 42 --ws-message msg.json --payloads file:rooms.txt --ws-settle 2
 oxytalon fuzz clusters 7                         <span class="c"># group the replies by kind</span></pre>
-<p>In the desktop Fuzzer, tick <strong>Fuzz a WebSocket message</strong>: the source flow is the captured handshake, and the template is its last client message.</p>
+<p>In the desktop's <strong>Intruder</strong> view, tick <strong>Fuzz a WebSocket message</strong>: the source flow is the captured handshake, and the template is its last client message.</p>
 
 <h2 id="lab">19.5 Lab walkthrough</h2>
 <ol>

@@ -120,23 +120,36 @@ oxytalon modules loadable --deny smuggler        <span class="c"># people only: 
 oxytalon workflow save jwt-none.json
 oxytalon workflow run jwt-none --flow 42
 oxytalon workflow run --file probe.json --url https://shop.test --var id=7
-oxytalon workflow hooks add secrets-in-js --filter 'content_type~javascript'   <span class="c"># run on every scanned flow</span>
+oxytalon workflow passive add secrets-in-js --filter 'content_type~javascript'   <span class="c"># run on every scanned flow</span>
 oxytalon fuzz start --from-flow 42 --payloads file:ids.txt --payload-workflow sign-payload</pre>
 <ul>
 <li><strong>On demand</strong>, on a flow (its request, response and target) or a URL. Every send goes through the scope-checked connector and is recorded with component <code>workflow</code>; findings have source <code>workflow</code>. <code>max_sends</code> caps a run and is its cost for an agent.</li>
-<li><strong>As passive hooks</strong>: workflows that never send run on every flow the passive scanner scans, with an optional filter (people only).</li>
+<li><strong>As passive workflows</strong>: workflows that never send run on every flow the passive scanner scans, with an optional filter (people only).</li>
 <li><strong>As payload processors</strong> in the Fuzzer: each payload goes through the workflow before it is placed.</li>
 <li>A <code>command</code> step runs an extension's command (§36).</li>
 <li>A <code>pipe</code> step runs its input through one of your saved external tools (<a href="settings.html#external-tools">§25.11</a>). Agents never run a workflow that has one.</li>
 <li><strong>From a right-click menu</strong>: a <code>menu</code> block puts the workflow on the desktop's <strong>Run workflow ▸</strong> menu for a request, finding, endpoint or Fuzzer result; the target resolves to its flow and fills the workflow's parameters.</li>
 </ul>
-<p>The steps, conditions and templates are documented in <a href="https://github.com/jkobierczynski/OxyTalon/blob/main/docs/WORKFLOWS.md"><code>docs/WORKFLOWS.md</code></a>. The desktop <strong>Workflows</strong> view has the list, a JSON editor with step templates and an outline, Check, Save, Run and the hooks.</p>
-<img src="screenshots/desktop/workflows.png" alt="The Workflows view" style="max-width:100%;border:1px solid #2a3550;border-radius:8px">
+<p>The steps, conditions and templates are documented in <a href="https://github.com/jkobierczynski/OxyTalon/blob/main/docs/WORKFLOWS.md"><code>docs/WORKFLOWS.md</code></a>. The desktop <strong>Workflows</strong> view opens a workflow as a <strong>graph</strong>: every step is a node, and the wires show which step follows which.</p>
+<ul>
+<li><strong>Add</strong> puts a step on the canvas. Drag from a node's port to another node to connect them, and select a node to edit it on the right.</li>
+<li>With no step selected, the panel on the right holds the workflow's settings and its policy: approval, requests, rate, methods, tools and hosts.</li>
+<li><strong>Run live</strong> colours the nodes as they run. <strong>JSON</strong> shows the same definition as text.</li>
+<li>Below the editor are the passive workflows, the background runs and the <strong>Starter library</strong>, where you copy a built-in workflow to change it.</li>
+</ul>
+<figure>
+<img src="screenshots/desktop/workflow-graph.png" alt="A workflow in the graph editor after a live run" style="max-width:100%;border:1px solid #2a3550;border-radius:8px">
+<figcaption>A workflow after a live run: green steps ran, and the inspector shows the selected one.</figcaption>
+</figure>
 
 <h3 id="debug">Debugging and consoles</h3>
 <p>When a workflow does not do what you expect, step through it: the graph editor's <strong>Debug</strong> and <strong>Step</strong> stop before each step and show the variables, and so does the command line.</p>
 <pre>oxytalon workflow debug start jwt-check --flow 42 --break verify   <span class="c"># waits before the first step and at verify</span>
 oxytalon workflow debug step 1                                     <span class="c"># or continue, pause, stop, state</span></pre>
+<figure>
+<img src="screenshots/desktop/workflow-debug.png" alt="The workflow debugger paused before a step" style="max-width:100%;border:1px solid #2a3550;border-radius:8px">
+<figcaption>Paused before a step: the variables so far, and what each earlier step read and wrote.</figcaption>
+</figure>
 <p>A <strong>console</strong> runs a command on the daemon's machine and shows its output live, in the desktop's Console view or in your terminal. It takes no input, is off until you allow it, and agents can never open one.</p>
 <pre>oxytalon console allow on
 oxytalon console run nmap -sV 192.168.56.101                       <span class="c"># Ctrl-C stops it; console list, log and stop</span></pre>
@@ -178,6 +191,11 @@ oxytalon playbook run --step crawl --step discover --step active --seed http://1
 oxytalon playbook status 30 --wait
 oxytalon playbook results 30
 oxytalon playbook cancel 30</pre>
+<p><strong>Desktop.</strong> The <strong>Playbooks</strong> view lists the built-in playbooks. Pick one, fill in what it needs (seed URLs, an API model, session profiles) and press <strong>Preview</strong> for the steps with their estimates, or <strong>Start playbook</strong>. A run shows each step with its state and requests, and opens the job behind it; <strong>Run again…</strong> fills the form with the same settings.</p>
+<figure>
+<img src="screenshots/desktop/playbooks.png" alt="A playbook run in the Playbooks view" style="max-width:100%;border:1px solid #2a3550;border-radius:8px">
+<figcaption>A playbook run: each step with its state, its job and the requests it sent.</figcaption>
+</figure>
 <p>Steps by name: <code>crawl</code>, <code>crawl-roles</code>, <code>js-maps</code>, <code>discover</code>, <code>mine</code>, <code>active</code>, <code>smuggle</code>, <code>host-header</code>, <code>infer</code>, <code>api-rematch</code>, <code>api-undocumented</code>, <code>api-authz</code>. A report step is added last unless <code>--no-report</code> (<code>--report-format md|html|json|sarif</code>). <code>--session-profile</code> runs every sending step under a profile, <code>--intrusive</code> lets the active-scan step use intrusive rules, and <code>--cache</code> adds cache-key analysis to the mine step. The modules a playbook's steps need must be on. Agents use <code>playbooks_list</code> and <code>playbook_start</code> (try <code>dry_run</code> first).</p>
 
 <h2 id="extensions">36. Extensions</h2>
