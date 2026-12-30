@@ -87,7 +87,7 @@ pub(super) fn tools() -> Vec<Tool> {
         Tool {
             name: "template_scan_start",
             title: "Start a template scan",
-            description: "Run the project's Nuclei-format HTTP templates against base URLs and/or every origin in the site map: a job of kind template_scan. Every request goes through the scope-checked connector; a redirect off scope is refused, not followed. Matches become findings (source template; read them with findings_list). Limits default to 4 concurrent, 4 per host, 10 requests/s, at most 10000 requests. Use dry_run first: it returns the plan (template count, what was filtered and skipped, the request estimate) and sends nothing. Under policy ask a person approves the scan once; your hourly budget must cover the estimate. Follow it with job_status and job_results; job_cancel stops it.",
+            description: "Run the project's Nuclei-format HTTP templates against base URLs and/or every origin in the site map: a job of kind template_scan. Every request goes through the scope-checked connector; a redirect off scope is refused, not followed. Matches become findings (source template; read them with findings_list). Limits default to 4 concurrent, 4 per host, 10 requests/s, at most 10000 requests. Use dry_run first: it returns the plan (template count, what was filtered and skipped, the request estimate) and sends nothing. Under policy ask a person approves the scan once; your hourly budget must cover the estimate. Follow it with job_status and job_results; job_cancel stops it. When the summary has waf, a WAF, browser challenge or rate limit got in the way: what waf.untested lists was not really tested.",
             input_schema: obj(
                 merge(
                     filter_props(),

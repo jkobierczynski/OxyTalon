@@ -324,10 +324,16 @@ impl App {
             ui.label(RichText::new("Pick a run to see what it found.").weak());
             return;
         };
-        if let Some(job) = runs.iter().find(|j| j.id == run)
-            && let Some(m) = &job.message
-        {
-            ui.label(RichText::new(m).weak());
+        if let Some(job) = runs.iter().find(|j| j.id == run) {
+            if let Some(m) = &job.message {
+                ui.label(RichText::new(m).weak());
+            }
+            let s: Value = job
+                .summary_json
+                .as_deref()
+                .and_then(|s| serde_json::from_str(s).ok())
+                .unwrap_or_default();
+            super::fuzzer::waf_report(ui, &s["waf"]);
         }
         let finds = match &self.mine.run_finds {
             None => {

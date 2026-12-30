@@ -34,12 +34,12 @@ const THROTTLE_RETRIES: u32 = 3;
 const CHALLENGE_RETRIES: u32 = 1;
 /// Rate limited probes given up in a row, each after all its retries and with
 /// no ordinary answer between them, after which the scan stops.
-const GIVEN_UP_IN_A_ROW: u32 = 3;
+pub(crate) const GIVEN_UP_IN_A_ROW: u32 = 3;
 /// Blocked or challenged probes in a row after which the ordinary request is sent, to see
 /// whether the scanner itself is blocked by now.
-const BLOCKED_IN_A_ROW: u32 = 10;
+pub(crate) const BLOCKED_IN_A_ROW: u32 = 10;
 /// How long the scan waits before it asks again whether it is blocked.
-const RECHECK_AFTER: Duration = Duration::from_secs(5);
+pub(crate) const RECHECK_AFTER: Duration = Duration::from_secs(5);
 /// Rows of the summary's list of what was not tested.
 const MAX_UNTESTED: usize = 200;
 /// Answers kept as evidence (flows and job results) in one scan.
@@ -64,8 +64,37 @@ pub(crate) struct Tally {
 }
 
 impl Tally {
-    fn lost(&self) -> u64 {
+    /// Probes something in front of the target answered.
+    pub fn lost(&self) -> u64 {
         self.blocked + self.challenged + self.throttled
+    }
+
+    /// A rate limit did not let a probe through.
+    pub fn gave_up(&self) -> bool {
+        self.throttled > 0
+    }
+
+    /// No probe came to an answer, whoever gave it.
+    pub fn is_empty(&self) -> bool {
+        self.answered + self.lost() == 0
+    }
+
+    /// Why the last of them was not answered by the target.
+    pub fn reason(&self) -> &str {
+        &self.reason
+    }
+
+    pub fn answer(&mut self) {
+        self.answered += 1;
+    }
+
+    pub fn lose(&mut self, i: &Interference) {
+        match i.kind {
+            Kind::Blocked => self.blocked += 1,
+            Kind::Challenged => self.challenged += 1,
+            Kind::Throttled => self.throttled += 1,
+        }
+        self.reason = i.reason.clone();
     }
 }
 
@@ -85,9 +114,55 @@ struct Untested {
 
 /// The page a filter answers with, learned by trying it.
 #[derive(Clone)]
-struct Page {
-    status: u16,
+pub(crate) struct Page {
+    pub status: u16,
     body: String,
+}
+
+impl Page {
+    pub fn new(status: u16, body: &[u8]) -> Self {
+        Page {
+            status,
+            body: masked(body),
+        }
+    }
+
+    /// Whether an answer is this page.
+    pub fn is(&self, status: u16, body: &[u8]) -> bool {
+        status == self.status && notfound::alike(&masked(body), &self.body)
+    }
+
+    /// The answer to an attack in a parameter nobody reads, when it shows a
+    /// filter: refused, while a harmless value there is not.
+    pub fn of_filter(attack: (u16, &[u8]), harmless: u16) -> Option<Self> {
+        (waf::blocking_status(attack.0) && harmless != attack.0)
+            .then(|| Page::new(attack.0, attack.1))
+    }
+
+    /// Why an answer that is this filter's page says nothing.
+    pub fn blocked(&self) -> Interference {
+        Interference {
+            kind: Kind::Blocked,
+            product: None,
+            reason: format!(
+                "a filter answers attack payloads with this {} page",
+                self.status
+            ),
+            retry_after: None,
+        }
+    }
+}
+
+/// The ordinary request with a parameter nobody reads, holding an attack and
+/// then a harmless word: an application ignores it whatever it holds, a
+/// filter refuses the first. `None` when the request has no place for it.
+pub(crate) fn filter_requests(ordinary: &[u8]) -> Option<[Vec<u8>; 2]> {
+    const HARMLESS: &str = "hello";
+    const ATTACK: &str =
+        "<script>alert(1)</script>' OR 1=1 UNION SELECT NULL-- ../../../../etc/passwd";
+    let point = av::InsertionPoint::added(av::PointKind::Query, "oxwaf", "")?;
+    let both = [ATTACK, HARMLESS].map(|v| av::points::inject(ordinary, &point, v, true));
+    both.iter().all(|r| r != ordinary).then_some(both)
 }
 
 #[derive(Default)]
@@ -136,6 +211,39 @@ impl WafState {
         if let Some(p) = i.product {
             self.lock().products.insert(p);
         }
+    }
+
+    /// Count a probe that something else answered for good.
+    pub fn count_lost(&self, i: &Interference) {
+        let mut s = self.lock();
+        match i.kind {
+            Kind::Blocked => s.blocked += 1,
+            Kind::Challenged => s.challenged += 1,
+            Kind::Throttled => s.throttled += 1,
+        }
+        s.products.extend(i.product);
+        s.last_reason = i.reason.clone();
+    }
+
+    /// Count a probe that is sent again.
+    pub fn count_retry(&self, i: &Interference, slower: bool) {
+        let mut s = self.lock();
+        s.retries += 1;
+        s.slowdowns += u64::from(slower);
+        s.products.extend(i.product);
+    }
+
+    /// Note a filter that names no product.
+    pub fn found_filter(&self, host: &str, page: &Page) {
+        self.lock().filters.push(format!(
+            "{host}: an attack payload in an unknown parameter is answered with {}, a harmless value is not",
+            page.status
+        ));
+    }
+
+    /// Note why nothing more is sent (the first reason is kept).
+    pub fn stop(&self, why: String) {
+        self.lock().stop.get_or_insert(why);
     }
 
     /// Count units that were not run because their target's ordinary request
@@ -242,16 +350,11 @@ fn note(s: &Inner) -> String {
     }
     if s.skipped > 0 {
         parts.push(format!(
-            "{} checks were left out because the ordinary request itself is blocked.",
+            "{} checks were left out because the target does not let the scan through.",
             s.skipped
         ));
     }
     parts.join(" ")
-}
-
-/// Whether two answers are the same page.
-fn alike(status: u16, body: &[u8], other: &Page) -> bool {
-    status == other.status && notfound::alike(&masked(body), &other.body)
 }
 
 fn masked(body: &[u8]) -> String {
@@ -307,32 +410,19 @@ impl ActiveProbe {
         if found.is_none() && !waf::blocking_status(resp.status) {
             return None;
         }
-        let ordinary = Page {
-            status: self.ordinary.status,
-            body: masked(&self.ordinary.body),
-        };
-        if alike(resp.status, &resp.body, &ordinary) {
+        let ordinary = Page::new(self.ordinary.status, &self.ordinary.body);
+        if ordinary.is(resp.status, &resp.body) {
             return None;
         }
         if found.is_some() || waf::blocking_status(self.ordinary.status) {
             return found;
         }
         let page = self.filter_page().await?;
-        alike(resp.status, &resp.body, &page).then(|| Interference {
-            kind: Kind::Blocked,
-            product: None,
-            reason: format!(
-                "a filter answers attack payloads with this {} page",
-                page.status
-            ),
-            retry_after: None,
-        })
+        page.is(resp.status, &resp.body).then(|| page.blocked())
     }
 
-    /// The page of an unnamed filter in front of this host, found by adding
-    /// an unknown parameter to the ordinary request: an application ignores
-    /// it whatever it holds, a filter refuses the one that looks like an
-    /// attack.
+    /// The page of an unnamed filter in front of this host, found with
+    /// [`filter_requests`].
     async fn filter_page(&self) -> Option<Page> {
         let mut pages = self.shared.waf.pages.lock().await;
         if let Some(known) = pages.get(&self.page_key()) {
@@ -340,37 +430,22 @@ impl ActiveProbe {
         }
         let page = self.try_filter().await;
         if let Some(p) = &page {
-            self.shared.waf.lock().filters.push(format!(
-                "{}: an attack payload in an unknown parameter is answered with {}, a harmless value is not",
-                self.page_key(),
-                p.status
-            ));
+            self.shared.waf.found_filter(&self.page_key(), p);
         }
         pages.insert(self.page_key(), page.clone());
         page
     }
 
     async fn try_filter(&self) -> Option<Page> {
-        const HARMLESS: &str = "hello";
-        const ATTACK: &str =
-            "<script>alert(1)</script>' OR 1=1 UNION SELECT NULL-- ../../../../etc/passwd";
-        let point = av::InsertionPoint::added(av::PointKind::Query, "oxwaf", "")?;
         let mut answers = Vec::new();
-        for value in [ATTACK, HARMLESS] {
-            let raw = av::points::inject(&self.ordinary.request, &point, value, true);
-            if raw == self.ordinary.request {
-                return None;
-            }
+        for raw in filter_requests(&self.ordinary.request)? {
             let sent = self.transmit(&raw, &self.shared.opts).await.ok()?;
             sent.flow.response.as_ref()?;
             let limits = self.shared.engine.decode_limits();
             answers.push(crate::active::response_from_flow(&sent.flow, &limits));
         }
         let (attack, harmless) = (&answers[0], &answers[1]);
-        (waf::blocking_status(attack.status) && harmless.status != attack.status).then(|| Page {
-            status: attack.status,
-            body: masked(&attack.body),
-        })
+        Page::of_filter((attack.status, &attack.body), harmless.status)
     }
 
     /// An ordinary answer: the target can be reached at this pace.
@@ -381,7 +456,7 @@ impl ActiveProbe {
             s.blocked_row = 0;
         }
         self.shared.budget.answered();
-        self.tally().answered += 1;
+        self.tally().answer();
     }
 
     fn tally(&self) -> std::sync::MutexGuard<'_, Tally> {
@@ -397,23 +472,14 @@ impl ActiveProbe {
     pub(crate) fn slow_down(&self, i: &Interference, attempt: u32) {
         let wait = wait_after(i, attempt);
         let slower = self.shared.budget.slow_down(&self.host, wait);
-        let mut s = self.shared.waf.lock();
-        s.retries += 1;
-        s.slowdowns += u64::from(slower);
-        if let Some(p) = i.product {
-            s.products.insert(p);
-        }
+        self.shared.waf.count_retry(i, slower);
     }
 
     /// Give a probe up: it counts as not tested, and the rule gets an error.
     pub(crate) async fn give_up(&self, i: Interference, flow: NewFlow) -> av::ProbeError {
         let (ask, keep) = {
+            self.shared.waf.count_lost(&i);
             let mut s = self.shared.waf.lock();
-            match i.kind {
-                Kind::Blocked => s.blocked += 1,
-                Kind::Challenged => s.challenged += 1,
-                Kind::Throttled => s.throttled += 1,
-            }
             // A rate limit is about the scan's pace; the others can be about
             // the payload, which the ordinary request tells apart.
             if i.kind == Kind::Throttled {
@@ -421,10 +487,6 @@ impl ActiveProbe {
             } else {
                 s.blocked_row += 1;
             }
-            if let Some(p) = i.product {
-                s.products.insert(p);
-            }
-            s.last_reason = i.reason.clone();
             if s.given_up_row >= GIVEN_UP_IN_A_ROW && s.stop.is_none() {
                 s.stop = Some(format!(
                     "stopped: {GIVEN_UP_IN_A_ROW} probes in a row were refused each time \
@@ -440,15 +502,7 @@ impl ActiveProbe {
                 keep,
             )
         };
-        {
-            let mut t = self.tally();
-            match i.kind {
-                Kind::Blocked => t.blocked += 1,
-                Kind::Challenged => t.challenged += 1,
-                Kind::Throttled => t.throttled += 1,
-            }
-            t.reason = i.reason.clone();
-        }
+        self.tally().lose(&i);
         if keep || self.record_all {
             self.kept
                 .lock()

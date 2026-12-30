@@ -303,6 +303,14 @@ impl Miner {
         found
     }
 
+    /// Probe `id` was refused by something in front of the endpoint: see
+    /// [`Search::blocked`].
+    pub fn blocked(&mut self, id: u64) {
+        if let Some((slot, ask)) = self.flights.remove(&id) {
+            self.slots[slot].search.blocked(ask);
+        }
+    }
+
     pub fn report(&self) -> Report {
         Report {
             requests: self.requests,

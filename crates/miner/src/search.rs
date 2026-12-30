@@ -256,6 +256,10 @@ pub struct Stats {
     pub batch: usize,
     /// The endpoint echoes unknown names or values.
     pub echoes: bool,
+    /// Names that something in front of the endpoint refuses (see
+    /// [`Search::blocked`]): not tested.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub blocked: Vec<String>,
     /// Why the search ended early, if it did.
     pub stopped: Option<String>,
 }
@@ -751,6 +755,60 @@ impl Search {
         self.hits[before..].to_vec()
     }
 
+    /// Ask `id` was refused by something in front of the endpoint (a web
+    /// application firewall), so its answer says nothing about the endpoint.
+    /// A refused batch is cut in halves, so that one name a filter dislikes
+    /// does not take the others with it; a name refused by itself is left as
+    /// not tested ([`Stats::blocked`]).
+    pub fn blocked(&mut self, id: u64) {
+        let Some(flight) = self.in_flight.remove(&id) else {
+            return;
+        };
+        match flight {
+            Flight::Baseline => self.stop("the request itself is blocked"),
+            Flight::Control { .. } if self.batch > 1 => self.halve(),
+            Flight::Control { .. } => self.stop("a request with any unknown name is blocked"),
+            Flight::PassControl { .. } => {
+                // This value is refused whatever the name.
+                self.pending.clear();
+                self.phase = Phase::Running;
+            }
+            Flight::Confirm { name, .. } => {
+                self.confirming.remove(&name);
+                self.leave(name);
+            }
+            Flight::Batch { pairs } => {
+                let mut names: Vec<String> = pairs.into_iter().map(|(n, _)| n).collect();
+                if names.len() == 1 {
+                    self.leave(names.remove(0));
+                } else {
+                    let rest = names.split_off(names.len().div_ceil(2));
+                    self.queue.push_front(rest);
+                    self.queue.push_front(names);
+                }
+            }
+        }
+    }
+
+    /// Try `name` no more: it cannot be tested.
+    fn leave(&mut self, name: String) {
+        if self.found.insert(name.clone()) {
+            self.stats.blocked.push(name);
+        }
+    }
+
+    /// Too many names at once, perhaps: run the controls with half as many.
+    fn halve(&mut self) {
+        self.batch = (self.batch / 2).max(1);
+        self.bytes = (self.bytes / 2).max(32);
+        self.controls.clear();
+        // The other control of the larger size says nothing any more.
+        self.in_flight
+            .retain(|_, f| !matches!(f, Flight::Control { .. }));
+        self.echoes = false;
+        self.phase = Phase::Controls;
+    }
+
     fn judge_controls(&mut self) {
         let (c0, c1) = (self.controls[0].clone(), self.controls[1].clone());
         // Header names that come and go on their own.
@@ -777,12 +835,7 @@ impl Search {
         let baseline = self.baseline.clone().expect("baseline first");
         if self.differs(&c0, &baseline).is_some() {
             if self.batch > 1 {
-                // Too many names at once, perhaps: try half as many.
-                self.batch = (self.batch / 2).max(1);
-                self.bytes = (self.bytes / 2).max(32);
-                self.controls.clear();
-                self.echoes = false;
-                self.phase = Phase::Controls;
+                self.halve();
             } else {
                 self.stop("the endpoint answers any unknown name differently");
             }

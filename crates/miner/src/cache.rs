@@ -121,6 +121,10 @@ pub struct CacheReport {
     pub findings: Vec<Unkeyed>,
     /// Requests sent.
     pub requests: usize,
+    /// Inputs not tested, because something in front of the endpoint refuses
+    /// them (see [`Cache::refused`]).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub refused: Vec<String>,
     pub stopped: Option<String>,
 }
 
@@ -381,6 +385,36 @@ impl Cache {
                     self.next_test(idx + 1);
                 }
             }
+        }
+    }
+
+    /// Probe `id` was refused by something in front of the endpoint (a web
+    /// application firewall). A refusal that comes back from the cache is
+    /// recorded like any answer, because everybody gets it then; otherwise
+    /// the input is left as not tested ([`CacheReport::refused`]).
+    pub fn refused(&mut self, id: u64, obs: &CacheObs<'_>) {
+        if self.flight != Some(id) {
+            return;
+        }
+        let Phase::Test { idx, step, .. } = &self.phase else {
+            self.flight = None;
+            self.report.stopped = Some("the endpoint's requests are refused".into());
+            self.phase = Phase::Done;
+            return;
+        };
+        let (idx, wrote) = (*idx, *step == 0);
+        if wrote || cache_state(obs) != State::Hit {
+            let c = &self.candidates[idx];
+            let what = format!("{} {}", c.location.label(), c.name);
+            if self.report.refused.last() != Some(&what) {
+                self.report.refused.push(what);
+            }
+        }
+        if wrote || cache_state(obs) == State::Hit {
+            self.record(id, obs);
+        } else {
+            self.flight = None;
+            self.next_test(idx + 1);
         }
     }
 

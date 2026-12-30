@@ -10,8 +10,11 @@ use std::time::{Duration, Instant};
 
 use oxytalon_active::{PointOptions, Policy, RuleSetting};
 use oxytalon_core::active::{ActiveLimits, ActiveSpec, ActiveTargetSel, VerifyLevel};
+use oxytalon_core::mine::MineSpec;
 use oxytalon_core::retest::RetestSpec;
+use oxytalon_core::templates::{TemplateLimits, TemplateScanSpec, TemplateTargets};
 use oxytalon_core::{Engine, SystemScopeSource};
+use oxytalon_miner::LocationKind;
 use oxytalon_model::scope::SystemScope;
 use oxytalon_model::{FindingStatus, Origin, Scope};
 use oxytalon_net::Resolver;
@@ -41,6 +44,8 @@ enum Front {
     Bans,
     /// Blocks everything.
     Closed,
+    /// A named block page for a parameter called `cmd`.
+    Name,
 }
 
 #[derive(Clone)]
@@ -83,6 +88,7 @@ fn front(lab: &Lab, target: &str) -> Option<Reply> {
         Front::PlainFilter => attack.then(|| (403, "", "<h1>Forbidden</h1>".to_string())),
         Front::Bans => (attack || lab.attacks.load(Ordering::SeqCst) > 5).then(block_page),
         Front::Closed => Some(block_page()),
+        Front::Name => target.contains("cmd=").then(block_page),
     }
 }
 
@@ -96,6 +102,9 @@ fn app(target: &str) -> Reply {
         .unwrap_or_default();
     let odd = id.contains("%27") || id.contains('\'') || id.contains("%22");
     match path {
+        "/item" if query.contains("debug=") => {
+            (200, "", "<html>A fine item. Took 3 queries.</html>".into())
+        }
         "/item" if odd => (500, "", format!("<html>{SQL_ERROR}</html>")),
         "/item" => (200, "", "<html>A fine item.</html>".into()),
         "/number" if id.bytes().all(|b| b.is_ascii_digit()) => {
@@ -348,4 +357,161 @@ async fn a_finding_behind_a_new_waf_is_not_called_fixed() {
     assert_eq!(v["inconclusive"], 1, "{v}");
     let f = engine.finding(id).unwrap();
     assert_eq!(f.finding.status, FindingStatus::Open);
+}
+
+/// Run one template, written as its `id`, tags and the rest of its request.
+async fn template(front: Front, tags: &str, request: &str) -> Scanned {
+    let (port, lab) = lab(front).await;
+    let dir = tempfile::tempdir().unwrap();
+    let engine = engine(dir.path(), port);
+    let checks = tempfile::tempdir().unwrap();
+    std::fs::write(
+        checks.path().join("probe.yaml"),
+        format!(
+            "id: probe\ninfo:\n  name: Probe\n  author: test\n  severity: high\n  tags: {tags}\nhttp:\n  - method: GET\n{request}"
+        ),
+    )
+    .unwrap();
+    let spec = TemplateScanSpec {
+        dirs: vec![checks.path().to_path_buf()],
+        filter: Default::default(),
+        targets: TemplateTargets {
+            urls: vec![format!("http://127.0.0.1:{port}")],
+            ..Default::default()
+        },
+        limits: TemplateLimits {
+            rate_per_s: 1000.0,
+            ..Default::default()
+        },
+        resolved: None,
+        verification: VerifyLevel::Standard,
+        pool: None,
+    };
+    let job = engine.start_template_scan(&me(), spec).await.unwrap();
+    let job = wait_done(&engine, job.id).await;
+    let summary: Value = job.summary.clone().unwrap();
+    Scanned {
+        waf: summary["waf"].clone(),
+        findings: engine.findings(&FindingFilter::default()).unwrap(),
+        job,
+        lab,
+    }
+}
+
+/// Matches the database error, whatever the status.
+const ERROR_TEMPLATE: &str = "    path:\n      - '{{BaseURL}}/a'\n      - '{{BaseURL}}/b'\n      - '{{BaseURL}}/item?id=1%27'\n    matchers:\n      - type: word\n        words: ['error in your SQL syntax']\n";
+const REFUSED_TEMPLATE: &str = "    path:\n      - '{{BaseURL}}/secret?q=%27'\n    matchers:\n      - type: status\n        status: [403]\n";
+
+fn matched(s: &Scanned) -> usize {
+    s.findings
+        .iter()
+        .filter(|f| f.check_id == "template:probe")
+        .count()
+}
+
+#[tokio::test]
+async fn a_template_does_not_match_a_block_page() {
+    let s = template(Front::None, "sqli", ERROR_TEMPLATE).await;
+    assert_eq!(matched(&s), 1);
+    assert!(s.waf.is_null(), "{}", s.waf);
+
+    for (front, request) in [
+        (Front::BlockPage, ERROR_TEMPLATE),
+        (Front::PlainFilter, REFUSED_TEMPLATE),
+    ] {
+        let s = template(front, "sqli", request).await;
+        assert_eq!(matched(&s), 0, "{:?}", s.findings);
+        assert_eq!(s.waf["untested"][0]["rule"], "probe", "{}", s.waf);
+        assert!(s.waf["note"].as_str().unwrap().contains("not mean safe"));
+    }
+}
+
+#[tokio::test]
+async fn a_template_about_wafs_sees_their_pages() {
+    let s = template(Front::BlockPage, "tech,waf", ERROR_TEMPLATE).await;
+    assert_eq!(matched(&s), 1);
+}
+
+#[tokio::test]
+async fn a_template_waits_a_rate_limit_out() {
+    let s = template(Front::RateLimit, "sqli", ERROR_TEMPLATE).await;
+    assert_eq!(matched(&s), 1, "{}", s.waf);
+    assert!(s.waf["retries"].as_u64().unwrap() > 0, "{}", s.waf);
+    assert_eq!(s.waf["throttled"], 0, "{}", s.waf);
+}
+
+#[tokio::test]
+async fn templates_stop_at_a_target_that_blocks_everything() {
+    let s = template(Front::Closed, "sqli", ERROR_TEMPLATE).await;
+    assert_eq!(matched(&s), 0);
+    // The first request of the template, and the ordinary one.
+    assert_eq!(s.lab.requests.load(Ordering::SeqCst), 2);
+    let stopped = s.waf["stopped"].as_str().unwrap_or_default();
+    assert!(stopped.starts_with("stopped:"), "{}", s.waf);
+    assert_eq!(s.job.message.as_deref(), Some(stopped));
+}
+
+async fn mine(front: Front) -> (Vec<String>, Scanned) {
+    let (port, lab) = lab(front).await;
+    let dir = tempfile::tempdir().unwrap();
+    let engine = engine(dir.path(), port);
+    let spec = MineSpec {
+        targets: ActiveTargetSel::Raw {
+            url: format!("http://127.0.0.1:{port}"),
+            request: b"GET /item?id=1 HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n".to_vec(),
+            sni: None,
+            http_version: None,
+        },
+        locations: vec![LocationKind::Query],
+        params: ["page", "cmd", "sort", "debug", "lang"]
+            .map(String::from)
+            .to_vec(),
+        builtin: false,
+        rate: 1000.0,
+        ..MineSpec::default()
+    };
+    let job = engine.start_mine(&me(), spec).unwrap();
+    let job = wait_done(&engine, job.id).await;
+    let summary: Value = job.summary.clone().unwrap();
+    let names = engine
+        .miner_inputs(&oxytalon_store::MinerInputQuery {
+            limit: 100,
+            ..Default::default()
+        })
+        .unwrap()
+        .into_iter()
+        .map(|i| i.name)
+        .collect();
+    let scanned = Scanned {
+        waf: summary["waf"].clone(),
+        findings: Vec::new(),
+        job,
+        lab,
+    };
+    (names, scanned)
+}
+
+#[tokio::test]
+async fn a_name_a_waf_refuses_is_not_an_input() {
+    let (names, s) = mine(Front::None).await;
+    assert_eq!(names, ["debug"]);
+    assert!(s.waf.is_null(), "{}", s.waf);
+
+    let (names, s) = mine(Front::Name).await;
+    assert_eq!(names, ["debug"], "{}", s.waf);
+    assert_eq!(s.waf["untested"][0]["point"], "query: cmd", "{}", s.waf);
+    assert_eq!(s.waf["partly_tested"], 1, "{}", s.waf);
+
+    let (names, s) = mine(Front::RateLimit).await;
+    assert_eq!(names, ["debug"], "{}", s.waf);
+    assert!(s.waf["retries"].as_u64().unwrap() > 0, "{}", s.waf);
+}
+
+#[tokio::test]
+async fn mining_stops_at_an_endpoint_that_is_blocked_as_it_is() {
+    let (names, s) = mine(Front::Closed).await;
+    assert!(names.is_empty());
+    assert_eq!(s.lab.requests.load(Ordering::SeqCst), 2);
+    assert_eq!(s.waf["not_tested"], 1, "{}", s.waf);
+    assert!(s.job.message.unwrap().starts_with("stopped:"));
 }

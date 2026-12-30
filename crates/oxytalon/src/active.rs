@@ -346,7 +346,7 @@ fn human_job(j: &pb::Job) -> String {
 const UNTESTED_SHOWN: usize = 10;
 
 /// What a WAF or rate limit kept the scan from testing, when one did.
-fn waf_lines(summary: &str) -> String {
+pub(crate) fn waf_lines(summary: &str) -> String {
     let v: serde_json::Value = serde_json::from_str(summary).unwrap_or_default();
     let waf = &v["waf"];
     let Some(note) = waf["note"].as_str() else {

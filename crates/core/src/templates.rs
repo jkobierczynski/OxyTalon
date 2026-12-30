@@ -47,6 +47,8 @@ use crate::jobs::{
     runnable, sha256_hex,
 };
 use crate::replay::target_of;
+use crate::scan_front::{Front, Judged, Line};
+use crate::scan_waf::{Tally, WafState};
 use crate::{Engine, EventKind};
 
 pub use oxytalon_checks::{
@@ -1010,6 +1012,27 @@ struct Shared {
     /// Requests verification sent, and how many it may.
     verify_used: AtomicU64,
     verify_max: u64,
+    /// What stood in front of the targets.
+    waf: WafState,
+}
+
+/// What a request belongs to.
+struct Sender<'a> {
+    template: &'a str,
+    /// A verification run's note.
+    verify: Option<&'a str>,
+    /// The template is about web application firewalls: their pages are what
+    /// it looks for.
+    about_waf: bool,
+    front: &'a Front,
+    tally: &'a Mutex<Tally>,
+}
+
+/// One attempt at a request.
+enum Attempt {
+    Answered(Response),
+    /// Refused by a rate limit or the like that may pass: send it again.
+    Again,
 }
 
 impl Shared {
@@ -1022,12 +1045,28 @@ impl Shared {
             .clone()
     }
 
-    async fn send(
+    async fn send(&self, from: &Sender<'_>, req: Request) -> Result<Response, SendError> {
+        let mut attempt = 0;
+        loop {
+            match self.send_once(from, &req, attempt).await? {
+                Attempt::Answered(r) => return Ok(r),
+                Attempt::Again => attempt += 1,
+            }
+        }
+    }
+
+    async fn send_once(
         &self,
-        template: &str,
-        req: Request,
-        verify: Option<&str>,
-    ) -> Result<Response, SendError> {
+        from: &Sender<'_>,
+        req: &Request,
+        attempt: u32,
+    ) -> Result<Attempt, SendError> {
+        let (template, verify) = (from.template, from.verify);
+        // A redirect can leave the target the front belongs to.
+        let at_target = from.front.is_at(&req.target.host, req.target.port);
+        if at_target && let Some(why) = from.front.closed() {
+            return Err(SendError::Failed(format!("not sent: {why}")));
+        }
         let mut ctl = self.ctl.clone();
         if !runnable(&mut ctl, &self.t).await || self.t.stop_reason().is_some() {
             return Err(SendError::Stopped);
@@ -1113,6 +1152,41 @@ impl Shared {
         };
         let refused = sent.refusal.as_ref().map(|e| e.message.clone());
         let flow = sent.flow.clone();
+        let judged = match crate::scan_front::Answer::of(&flow, &self.engine.decode_limits()) {
+            Some(a) if refused.is_none() && at_target && (!from.about_waf || a.is_rate_limit()) => {
+                let component = if verify.is_some() {
+                    "verify"
+                } else {
+                    "template"
+                };
+                let spend = || {
+                    let left = self.used.fetch_add(1, Ordering::SeqCst) < self.max;
+                    if left {
+                        self.t.lock().sent += 1;
+                    }
+                    left
+                };
+                let line = Line {
+                    engine: &self.engine,
+                    job: self.id,
+                    component,
+                    identity: None,
+                    actor: &self.actor,
+                    target: &target,
+                    opts: &self.opts,
+                    session: None,
+                    budget: &self.budget,
+                    spend: &spend,
+                    stop: &stop,
+                    waf: &self.waf,
+                };
+                from.front.judge(&line, &a, attempt, from.tally).await
+            }
+            _ => Judged::Answer,
+        };
+        if let Judged::Lost(why) = &judged {
+            result.error = Some(why.clone());
+        }
         let r = match verify {
             None => record(&self.engine, sent, result, &[], None).await,
             Some(note) => {
@@ -1137,18 +1211,23 @@ impl Shared {
         let Some(resp) = &flow.response else {
             return Err(SendError::Failed("no response".into()));
         };
+        match judged {
+            Judged::Answer => {}
+            Judged::Again => return Ok(Attempt::Again),
+            Judged::Lost(why) => return Err(SendError::Failed(why)),
+        }
         let decoded = oxytalon_http::decode_message(
             &resp.head,
             &resp.body,
             resp.body_truncated,
             &self.engine.decode_limits(),
         );
-        Ok(Response::new(
+        Ok(Attempt::Answered(Response::new(
             &resp.head,
             decoded.body.to_vec(),
             Duration::from_millis(flow.duration_ms.unwrap_or(0).max(0) as u64),
             r.flow_id,
-        ))
+        )))
     }
 }
 
@@ -1159,16 +1238,27 @@ struct RunTransport {
     /// A verification run: its note, and the flows it sent.
     verify: Option<Arc<str>>,
     flows: Arc<Mutex<Vec<i64>>>,
+    about_waf: bool,
+    front: Arc<Front>,
+    tally: Arc<Mutex<Tally>>,
 }
 
 impl RunTransport {
-    fn new(shared: Arc<Shared>, template: &str, verify: Option<&str>) -> Self {
+    fn new(shared: Arc<Shared>, tpl: &Template, front: &Arc<Front>, verify: Option<&str>) -> Self {
         RunTransport {
             shared,
-            template: Arc::from(template),
+            template: Arc::from(tpl.id.as_str()),
             verify: verify.map(Arc::from),
             flows: Arc::default(),
+            about_waf: tpl.tags.iter().any(|t| t.eq_ignore_ascii_case("waf")),
+            front: front.clone(),
+            tally: Arc::default(),
         }
+    }
+
+    /// How its requests were answered.
+    fn tally(&self) -> Tally {
+        self.tally.lock().unwrap_or_else(|p| p.into_inner()).clone()
     }
 
     fn flows(&self) -> Vec<i64> {
@@ -1188,6 +1278,7 @@ impl Transport for RunTransport {
             self.verify.clone(),
             self.flows.clone(),
         );
+        let (about_waf, front, tally) = (self.about_waf, self.front.clone(), self.tally.clone());
         async move {
             if verify.is_some()
                 && shared.verify_used.fetch_add(1, Ordering::SeqCst) >= shared.verify_max
@@ -1196,7 +1287,18 @@ impl Transport for RunTransport {
                     "the scan's verification budget ran out".into(),
                 ));
             }
-            let r = shared.send(&template, req, verify.as_deref()).await;
+            let r = shared
+                .send(
+                    &Sender {
+                        template: &template,
+                        verify: verify.as_deref(),
+                        about_waf,
+                        front: &front,
+                        tally: &tally,
+                    },
+                    req,
+                )
+                .await;
             if verify.is_some()
                 && let Ok(resp) = &r
                 && let Some(id) = resp.flow_id
@@ -1234,6 +1336,7 @@ async fn verify_template(
     shared: &Arc<Shared>,
     tpl: &Template,
     target: &Target,
+    front: &Arc<Front>,
     matches: &[Match],
     seed: u64,
 ) -> (VerifyOutcome, String, Vec<i64>) {
@@ -1247,13 +1350,16 @@ async fn verify_template(
             flows,
         );
     }
-    let again_t = RunTransport::new(shared.clone(), &tpl.id, Some("run again"));
+    let again_t = RunTransport::new(shared.clone(), tpl, front, Some("run again"));
     let again = oxytalon_checks::run::run(tpl, target, &again_t).await;
     flows.extend(again_t.flows());
     if again.matches.is_empty() {
         return (
             VerifyOutcome::Inconclusive,
-            "a second run did not match again".into(),
+            match again_t.tally() {
+                t if t.lost() > 0 => format!("the second run was refused ({})", t.reason()),
+                _ => "a second run did not match again".into(),
+            },
             flows,
         );
     }
@@ -1272,7 +1378,7 @@ async fn verify_template(
         path: format!("{base}/{name}"),
         ..target.clone()
     };
-    let control_t = RunTransport::new(shared.clone(), &tpl.id, Some("not-found control"));
+    let control_t = RunTransport::new(shared.clone(), tpl, front, Some("not-found control"));
     let ctl = oxytalon_checks::run::run(tpl, &control, &control_t).await;
     flows.extend(control_t.flows());
     let elsewhere: Vec<String> = ctl
@@ -1290,10 +1396,10 @@ async fn verify_template(
             flows,
         );
     }
-    if ctl.matches.is_empty() && control_t.flows().is_empty() {
+    if ctl.matches.is_empty() && (control_t.flows().is_empty() || control_t.tally().lost() > 0) {
         return (
             VerifyOutcome::Reproduced,
-            "matched again on a second run; the not-found control could not be sent".into(),
+            "matched again on a second run; the not-found control was not answered".into(),
             flows,
         );
     }
@@ -1382,22 +1488,31 @@ async fn run_scan(
         ctl: ctl.clone(),
         verify_used: AtomicU64::new(0),
         verify_max: plan.verify_budget,
+        waf: WafState::default(),
     });
     let matches: Arc<Mutex<Vec<MatchSummary>>> = Arc::default();
     let counts: Arc<Mutex<(u64, u64)>> = Arc::default(); // (matches, runs done)
     let mut set: JoinSet<Result<(), Error>> = JoinSet::new();
     let mut failure = None;
     let mut was_cancelled = false;
+    let fronts: Vec<(Target, Arc<Front>)> = plan
+        .parsed_targets
+        .iter()
+        .map(|t| {
+            let ordinary = oxytalon_checks::run::plain_get(t);
+            (t.clone(), Arc::new(Front::new(&t.host, t.port, ordinary)))
+        })
+        .collect();
     // Templates outer, targets inner: consecutive runs spread over hosts.
     let mut work = Vec::with_capacity(plan.templates.len() * plan.parsed_targets.len());
     for tpl in &plan.templates {
-        for target in &plan.parsed_targets {
-            work.push((tpl.clone(), target.clone()));
+        for (target, front) in &fronts {
+            work.push((tpl.clone(), target.clone(), front.clone()));
         }
     }
     let total_runs = work.len() as u64;
     let verification = plan.verification;
-    for (tpl, target) in work {
+    for (tpl, target, front) in work {
         if !runnable(&mut ctl, &t).await {
             was_cancelled = true;
             break;
@@ -1427,8 +1542,17 @@ async fn run_scan(
             engine.clone(),
         );
         set.spawn(async move {
-            let transport = RunTransport::new(shared.clone(), &tpl.id, None);
+            let transport = RunTransport::new(shared.clone(), &tpl, &front, None);
             let report = oxytalon_checks::run::run(&tpl, &target, &transport).await;
+            // A template that matched did its work, whatever else was refused.
+            let tally = transport.tally();
+            if report.matches.is_empty() && tally.is_empty() && front.closed().is_some() {
+                shared.waf.skip();
+            } else if report.matches.is_empty() {
+                shared
+                    .waf
+                    .unit_done(&tpl.id, &redact_url_query(&target.base_url()), None, tally);
+            }
             // Each finding, and whether every match behind it is version only.
             let mut finding_ids: Vec<(i64, bool)> = Vec::new();
             for m in &report.matches {
@@ -1465,7 +1589,7 @@ async fn run_scan(
             if !finding_ids.is_empty() && wants(verification, template_severity(tpl.severity)) {
                 let seed = crate::scan_verify::seed(id, finding_ids.len(), now_ms() as usize);
                 let (outcome, note, flows) =
-                    verify_template(&shared, &tpl, &target, &report.matches, seed).await;
+                    verify_template(&shared, &tpl, &target, &front, &report.matches, seed).await;
                 let (engine, actor, verifier) =
                     (engine.clone(), shared.actor.clone(), "template-rerun");
                 let _ = tokio::task::spawn_blocking(move || {
@@ -1500,6 +1624,7 @@ async fn run_scan(
                 "runs_done": runs,
                 "runs": total_runs,
                 "results": *matches.lock().unwrap_or_else(|p| p.into_inner()),
+                "waf": shared.waf.summary(),
             }));
             t2.flush(false);
             Ok(())
@@ -1537,7 +1662,11 @@ async fn run_scan(
         "targets": plan.targets.len(),
         "results": results,
         "results_cut": n_matches as usize > results.len(),
+        "waf": shared.waf.summary(),
     }));
+    if let Some(why) = shared.waf.stop_reason() {
+        t.request_stop(why);
+    }
     t.finish(&live, was_cancelled, failure);
 }
 

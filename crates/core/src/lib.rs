@@ -104,6 +104,7 @@ pub mod response_mods;
 pub mod retest;
 mod rule_transform;
 pub mod scan;
+mod scan_front;
 mod scan_verify;
 mod scan_waf;
 pub mod script;

@@ -757,6 +757,16 @@ fn assemble(
     bytes
 }
 
+/// An ordinary request for `target`, with the headers template requests have.
+pub fn plain_get(target: &Target) -> Vec<u8> {
+    let path = if target.path.is_empty() {
+        "/"
+    } else {
+        &target.path
+    };
+    assemble("GET", path, target, &default_headers(), b"")
+}
+
 /// `path:` requests: the template's method, URL, headers and body.
 fn build_path(
     block: &Block,

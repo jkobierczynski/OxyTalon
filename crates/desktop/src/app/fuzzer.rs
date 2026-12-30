@@ -938,7 +938,7 @@ fn opt<T: ToString>(v: Option<T>) -> String {
 
 /// What a WAF or rate limit did to a scan, as the daemon says it, and the
 /// checks it kept from being tested.
-fn waf_report(ui: &mut egui::Ui, waf: &serde_json::Value) {
+pub(super) fn waf_report(ui: &mut egui::Ui, waf: &serde_json::Value) {
     let Some(note) = waf["note"].as_str() else {
         return;
     };
