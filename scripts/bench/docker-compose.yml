@@ -1,0 +1,39 @@
+# Lightweight deliberately-vulnerable apps for the scanner accuracy benchmark.
+#
+#   docker compose -f scripts/bench/docker-compose.yml up -d
+#   python3 -I scripts/bench/vulnapps.py --apps vampi
+#   docker compose -f scripts/bench/docker-compose.yml down
+#
+# These images are small and start in seconds, so they suit CI. The OWASP
+# Benchmark (1572 cases, ~3.7 GB) is heavier and set up separately; see
+# scripts/bench/README.md.
+#
+# Everything binds to loopback only. Run these only in your own environment
+# or in CI, never against anything you do not own.
+services:
+  # VAmPI: a Flask REST API with a vulnerable and a safe mode, for modern
+  # API-style testing (SQLi, BOLA, mass assignment). The safe pair lets the
+  # benchmark measure false positives, not only recall.
+  vampi:
+    image: erev0s/vampi:latest
+    environment:
+      - vulnerable=1
+    ports:
+      - "127.0.0.1:5001:5000"
+    restart: unless-stopped
+  vampi_safe:
+    image: erev0s/vampi:latest
+    environment:
+      - vulnerable=0
+    ports:
+      - "127.0.0.1:5002:5000"
+    restart: unless-stopped
+
+  # DVGA: a deliberately vulnerable GraphQL app, for GraphQL-style testing.
+  # Optional (enable with: docker compose --profile graphql up -d).
+  dvga:
+    image: dolevf/dvga:latest
+    profiles: ["graphql"]
+    ports:
+      - "127.0.0.1:5013:5013"
+    restart: unless-stopped
