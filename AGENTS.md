@@ -29,6 +29,8 @@ CI runs exactly these on Linux, macOS and Windows. Run them before you push.
 
 Manual check: `export OXYTALON_PROJECT=/tmp/oxy && cargo run -- init && cargo run -- status`, then `cargo run -- stop`. The daemon log is `$OXYTALON_PROJECT/run/daemon.log`.
 
+Scanner accuracy has two benchmarks. The network-free rule gate is `crates/core/tests/scanner_quality.rs` → `docs/SCANNER_QUALITY.md` (a change that loses a true positive or adds a false positive must be blessed; see the V3 note below). The network benchmark `scripts/bench/vulnapps.py` → `docs/SCANNER_APPS.md` runs the whole scanner against deliberately vulnerable apps on loopback (OWASP Benchmark 1.2, VAmPI) and records false-positive and false-negative rates; `scripts/bench/README.md` says how to run it and `.github/workflows/scanner-apps.yml` runs the lightweight apps in CI. Run vulnerable apps only locally or in CI.
+
 ## Platforms
 
 Linux, macOS and Windows are all supported and all in CI (`check (ubuntu-latest)`, `check (macos-latest)`, `check (windows-latest)`).

@@ -1,0 +1,67 @@
+name: Scanner accuracy (vulnerable apps)
+
+# Measures the active scanner against lightweight deliberately-vulnerable apps
+# (VAmPI, vulnerable and safe) and uploads the accuracy report. The OWASP
+# Benchmark (~3.7 GB) is not run here; run it locally (scripts/bench/README.md).
+#
+# On demand, and weekly so a regression in recall or a new false positive
+# surfaces without waiting for someone to ask.
+
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: "0 6 * * 1" # Mondays 06:00 UTC
+
+permissions:
+  contents: read
+
+concurrency:
+  group: scanner-apps-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_PROFILE_DEV_DEBUG: "0"
+
+jobs:
+  measure:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Install toolchain from rust-toolchain.toml
+        run: rustup show active-toolchain || rustup toolchain install
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - name: Build oxytalon
+        run: cargo build --release -p oxytalon
+      - name: Start the vulnerable apps
+        run: docker compose -f scripts/bench/docker-compose.yml up -d
+      - name: Wait for VAmPI
+        run: |
+          for i in $(seq 1 30); do
+            if curl -fsS http://127.0.0.1:5001/ >/dev/null 2>&1 \
+               && curl -fsS http://127.0.0.1:5002/ >/dev/null 2>&1; then
+              echo "VAmPI up"; exit 0
+            fi
+            sleep 2
+          done
+          echo "VAmPI did not come up"; docker compose -f scripts/bench/docker-compose.yml logs; exit 1
+      - name: Run the benchmark
+        run: |
+          python3 -I scripts/bench/vulnapps.py \
+            --oxytalon target/release/oxytalon \
+            --apps vampi --intrusive \
+            --report scanner-apps.md --json-out scanner-apps.json
+      - name: Show the report
+        if: always()
+        run: cat scanner-apps.md || true
+      - name: Stop the apps
+        if: always()
+        run: docker compose -f scripts/bench/docker-compose.yml down || true
+      - name: Upload the report
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: scanner-apps
+          path: |
+            scanner-apps.md
+            scanner-apps.json
