@@ -3027,6 +3027,7 @@ async fn run_active(
         verify_sent: std::sync::atomic::AtomicU64::new(0),
         verify_budget: crate::active::verify_budget(spec.verification, spec.limits.max_requests),
         verdicts: Mutex::new(std::collections::BTreeMap::new()),
+        waf: crate::scan_waf::WafState::default(),
     });
     let prep = Arc::new(prep);
     let spec = Arc::new(spec);
@@ -3038,29 +3039,67 @@ async fn run_active(
     // One baseline exchange per target (direct, scope-checked).
     let mut baselines: Vec<Option<oxytalon_active::Response>> =
         Vec::with_capacity(prep.targets.len());
-    for tgt in &prep.targets {
+    // Targets whose ordinary request something in front of them blocks.
+    let mut refused_targets = vec![false; prep.targets.len()];
+    for (at, tgt) in prep.targets.iter().enumerate() {
         let target = target_for(&tgt.target);
-        shared.sent.fetch_add(1, Ordering::SeqCst);
-        let sent = match &session {
-            Some(u) => engine
-                .session_send(
-                    u,
-                    &shared.opts.origin,
-                    &target,
-                    &tgt.request,
-                    &shared.opts,
-                    true,
-                )
-                .await
-                .map(|s| s.sent),
-            None => {
-                oxytalon_replay::send(engine.connector(), &target, &tgt.request, &shared.opts).await
+        let mut attempt = 0;
+        // A rate limit or a challenge is waited out like a probe's.
+        let (sent, hindrance) = loop {
+            shared.sent.fetch_add(1, Ordering::SeqCst);
+            let sent = match &session {
+                Some(u) => engine
+                    .session_send(
+                        u,
+                        &shared.opts.origin,
+                        &target,
+                        &tgt.request,
+                        &shared.opts,
+                        true,
+                    )
+                    .await
+                    .map(|s| s.sent),
+                None => {
+                    oxytalon_replay::send(engine.connector(), &target, &tgt.request, &shared.opts)
+                        .await
+                }
+            };
+            let hindrance = match &sent {
+                Ok(s) if s.flow.response.is_some() => crate::scan_waf::judge(
+                    &s.flow,
+                    &response_from_flow(&s.flow, &engine.decode_limits()),
+                ),
+                _ => None,
+            };
+            let Some(i) = &hindrance else {
+                break (sent, None);
+            };
+            shared.waf.saw(i);
+            if attempt >= crate::scan_waf::retries(i.kind) || shared.is_stopped() {
+                break (sent, hindrance);
             }
+            tokio::select! {
+                _ = tokio::time::sleep(crate::scan_waf::wait_after(i, attempt)) => {}
+                _ = cancelled(ctl.clone()) => break (sent, hindrance),
+            }
+            attempt += 1;
         };
         let label = crate::active::request_label(&tgt.request);
         let base = match sent {
             Ok(s) if s.refusal.is_none() && s.flow.response.is_some() => {
                 let resp = response_from_flow(&s.flow, &engine.decode_limits());
+                if let Some(i) = &hindrance {
+                    shared.note_baseline(format!(
+                        "{label}: the ordinary request itself is not let through ({}), \
+                         so this target was not tested",
+                        i.reason
+                    ));
+                    refused_targets[at] = true;
+                    // Getting past a block is what one rule is about; a rate
+                    // limit or challenge leaves nothing to compare with.
+                    baselines.push((!i.kind.passes_later()).then_some(resp));
+                    continue;
+                }
                 // A baseline that redirects usually means an unauthenticated
                 // scan (a login redirect), so the attack requests the rules
                 // send will be judged against the login page, not the target.
@@ -3137,6 +3176,14 @@ async fn run_active(
             was_cancelled = true;
             break;
         }
+        if refused_targets[unit.target]
+            && (baselines[unit.target].is_none()
+                || prep.rules[unit.rule].id() != crate::scan_waf::FORBIDDEN_BYPASS)
+        {
+            shared.waf.skip();
+            done.fetch_add(1, Ordering::SeqCst);
+            continue;
+        }
         if baselines[unit.target].is_none() {
             done.fetch_add(1, Ordering::SeqCst);
             continue;
@@ -3172,6 +3219,14 @@ async fn run_active(
                 target: target_for(&tgt.target),
                 host: tgt.target.host.clone(),
                 buffer: Mutex::new(Vec::new()),
+                ordinary: crate::scan_waf::Ordinary {
+                    request: tgt.request.clone(),
+                    status: base.status,
+                    body: base.body.clone(),
+                },
+                tally: Mutex::default(),
+                kept: Mutex::default(),
+                record_all,
             };
             let unit_oast = shared.oast.as_deref().map(|o| crate::active::UnitOast {
                 oast: o,
@@ -3198,6 +3253,13 @@ async fn run_active(
                 rule.scan(&cx).await;
                 (cx.take_findings(), cx.take_oob_watches())
             };
+            // Taken before the re-tests: they say nothing about coverage.
+            shared.waf.unit_done(
+                rule_id,
+                &attempt_target(tgt),
+                unit_point.as_ref().map(|p| p.label()),
+                probe.tally_so_far(),
+            );
             // Re-test each finding with its proof before it is recorded.
             let mut verified = Vec::with_capacity(findings.len());
             for (i, f) in findings.iter().enumerate() {
@@ -3242,6 +3304,17 @@ async fn run_active(
             let (probes, mut watch_findings): (Vec<_>, Vec<_>) = watches.into_iter().unzip();
             let buffer =
                 std::mem::take(&mut *probe.buffer.lock().unwrap_or_else(|p| p.into_inner()));
+            let kept = std::mem::take(&mut *probe.kept.lock().unwrap_or_else(|p| p.into_inner()));
+            if !kept.is_empty() {
+                let (engine, result_seq) = (engine.clone(), result_seq.clone());
+                let stored = tokio::task::spawn_blocking(move || {
+                    engine.record_waf_answers(id, rule_id, &kept, &result_seq)
+                })
+                .await;
+                if let Ok(Err(e)) = stored {
+                    tracing::warn!(job = id, "blocked answers not stored: {e}");
+                }
+            }
             if !findings.is_empty() || !watch_findings.is_empty() || record_all {
                 let tgt2 = tgt.clone();
                 let recorded = tokio::task::spawn_blocking(move || {
@@ -3307,6 +3380,10 @@ async fn run_active(
             next = set.join_next() => if next.is_none() { break },
             _ = cancelled(ctl.clone()), if !was_cancelled => was_cancelled = true,
         }
+    }
+    // The last units may be the ones that stopped the scan.
+    if let Some(why) = shared.waf.stop_reason() {
+        t.request_stop(why);
     }
     // Sweep for out-of-band callbacks that land after a rule finished
     // sending; then hand what is still waiting to the Collaborator, which
@@ -3447,7 +3524,9 @@ fn attempt_target(t: &crate::active::ActiveTarget) -> String {
 }
 
 fn stop_message(shared: &ActiveShared) -> Option<String> {
-    if shared.deadline.is_some_and(|d| Instant::now() >= d) {
+    if let Some(why) = shared.waf.stop_reason() {
+        Some(why)
+    } else if shared.deadline.is_some_and(|d| Instant::now() >= d) {
         Some("stopped: the scan reached its time limit".into())
     } else if shared.sent.load(Ordering::SeqCst) >= shared.max_requests {
         Some("stopped: the request budget was reached".into())
@@ -3527,6 +3606,7 @@ fn update_active_progress(
             "failures": failures,
             "failure_samples": failure_samples,
             "baseline_notes": baseline_notes,
+            "waf": shared.waf.summary(),
             "new_findings": new_findings.load(Ordering::SeqCst),
             "verification": {
                 "requests": shared.verify_sent.load(Ordering::SeqCst).min(shared.verify_budget),

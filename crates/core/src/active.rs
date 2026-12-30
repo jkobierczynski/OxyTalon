@@ -363,6 +363,8 @@ pub(crate) struct ActiveShared {
     pub verify_budget: u64,
     /// Verifications by verdict, for the summary.
     pub verdicts: Mutex<std::collections::BTreeMap<&'static str, u64>>,
+    /// What stood in front of the target, and what it kept from being tested.
+    pub waf: crate::scan_waf::WafState,
 }
 
 /// Adapts the daemon's OAST backend to the active crate's I/O-free
@@ -646,6 +648,12 @@ pub(crate) struct ActiveProbe {
     pub target: Target,
     pub host: String,
     pub buffer: Mutex<Vec<NewFlow>>,
+    /// The target's ordinary request and answer.
+    pub ordinary: crate::scan_waf::Ordinary,
+    pub tally: Mutex<crate::scan_waf::Tally>,
+    /// Answers of a WAF or rate limiter to record as evidence of it.
+    pub kept: Mutex<Vec<crate::scan_waf::Kept>>,
+    pub record_all: bool,
 }
 
 /// Attempts a probe makes: the send, plus one retry when a fresh connection is
@@ -702,104 +710,113 @@ impl ActiveProbe {
             }
             None => &self.shared.opts,
         };
-        {
-            let mut last_msg = String::new();
-            for attempt in 0..PROBE_ATTEMPTS {
-                if self.shared.is_stopped() {
-                    return Err(av::ProbeError::Failed("the scan was stopped".into()));
+        let mut drops = 0;
+        let mut held_up = 0;
+        loop {
+            let sent = self.transmit(raw, opts).await?;
+            if sent.flow.response.is_none() {
+                let msg = sent
+                    .flow
+                    .error
+                    .clone()
+                    .unwrap_or_else(|| "no response".into());
+                // A fresh connection dropped before responding: try once more
+                // so a flaky target does not cost the probe its finding.
+                drops += 1;
+                if drops < PROBE_ATTEMPTS && transient_drop(&msg) && !self.shared.is_stopped() {
+                    self.shared.retried.fetch_add(1, Ordering::SeqCst);
+                    continue;
                 }
-                if self.shared.sent.fetch_add(1, Ordering::SeqCst) >= self.shared.max_requests {
-                    self.shared.stopped.store(true, Ordering::SeqCst);
-                    return Err(av::ProbeError::Failed(
-                        "the request budget was reached".into(),
-                    ));
-                }
-                {
-                    let mut hc = self
-                        .shared
-                        .host_counts
-                        .lock()
-                        .unwrap_or_else(|p| p.into_inner());
-                    let c = hc.entry(self.host.clone()).or_insert(0);
-                    if *c >= self.shared.per_host {
-                        return Err(av::ProbeError::Failed(
-                            "the per-host request cap was reached".into(),
-                        ));
-                    }
-                    *c += 1;
-                }
-                // A concurrency slot and the shared rate, from the scan's own
-                // budget or a resource pool's. Held across the send.
-                let _slot = self.shared.budget.slot().await;
-                let stop = || self.shared.is_stopped();
-                self.shared.budget.pace(&self.host, &stop).await;
-                let sent = match &self.shared.session {
-                    Some(u) => self
-                        .shared
-                        .engine
-                        .session_send(u, &opts.origin, &self.target, raw, opts, true)
-                        .await
-                        .map(|s| (s.sent, s.links)),
-                    None => oxytalon_replay::send(
-                        self.shared.engine.connector(),
-                        &self.target,
-                        raw,
-                        opts,
-                    )
-                    .await
-                    .map(|s| (s, Vec::new())),
-                };
-                // A request that would not even send (malformed head with
-                // update_content_length): deterministic, so never retried.
-                let (sent, links) = match sent {
-                    Ok(v) => v,
-                    Err(e) => {
-                        self.shared.note_failure(&e.message, raw);
-                        return Err(av::ProbeError::Failed(e.message));
-                    }
-                };
-                if !links.is_empty() {
-                    // Macro flows are already recorded; associate them (not tied
-                    // to a single probe flow, which is buffered until a finding).
-                    let _ = self.shared.engine.link_session(&links, None);
-                }
-                if let Some(r) = &sent.refusal {
-                    self.shared.refused.fetch_add(1, Ordering::SeqCst);
-                    return Err(av::ProbeError::OutOfScope(r.message.clone()));
-                }
-                if sent.flow.response.is_none() {
-                    let msg = sent
-                        .flow
-                        .error
-                        .clone()
-                        .unwrap_or_else(|| "no response".into());
-                    // A fresh connection dropped before responding: try once more
-                    // so a flaky target does not cost the probe its finding.
-                    if attempt + 1 < PROBE_ATTEMPTS
-                        && transient_drop(&msg)
-                        && !self.shared.is_stopped()
-                    {
-                        self.shared.retried.fetch_add(1, Ordering::SeqCst);
-                        last_msg = msg;
-                        continue;
-                    }
-                    self.shared.note_failure(&msg, raw);
-                    return Err(av::ProbeError::Failed(msg));
-                }
-                let mut resp = response_from_flow(&sent.flow, &self.shared.engine.decode_limits());
-                let idx = {
-                    let mut buf = self.buffer.lock().unwrap_or_else(|p| p.into_inner());
-                    buf.push(sent.flow);
-                    buf.len() - 1
-                };
-                resp.flow_id = Some(idx as i64);
-                return Ok(resp);
+                self.shared.note_failure(&msg, raw);
+                return Err(av::ProbeError::Failed(msg));
             }
-            // Unreachable: the last attempt always returns above; kept so the
-            // loop type-checks.
-            self.shared.note_failure(&last_msg, raw);
-            Err(av::ProbeError::Failed(last_msg))
+            let mut resp = response_from_flow(&sent.flow, &self.shared.engine.decode_limits());
+            // A block page, a challenge or a rate limit is no answer of the
+            // target: a rule never judges it.
+            if let Some(i) = self.interference(&sent.flow, &resp).await {
+                if held_up < crate::scan_waf::retries(i.kind) && !self.shared.is_stopped() {
+                    self.slow_down(&i, held_up);
+                    held_up += 1;
+                    continue;
+                }
+                return Err(self.give_up(i, sent.flow).await);
+            }
+            self.note_answered();
+            let idx = {
+                let mut buf = self.buffer.lock().unwrap_or_else(|p| p.into_inner());
+                buf.push(sent.flow);
+                buf.len() - 1
+            };
+            resp.flow_id = Some(idx as i64);
+            return Ok(resp);
         }
+    }
+
+    /// Send one request within the scan's limits: stop, budget, per-host cap,
+    /// concurrency and rate. The answer may be missing (`flow.error`).
+    pub(crate) async fn transmit(
+        &self,
+        raw: &[u8],
+        opts: &SendOptions,
+    ) -> Result<oxytalon_replay::Sent, av::ProbeError> {
+        if self.shared.is_stopped() {
+            return Err(av::ProbeError::Failed("the scan was stopped".into()));
+        }
+        if self.shared.sent.fetch_add(1, Ordering::SeqCst) >= self.shared.max_requests {
+            self.shared.stopped.store(true, Ordering::SeqCst);
+            return Err(av::ProbeError::Failed(
+                "the request budget was reached".into(),
+            ));
+        }
+        {
+            let mut hc = self
+                .shared
+                .host_counts
+                .lock()
+                .unwrap_or_else(|p| p.into_inner());
+            let c = hc.entry(self.host.clone()).or_insert(0);
+            if *c >= self.shared.per_host {
+                return Err(av::ProbeError::Failed(
+                    "the per-host request cap was reached".into(),
+                ));
+            }
+            *c += 1;
+        }
+        // A concurrency slot and the shared rate, from the scan's own
+        // budget or a resource pool's. Held across the send.
+        let _slot = self.shared.budget.slot().await;
+        let stop = || self.shared.is_stopped();
+        self.shared.budget.pace(&self.host, &stop).await;
+        let sent = match &self.shared.session {
+            Some(u) => self
+                .shared
+                .engine
+                .session_send(u, &opts.origin, &self.target, raw, opts, true)
+                .await
+                .map(|s| (s.sent, s.links)),
+            None => oxytalon_replay::send(self.shared.engine.connector(), &self.target, raw, opts)
+                .await
+                .map(|s| (s, Vec::new())),
+        };
+        // A request that would not even send (malformed head with
+        // update_content_length): deterministic, so never retried.
+        let (sent, links) = match sent {
+            Ok(v) => v,
+            Err(e) => {
+                self.shared.note_failure(&e.message, raw);
+                return Err(av::ProbeError::Failed(e.message));
+            }
+        };
+        if !links.is_empty() {
+            // Macro flows are already recorded; associate them (not tied
+            // to a single probe flow, which is buffered until a finding).
+            let _ = self.shared.engine.link_session(&links, None);
+        }
+        if let Some(r) = &sent.refusal {
+            self.shared.refused.fetch_add(1, Ordering::SeqCst);
+            return Err(av::ProbeError::OutOfScope(r.message.clone()));
+        }
+        Ok(sent)
     }
 }
 
@@ -1143,6 +1160,38 @@ impl Engine {
     /// the findings. Each watch's `evidence_flow_ids` become real flow ids.
     /// Runs on a blocking thread (store access).
     #[allow(clippy::too_many_arguments)]
+    /// Store answers of a WAF or rate limiter as flows and job results, so a
+    /// person can see what stood in the way.
+    pub(crate) fn record_waf_answers(
+        &self,
+        job_id: i64,
+        rule_id: &str,
+        kept: &[crate::scan_waf::Kept],
+        result_seq: &AtomicU64,
+    ) -> Result<(), Error> {
+        for k in kept {
+            let flow_id = self.store().insert_flow(&k.flow)?.0;
+            self.store().insert_job_result(&JobResult {
+                job_id,
+                seq: result_seq.fetch_add(1, Ordering::SeqCst),
+                flow_id: Some(flow_id),
+                payloads: vec![None],
+                status: k.flow.status,
+                length: k.flow.response.as_ref().map(|r| r.body.len() as u64),
+                time_ms: k.flow.duration_ms,
+                words: None,
+                lines: None,
+                matches: Vec::new(),
+                anomalies: Vec::new(),
+                error: Some(format!("not tested: {}", k.reason)),
+                refused: false,
+                extra: Some(serde_json::json!({ "rule": rule_id })),
+                outcome: None,
+            })?;
+        }
+        Ok(())
+    }
+
     pub(crate) fn record_active_unit(
         &self,
         job_id: i64,

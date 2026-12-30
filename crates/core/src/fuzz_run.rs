@@ -328,16 +328,54 @@ impl PoolBudget {
 
     /// Wait until a request keyed `key` (the target host, say) may be sent,
     /// pacing it through the shared rate limiter, for jobs other than the
-    /// fuzzer. Unlike [`Reliability::turn`] it never touches the engine's
-    /// host pauses or the adaptive counters (the scanners do not reclassify
-    /// throttling); it does honour a pause another job on the same pool set
-    /// on the pacer. `stopped` ends the wait early, checked at least every
+    /// fuzzer. Unlike [`Reliability::turn`] it leaves the engine's host
+    /// pauses alone; it does honour a pause set on the pacer, by
+    /// [`PoolBudget::slow_down`] or by another job on the same pool. `stopped` ends the wait early, checked at least every
     /// 250 ms so a cancelled job does not wait out a long pause.
     pub(crate) async fn pace(&self, key: &str, stopped: &(dyn Fn() -> bool + Sync)) {
         self.pace_own(key, stopped).await;
         if let Some(team) = &self.team {
             team.pace(stopped).await;
         }
+    }
+
+    /// A request was throttled: hold the next ones to `key` back for `wait`
+    /// and halve the concurrency and rate. Says whether they went down.
+    pub(crate) fn slow_down(&self, key: &str, wait: Duration) -> bool {
+        self.pacer
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .throttled(key, false, wait, Instant::now());
+        self.adapt(|a| {
+            let before = (a.concurrency(), a.rate());
+            a.throttled();
+            before != (a.concurrency(), a.rate())
+        })
+    }
+
+    /// A request got an ordinary answer: after enough of them the
+    /// concurrency and rate grow back.
+    pub(crate) fn answered(&self) {
+        self.adapt(Adaptive::answered);
+    }
+
+    fn adapt(&self, change: impl FnOnce(&mut Adaptive) -> bool) -> bool {
+        if !self.adaptive_on {
+            return false;
+        }
+        let (c, rate) = {
+            let mut a = self.adaptive.lock().unwrap_or_else(|p| p.into_inner());
+            if !change(&mut a) {
+                return false;
+            }
+            (a.concurrency(), a.rate())
+        };
+        self.gate.set_limit(c);
+        self.pacer
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .set_rate(rate);
+        true
     }
 
     /// The pace of this budget alone.
