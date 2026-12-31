@@ -420,6 +420,11 @@ pub struct App {
     /// When to colour the native title bar again (Windows); see
     /// `sync_title_bar`.
     title_bar: crate::theme::TitleBarSync,
+    /// The window's title as it was set last.
+    title: String,
+    /// The project whose server keeps the one asked for from opening, and
+    /// whether stopping it was clicked once.
+    other_server: Option<(PathBuf, bool)>,
     backend: Backend,
     config: Config,
     config_path: Option<PathBuf>,
@@ -643,6 +648,35 @@ pub struct App {
     payload_library_asked: bool,
 }
 
+/// A project as people write it: its path, or the address of a remote one.
+fn project_shown(e: &Endpoint) -> String {
+    match e.local_project() {
+        Some(p) => oxytalon_api::host::shown(p),
+        None => e.label(),
+    }
+}
+
+/// The last part of a project's path or address, cut to fit the status.
+fn short_project(shown: &str) -> String {
+    const MAX: usize = 24;
+    let name = shown
+        .rsplit(['/', '\\'])
+        .find(|s| !s.is_empty())
+        .unwrap_or(shown);
+    if name.chars().count() <= MAX {
+        return name.to_string();
+    }
+    name.chars().take(MAX - 1).chain(['…']).collect()
+}
+
+fn window_title(project: Option<&str>) -> String {
+    let app = concat!("OxyTalon ", env!("OXYTALON_VERSION"));
+    match project {
+        Some(p) => format!("{p} - {app}"),
+        None => app.to_string(),
+    }
+}
+
 /// Whether a held message is a request that gets a response.
 fn gets_response(it: &pb::InterceptedItem) -> bool {
     it.direction == "request" && !it.websocket
@@ -667,6 +701,8 @@ impl App {
         look.store(&mut config);
         let mut app = App {
             title_bar: Default::default(),
+            title: String::new(),
+            other_server: None,
             backend,
             config,
             config_path,
@@ -854,7 +890,13 @@ impl App {
                 .first()
                 .map(|r| Open::Remote(r.url.clone(), r.remote_bin.clone()))
         } else {
-            app.config.recent_projects.first().cloned().map(Open::Local)
+            // One server runs on a computer: be where it is, whoever
+            // started it, not at the project that was open last.
+            open.is_none()
+                .then(|| app.backend.running_server())
+                .flatten()
+                .or_else(|| app.config.recent_projects.first().cloned())
+                .map(Open::Local)
         };
         match open.or(last) {
             Some(Open::Local(p)) => app.open_project(p),
@@ -918,6 +960,7 @@ impl App {
     }
 
     fn reset_project_state(&mut self) {
+        self.other_server = None;
         self.status = None;
         self.proxy = None;
         self.history = History::default();
@@ -985,6 +1028,7 @@ impl App {
         match msg {
             Msg::Conn(c) => {
                 if c == ConnState::Connected {
+                    self.other_server = None;
                     self.log.info("connected to the daemon");
                     self.reload_all();
                 }
@@ -1453,6 +1497,14 @@ impl App {
                     },
                     Err(e) => self.log.error("OpenBrowser", e),
                 }
+            }
+            Reply::OtherServer(p) => {
+                self.other_server = Some((p, false));
+                self.view = View::Project;
+            }
+            Reply::OtherStopped(e) => {
+                self.other_server = None;
+                self.backend.open(e, true);
             }
             Reply::Initialised(p) => {
                 self.log.info(format!("initialised {}", p.display()));
@@ -2387,8 +2439,17 @@ impl App {
             ConnState::Idle => (Color32::GRAY, "no project".to_string()),
             ConnState::Connecting => (AMBER, "connecting…".into()),
             ConnState::Starting => (AMBER, "starting daemon…".into()),
-            ConnState::Connected => (GREEN, "connected".into()),
+            ConnState::Connected => (
+                GREEN,
+                match &self.project {
+                    Some(e) => format!("connected · {}", short_project(&project_shown(e))),
+                    None => "connected".into(),
+                },
+            ),
             ConnState::Disconnected(_) => (RED, "daemon not running · retrying".into()),
+            ConnState::Failed(_) if self.other_server.is_some() => {
+                (RED, "another project's server runs".into())
+            }
             ConnState::Failed(_) => (RED, "cannot start daemon".into()),
         };
         let r = ui.label(RichText::new(format!("● {text}")).color(color));
@@ -2398,6 +2459,11 @@ impl App {
             }
             ConnState::Failed(e) => {
                 r.on_hover_text(e.to_string());
+            }
+            ConnState::Connected => {
+                if let Some(e) = &self.project {
+                    r.on_hover_text(format!("The server of {}", project_shown(e)));
+                }
             }
             _ => {}
         }
@@ -2601,8 +2667,11 @@ impl App {
                     }
                 });
             }
+            self.other_server_ui(ui);
             ui.horizontal(|ui| {
                 match &self.conn {
+                    // The choice above says it.
+                    ConnState::Failed(_) if self.other_server.is_some() => {}
                     ConnState::Failed(e) => {
                         ui.label(RichText::new(e.to_string()).color(RED));
                         if e.code == "not_found"
@@ -5609,6 +5678,7 @@ impl eframe::App for App {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
         self.sync_title_bar(&ctx, ui.visuals());
+        self.sync_title(&ctx);
         while let Ok(m) = self.backend.rx.try_recv() {
             self.handle(m);
         }
@@ -5655,6 +5725,49 @@ impl eframe::App for App {
 }
 
 impl App {
+    /// Name the project in the window's title, so that windows on different
+    /// projects are told apart.
+    fn sync_title(&mut self, ctx: &egui::Context) {
+        let title = window_title(self.project.as_ref().map(project_shown).as_deref());
+        if title != self.title {
+            ctx.send_viewport_cmd(egui::ViewportCommand::Title(title.clone()));
+            self.title = title;
+        }
+    }
+
+    /// What to do when another project's server runs: go there, or stop it.
+    fn other_server_ui(&mut self, ui: &mut egui::Ui) {
+        let Some((other, asked)) = self.other_server.clone() else {
+            return;
+        };
+        let path = oxytalon_api::host::shown(&other);
+        ui.label(format!(
+            "One OxyTalon server runs on a computer at a time, and it is the one of {path}."
+        ));
+        ui.horizontal_wrapped(|ui| {
+            if ui.button(format!("Open {path}")).clicked() {
+                self.open_project(other.clone());
+                return;
+            }
+            let Some(next) = self.project.clone() else {
+                return;
+            };
+            let text = if asked {
+                RichText::new("Its jobs end and agents that use it lose it. Stop it").color(RED)
+            } else {
+                RichText::new("Stop that server and open this project")
+            };
+            if ui.button(text).clicked() {
+                if asked {
+                    self.other_server = None;
+                    self.backend.stop_other(other, next);
+                } else {
+                    self.other_server = Some((other, true));
+                }
+            }
+        });
+    }
+
     /// Colour the native title bar like the top bar (Windows only; elsewhere
     /// the window manager draws it): when the theme's colours change, and a
     /// few times more after that (`TitleBarSync`), because at start-up the
@@ -5917,6 +6030,16 @@ mod tests {
         let many: Vec<i64> = (0..3000).map(|n| n * 2).collect();
         let f = super::ids_filter(&many);
         assert_eq!(f.matches(',').count(), super::FILTER_RANGES - 1);
+    }
+
+    #[test]
+    fn the_window_and_the_status_name_the_project() {
+        assert!(window_title(Some("/work/shop")).starts_with("/work/shop - OxyTalon "));
+        assert!(window_title(None).starts_with("OxyTalon "));
+        assert_eq!(short_project("/work/shop/"), "shop");
+        assert_eq!(short_project(r"C:\Users\PC\oxy-demo"), "oxy-demo");
+        assert_eq!(short_project("ssh://me@host/srv/shop"), "shop");
+        assert_eq!(short_project(&"é".repeat(40)).chars().count(), 24);
     }
 
     #[test]

@@ -136,7 +136,7 @@
 </ul>
 
 <h3 id="projectdir">2.2 The project directory</h3>
-<p>One directory is one project: one daemon, one engagement at a time, one database.</p>
+<p>One directory is one project: one daemon, one engagement at a time, one database. A computer runs one daemon at a time, whoever starts it, so the desktop app and an AI agent are always at the same one.</p>
 <table>
 <tr><th>Path</th><th>What it holds</th></tr>
 <tr><td><code>project.db</code> (+ <code>-wal</code>, <code>-shm</code>)</td><td>SQLite in WAL mode: engagements, scope, flows' metadata, the full-text index, findings, jobs and results, session profiles, replay sessions, imports, OAST payloads and callbacks, settings, the audit log.</td></tr>
@@ -223,6 +223,7 @@ tar -xzf oxytalon-VERSION-linux-x86_64.tar.gz &amp;&amp; cd oxytalon-VERSION-lin
 oxytalon --project ~/labs/msf init
 export OXYTALON_PROJECT=~/labs/msf     <span class="c"># or pass --project (-p) to every command, or cd into it</span>
 oxytalon status                        <span class="c"># the daemon starts on the first command that needs it</span></pre>
+<p>Only one daemon runs on a computer at a time. While it runs, another project is refused with an error that names the running one: stop that first (<code>oxytalon --project DIR stop</code>). A command that names no project, outside a project's directory, reaches the daemon that runs. A computer for several projects at once needs <code>OXYTALON_SEVERAL_SERVERS=1</code> in the environment of its daemons and their clients.</p>
 <p>The daemon keeps running after the CLI exits: the CLI is just a client. Useful commands for its life cycle:</p>
 <table>
 <tr><th>Command</th><th>What it does</th></tr>

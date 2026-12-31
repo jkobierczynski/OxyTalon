@@ -24,6 +24,7 @@ use tonic::{Request, Response, Status};
 pub mod convert;
 pub mod doors;
 mod gate;
+pub mod host;
 mod keys;
 pub mod notebook;
 mod people;
@@ -5645,7 +5646,8 @@ impl OxyTalon for Service {
 }
 
 /// Run a daemon for `project` until Ctrl-C, SIGTERM (Ctrl-Break or console
-/// close on Windows) or a Shutdown call.
+/// close on Windows) or a Shutdown call. Refused while another daemon runs on
+/// this computer, for whatever project (see [`host`]).
 pub async fn serve(project: &Path, system: SystemScopeSource) -> Result<(), Error> {
     serve_with(project, system, None).await
 }
@@ -5662,6 +5664,9 @@ pub async fn serve_with(
     let project = std::fs::canonicalize(project)
         .map_err(|e| Error::new(ErrorCode::NotFound, format!("{}: {e}", project.display())))?;
     transport::check_endpoint(&project)?;
+    // One server on the whole computer. Declared before the engine, so that it
+    // is given back after the project is closed.
+    let _host = host::take(&project).await?;
     // Takes the project lock: from here on no other engine can run, so a
     // socket file left behind by a crash is safe to remove.
     let engine = Engine::open(&project, system, Resolver::System, "daemon")?;

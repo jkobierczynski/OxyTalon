@@ -66,17 +66,18 @@
 
 <h3>37.1 Connect a client</h3>
 <pre><span class="c"># Claude Code</span>
-claude mcp add oxytalon -- oxytalon --project ~/labs/msf mcp
-claude mcp add oxytalon -- oxytalon --project ~/labs/msf mcp --agent-name recon-1</pre>
+claude mcp add oxytalon -- oxytalon mcp
+claude mcp add oxytalon -- oxytalon mcp --agent-name recon-1</pre>
 <pre><span class="c"># Claude Desktop, Cursor, Codex and other clients: the usual mcpServers form</span>
 { "mcpServers": { "oxytalon": { "command": "oxytalon",
-    "args": ["--project", "/home/me/labs/msf", "mcp", "--agent-name", "lab-agent"] } } }</pre>
-<pre><span class="c"># Hermes Agent (~/.hermes/config.yaml): give the project as an argument, and allow for approvals in timeout</span>
+    "args": ["mcp", "--agent-name", "lab-agent"] } } }</pre>
+<pre><span class="c"># Hermes Agent (~/.hermes/config.yaml): allow for approvals in timeout</span>
 mcp_servers:
   oxytalon:
     command: oxytalon
-    args: ["--project", "/home/me/labs/msf", "mcp", "--agent-name", "hermes"]
+    args: ["mcp", "--agent-name", "hermes"]
     timeout: 180</pre>
+<p><strong>Without <code>--project</code> the agent joins the server that runs on the computer</strong>, so it works in the project you have open and you see its traffic. When none runs, it says so: open the project first. With <code>--project DIR</code> before <code>mcp</code> the agent works in that project only, and is refused while the server of another one runs: one server runs on a computer at a time.</p>
 <table>
 <tr><th>Option</th><th>Default</th><th>Meaning</th></tr>
 <tr><td><code>--agent-name</code></td><td>the MCP client's name</td><td>the name in flows and the audit log (<code>agent:NAME</code>), and the key for budgets</td></tr>

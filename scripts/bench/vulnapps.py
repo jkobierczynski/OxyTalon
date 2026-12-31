@@ -74,7 +74,9 @@ SEED_NOTES = []
 
 def run(oxy, project, args, timeout=180):
     cmd = [oxy, "--project", project, "--json"] + args
-    p = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout)
+    # its daemon runs beside the one of whoever runs this
+    env = dict(os.environ, OXYTALON_SEVERAL_SERVERS="1")
+    p = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout, env=env)
     out = p.stdout.strip()
     # the JSON envelope is the last line; a "using project" note may precede it
     for line in reversed(out.splitlines()):

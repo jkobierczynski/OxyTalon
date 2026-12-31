@@ -215,7 +215,7 @@ fn write(file: &Path, d: &DefaultsFile) -> Result<(), Error> {
 }
 
 /// Write `bytes` to `file` through a temporary file, owner-only on Unix.
-pub(crate) fn write_whole(file: &Path, bytes: &[u8]) -> Result<(), Error> {
+pub fn write_whole(file: &Path, bytes: &[u8]) -> Result<(), Error> {
     let io = |e: std::io::Error| Error::internal(format!("cannot write {}: {e}", file.display()));
     if let Some(dir) = file.parent().filter(|d| !d.as_os_str().is_empty()) {
         std::fs::create_dir_all(dir).map_err(io)?;

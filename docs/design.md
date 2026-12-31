@@ -126,7 +126,7 @@ All three interfaces are generated from, or written against, one API schema. A c
 **CLI (`oxytalon`).**
 
 - Every command is non-interactive, takes flags or environment variables, and prints a JSON envelope when stdout is not a terminal. Exit codes distinguish success, error, not found and out of scope.
-- The CLI is a thin client. If no daemon is running for the project, it starts one, and `--oneshot` runs an embedded core and exits, for CI.
+- The CLI is a thin client. If no daemon is running for the project, it starts one (a computer runs one at a time, `crates/api/src/host.rs`), and `--oneshot` runs an embedded core and exits, for CI.
 - Streaming commands (`oxytalon flows tail`, `oxytalon jobs watch`) subscribe to the event bus.
 - Unix-style composition: `oxytalon flows query 'status:500' --raw | oxytalon fuzz --stdin ...`.
 - An optional terminal UI (`oxytalon tui`) for history and intercept over SSH.
