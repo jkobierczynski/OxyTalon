@@ -1,4 +1,6 @@
 # What cargo runs (tests, `cargo run`) keeps the key of stored secrets in the
-# key file and puts nothing in the keychain of whoever runs it.
+# key file and puts nothing in the keychain of whoever runs it. The tests run
+# many servers side by side, which a computer otherwise has only one of.
 [env]
 OXYTALON_KEY_HOLDER = "key-file"
+OXYTALON_SEVERAL_SERVERS = "1"

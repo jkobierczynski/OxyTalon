@@ -34,7 +34,7 @@ Every feature is available from the CLI, the desktop app and (where it makes sen
 
 ## Getting started
 
-A project is a directory; one daemon per project owns all state; the CLI, the desktop app and the MCP server are its clients.
+A project is a directory; one daemon per project owns all state; the CLI, the desktop app and the MCP server are its clients. A computer runs one daemon at a time ([One server per computer](#one-server-per-computer)).
 
 ### First steps
 
@@ -54,6 +54,17 @@ oxytalon flows query 'status>=500'              # captured flows (see Flows belo
 oxytalon audit --verify                         # the engagement record, hash chain checked
 oxytalon stop
 ```
+
+### One server per computer
+
+Only one OxyTalon server (the daemon) runs on a computer at a time, whoever starts it: you, the desktop app, or an AI agent through MCP or a shell. So the desktop app and an agent cannot end up at different servers without anybody noticing.
+
+- **A second project is refused** while a server runs. The error names the project it is for. Use that one, or stop it first with `oxytalon --project DIR stop`.
+- **A command that names no project**, outside a project's directory, reaches the server that runs and says so on stderr. `stop`, `init` and `daemon` never do that.
+- **The desktop app** opens the project whose server runs, and otherwise the one that was open last. The window's title and the status name the project. When another project's server runs, it offers to open that one, or to stop it and open yours.
+- A server that crashed or was killed blocks nothing. `--oneshot` commands are not servers and always work.
+- **Several servers on purpose**, for example a team's: set `OXYTALON_SEVERAL_SERVERS=1` in the environment of the servers and of the clients on that computer.
+- Servers of older versions are not noticed. Stop them once after an update, and let agents start the new version.
 
 
 ### Scope
@@ -1579,21 +1590,23 @@ claude mcp add oxytalon -- oxytalon --project ~/engagements/acme mcp
 claude mcp add oxytalon -- oxytalon --project ~/engagements/acme mcp --agent-name recon-1   # a fixed name
 ```
 
-Hermes Agent (`~/.hermes/config.yaml`; Hermes passes a filtered environment to MCP servers, so give the project as an argument, and allow for approvals in `timeout`):
+Hermes Agent (`~/.hermes/config.yaml`; Hermes passes a filtered environment to MCP servers, so a project is given as an argument, and allow for approvals in `timeout`):
 
 ```yaml
 mcp_servers:
   oxytalon:
     command: oxytalon
-    args: ["--project", "/home/me/engagements/acme", "mcp", "--agent-name", "hermes"]
+    args: ["mcp", "--agent-name", "hermes"]
     timeout: 180
 ```
 
 Any other MCP client (Claude Desktop, Cursor, Codex, ...), in the usual `mcpServers` form:
 
 ```json
-{ "mcpServers": { "oxytalon": { "command": "oxytalon", "args": ["--project", "/home/me/engagements/acme", "mcp"] } } }
+{ "mcpServers": { "oxytalon": { "command": "oxytalon", "args": ["mcp"] } } }
 ```
+
+**Without `--project` the agent joins the server that runs on the computer**, so it works in the project you have open and you see its traffic. When none runs, it says so: open the project first. With `--project DIR` before `mcp` the agent works in that project only, and is refused while the server of another one runs.
 
 **An AI that can also run commands** on your own account can do what you can, approving its own actions included. Give it an account of its own on the computer, and let that account in:
 

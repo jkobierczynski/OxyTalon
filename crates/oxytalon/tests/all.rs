@@ -37,6 +37,7 @@ mod mcp_hostile;
 mod mine;
 mod notes;
 mod oast;
+mod one_server;
 mod panes;
 mod pipe;
 mod playbook;

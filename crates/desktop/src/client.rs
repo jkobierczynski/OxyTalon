@@ -888,6 +888,11 @@ pub enum Reply {
     PageError(PageRequest, ApiError),
     /// `oxytalon init` succeeded in this directory.
     Initialised(PathBuf),
+    /// The project could not be opened because the server of this one runs on
+    /// this computer, which has one server at a time.
+    OtherServer(PathBuf),
+    /// That server was stopped, so that the endpoint can be opened.
+    OtherStopped(Endpoint),
     /// `oxytalon init` succeeded on the remote host.
     RemoteInitialised(Endpoint),
     Flow(FlowPurpose, Box<pb::Flow>),
@@ -1449,6 +1454,13 @@ impl Backend {
                         match start_daemon(&endpoint, &keys).await {
                             Ok(c) => Ok(c),
                             Err(e) => {
+                                if e.code == "conflict"
+                                    && !remote
+                                    && let Some(p) = oxytalon_api::host::running().await
+                                    && live()
+                                {
+                                    send(Msg::Reply(Reply::OtherServer(p)));
+                                }
                                 if live() {
                                     send(Msg::Conn(ConnState::Failed(e)));
                                 }
@@ -2748,6 +2760,35 @@ impl Backend {
                 Ok(r) => Reply::Page(req, r.into_inner()),
                 Err(e) => Reply::PageError(req, e.into()),
             })
+        });
+    }
+
+    /// The project whose server runs on this computer. Waits for it, two
+    /// seconds at most: only for the start of the app.
+    pub fn running_server(&self) -> Option<PathBuf> {
+        self.block_on(oxytalon_api::host::running())
+    }
+
+    /// Stop the server of `other`, to open `next` instead.
+    pub fn stop_other(&self, other: PathBuf, next: Endpoint) {
+        let (tx, wake) = self.sender();
+        let keys = self.new_keys();
+        self.rt.spawn(async move {
+            let stop = async {
+                let mut c = Endpoint::Local(other).connect(keys).await?;
+                c.shutdown(pb::ShutdownRequest {})
+                    .await
+                    .map_err(ApiError::from)
+            };
+            // The next server waits until this one has ended.
+            let _ = tx.send(match stop.await {
+                Ok(_) => Msg::Reply(Reply::OtherStopped(next)),
+                Err(err) => Msg::Error {
+                    op: "stop server",
+                    err,
+                },
+            });
+            wake();
         });
     }
 

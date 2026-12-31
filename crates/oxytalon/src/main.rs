@@ -1715,6 +1715,9 @@ enum ProjectFrom {
     Env(&'static str),
     /// Neither: the current directory.
     CurrentDir,
+    /// Neither, and the current directory is no project: the one whose
+    /// server runs on this computer.
+    Running,
 }
 
 impl ProjectFrom {
@@ -1830,6 +1833,24 @@ fn uses_project(cmd: &Command) -> bool {
     }
 }
 
+/// Whether a command that names no project joins the server that runs on this
+/// computer, whatever its project: outside a project's directory it would
+/// fail otherwise. An AI agent's MCP server started without `--project` is
+/// thus always where the person is. Not for what makes a project or decides
+/// whether its server runs.
+fn joins_running(cli: &Cli, from: ProjectFrom) -> bool {
+    from == ProjectFrom::CurrentDir
+        && cli.remote.is_none()
+        && cli.entrance.is_none()
+        && !cli.oneshot
+        && uses_project(&cli.command)
+        && !matches!(
+            cli.command,
+            Command::Init(_) | Command::Daemon | Command::Stop | Command::Bridge
+        )
+        && !cli.project.join(oxytalon_core::PROJECT_MARKER).exists()
+}
+
 /// The line that says which project a command reaches when none was named
 /// on the command line, or `None` when it is not needed: the command names
 /// its project itself (`status`, `init`), runs the daemon, or a person at a
@@ -1840,6 +1861,7 @@ fn project_notice(cli: &Cli, from: ProjectFrom, interactive: bool) -> Option<Str
         ProjectFrom::CurrentDir if interactive => return None,
         ProjectFrom::CurrentDir => "the current directory".to_string(),
         ProjectFrom::Env(var) => var.to_string(),
+        ProjectFrom::Running => "the server that runs on this computer".to_string(),
     };
     if !uses_project(&cli.command)
         || matches!(
@@ -1897,7 +1919,7 @@ fn browser_relay() -> ExitCode {
 }
 
 fn cli_main() -> ExitCode {
-    let (cli, from) = match parse_cli() {
+    let (mut cli, mut from) = match parse_cli() {
         Ok(parsed) => parsed,
         Err(e) => {
             use clap::error::ErrorKind;
@@ -1919,6 +1941,17 @@ fn cli_main() -> ExitCode {
             e.exit();
         }
     };
+    if joins_running(&cli, from) {
+        let running = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .ok()
+            .and_then(|rt| rt.block_on(oxytalon_api::host::running()));
+        if let Some(p) = running {
+            cli.project = PathBuf::from(oxytalon_api::host::shown(&p));
+            from = ProjectFrom::Running;
+        }
+    }
     // --raw owns stdout: errors go to stderr only, never into the byte stream.
     let raw = matches!(
         cli.command,
@@ -5313,10 +5346,14 @@ async fn client(project: &Path, start: bool) -> Result<Client, Error> {
         return Err(Error::new(
             ErrorCode::NotFound,
             format!(
-                "{} is not an OxyTalon project (run `oxytalon init`, or pass --project)",
+                "{} is not an OxyTalon project, and no OxyTalon server was found running on this \
+                 computer (run `oxytalon init`, or pass --project)",
                 project.display()
             ),
         ));
+    }
+    if let Some(e) = oxytalon_api::host::refusal(project).await {
+        return Err(e);
     }
     let mut daemon = start_daemon(project)?;
     let mut last = None;
@@ -5340,6 +5377,9 @@ async fn client(project: &Path, start: bool) -> Result<Client, Error> {
             }
             Err(e) => last = Some(e),
         }
+    }
+    if let Some(e) = oxytalon_api::host::blocked(project).await {
+        return Err(e);
     }
     let log = project.join("run").join("daemon.log");
     Err(Error::internal(format!(
