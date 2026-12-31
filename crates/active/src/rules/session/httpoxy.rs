@@ -10,7 +10,7 @@
 
 use oxytalon_model::{Confidence, Severity};
 
-use super::super::common::kinds_note;
+use super::super::common::{kinds_note, oob_proof};
 use crate::probe::BoxFuture;
 use crate::raw::set_header;
 use crate::rule::{ActiveRule, AlertDef, Category, Cx, RuleScope};
@@ -52,10 +52,11 @@ async fn scan(cx: &Cx<'_>) {
         return;
     };
     let note = "The request carried a Proxy header pointing at an out-of-band host.";
+    let payload = format!("Proxy: {proxy}");
     let finding = |extra: String| {
         ALERT
             .raise(None::<String>, probe.url.clone())
-            .payload(format!("Proxy: {proxy}"))
+            .payload(payload.clone())
             .other_info(if extra.is_empty() {
                 note.to_string()
             } else {
@@ -63,7 +64,17 @@ async fn scan(cx: &Cx<'_>) {
             })
     };
     match oast.poll(&probe).await {
-        Ok(hits) if !hits.is_empty() => cx.report(finding(kinds_note(&hits)), &resp),
+        // The callback for this payload's own host already arrived: an Oob
+        // proof (oob_seen) records it, so verification confirms the finding
+        // at no further cost. The watch path (no callback yet) is confirmed by
+        // the delayed callback itself when the sweep raises it.
+        Ok(hits) if !hits.is_empty() => {
+            let mut f = finding(kinds_note(&hits));
+            if let Some(p) = oob_proof(&probe, &payload) {
+                f = f.proof_raw(p);
+            }
+            cx.report(f, &resp);
+        }
         _ => cx.watch_oast(probe.clone(), finding(String::new()), &resp),
     }
 }
@@ -118,6 +129,11 @@ mod tests {
                 .any(|s| s.to_lowercase().contains("proxy: http://")),
             "{sent:?}"
         );
+        // The callback is proof: an Oob proof (oob_seen) rides the finding so
+        // verification confirms it at no further cost.
+        let proof = findings[0].proof.as_ref().expect("oob proof");
+        assert!(proof.oob_seen);
+        assert!(matches!(proof.kind, crate::verify::ProofKind::Oob { .. }));
     }
 
     #[tokio::test]
