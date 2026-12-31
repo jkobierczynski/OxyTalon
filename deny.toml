@@ -16,9 +16,7 @@ unmaintained = "workspace"
 yanked = "deny"
 # An entry here is a decision, so it needs a reason, and it goes when the
 # crate is updated (cargo-deny says when it no longer matches anything).
-ignore = [
-    { id = "RUSTSEC-2026-0724", reason = "zbus 5: another program of the same user can cut the Linux desktop app off from D-Bus, which it uses for accessibility only. Fixed in zbus 6.9, which accesskit_unix (through egui) does not take yet." },
-]
+ignore = []
 
 [licenses]
 # AGENTS.md: no copyleft, ever. A crate that offers a choice passes when one of
