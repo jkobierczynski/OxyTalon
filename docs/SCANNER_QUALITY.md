@@ -13,7 +13,7 @@ Time-based rules run at Low strength (one 5 s delay, the fewest templates). Out-
 | Vulnerable endpoints | 44 | 44 | recall 100% |
 | Lookalikes | 84 | 0 | false positives 0% |
 
-Precision over these cases: 100% (44 true of 44 raised). Verification confirmed 36 of the 44 found and refuted 4 lookalike finding(s).
+Precision over these cases: 100% (44 true of 44 raised). Verification confirmed 37 of the 44 found and refuted 4 lookalike finding(s).
 
 ## Per rule
 
@@ -129,7 +129,7 @@ Precision over these cases: 100% (44 true of 44 raised). Verification confirmed 
 | `active/log4shell` | lookalike `waf` | a `${jndi:` gives a 403 block page | quiet |
 | `active/text4shell` | vulnerable | interpolates `name` with a vulnerable Commons Text (`${url:..}` fetched, `${dns:..}` looked up) | found (confirmed high) |
 | `active/text4shell` | lookalike `echo` | echoes `name` HTML-escaped | quiet |
-| `active/httpoxy` | vulnerable | takes the `Proxy` header as its outbound proxy (the proxy host is looked up) | found (likely high) |
+| `active/httpoxy` | vulnerable | takes the `Proxy` header as its outbound proxy (the proxy host is looked up) | found (confirmed high) |
 | `active/httpoxy` | lookalike `stripped` | drops the `Proxy` header | quiet |
 | `active/backup-files` | vulnerable | `page.php.bak` is served | found (confirmed medium) |
 | `active/backup-files` | lookalike `catch-all` | every path answers the same 200 page | quiet |
