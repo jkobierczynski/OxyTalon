@@ -105,7 +105,15 @@ async fn run(cx: &Cx<'_>) {
             ALERT
                 .raise(None::<String>, source.clone())
                 .payload(ATTACK_PARAM)
-                .other_info(source),
+                .other_info(source)
+                .proof(crate::verify::Proof::new(
+                    crate::verify::ProofKind::Content {
+                        // The disclosed PHP source shows a PHP open tag, highlighted
+                        // (`&lt;?php`) or plain (`<?php`/`<?=`). A made-up `.php` name
+                        // without `?-s` does not, so a catch-all is ruled out.
+                        signature: r"(?i)(&lt;|<)\?(php|=)".to_string(),
+                    },
+                )),
             &resp,
         );
     }

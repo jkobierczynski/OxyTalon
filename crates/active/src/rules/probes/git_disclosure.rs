@@ -162,7 +162,10 @@ async fn run(cx: &Cx<'_>) {
     cx.report(
         ALERT
             .raise(None::<String>, evidence)
-            .other_info(text.into_owned()),
+            .other_info(text.into_owned())
+            .proof(crate::verify::Proof::new(
+                crate::verify::ProofKind::Disclosure,
+            )),
         &resp,
     );
 }

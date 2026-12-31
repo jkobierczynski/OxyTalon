@@ -13,7 +13,7 @@ Time-based rules run at Low strength (one 5 s delay, the fewest templates). Out-
 | Vulnerable endpoints | 44 | 44 | recall 100% |
 | Lookalikes | 84 | 0 | false positives 0% |
 
-Precision over these cases: 100% (44 true of 44 raised). Verification confirmed 32 of the 44 found and refuted 4 lookalike finding(s).
+Precision over these cases: 100% (44 true of 44 raised). Verification confirmed 36 of the 44 found and refuted 4 lookalike finding(s).
 
 ## Per rule
 
@@ -131,17 +131,17 @@ Precision over these cases: 100% (44 true of 44 raised). Verification confirmed 
 | `active/text4shell` | lookalike `echo` | echoes `name` HTML-escaped | quiet |
 | `active/httpoxy` | vulnerable | takes the `Proxy` header as its outbound proxy (the proxy host is looked up) | found (likely high) |
 | `active/httpoxy` | lookalike `stripped` | drops the `Proxy` header | quiet |
-| `active/backup-files` | vulnerable | `page.php.bak` is served | found (tentative medium) |
+| `active/backup-files` | vulnerable | `page.php.bak` is served | found (confirmed medium) |
 | `active/backup-files` | lookalike `catch-all` | every path answers the same 200 page | quiet |
 | `active/backup-files` | lookalike `catch-all-echo` | every path answers 200 naming the path | quiet |
 | `active/backup-files` | lookalike `redirect` | every other path redirects to the login page | quiet |
-| `active/source-code-disclosure-git` | vulnerable | `.git/index` and the page's loose object are served | found (tentative high) |
+| `active/source-code-disclosure-git` | vulnerable | `.git/index` and the page's loose object are served | found (confirmed high) |
 | `active/source-code-disclosure-git` | lookalike `catch-all` | every path answers the same 200 page | quiet |
 | `active/source-code-disclosure-git` | lookalike `index-only` | `.git/index` is served, its objects are not | quiet |
-| `active/source-code-disclosure-svn` | vulnerable | `.svn/text-base/page.php.svn-base` is served | found (likely medium) |
+| `active/source-code-disclosure-svn` | vulnerable | `.svn/text-base/page.php.svn-base` is served | found (confirmed medium) |
 | `active/source-code-disclosure-svn` | lookalike `catch-all` | every path answers the same 200 page | quiet |
 | `active/source-code-disclosure-svn` | lookalike `forbidden` | `.svn` answers 403 | quiet |
-| `active/source-code-disclosure-cve-2012-1823` | vulnerable | `?-s` gives the page's highlighted PHP source | found (tentative high) |
+| `active/source-code-disclosure-cve-2012-1823` | vulnerable | `?-s` gives the page's highlighted PHP source | found (confirmed high) |
 | `active/source-code-disclosure-cve-2012-1823` | lookalike `ignores-query` | `?-s` gives the ordinary page | quiet |
 | `active/source-code-disclosure-cve-2012-1823` | lookalike `docs` | every page shows highlighted PHP examples | quiet |
 | `active/cloud-metadata` | vulnerable | `Host: 169.254.169.254` is proxied to the AWS metadata service | found (likely high) |

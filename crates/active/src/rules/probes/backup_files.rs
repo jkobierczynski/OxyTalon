@@ -341,7 +341,10 @@ async fn probe(cx: &Cx<'_>, paths: &[String], missing: &Response, original: &str
                 ALERT
                     .raise(None::<String>, "")
                     .payload(url)
-                    .other_info(info),
+                    .other_info(info)
+                    .proof(crate::verify::Proof::new(
+                        crate::verify::ProofKind::Disclosure,
+                    )),
                 &resp,
             );
         }

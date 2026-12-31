@@ -183,6 +183,13 @@ pub enum ProofKind {
     Oob { template: String },
     /// A file or page with this signature (regex) exists at the target.
     Content { signature: String },
+    /// A file served at the target that random sibling names next to it do
+    /// not serve: a differential with no fixed signature, for a disclosed
+    /// body that is binary or arbitrary (a backup archive, a `.git` object,
+    /// an `.svn` pristine copy). Re-fetched, the target still answers; made-up
+    /// names with its extension answer otherwise (a catch-all would serve them
+    /// the same file).
+    Disclosure,
     /// The server evaluates arithmetic on two numbers the verifier picks fresh
     /// each round, so a mere reflection of the expression (which shows the
     /// operands, not their result) does not match: only genuine evaluation
@@ -210,6 +217,7 @@ impl ProofKind {
             ProofKind::Timing { .. } => "timing",
             ProofKind::Oob { .. } => "oob",
             ProofKind::Content { .. } => "content",
+            ProofKind::Disclosure => "disclosure",
             ProofKind::Computed { .. } => "computed",
             ProofKind::Generic => "generic",
         }
@@ -330,6 +338,14 @@ impl Proof {
                     .map(|t| format!("`{t}`"))
                     .unwrap_or_else(|| "the URL".into())
             ),
+            ProofKind::Disclosure => format!(
+                "Request {}: the file is served. A made-up name with the same extension next \
+                 to it is not.",
+                self.target
+                    .as_deref()
+                    .map(|t| format!("`{t}`"))
+                    .unwrap_or_else(|| "the URL".into())
+            ),
             ProofKind::Computed {
                 template,
                 op,
@@ -388,6 +404,10 @@ impl Proof {
             ProofKind::Content { .. } => Some(
                 "A made-up name with the same extension next to it does not match, and does not \
                  look like this page."
+                    .into(),
+            ),
+            ProofKind::Disclosure => Some(
+                "A made-up name with the same extension next to it does not serve the same file."
                     .into(),
             ),
             ProofKind::Computed { .. } => Some(
@@ -480,6 +500,7 @@ impl Proof {
                 len("the content signature", signature)?;
                 regex(signature)?;
             }
+            ProofKind::Disclosure => {}
             ProofKind::Computed {
                 template,
                 delimiter,

@@ -152,6 +152,24 @@ pub(crate) fn machine(
                 probes: None,
             })
         }
+        ProofKind::Disclosure => {
+            let target = proof.target.clone().unwrap_or_default();
+            Box::new(Disclosure {
+                names: oxytalon_compare::notfound::target_names(&target),
+                last: target
+                    .split(['?', '#'])
+                    .next()
+                    .unwrap_or("")
+                    .trim_end_matches('/')
+                    .rsplit('/')
+                    .next()
+                    .unwrap_or("")
+                    .to_string(),
+                resends: level.pick(1, 2),
+                siblings: level.pick(2, 3),
+                probes: None,
+            })
+        }
         ProofKind::Computed {
             template,
             op,
@@ -182,6 +200,7 @@ pub(crate) fn planned(proof: &Proof, opts: &Options) -> usize {
         ProofKind::Timing { .. } => 1 + 2 * opts.delays.len() * l.pick(1, 2),
         ProofKind::Oob { .. } => usize::from(l == crate::Level::Thorough || !proof.oob_seen),
         ProofKind::Content { .. } => l.pick(1, 2) + l.pick(2, 3),
+        ProofKind::Disclosure => l.pick(1, 2) + l.pick(2, 3),
         ProofKind::Computed { .. } => l.pick(2, 3),
         ProofKind::Generic => {
             if proof.evidence_pattern().is_some() {
@@ -775,6 +794,101 @@ impl Machine for Content {
         Some((
             Verdict::Confirmed,
             "the content came back and random names answer otherwise".into(),
+        ))
+    }
+}
+
+/// The file is still served and random sibling names answer otherwise. No
+/// fixed signature: the disclosed body is binary or arbitrary, so the
+/// differential alone (the content is specific to the target, not a
+/// catch-all) is what confirms it.
+struct Disclosure {
+    names: Vec<String>,
+    last: String,
+    resends: usize,
+    siblings: usize,
+    probes: Option<ContentProbes>,
+}
+
+impl Disclosure {
+    /// A random name with the target's extension.
+    fn sibling(&self, rng: &mut Rng) -> String {
+        let ext = self.last.rsplit_once('.').map(|(_, e)| e).filter(|e| {
+            !e.is_empty() && e.len() <= 8 && e.bytes().all(|b| b.is_ascii_alphanumeric())
+        });
+        match ext {
+            Some(e) => format!("{}.{e}", rng.canary()),
+            None => rng.canary(),
+        }
+    }
+}
+
+impl Machine for Disclosure {
+    fn name(&self) -> &'static str {
+        "disclosure"
+    }
+
+    fn advance(&mut self, cx: &mut Cx<'_>) -> Judged {
+        let Some((resends, siblings)) = &self.probes else {
+            let resends = (0..self.resends)
+                .map(|r| {
+                    cx.push(
+                        Role::Confirm,
+                        Send::Resend,
+                        format!("disclosure re-fetch {}", r + 1),
+                    )
+                })
+                .collect();
+            let siblings = (0..self.siblings)
+                .map(|r| {
+                    let name = self.sibling(cx.rng);
+                    let id = cx.push(
+                        Role::Control,
+                        Send::Sibling { name: name.clone() },
+                        format!("disclosure random sibling {}", r + 1),
+                    );
+                    (id, name)
+                })
+                .collect();
+            self.probes = Some((resends, siblings));
+            return None;
+        };
+        let mut all = resends.clone();
+        all.extend(siblings.iter().map(|s| s.0));
+        if let Some(why) = cx.failed(&all) {
+            return Some((Verdict::Inconclusive, why));
+        }
+        let served = |s: &Seen| matches!(s.status, Some(200..=299)) && !s.body.is_empty();
+        let hits = resends.iter().filter(|id| served(cx.get(**id))).count();
+        if hits == 0 {
+            return Some((
+                Verdict::Refuted,
+                "the target no longer serves the file".into(),
+            ));
+        }
+        if hits < resends.len() {
+            return Some((
+                Verdict::Inconclusive,
+                format!("the file came back {hits} of {} times", resends.len()),
+            ));
+        }
+        let first = cx.get(resends[0]);
+        for (id, name) in siblings {
+            let s = cx.get(*id);
+            if served(s)
+                && cx
+                    .diff
+                    .alike(first, &self.names, s, std::slice::from_ref(name))
+            {
+                return Some((
+                    Verdict::Refuted,
+                    format!("a random name ({name}) serves the same file (a catch-all)"),
+                ));
+            }
+        }
+        Some((
+            Verdict::Confirmed,
+            "the file came back and random names answer otherwise".into(),
         ))
     }
 }

@@ -37,7 +37,10 @@ pub(crate) fn wants(level: VerifyLevel, f: &av::Finding) -> bool {
 
 /// Kinds that re-inject values at the insertion point.
 fn needs_point(k: &ProofKind) -> bool {
-    !matches!(k, ProofKind::Content { .. } | ProofKind::Generic)
+    !matches!(
+        k,
+        ProofKind::Content { .. } | ProofKind::Disclosure | ProofKind::Generic
+    )
 }
 
 /// The proof `f` is re-tested with: the rule's, or a generic one. `None`
