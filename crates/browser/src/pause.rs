@@ -428,22 +428,27 @@ impl Pauser {
     }
 
     async fn go_on(&self, conn: &Connection, stop: Option<u32>) -> Result<(), String> {
-        let sessions: Vec<String> = {
+        let on: Vec<(u32, String)> = {
             let held = self.held();
             match stop {
-                Some(n) => vec![held.stopped(n)?.session.clone()],
-                None => held.stops.values().map(|s| s.session.clone()).collect(),
+                Some(n) => vec![(n, held.stopped(n)?.session.clone())],
+                None => {
+                    let all = held.stops.iter();
+                    all.map(|(n, s)| (*n, s.session.clone())).collect()
+                }
             }
         };
-        let done = all(sessions.iter().map(|session| async move {
+        let done = all(on.iter().map(|(_, session)| async move {
             overlay(conn, session, false).await;
             conn.call_in(Some(session), "Debugger.resume", json!({}), COMMAND)
                 .await
         }))
         .await;
-        for (session, r) in sessions.iter().zip(done) {
+        for ((stop, _), r) in on.iter().zip(done) {
             r.map_err(|e| format!("the page does not go on: {e}"))?;
-            self.held().go(session);
+            // This stop only: the page may have stopped again already, before
+            // the answer was read, and it would stand still unseen.
+            self.held().stops.remove(stop);
         }
         Ok(())
     }
@@ -842,6 +847,44 @@ mod tests {
         assert_eq!(h.event(&paused("p", ""), 1, 0), None);
         assert!(h.shown().stops.is_empty());
         assert_eq!(h.points.len(), 1);
+    }
+
+    /// A page that goes on may stop again before the browser's answer to
+    /// "go on" is read: that stop is kept, or nobody could end it.
+    #[tokio::test]
+    async fn a_page_that_stops_again_at_once_is_still_shown() {
+        use std::io::{BufRead, BufReader, Write};
+        for which in [Some(1), None] {
+            let pauser = std::sync::Arc::new(Pauser::default());
+            {
+                let mut h = pauser.held();
+                attached(&mut h, "p", "https://a.test/");
+                h.add(request(1, "/api", true)).unwrap();
+                h.event(&asked_for("p", "/api"), 1, 0);
+            }
+            let (from_us, to_browser) = std::io::pipe().unwrap();
+            let (from_browser, mut to_us) = std::io::pipe().unwrap();
+            let page = pauser.clone();
+            std::thread::spawn(move || {
+                for msg in BufReader::new(from_us).split(0) {
+                    let Ok(msg) = msg else { break };
+                    let v: Value = serde_json::from_slice(&msg).unwrap();
+                    if v["method"] == "Debugger.resume" {
+                        let mut h = page.held();
+                        h.event(&ev("p", "Debugger.resumed", json!({})), 1, 0);
+                        h.event(&asked_for("p", "/api"), 1, 0);
+                    }
+                    let reply = json!({ "id": v["id"], "result": {} });
+                    if write!(to_us, "{reply}\0").is_err() {
+                        break;
+                    }
+                }
+            });
+            let (conn, _events) = Connection::start(from_browser, to_browser);
+            pauser.go_on(&conn, which).await.unwrap();
+            let stops = pauser.held().shown().stops;
+            assert_eq!(stops.iter().map(|s| s.stop).collect::<Vec<_>>(), [2]);
+        }
     }
 
     #[test]
