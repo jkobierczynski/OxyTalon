@@ -1,6 +1,6 @@
 # Roadmap
 
-Last revised 2026-12-29 (release 1.0.0). First written 2026-12-05 after an outside comparison with GulpSuite, Brainproxy, Burp Suite and Caido; the phases below keep their original order, with what has been built marked *Done*.
+Last revised 2027-01-01 (release 1.1.0). First written 2026-12-05 after an outside comparison with GulpSuite, Brainproxy, Burp Suite and Caido; the phases below keep their original order, with what has been built marked *Done*.
 
 ## Position
 
@@ -132,6 +132,10 @@ Asked for along the way and built in the same way (pure crate, engine job or sta
 - **Accounts for AI agents** (1.0.0). *Done: an operating system account for an agent with a shell, set up and checked with `oxytalon accounts setup|check`, which reaches the project over MCP only and has no network except the hosts a person lists; credentials that stay with their site through macros and workflows. Open: Windows does not filter local ports.*
 - **Stored secrets** (1.0.0). *Done: secrets, session profiles and CA keys encrypted with a key in the keychain, a key file or under a passphrase; a list to forget them from; credentials hidden in exports. Open: recorded traffic, notes and Replay sessions are not encrypted.*
 - **Release security** (1.0.0). *Done: reproducible builds, an SBOM per archive, provenance checked before and after publishing, a daily check of the dependencies. Open: code signing for Windows and macOS, which is prepared but not switched on.*
+- **Live activity** (1.1.0). *Done: every call of an AI agent over MCP and the server's own log in the Logger, live, for everybody in the project, viewers included. Open: what people only read is not listed; an agent that calls the API without MCP shows only by what it changes or sends.*
+- **One server per computer** (1.1.0). *Done: agents, commands and the desktop app join the server that runs instead of starting another; several at once only when switched on.*
+- **Compatibility** (1.1.0). *Done: a promise for all of 1.x ([RELEASES.md](RELEASES.md), "Compatibility"), checked in CI against the projects, settings and interfaces of earlier releases.*
+- **Scanner accuracy** (1.1.0). *Done: measured against deliberately vulnerable applications ([SCANNER_APPS.md](SCANNER_APPS.md)); more findings confirmed with fresh values; a WAF's answer never read as the target's; template and DOM scans behind a login, and active scans that log in again ([AUTHENTICATED_SCANNING.md](AUTHENTICATED_SCANNING.md)). Open: path traversal recall, WAF handling in discovery and the smuggler.*
 
 ### Deferred
 Cargo features per built-in module (deferred 2026-12-08; the per-project switches cover engagements), HTTP/3 and QUIC, PDF or Word reports, CVSS 4.0, and Burp extension compatibility (won't do).

@@ -121,8 +121,8 @@ Each module links to its section in **[docs/FEATURES.md](docs/FEATURES.md)**, wh
 | --- | --- |
 | [**Intruder (fuzzer) & race**](docs/FEATURES.md#fuzzer-and-race-mode) | Sniper, battering ram, pitchfork, cluster bomb in attack tabs; generated payloads, per-set processors, grep payloads, recursive grep, redirects; rate-limit retries and `fuzz continue`; response clustering; last-byte and HTTP/2 single-packet races; attacks scripted in JavaScript (Turbo Intruder style). |
 | [**Dashboard & resource pools**](docs/FEATURES.md#fuzzer-and-race-mode) | Everything OxyTalon sends in one filtered list (jobs and single sends, by people and agents), findings at a glance, and named concurrency and rate budgets shared between jobs. |
-| [**Active scanner**](docs/FEATURES.md#active-scanning) | 69 rules (SQLi, XSS, SSTI, XXE, SSRF, command injection, JWT, CORS, a payload-free backslash differential rule, …) with policies, intrusive opt-in and verification of every finding. |
-| [**Templates**](docs/FEATURES.md#templates-nuclei-format) | Nuclei-format HTTP templates from directories you choose. |
+| [**Active scanner**](docs/FEATURES.md#active-scanning) | 69 rules (SQLi, XSS, SSTI, XXE, SSRF, command injection, JWT, CORS, a payload-free backslash differential rule, …) with policies, intrusive opt-in and verification of every finding; scans behind a login and logs in again mid-scan; tells a WAF's answer from the target's. [Measured accuracy](docs/SCANNER_APPS.md). |
+| [**Templates**](docs/FEATURES.md#templates-nuclei-format) | Nuclei-format HTTP templates from directories you choose, also behind a login. |
 | [**Upload scanner**](docs/FEATURES.md#upload-scanner) | What a server does with an uploaded file: served active, stored outside its folder, executed, XXE, SSRF; confirmed only by a callback. |
 | [**Request smuggling**](docs/FEATURES.md#request-smuggling) | 25 techniques: CL.TE, TE.CL, TE.TE obfuscations, CL.0, 0.CL, client-side desync, HTTP/2 downgrade. |
 | [**DOM security**](docs/FEATURES.md#dom-security) | DOM XSS, client-side open redirect, prototype pollution and postMessage handlers, confirmed in a headless browser with harmless markers. |
@@ -151,7 +151,7 @@ Each module links to its section in **[docs/FEATURES.md](docs/FEATURES.md)**, wh
 | [**Highlighter & Extractor**](docs/FEATURES.md#highlighter--extractor) | Regex rules colour History and keep the values they match. |
 | [**Notes**](docs/FEATURES.md#notes) | A notebook in folders whose notes link to requests, Replay sessions and findings, and show beside them; pasted screenshots and code snippets, Markdown export. |
 | [**Organizer**](docs/FEATURES.md#organizer-structured-investigation) | Collections, tags, notes and links for evidence; export to Markdown or JSON. |
-| [**Logger**](docs/FEATURES.md#logger-traffic-observability) | One timeline of everything the daemon did, with a trace from request to finding. |
+| [**Logger**](docs/FEATURES.md#logger-traffic-observability) | One live timeline for the whole team: everything the daemon did, every call of an AI agent and the server's own log, with a trace from request to finding. |
 | [**Project search**](docs/FEATURES.md#project-search) | One search over traffic, findings, workflows, jobs and more: lists of every comment, script, link or parameter, references to a URL, CSV export, saved searches and alerts. |
 
 ### 🤖 AI agents

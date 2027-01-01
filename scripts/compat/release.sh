@@ -7,8 +7,8 @@ set -euo pipefail
 cd "$(dirname "$0")/../.."
 
 cargo build -p oxytalon
-# First without blessing: a break must not slip into the list.
-cargo test -p oxytalon --bin oxytalon contract
+# A break with the release before still fails here: each list is compared
+# before it is written.
 OXYTALON_BLESS=1 cargo test -p oxytalon --bin oxytalon contract
 python3 scripts/compat/project.py "${CARGO_TARGET_DIR:-target}/debug/oxytalon"
 cargo test -p oxytalon-core --test all compat::

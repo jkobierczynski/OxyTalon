@@ -1,4 +1,4 @@
-# OxyTalon 1.0.0
+# OxyTalon 1.1.0
 has	errors	conflict is exit code 1
 has	errors	internal is exit code 1
 has	errors	invalid_argument is exit code 2
@@ -869,6 +869,7 @@ has	oxytalon dom scan	--no-wait (switch)
 has	oxytalon dom scan	--per-page (value)
 has	oxytalon dom scan	--quiet (value)
 has	oxytalon dom scan	--rate (value)
+has	oxytalon dom scan	--session-profile (value)
 has	oxytalon dom scan	argument 1 (value)
 has	oxytalon dom scan	argument 1 several times
 has	oxytalon dom scan	command
@@ -2090,10 +2091,12 @@ has	oxytalon logger tail	--interval-ms (value)
 has	oxytalon logger tail	--job (value)
 has	oxytalon logger tail	--kind (value)
 has	oxytalon logger tail	--kind action
+has	oxytalon logger tail	--kind call
 has	oxytalon logger tail	--kind callback
 has	oxytalon logger tail	--kind finding
 has	oxytalon logger tail	--kind job
 has	oxytalon logger tail	--kind request
+has	oxytalon logger tail	--kind server
 has	oxytalon logger tail	--kind several times
 has	oxytalon logger tail	--last (value)
 has	oxytalon logger tail	--origin (value)
@@ -2111,10 +2114,12 @@ has	oxytalon logger timeline	--identity (value)
 has	oxytalon logger timeline	--job (value)
 has	oxytalon logger timeline	--kind (value)
 has	oxytalon logger timeline	--kind action
+has	oxytalon logger timeline	--kind call
 has	oxytalon logger timeline	--kind callback
 has	oxytalon logger timeline	--kind finding
 has	oxytalon logger timeline	--kind job
 has	oxytalon logger timeline	--kind request
+has	oxytalon logger timeline	--kind server
 has	oxytalon logger timeline	--kind several times
 has	oxytalon logger timeline	--limit (value)
 has	oxytalon logger timeline	--origin (value)
@@ -3931,6 +3936,7 @@ has	oxytalon templates run	--max-requests (value)
 has	oxytalon templates run	--per-host (value)
 has	oxytalon templates run	--pool (value)
 has	oxytalon templates run	--rate (value)
+has	oxytalon templates run	--session-profile (value)
 has	oxytalon templates run	--severity (value)
 has	oxytalon templates run	--severity several times
 has	oxytalon templates run	--sitemap (switch)

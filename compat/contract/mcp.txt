@@ -1,4 +1,4 @@
-# OxyTalon 1.0.0
+# OxyTalon 1.1.0
 has	access_horizontal	.flow
 has	access_horizontal	.flow: integer
 has	access_horizontal	.similarity
@@ -647,6 +647,8 @@ has	dom_scan_start	.quiet_ms
 has	dom_scan_start	.quiet_ms: integer
 has	dom_scan_start	.rate_per_s
 has	dom_scan_start	.rate_per_s: number
+has	dom_scan_start	.session_profile
+has	dom_scan_start	.session_profile: string
 has	dom_scan_start	.urls
 has	dom_scan_start	.urls: array
 has	dom_scan_start	.urls[]: string
@@ -1895,10 +1897,12 @@ has	logger_timeline	.job_id: integer
 has	logger_timeline	.kinds
 has	logger_timeline	.kinds: array
 has	logger_timeline	.kinds[] = "action"
+has	logger_timeline	.kinds[] = "call"
 has	logger_timeline	.kinds[] = "callback"
 has	logger_timeline	.kinds[] = "finding"
 has	logger_timeline	.kinds[] = "job"
 has	logger_timeline	.kinds[] = "request"
+has	logger_timeline	.kinds[] = "server"
 has	logger_timeline	.kinds[]: string
 has	logger_timeline	.limit
 has	logger_timeline	.limit: integer
@@ -3474,6 +3478,8 @@ has	template_scan_start	.pool
 has	template_scan_start	.pool: string
 has	template_scan_start	.rate_per_s
 has	template_scan_start	.rate_per_s: number
+has	template_scan_start	.session_profile
+has	template_scan_start	.session_profile: string
 has	template_scan_start	.severities
 has	template_scan_start	.severities: array
 has	template_scan_start	.severities[] = "critical"
