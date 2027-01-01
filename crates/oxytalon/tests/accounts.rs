@@ -986,7 +986,9 @@ fn network(lab: &Lab, name: &str, a: &Value) {
 /// What a proxy on `port` says to somebody who asks for `host`.
 fn ask_proxy(port: u16, host: &str) -> Option<String> {
     use std::io::{Read, Write};
-    let mut s = std::net::TcpStream::connect(("127.0.0.1", port)).ok()?;
+    // Windows takes two seconds to say that nobody listens on a port.
+    let at = std::net::SocketAddr::from(([127, 0, 0, 1], port));
+    let mut s = std::net::TcpStream::connect_timeout(&at, Duration::from_millis(500)).ok()?;
     s.set_read_timeout(Some(Duration::from_secs(10))).unwrap();
     write!(s, "CONNECT {host} HTTP/1.1\r\nHost: {host}\r\n\r\n").unwrap();
     let mut b = [0; 256];
