@@ -1615,15 +1615,16 @@ oxytalon accounts setup oxyagent                  # makes the account, lets it i
 oxytalon accounts check oxyagent                  # tries, as that account, what it must not be able to do
 oxytalon accounts delete oxyagent                 # removes what setup made; its home directory stays
 oxytalon accounts hosts oxyagent --add api.example.com   # what it may reach: its model, a package registry
+oxytalon accounts hosts oxyagent --limit api.example.com=50M   # the most it may send there in a day
 
 oxytalon accounts allow oxyagent --name sandbox   # prints the address for the agent's MCP configuration
 oxytalon accounts list
 oxytalon accounts rm oxyagent                     # ends its connections too
 ```
 
-Setup also closes that account's network with the system's own firewall (nftables, pf or Windows Firewall; `--open-network` leaves it open). What the agent needs is reached through the project's entrance, to the hosts on its list only, by programs started with `oxytalon agent-run ADDRESS -- PROGRAM`. The list starts empty and is not the scope: targets are reached over MCP. The network stays closed after a restart (systemd, OpenRC, runit and `init.d` on Linux) and when something else throws the rules away, connections inside the computer included, and `agent-run` ends the agent when its network opens. Accounts that can become administrator are refused as agents.
+Setup also closes that account's network with the system's own firewall (nftables, pf or Windows Firewall; `--open-network` leaves it open). What the agent needs is reached through the project's entrance, to the hosts on its list only, by programs started with `oxytalon agent-run ADDRESS -- PROGRAM`. The list starts empty and is not the scope: targets are reached over MCP. A TLS connection that asks for another name than the listed host it was let through for is ended before anything leaves, what is sent is counted per host and day, and a host can have a daily limit. An allowed host can still receive data up to that limit. The network stays closed after a restart (systemd, OpenRC, runit and `init.d` on Linux) and when something else throws the rules away, connections inside the computer included, and `agent-run` ends the agent when its network opens. Accounts that can become administrator are refused as agents.
 
-In the desktop app, the Project view has the same list under **Accounts for AI agents**: allow and remove accounts, edit their hosts, and copy the start command and the MCP configuration. `setup`, `check` and `delete` are for the terminal.
+In the desktop app, the Project view has the same list under **Accounts for AI agents**: allow and remove accounts, edit their hosts and daily limits, and copy the start command and the MCP configuration. `setup`, `check` and `delete` are for the terminal.
 
 That account then gets one entrance to this project, which speaks MCP and nothing else. The operating system tells the daemon which account calls, so what the agent says about itself does not count, and it holds no key or password that could leak. For an agent in a container or on another computer there is the SSH key limited to the MCP server.
 

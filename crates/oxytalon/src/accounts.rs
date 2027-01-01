@@ -68,6 +68,10 @@ pub(crate) enum AccountsCmd {
         add: Vec<String>,
         #[arg(long, value_name = "HOST")]
         remove: Vec<String>,
+        /// The most its programs may send to a listed host in a day (UTC):
+        /// `HOST=20M` (K, M or G; `HOST=none` takes the limit off).
+        #[arg(long, value_name = "HOST=SIZE", value_parser = host_limit)]
+        limit: Vec<(String, u64)>,
     },
     /// Shut out an account that `accounts setup` made, end what it runs and
     /// remove it from this machine. Its home directory stays.
@@ -206,6 +210,42 @@ fn url_of(a: &pb::Account, server: Option<&RemoteUrl>) -> Option<String> {
     RemoteUrl::to_entrance(&a.account, &a.address, server)
 }
 
+fn host_limit(text: &str) -> Result<(String, u64), String> {
+    let bad = || format!("{text:?}: give HOST=SIZE, such as api.example.com=20M");
+    let (host, size) = text.rsplit_once('=').ok_or_else(bad)?;
+    let size = size.trim().to_ascii_uppercase();
+    if size == "NONE" {
+        return Ok((host.trim().into(), 0));
+    }
+    let digits = size.trim_end_matches(|c: char| !c.is_ascii_digit());
+    let unit = match &size[digits.len()..] {
+        "" | "B" => 1,
+        "K" | "KB" => 1 << 10,
+        "M" | "MB" => 1 << 20,
+        "G" | "GB" => 1 << 30,
+        _ => return Err(bad()),
+    };
+    let n: u64 = digits.parse().map_err(|_| bad())?;
+    match n.checked_mul(unit) {
+        Some(n) if n > 0 => Ok((host.trim().into(), n)),
+        _ => Err(bad()),
+    }
+}
+
+/// What was sent to a listed host, with its limit.
+fn sent(u: &pb::HostUse) -> String {
+    let size = |n: u64| match n {
+        0..1024 => format!("{n} bytes"),
+        1024..1_048_576 => format!("{} KB", n / 1024),
+        _ => format!("{:.1} MB", n as f64 / 1_048_576.0),
+    };
+    let most = match u.limit_per_day {
+        0 => "no limit".to_string(),
+        n => format!("at most {} a day", size(n)),
+    };
+    format!("\n  {}: {} sent today, {most}", u.host, size(u.sent_today))
+}
+
 fn hosts_line(a: &pb::Account) -> String {
     if a.hosts.is_empty() {
         format!(
@@ -214,7 +254,8 @@ fn hosts_line(a: &pb::Account) -> String {
             a.account, a.account
         )
     } else {
-        format!("{} may reach {}", a.account, a.hosts.join(", "))
+        let each: String = a.host_use.iter().map(sent).collect();
+        format!("{} may reach {}{each}", a.account, a.hosts.join(", "))
     }
 }
 
@@ -227,6 +268,13 @@ fn to_json(a: &pb::Account) -> Value {
         "person": (!a.person.is_empty()).then_some(&a.person),
         "address": a.address,
         "hosts": a.hosts,
+        "host_use": (a.host_use.iter())
+            .map(|u| json!({
+                "host": u.host,
+                "sent_today": u.sent_today,
+                "limit_per_day": (u.limit_per_day > 0).then_some(u.limit_per_day),
+            }))
+            .collect::<Vec<_>>(),
         "connections": a.connections,
         "problem": (!a.problem.is_empty()).then_some(&a.problem),
     })
@@ -308,12 +356,14 @@ async fn change_hosts(
     account: &str,
     add: Vec<String>,
     remove: Vec<String>,
+    limits: Vec<(String, u64)>,
 ) -> Result<pb::Account, Error> {
     let r = c
         .change_account_hosts(pb::ChangeAccountHostsRequest {
             account: account.into(),
             add,
             remove,
+            limits: limits.into_iter().collect(),
         })
         .await;
     Ok(r.map_err(st)?.into_inner())
@@ -489,7 +539,7 @@ pub(crate) async fn accounts(
                 .map_err(st)?
                 .into_inner();
             if !host.is_empty() {
-                a = change_hosts(c, &a.id, host, Vec::new()).await?;
+                a = change_hosts(c, &a.id, host, Vec::new(), Vec::new()).await?;
             }
             if run::PASSWORD_TO_RUN && password.is_none() {
                 password = Some(how.password.get(ACCOUNT_PASSWORD)?);
@@ -590,9 +640,10 @@ pub(crate) async fn accounts(
             account,
             add,
             remove,
+            limit,
         } => {
             let c = &mut client().await?;
-            let a = if add.is_empty() && remove.is_empty() {
+            let a = if add.is_empty() && remove.is_empty() && limit.is_empty() {
                 let mut all = listed(c).await?.into_iter();
                 all.find(|a| a.account == account || a.id == account)
                     .ok_or_else(|| {
@@ -602,7 +653,7 @@ pub(crate) async fn accounts(
                         )
                     })?
             } else {
-                change_hosts(c, &account, add, remove).await?
+                change_hosts(c, &account, add, remove, limit).await?
             };
             out.ok(&to_json(&a), || hosts_line(&a));
         }
@@ -698,6 +749,24 @@ pub(crate) async fn accounts(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_limit_is_read_with_its_unit() {
+        let ok = |t: &str| super::host_limit(t).unwrap();
+        assert_eq!(ok("a.test=20M"), ("a.test".into(), 20 << 20));
+        assert_eq!(ok("a.test:8443=5kb").1, 5 << 10);
+        assert_eq!(ok("a.test=none").1, 0);
+        for bad in [
+            "a.test",
+            "a.test=",
+            "a.test=0",
+            "a.test=5T",
+            "a.test=-1",
+            "a.test=99999999999G",
+        ] {
+            assert!(super::host_limit(bad).is_err(), "{bad}");
+        }
+    }
+
     #[test]
     fn a_windows_address_survives_the_configuration() {
         let address = r"\\.\pipe\oxytalon-account-S-1-5-21-1-ab";

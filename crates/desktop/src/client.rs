@@ -277,6 +277,8 @@ pub enum AccountCall {
         account: String,
         add: Vec<String>,
         remove: Vec<String>,
+        /// Bytes a day; 0 takes a limit off.
+        limits: std::collections::HashMap<String, u64>,
     },
 }
 
@@ -2623,11 +2625,13 @@ impl Backend {
                     account,
                     add,
                     remove,
+                    limits,
                 } => {
                     let r = pb::ChangeAccountHostsRequest {
                         account,
                         add,
                         remove,
+                        limits,
                     };
                     c.change_account_hosts(r).await?
                 }

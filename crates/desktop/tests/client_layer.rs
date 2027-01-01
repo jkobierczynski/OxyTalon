@@ -4196,10 +4196,20 @@ fn agent_accounts_through_the_client_layer() {
         account: a.id.clone(),
         add: add.iter().map(ToString::to_string).collect(),
         remove: remove.iter().map(ToString::to_string).collect(),
+        limits: Default::default(),
     };
     assert!(change(hosts(&["*"], &[])).is_err());
     change(hosts(&["api.example.com"], &[])).unwrap();
     assert_eq!(list()[0].hosts, ["api.example.com:443"]);
+    change(AccountCall::Hosts {
+        account: a.id.clone(),
+        add: Vec::new(),
+        remove: Vec::new(),
+        limits: [("api.example.com".to_string(), 1 << 20)].into(),
+    })
+    .unwrap();
+    let u = list()[0].host_use[0].clone();
+    assert_eq!((u.sent_today, u.limit_per_day), (0, 1 << 20));
     change(hosts(&[], &["api.example.com:443"])).unwrap();
     assert!(list()[0].hosts.is_empty());
 

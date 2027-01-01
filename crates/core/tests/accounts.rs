@@ -100,6 +100,27 @@ async fn only_a_person_says_which_hosts_an_account_reaches() {
     assert!(a.may_reach("a.test", 443));
     assert!(!a.may_reach("a.test", 22) && !a.may_reach("b.test", 443));
 
+    // A limit is for what is listed, and goes with it.
+    let limit = |who: &Origin, h: &str, n: u64| {
+        e.change_hosts_and_limits(who, OTHER, &[], &[], &[(h.to_string(), n)].into())
+    };
+    assert_eq!(
+        limit(&agent, "a.test", 0).unwrap_err().code,
+        ErrorCode::PermissionDenied
+    );
+    assert_eq!(
+        limit(&me(), "b.test", 5).unwrap_err().code,
+        ErrorCode::NotFound
+    );
+    assert_eq!(limit(&me(), "A.test", 5).unwrap().limits["a.test:443"], 5);
+    assert!(limit(&me(), "a.test", 0).unwrap().limits.is_empty());
+    limit(&me(), "a.test", 7).unwrap();
+    let again = e.allow_account(&me(), OTHER, Role::Agent, "").unwrap();
+    assert_eq!(again.limits.len(), 1);
+    let without = e.change_account_hosts(&me(), OTHER, &[], &one("a.test"));
+    assert!(without.unwrap().limits.is_empty());
+    change(&me(), "a.test").unwrap();
+
     // Allowing it again under another name keeps them; shutting it out does
     // not leave them for the next one.
     let a = e.allow_account(&me(), OTHER, Role::Agent, "box").unwrap();
@@ -112,7 +133,7 @@ async fn only_a_person_says_which_hosts_an_account_reaches() {
 
     let log = Store::open(&p).unwrap().audit_entries(100).unwrap();
     let said = log.iter().filter(|l| l.action == "access.account.hosts");
-    assert_eq!(said.count(), 1);
+    assert_eq!(said.count(), 6);
 }
 
 #[tokio::test]
