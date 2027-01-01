@@ -1618,13 +1618,22 @@ impl Engine {
                 (spec.flows.len() as u64).saturating_mul(per_flow)
             }
             Action::HorizontalScan(spec) => {
-                // One baseline plus one replay per candidate id; ids are only
-                // known once the scan runs, so estimate per source flow.
-                1 + spec
-                    .swaps
-                    .iter()
-                    .map(|s| s.source_flows.len() as u64)
-                    .sum::<u64>()
+                // One baseline plus one replay per candidate id in each slot,
+                // counted exactly as the scan picks them, times each swap
+                // profile's before-macro steps (re-run on every send, since the
+                // scan opens the session afresh each time).
+                let mut total = 1u64;
+                for (profile, cands) in self.horizontal_candidates(spec)? {
+                    let macro_extra = if profile == crate::access::UNAUTHENTICATED {
+                        0
+                    } else {
+                        self.session_config(&profile)
+                            .map(|(_, c)| race_extra(&c))
+                            .unwrap_or(0)
+                    };
+                    total = total.saturating_add(cands.saturating_mul(1 + macro_extra));
+                }
+                total
             }
             Action::VerticalScan(spec) => {
                 // One baseline, the route as each identity, and the verb swaps.
