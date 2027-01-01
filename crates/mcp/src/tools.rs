@@ -1914,6 +1914,8 @@ async fn status(ctx: &Ctx) -> R {
             "holder": k.holder,
             "place": k.place,
             "problem": k.problem,
+            "whole_project_encrypted": k.encrypted,
+            "cipher": k.cipher,
             "a_person_can_unlock_it": k.can_ask || k.needs_passphrase,
         })),
         "agent": {

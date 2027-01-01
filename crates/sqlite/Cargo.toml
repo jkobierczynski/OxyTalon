@@ -1,0 +1,31 @@
+[package]
+name = "oxytalon-sqlite"
+description = "rusqlite on SQLite3 Multiple Ciphers: SQLite that can encrypt a whole database"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+links = "oxytalon-sqlite"
+
+[lib]
+doctest = false
+
+[dependencies]
+# `in_gecko` is libsqlite3-sys' switch for "the SQLite library comes from
+# elsewhere": it links nothing itself. Elsewhere is build.rs here.
+libsqlite3-sys = { version = "0.40", features = ["in_gecko"] }
+# Not `bundled`, or there would be two SQLites. `modern_sqlite`: the bindings
+# of the same SQLite version as the one built here (a test compares them).
+rusqlite = { version = "0.43", features = ["functions", "modern_sqlite"] }
+
+[dev-dependencies]
+tempfile.workspace = true
+
+[build-dependencies]
+cc = "1"
+# Exactly: a new version is a new file format's author, and a new SQLite.
+sqlite3mc-src = "=208.0.0"
+
+[lints]
+workspace = true

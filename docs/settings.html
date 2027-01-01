@@ -243,10 +243,22 @@ oxytalon secrets rotate-key              <span class="c"># a new key; everything
 <p>The desktop app has the same under <strong>Stored secrets</strong> in the Project view. All of it is for people; an agent can only read the names.</p>
 <ul>
 <li><strong>Back up what opens them.</strong> Keep a copy of the key file apart from your projects. A key in the keychain can't be copied: put the project under a passphrase before you back it up or move it. Nobody can bring back a forgotten passphrase.</li>
-<li><strong>Without its key</strong> a project still opens, but what needs a secret is refused with the reason, and nothing is stored unencrypted instead. If the key is gone for good, <code>secrets forget --all --yes</code> clears the way for new secrets.</li>
+<li><strong>Without its key</strong> a project still opens (an encrypted one does not), but what needs a secret is refused with the reason, and nothing is stored unencrypted instead. If the key is gone for good, <code>secrets forget --all --yes</code> clears the way for new secrets.</li>
 <li><strong>To another computer:</strong> <code>secrets key passphrase</code>, <code>oxytalon stop</code>, copy the directory, and there <code>secrets unlock</code>, then <code>secrets key keychain</code> or <code>key-file</code>.</li>
-<li><strong>Not encrypted:</strong> recorded traffic, notes and Replay sessions. Programs of your own account can read the key file or ask the keychain as you can.</li>
+<li><strong>Not encrypted</strong>, unless <a href="#encrypted">the whole project is</a>: recorded traffic, notes and Replay sessions. Programs of your own account can read the key file or ask the keychain as you can.</li>
 <li><strong>Older projects</strong> are moved when 1.0.0 first opens them, and an older OxyTalon can't open them afterwards. Backups made before still hold the secrets as they were.</li>
+</ul>
+<h3 id="encrypted">Encrypted projects</h3>
+<p>A new project can be encrypted as a whole: traffic, notes, Replay sessions, findings, settings, the search index and the audit log.</p>
+<pre>oxytalon init --encrypt                     <span class="c"># everything the new project stores</span>
+oxytalon init --encrypt --cipher aegis-256  <span class="c"># faster on processors with AES instructions, much slower on those without</span>
+oxytalon status                             <span class="c"># whether the project is encrypted, and where its key is</span></pre>
+<ul>
+<li><strong>If you lose the key, the project is gone.</strong> The project's key is encrypted with the one in your keychain or key file, so back that up. A recovery key does not exist yet, and neither do encrypting an existing project or putting an encrypted one under a passphrase.</li>
+<li><strong>Without its key it does not open</strong>, and a locked keychain has to be unlocked first. Nothing is changed or made anew.</li>
+<li><strong>Copy the whole directory</strong> with the daemon stopped: <code>project.db</code> holds the encrypted key, <code>data.db</code> and <code>blobs/</code> the data.</li>
+<li><strong>OxyTalon 1.1.0 and older refuse it.</strong></li>
+<li><strong>Still visible:</strong> the sizes and dates of the files, and the daemon's log <code>run/daemon.log</code>, which names hosts but has no traffic.</li>
 </ul>
 <p>More detail is in <a href="https://github.com/jkobierczynski/OxyTalon/blob/main/docs/FEATURES.md#stored-secrets">docs/FEATURES.md</a>.</p>
 

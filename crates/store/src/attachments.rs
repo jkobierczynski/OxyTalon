@@ -10,7 +10,6 @@ use oxytalon_model::{Error, ErrorCode, Origin};
 use rusqlite::{OptionalExtension, params};
 use serde::Serialize;
 
-use crate::blob::BlobStore;
 use crate::{Store, db_err, now_ms};
 
 pub(crate) const MIGRATION: &str = r#"
@@ -115,7 +114,7 @@ impl Store {
             )));
         }
         let caption: String = a.caption.trim().chars().take(MAX_CAPTION).collect();
-        let hash = BlobStore::new(&self.dir).put(a.bytes)?;
+        let hash = self.blobs().put(a.bytes)?;
         let tx = self.conn.transaction().map_err(db_err)?;
         let exists: Option<i64> = tx
             .query_row(
@@ -195,7 +194,7 @@ impl Store {
             .ok_or_else(|| {
                 Error::new(ErrorCode::NotFound, format!("no attachment with id {id}"))
             })?;
-        let bytes = BlobStore::new(&self.dir).get(&att.blob_hash)?;
+        let bytes = self.blobs().get(&att.blob_hash)?;
         Ok((att, bytes))
     }
 

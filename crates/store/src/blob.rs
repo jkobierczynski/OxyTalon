@@ -6,18 +6,36 @@
 //! file in the same directory and are renamed into place, so a reader never
 //! sees half a blob. Identical bodies are stored once. Every read recomputes
 //! the digest: a missing or corrupt blob is an error, never a panic.
+//!
+//! In an encrypted project the file's name is not the digest, which would
+//! tell who has the same body that it is here, but a [`BlobCipher`]'s; the
+//! file holds the same LZ4 frame, encrypted. Only its length still shows.
 
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use oxytalon_model::Error;
 use sha2::{Digest, Sha256};
 
 pub const BLOB_DIR: &str = "blobs";
 
-#[derive(Debug, Clone)]
+/// Encrypts the blobs of a project. This crate has no cryptography of its
+/// own: the engine gives it one ([`crate::Access`]).
+pub trait BlobCipher: Send + Sync {
+    /// The name of the blob with this digest: 64 hex digits, the same ones
+    /// each time.
+    fn name(&self, digest: &str) -> String;
+    /// `name` is authenticated with the bytes, so that a file put in the
+    /// place of another one does not open.
+    fn seal(&self, name: &str, bytes: &[u8]) -> Result<Vec<u8>, Error>;
+    fn open(&self, name: &str, sealed: &[u8]) -> Result<Vec<u8>, Error>;
+}
+
+#[derive(Clone)]
 pub struct BlobStore {
     root: PathBuf,
+    cipher: Option<Arc<dyn BlobCipher>>,
 }
 
 /// Hex SHA-256 of `bytes`: the name a blob is stored under.
@@ -34,17 +52,34 @@ impl BlobStore {
     pub fn new(project: &Path) -> Self {
         Self {
             root: project.join(BLOB_DIR),
+            cipher: None,
         }
     }
 
-    fn path(&self, hash: &str) -> PathBuf {
-        self.root.join(&hash[..2]).join(hash)
+    /// The blob store of an encrypted project.
+    pub fn encrypted(project: &Path, cipher: Arc<dyn BlobCipher>) -> Self {
+        Self {
+            cipher: Some(cipher),
+            ..Self::new(project)
+        }
+    }
+
+    fn name(&self, hash: &str) -> String {
+        match &self.cipher {
+            Some(c) => c.name(hash),
+            None => hash.to_string(),
+        }
+    }
+
+    fn path(&self, name: &str) -> PathBuf {
+        self.root.join(&name[..2]).join(name)
     }
 
     /// Store `bytes` and return their digest. A blob that already exists is not rewritten.
     pub fn put(&self, bytes: &[u8]) -> Result<String, Error> {
         let hash = digest(bytes);
-        let path = self.path(&hash);
+        let name = self.name(&hash);
+        let path = self.path(&name);
         if path.exists() {
             return Ok(hash);
         }
@@ -52,17 +87,20 @@ impl BlobStore {
         let io =
             |what: &str, e: std::io::Error| Error::internal(format!("blob store: {what}: {e}"));
         std::fs::create_dir_all(dir).map_err(|e| io(&dir.display().to_string(), e))?;
-        let tmp = tempfile::Builder::new()
+        let mut enc = lz4_flex::frame::FrameEncoder::new(Vec::new());
+        enc.write_all(bytes).map_err(|e| io("compress", e))?;
+        let mut stored = enc
+            .finish()
+            .map_err(|e| Error::internal(format!("blob store: compress: {e}")))?;
+        // Encrypted before any of it is in a file, the temporary one too.
+        if let Some(c) = &self.cipher {
+            stored = c.seal(&name, &stored)?;
+        }
+        let mut tmp = tempfile::Builder::new()
             .prefix(".tmp-")
             .tempfile_in(dir)
             .map_err(|e| io("temporary file", e))?;
-        let mut enc = lz4_flex::frame::FrameEncoder::new(std::io::BufWriter::new(tmp));
-        enc.write_all(bytes).map_err(|e| io("write", e))?;
-        let tmp = enc
-            .finish()
-            .map_err(|e| Error::internal(format!("blob store: compress: {e}")))?
-            .into_inner()
-            .map_err(|e| io("write", e.into_error()))?;
+        tmp.write_all(&stored).map_err(|e| io("write", e))?;
         tmp.as_file().sync_data().map_err(|e| io("sync", e))?;
         // Content-addressed: if another writer won the race, its file has the
         // same bytes. Windows cannot replace a file that is open (a reader, or
@@ -81,14 +119,17 @@ impl BlobStore {
                 "blob store: invalid blob name {hash:?}"
             )));
         }
-        let path = self.path(hash);
-        let file = std::fs::File::open(&path).map_err(|e| {
+        let name = self.name(hash);
+        let mut stored = std::fs::read(self.path(&name)).map_err(|e| {
             Error::internal(format!(
                 "blob store: blob {hash} is missing or unreadable: {e}"
             ))
         })?;
+        if let Some(c) = &self.cipher {
+            stored = c.open(&name, &stored)?;
+        }
         let mut out = Vec::new();
-        lz4_flex::frame::FrameDecoder::new(std::io::BufReader::new(file))
+        lz4_flex::frame::FrameDecoder::new(&stored[..])
             .read_to_end(&mut out)
             .map_err(|e| Error::internal(format!("blob store: blob {hash} is corrupt: {e}")))?;
         if digest(&out) != hash {
@@ -101,7 +142,7 @@ impl BlobStore {
 
     #[cfg(test)]
     pub(crate) fn file(&self, hash: &str) -> PathBuf {
-        self.path(hash)
+        self.path(&self.name(hash))
     }
 }
 

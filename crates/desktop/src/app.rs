@@ -411,6 +411,8 @@ pub enum Open {
 }
 
 pub struct App {
+    /// Encrypt a project that is made from here as a whole.
+    encrypt_new: Option<&'static str>,
     appearance: appearance::AppearanceUi,
     /// The keys in use, and the window that changes them.
     keymap: crate::keymap::Keymap,
@@ -703,6 +705,7 @@ impl App {
             title_bar: Default::default(),
             title: String::new(),
             other_server: None,
+            encrypt_new: None,
             backend,
             config,
             config_path,
@@ -2677,6 +2680,21 @@ impl App {
                     ConnState::Failed(_) if self.other_server.is_some() => {}
                     ConnState::Failed(e) => {
                         ui.label(RichText::new(e.to_string()).color(RED));
+                        let can_make = e.code == "not_found"
+                            && !e.message.contains("remote binary")
+                            && self.project.as_ref().is_some_and(|p| {
+                                p.local_project().is_some() || p.can_start()
+                            });
+                        if can_make {
+                            secrets::cipher_choice(ui, &mut self.encrypt_new).on_hover_text(
+                                "Encrypt everything the new project stores: traffic, notes, \
+                                 Replay sessions. The key goes into the keychain of the computer \
+                                 that holds the project, or into a file of yours there. Without \
+                                 that key nobody can open the project. AEGIS is faster on a \
+                                 processor with AES instructions, as nearly every PC and Mac \
+                                 has, and much slower on one without.",
+                            );
+                        }
                         if e.code == "not_found"
                             && let Some(p) = self
                                 .project
@@ -2688,7 +2706,7 @@ impl App {
                                 .on_hover_text("Runs `oxytalon init` in this directory")
                                 .clicked()
                         {
-                            self.backend.init_project(p);
+                            self.backend.init_project(p, self.encrypt_new);
                         }
                         if e.code == "not_found"
                             && !e.message.contains("remote binary")
@@ -2701,7 +2719,7 @@ impl App {
                                 .on_hover_text("Runs `oxytalon init` on the remote host over ssh")
                                 .clicked()
                         {
-                            self.backend.init_remote(ep);
+                            self.backend.init_remote(ep, self.encrypt_new);
                         }
                         if ui.button("Retry").clicked()
                             && let Some(p) = self.project.clone()

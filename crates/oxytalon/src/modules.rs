@@ -56,9 +56,42 @@ pub(crate) struct InitModules {
     /// (`oxytalon proxy defaults`) into this one.
     #[arg(long)]
     pub(crate) no_defaults: bool,
+    /// Encrypt the whole project: traffic, notes, Replay sessions and
+    /// everything else it stores. The key is kept in the system's keychain,
+    /// or in a file of your own where there is none; without it nobody opens
+    /// the project, you included.
+    #[arg(long)]
+    encrypt: bool,
+    /// What the database is encrypted with. `aegis-256` is faster on a
+    /// processor with AES instructions, as nearly every PC and Mac has, and
+    /// much slower on one without.
+    #[arg(
+        long,
+        value_enum,
+        requires = "encrypt",
+        default_value = "chacha20-poly1305"
+    )]
+    cipher: CipherArg,
+}
+
+#[derive(Debug, Clone, Copy, Default, clap::ValueEnum)]
+enum CipherArg {
+    #[default]
+    #[value(name = "chacha20-poly1305", alias = "chacha20")]
+    ChaCha20,
+    #[value(name = "aegis-256", alias = "aegis")]
+    Aegis,
 }
 
 impl InitModules {
+    /// With what the whole project is to be encrypted, if at all.
+    pub(crate) fn cipher(&self) -> Option<oxytalon_core::Cipher> {
+        self.encrypt.then_some(match self.cipher {
+            CipherArg::ChaCha20 => oxytalon_core::Cipher::ChaCha20,
+            CipherArg::Aegis => oxytalon_core::Cipher::Aegis,
+        })
+    }
+
     pub(crate) fn is_default(&self) -> bool {
         !self.all_modules && self.enable.is_empty() && self.disable.is_empty()
     }

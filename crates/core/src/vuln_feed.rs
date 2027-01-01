@@ -27,7 +27,7 @@ use std::time::Duration;
 use oxytalon_market::feed::{self, Feed, FeedFile, INDEX_FILE, MAX_INDEX};
 use oxytalon_market::{PublicKey, sha256_hex};
 use oxytalon_model::{Error, ErrorCode, Origin};
-use oxytalon_store::{FlowReader, now_ms};
+use oxytalon_store::now_ms;
 use oxytalon_vuln::conditions::{self, ConditionRules};
 use oxytalon_vuln::data::{self, Data};
 use oxytalon_vuln::fingerprint::Fingerprints;
@@ -784,8 +784,8 @@ impl Engine {
 
     async fn compare_components_again(self: &Arc<Self>) -> Result<usize, Error> {
         let weak = Arc::downgrade(self);
-        let project = self.project.clone();
-        tokio::task::spawn_blocking(move || rematch_components(&weak, &FlowReader::open(&project)?))
+        let reader = self.store().flow_reader()?;
+        tokio::task::spawn_blocking(move || rematch_components(&weak, &reader))
             .await
             .map_err(|e| Error::internal(e.to_string()))?
     }

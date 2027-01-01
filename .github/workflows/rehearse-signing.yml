@@ -57,6 +57,9 @@ jobs:
           mkdir signed
           scripts/release/rehearsal-certificate.sh "$SIGNER" "$PASSWORD" "$WINDOWS_SIGN_KEYSTORE" signed/rehearsal.cer
           archive="oxytalon-$VERSION-windows-x86_64.zip"
+          # A release is signed from its own commit, and this is a later one.
+          top="oxytalon-$VERSION-windows-x86_64"
+          unzip -oqj "built/$archive" "$top/NOTICE" "$top/LICENSE-*" -d .
           scripts/release/sign-windows.sh "$VERSION" "built/$archive" signed
           python3 scripts/release/programs.py same "built/$archive" "signed/$archive"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -110,6 +113,9 @@ jobs:
           tag=$(gh api "repos/$GITHUB_REPOSITORY/releases/latest" --jq .tag_name)
           VERSION=${tag#v} archive="oxytalon-${tag#v}-$PLATFORM.tar.gz"
           gh release download "$tag" --repo "$GITHUB_REPOSITORY" --dir built --pattern "$archive"
+          # A release is signed from its own commit, and this is a later one.
+          top="oxytalon-$VERSION-$PLATFORM"
+          tar -xzf "built/$archive" --strip-components 1 "$top/NOTICE" "$top/LICENSE-MIT" "$top/LICENSE-APACHE"
           scripts/release/rehearsal-certificate.sh "$SIGNER" "$PASSWORD" "$RUNNER_TEMP/r.p12" "$RUNNER_TEMP/r.cer"
           sudo security add-trusted-cert -d -r trustRoot -p codeSign \
             -k /Library/Keychains/System.keychain "$RUNNER_TEMP/r.cer"

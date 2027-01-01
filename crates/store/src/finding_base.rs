@@ -6,7 +6,6 @@
 use oxytalon_model::Error;
 use rusqlite::{OptionalExtension, params};
 
-use crate::blob::BlobStore;
 use crate::{Store, db_err, now_ms};
 
 pub(crate) const MIGRATION: &str = r#"
@@ -31,7 +30,7 @@ impl Store {
     /// the findings that start from it.
     pub fn keep_finding_base(&self, request: &[u8], strength: &str) -> Result<FindingBase, Error> {
         Ok(FindingBase {
-            request_hash: BlobStore::new(&self.dir).put(request)?,
+            request_hash: self.blobs().put(request)?,
             strength: strength.to_string(),
         })
     }
@@ -68,7 +67,8 @@ impl Store {
             return Ok(None);
         };
         // Without its blob a base is of no use, but the finding still is.
-        Ok(BlobStore::new(&self.dir)
+        Ok(self
+            .blobs()
             .get(&hash)
             .ok()
             .map(|request| (request, strength)))

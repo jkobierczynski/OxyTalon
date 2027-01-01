@@ -2798,11 +2798,15 @@ impl Backend {
     }
 
     /// Run `oxytalon init` in `project` (off the UI thread).
-    pub fn init_project(&self, project: PathBuf) {
+    pub fn init_project(&self, project: PathBuf, encrypt: Option<&'static str>) {
+        let mut args = vec!["init"];
+        if let Some(cipher) = encrypt {
+            args.extend(["--encrypt", "--cipher", cipher]);
+        }
         let (tx, wake) = self.sender();
         self.rt.spawn(async move {
             let p = project.clone();
-            let r = tokio::task::spawn_blocking(move || crate::daemon::run_cli(&p, &["init"]))
+            let r = tokio::task::spawn_blocking(move || crate::daemon::run_cli(&p, &args))
                 .await
                 .map_err(|e| ApiError::local(e.to_string()))
                 .and_then(|r| r);
@@ -2815,11 +2819,11 @@ impl Backend {
     }
 
     /// Run `oxytalon init` on a remote endpoint's host, over ssh.
-    pub fn init_remote(&self, endpoint: Endpoint) {
+    pub fn init_remote(&self, endpoint: Endpoint, encrypt: Option<&'static str>) {
         let (tx, wake) = self.sender();
         self.rt.spawn(async move {
             let r = match endpoint.remote_project() {
-                Some(r) => r.init().await.map(|_| ()).map_err(ApiError::from),
+                Some(r) => r.init(encrypt).await.map(|_| ()).map_err(ApiError::from),
                 None => Err(ApiError::local("not a remote project")),
             };
             let _ = tx.send(match r {

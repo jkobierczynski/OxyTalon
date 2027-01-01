@@ -42,6 +42,7 @@ mod decoding;
 mod defaults;
 mod discover;
 mod dom_scan;
+mod encrypted;
 mod ext_commands;
 mod ext_hooks;
 mod ext_install;

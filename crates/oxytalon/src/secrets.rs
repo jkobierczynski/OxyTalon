@@ -64,7 +64,8 @@ fn text<'a>(v: &'a Value, key: &str) -> &'a str {
     v[key].as_str().unwrap_or_default()
 }
 
-fn key_place(holder: &str, place: &str) -> String {
+/// Where a key is, in words that go after "the key is".
+pub(crate) fn key_place(holder: &str, place: &str) -> String {
     match holder {
         "key-file" => format!("in the file {place}"),
         "passphrase" => "under a passphrase".into(),
@@ -81,12 +82,19 @@ fn key_of(v: &Value) -> pb::KeyStatus {
         problem: text(v, "problem").into(),
         can_ask: v["can_ask"] == true,
         needs_passphrase: v["needs_passphrase"] == true,
+        encrypted: v["encrypted"] == true,
+        cipher: text(v, "cipher").into(),
     }
 }
 
 /// One line on the key that stored secrets are encrypted with.
 pub(crate) fn key_line(k: &pb::KeyStatus) -> String {
     let state = match k.state.as_str() {
+        "open" if k.encrypted => format!(
+            "encrypted with the whole project ({}), key {}",
+            k.cipher,
+            key_place(&k.holder, &k.place)
+        ),
         "open" => format!("encrypted, key {}", key_place(&k.holder, &k.place)),
         "unused" => format!(
             "none yet; the key would be {}",
@@ -101,6 +109,24 @@ pub(crate) fn key_line(k: &pb::KeyStatus) -> String {
     } else {
         format!("{state}\n            {}", k.problem)
     }
+}
+
+pub(crate) const SLOW_CIPHER: &str = "This computer's processor has no AES instructions: aegis-256 is much slower on it than chacha20-poly1305.";
+
+/// What `init --encrypt` says about the key it made; nothing without one.
+pub(crate) fn new_key_note(key: &Value) -> String {
+    if key["encrypted"] != true {
+        return String::new();
+    }
+    let note = text(key, "note");
+    format!(
+        "\nThe project is encrypted ({}). Its key is {}.\n\
+         Without that key nobody can open the project, and there is no other way in: keep a\n\
+         backup of the key apart from the project.{}{note}",
+        text(key, "cipher"),
+        key_place(text(key, "holder"), text(key, "place")),
+        if note.is_empty() { "" } else { "\n" },
+    )
 }
 
 fn human_list(list: &[Value]) -> String {

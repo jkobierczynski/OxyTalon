@@ -11,7 +11,7 @@ use oxytalon_model::scope::SystemScope;
 use oxytalon_model::{Error, ErrorCode, Origin, Scope, ScopeLayers};
 use oxytalon_net::{Connector, Resolution, Resolver};
 use oxytalon_store::{AuditEntry, Engagement, FlowReader, Store, now_ms};
-pub use oxytalon_store::{FlowRecord, FlowSummary, Query, StoredMessage};
+pub use oxytalon_store::{Cipher, FlowRecord, FlowSummary, Query, StoredMessage};
 use serde::Serialize;
 use tokio::sync::{broadcast, watch};
 
@@ -38,6 +38,7 @@ pub mod compare;
 pub mod connection;
 pub mod console;
 pub mod crawl;
+mod data_key;
 pub mod defaults;
 pub mod discover;
 pub mod dom_leads;
@@ -188,6 +189,30 @@ pub fn init_project(
     choice: &modules::ModuleChoice,
     use_defaults: bool,
 ) -> Result<(PathBuf, Option<defaults::Applied>), Error> {
+    create_with(dir, choice, use_defaults, None).map(|(p, a, _)| (p, a))
+}
+
+/// Create a project whose data is encrypted, and say who keeps its key,
+/// without which nobody can open it.
+pub fn init_encrypted(
+    dir: &Path,
+    choice: &modules::ModuleChoice,
+    use_defaults: bool,
+    cipher: Cipher,
+    place: keys::KeyPlace,
+) -> Result<(PathBuf, Option<defaults::Applied>, keys::KeyStatus), Error> {
+    let (path, applied, key) = create_with(dir, choice, use_defaults, Some((cipher, place)))?;
+    Ok((path, applied, key.expect("an encrypted project has a key")))
+}
+
+type Created = (PathBuf, Option<defaults::Applied>, Option<keys::KeyStatus>);
+
+fn create_with(
+    dir: &Path,
+    choice: &modules::ModuleChoice,
+    use_defaults: bool,
+    encrypt: Option<(Cipher, keys::KeyPlace)>,
+) -> Result<Created, Error> {
     if !dir.join(PROJECT_MARKER).exists() {
         // Owner-only before anything is written into it.
         std::fs::create_dir_all(dir)
@@ -197,14 +222,20 @@ pub fn init_project(
         #[cfg(unix)]
         tighten_project(dir);
     }
-    let mut store = Store::create(dir)?;
+    let (mut store, key) = match encrypt {
+        None => (Store::create(dir)?, None),
+        Some((cipher, place)) => {
+            let (store, vault) = data_key::create(dir, cipher, place)?;
+            (store, Some(vault.status()))
+        }
+    };
     modules::write_initial_choice(&mut store, choice)?;
     let applied = use_defaults
         .then(defaults::path)
         .flatten()
         .map(|file| defaults::apply(&mut store, &file));
     let path = std::fs::canonicalize(store.dir()).map_err(|e| Error::internal(e.to_string()))?;
-    Ok((path, applied))
+    Ok((path, applied, key))
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -837,11 +868,22 @@ impl Engine {
         resolver: Resolver,
         mode: &str,
     ) -> Result<Arc<Self>, Error> {
-        let mut store = Store::open(project)?;
+        Self::open_with(project, system, resolver, mode, keys::KeyPlace::Account)
+    }
+
+    /// The same with keys kept somewhere else, for tests.
+    #[doc(hidden)]
+    pub fn open_with(
+        project: &Path,
+        system: SystemScopeSource,
+        resolver: Resolver,
+        mode: &str,
+        place: keys::KeyPlace,
+    ) -> Result<Arc<Self>, Error> {
+        let (mut store, keys) = data_key::open(project, place)?;
         store.set_decode_limits(oxytalon_proxy::ProxyConfig::default().decode);
         let lock = lock_project(project)?;
         tighten_project(project);
-        let keys = keys::ProjectVault::new();
         keys::open(&keys, &mut store)?;
         // Jobs a previous engine left live cannot continue.
         store.interrupt_jobs()?;

@@ -7,7 +7,7 @@ Lists every crate linked into the binaries of the archive (the walk
 third_party.py makes too) with its version, package URL, licence and the
 checksum Cargo.lock pins, what depends on what, and what is in the binaries
 without being a crate of its own: the Rust standard library, the SQLite that
-libsqlite3-sys bundles, and the rule data taken from ZAP. Build and test
+sqlite3mc-src brings, and the rule data taken from ZAP. Build and test
 dependencies are left out.
 
 The same commit gives the same file: the date is SOURCE_DATE_EPOCH and the
@@ -76,8 +76,8 @@ def component(package, checksums, commit):
 
 
 def sqlite(package):
-    """The SQLite inside libsqlite3-sys, which has a version of its own."""
-    header = pathlib.Path(package["manifest_path"]).parent / "sqlite3" / "sqlite3.h"
+    """The SQLite inside sqlite3mc-src, which has a version of its own."""
+    header = pathlib.Path(package["manifest_path"]).parent / "sqlite3mc" / "sqlite3mc_amalgamation.h"
     version = re.search(r'^#define SQLITE_VERSION\s+"([\d.]+)"', header.read_text("utf-8"), re.M)[1]
     purl = f"pkg:generic/sqlite@{version}"
     return {
@@ -132,7 +132,7 @@ def build(version, platform, commit, epoch, specs):
     std, data = standard_library(), rule_data()
     listed += [std, data]
     for i in edges:
-        if packages[i]["name"] == "libsqlite3-sys":
+        if packages[i]["name"] == "sqlite3mc-src":
             bundled = sqlite(packages[i])
             listed.append(bundled)
             graph[ref[i]].add(bundled["bom-ref"])

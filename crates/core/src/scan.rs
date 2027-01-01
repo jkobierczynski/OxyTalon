@@ -184,7 +184,7 @@ pub(crate) fn start(engine: &Arc<Engine>) -> Result<(), Error> {
         .unwrap_or_else(|p| p.into_inner())
         .take()
         .ok_or_else(|| Error::internal("passive scanner already started"))?;
-    let reader = FlowReader::open(&engine.project)?;
+    let reader = engine.store().flow_reader()?;
     let weak = Arc::downgrade(engine);
     std::thread::Builder::new()
         .name("oxytalon-passive".into())
@@ -826,7 +826,7 @@ impl Engine {
             0 => DEFAULT_RESCAN_BATCH,
             n => n.min(MAX_RESCAN_BATCH),
         };
-        let reader = FlowReader::open(&self.project)?;
+        let reader = self.store().flow_reader()?;
         let start = if restart {
             0
         } else {

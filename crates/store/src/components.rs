@@ -976,7 +976,7 @@ mod tests {
             ..jquery("3.4.1", 7, "u")
         };
         s.record_component(&other).unwrap().unwrap();
-        let r = FlowReader::open(dir.path()).unwrap();
+        let r = s.flow_reader().unwrap();
         let compare = |s: &mut Store| {
             for c in r.components_to_match("d1", 0, 10).unwrap() {
                 s.set_component_advisories(c.id, "d1", 0, &[]).unwrap();

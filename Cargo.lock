@@ -2996,7 +2996,6 @@ version = "0.40.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "b06e69070b7e12262b0cd90832f0a7396f142a2b330181255562decf9f0c6215"
 dependencies = [
- "cc",
  "pkg-config",
  "vcpkg",
 ]
@@ -3880,9 +3879,9 @@ dependencies = [
  "oxytalon-compare",
  "oxytalon-grpc",
  "oxytalon-model",
+ "oxytalon-sqlite",
  "oxytalon-verify",
  "regex",
- "rusqlite",
  "serde",
  "serde_json",
  "tokio",
@@ -4044,6 +4043,7 @@ dependencies = [
  "oxytalon-sequencer",
  "oxytalon-session",
  "oxytalon-smuggle",
+ "oxytalon-sqlite",
  "oxytalon-store",
  "oxytalon-transform",
  "oxytalon-upload",
@@ -4057,7 +4057,6 @@ dependencies = [
  "rcgen",
  "regex",
  "ring",
- "rusqlite",
  "rustls",
  "security-framework",
  "serde",
@@ -4421,6 +4420,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "oxytalon-sqlite"
+version = "1.1.0"
+dependencies = [
+ "cc",
+ "libsqlite3-sys",
+ "rusqlite",
+ "sqlite3mc-src",
+ "tempfile",
+]
+
+[[package]]
 name = "oxytalon-store"
 version = "1.1.0"
 dependencies = [
@@ -4428,8 +4438,8 @@ dependencies = [
  "lz4_flex",
  "oxytalon-http",
  "oxytalon-model",
+ "oxytalon-sqlite",
  "regex",
- "rusqlite",
  "serde",
  "serde_json",
  "sha2 0.11.3",
@@ -5773,6 +5783,12 @@ dependencies = [
  "cc",
  "rsqlite-vfs",
 ]
+
+[[package]]
+name = "sqlite3mc-src"
+version = "208.0.0+sqlite3mc-2.8.0-sqlite-3.54.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "f66b8c77e5e072e11de15aabd96ca0569f57dd0f405cb12a63460f7e695d503d"
 
 [[package]]
 name = "stable_deref_trait"

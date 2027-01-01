@@ -115,7 +115,8 @@ prost = "0.14"
 protox = "0.10"
 prost-reflect = { version = "0.16", default-features = false }
 prost-types = "0.14"
-rusqlite = { version = "0.43", features = ["bundled", "functions"] }
+# rusqlite with an SQLite that can encrypt: see crates/sqlite.
+rusqlite = { path = "crates/sqlite", package = "oxytalon-sqlite" }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 ring = "0.17"

@@ -12,7 +12,6 @@ use oxytalon_model::Error;
 use rusqlite::{OptionalExtension, params};
 use serde::Serialize;
 
-use crate::blob::BlobStore;
 use crate::{Store, db_err, now_ms};
 
 pub(crate) const MIGRATION: &str = r#"
@@ -104,7 +103,7 @@ impl Store {
     /// in the blob store (so identical DOMs and shapes are stored once).
     /// Returns the shape fingerprint (the shape blob's digest).
     pub fn record_dom_snapshot(&self, s: &NewDomSnapshot) -> Result<String, Error> {
-        let blobs = BlobStore::new(&self.dir);
+        let blobs = self.blobs();
         let dom_hash = blobs.put(s.dom)?;
         let shape_hash = blobs.put(s.shape)?;
         self.conn
@@ -230,7 +229,7 @@ impl Store {
         let Some(snapshot) = snap else {
             return Ok(None);
         };
-        let blobs = BlobStore::new(&self.dir);
+        let blobs = self.blobs();
         let dom = blobs.get(&snapshot.dom_hash).unwrap_or_default();
         let shape = blobs.get(&snapshot.shape_hash).unwrap_or_default();
         Ok(Some(DomSnapshotFull {
