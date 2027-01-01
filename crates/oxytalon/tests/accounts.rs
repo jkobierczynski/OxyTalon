@@ -970,7 +970,10 @@ fn network(lab: &Lab, name: &str, a: &Value) {
             assert!(a.starts_with("HTTP/1.1 407 "), "{a}");
         }
         assert_eq!(met.load(Ordering::Relaxed), met_before);
-        use std::io::Write;
+        use std::io::{Read, Write};
+        // Closed with something unread, Windows throws the answer away.
+        let mut b = [0; 4096];
+        assert!(own.read(&mut b).unwrap() > 0);
         let _ =
             own.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok");
         drop(own);
