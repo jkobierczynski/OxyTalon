@@ -43,6 +43,7 @@ pub mod defaults;
 pub mod discover;
 pub mod dom_leads;
 pub mod dom_scan;
+pub mod encrypt;
 pub mod ext_hooks;
 pub mod ext_install;
 pub mod ext_registry;
@@ -85,6 +86,7 @@ pub mod network;
 pub mod notes;
 pub mod oast;
 pub mod oauth_redirect;
+mod opening;
 pub mod organizer;
 pub mod page_pause;
 pub mod page_state;
@@ -140,6 +142,7 @@ pub mod workflows;
 pub mod ws;
 
 pub use hooks::{ForwardOptions, HeldItem, InterceptDecision, InterceptSettings, RuleTest};
+pub use opening::{Locked, Opening};
 pub use oxytalon_http::DecodeInfo;
 pub use oxytalon_proxy::PAGE_LABEL;
 pub use oxytalon_scan::report::Format as ReportFormat;
@@ -165,8 +168,10 @@ pub const SYSTEM_SCOPE_PATH: &str = r"C:\ProgramData\OxyTalon\scope.json";
 
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 
-/// The file whose presence makes a directory a project.
+/// The file that makes a directory a project.
 pub const PROJECT_MARKER: &str = oxytalon_store::DB_FILE;
+
+pub use oxytalon_store::moving::is_project;
 
 /// Create a project directory and return its absolute path.
 pub fn create_project(dir: &Path) -> Result<PathBuf, Error> {
@@ -213,7 +218,7 @@ fn create_with(
     use_defaults: bool,
     encrypt: Option<(Cipher, keys::KeyPlace)>,
 ) -> Result<Created, Error> {
-    if !dir.join(PROJECT_MARKER).exists() {
+    if !is_project(dir) {
         // Owner-only before anything is written into it.
         std::fs::create_dir_all(dir)
             .map_err(|e| Error::internal(format!("cannot create {}: {e}", dir.display())))?;
@@ -492,6 +497,7 @@ impl From<&Engagement> for EngagementInfo {
 }
 
 /// Where the system scope layer comes from.
+#[derive(Clone)]
 pub enum SystemScopeSource {
     /// Read from a file and re-read every [`SYSTEM_SCOPE_POLL`] while the engine runs.
     File(PathBuf),
@@ -626,7 +632,7 @@ pub struct Engine {
     /// Separate read connection, so slow flow queries never block recording.
     reader: Mutex<FlowReader>,
     /// Held for the engine's lifetime; the OS releases it if the process dies.
-    _lock: std::fs::File,
+    _lock: Arc<std::fs::File>,
     scope_tx: watch::Sender<Arc<ScopeLayers>>,
     events: broadcast::Sender<Event>,
     seq: AtomicU64,
@@ -880,10 +886,22 @@ impl Engine {
         mode: &str,
         place: keys::KeyPlace,
     ) -> Result<Arc<Self>, Error> {
-        let (mut store, keys) = data_key::open(project, place)?;
+        match opening::start(project, system, resolver, mode, place)? {
+            opening::Opening::Open(engine) => Ok(engine),
+            opening::Opening::Locked(l) => Err(l.refusal()),
+        }
+    }
+
+    /// Run on a store that was just opened, by whoever has the project's lock.
+    fn run(
+        project: &Path,
+        (mut store, keys): (Store, Arc<keys::ProjectVault>),
+        lock: Arc<std::fs::File>,
+        system: SystemScopeSource,
+        resolver: Resolver,
+        mode: &str,
+    ) -> Result<Arc<Self>, Error> {
         store.set_decode_limits(oxytalon_proxy::ProxyConfig::default().decode);
-        let lock = lock_project(project)?;
-        tighten_project(project);
         keys::open(&keys, &mut store)?;
         // Jobs a previous engine left live cannot continue.
         store.interrupt_jobs()?;

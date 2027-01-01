@@ -223,12 +223,55 @@ fn data_place(holder: &str) -> String {
     format!("data-key:{holder}")
 }
 
-fn wrap_data_key(key: &[u8; KEY_LEN], holder: &str, with: &[u8; KEY_LEN]) -> Result<KeyRow, Error> {
-    Ok(KeyRow {
-        holder: holder.into(),
-        key_ref: key_ref(with),
-        wrapped: encrypt(&cipher(with), &data_place(holder), key)?,
-    })
+/// A holder and its key, which a project's key is wrapped with.
+pub(crate) struct Keeps {
+    holder: String,
+    key_ref: String,
+    with: [u8; KEY_LEN],
+}
+
+impl Keeps {
+    /// The account's key.
+    fn account(holder: &str, with: [u8; KEY_LEN]) -> Self {
+        Self {
+            holder: holder.into(),
+            key_ref: key_ref(&with),
+            with,
+        }
+    }
+
+    /// A new key out of `passphrase`. Slow, as it should be.
+    fn passphrase(passphrase: &str) -> Result<Self, Error> {
+        let how = Stretch::new()?;
+        Ok(Self {
+            holder: PASSPHRASE.into(),
+            key_ref: how.to_string(),
+            with: how.key(passphrase),
+        })
+    }
+
+    fn wrap(&self, key: &[u8; KEY_LEN], place: fn(&str) -> String) -> Result<KeyRow, Error> {
+        Ok(KeyRow {
+            holder: self.holder.clone(),
+            key_ref: self.key_ref.clone(),
+            wrapped: encrypt(&cipher(&self.with), &place(&self.holder), key)?,
+        })
+    }
+}
+
+/// Whether `holder` with or without a passphrase makes sense.
+pub(crate) fn check_holder(holder: &str, passphrase: Option<&str>) -> Result<(), Error> {
+    if !is_known(holder) {
+        return Err(Error::invalid(format!(
+            "the key is kept in the {KEYCHAIN}, in the {KEY_FILE} or under a {PASSPHRASE}, not in {holder:?}"
+        )));
+    }
+    match (passphrase, holder == PASSPHRASE) {
+        (Some(p), true) => check_passphrase(p),
+        (None, true) => Err(Error::invalid("which passphrase? None was given")),
+        (Some(_), false) => Err(Error::invalid(format!("the {holder} takes no passphrase"))),
+        (None, false) => Ok(()),
+    }
 }
 
 fn held_elsewhere(what: &str, rows: &[KeyRow]) -> Trouble {
@@ -615,6 +658,8 @@ struct Held {
 struct State {
     /// The key of the project itself, when it is encrypted.
     project: Option<Held>,
+    /// The project is encrypted, whether or not its key is there.
+    encrypted: bool,
     cipher: Cipher,
     file: Option<PathBuf>,
     chain: Arc<dyn Keychain>,
@@ -653,6 +698,7 @@ impl ProjectVault {
             trying: Mutex::new(()),
             state: Mutex::new(State {
                 project: None,
+                encrypted: false,
                 cipher: Cipher::default(),
                 file: default_file(),
                 chain: keychain::system(keychain::ENTRY),
@@ -690,44 +736,90 @@ impl ProjectVault {
         }
     }
 
-    /// The key of an encrypted project out of what is beside its data.
-    /// There is no running without it, so nobody can be asked for more.
-    pub fn take_data_key(&self, sealed: &Sealed) -> Result<[u8; KEY_LEN], Error> {
-        let held = self.find_data_key(&sealed.keys).map_err(|t| {
-            Error::new(
-                ErrorCode::Conflict,
-                format!(
+    /// The key of an encrypted project out of what is beside its data. With
+    /// `ask`, a person waits for it: the keychain may ask them. A key under
+    /// a passphrase takes the one given. Without the key the vault is
+    /// locked, and its status says what would help.
+    pub fn take_data_key(
+        &self,
+        sealed: &Sealed,
+        ask: bool,
+        passphrase: Option<&str>,
+    ) -> Result<[u8; KEY_LEN], Error> {
+        {
+            let mut s = self.state();
+            s.encrypted = true;
+            s.cipher = sealed.cipher;
+        }
+        let under = sealed.keys.iter().find(|r| r.holder == PASSPHRASE);
+        let found = match (under, passphrase) {
+            (Some(row), Some(p)) => Ok(self.try_passphrase(row, p, data_place, "project")?),
+            _ => self.find_data_key(&sealed.keys, ask),
+        };
+        let mut s = self.state();
+        match found {
+            Ok(held) => {
+                let key = held.key;
+                s.holder = None;
+                s.locked = None;
+                s.project = Some(held);
+                Ok(key)
+            }
+            Err(t) => {
+                let why = format!(
                     "this project is encrypted, and its key is not to be had: {}",
                     t.why
-                ),
-            )
-        })?;
-        let key = held.key;
-        let mut s = self.state();
-        s.project = Some(held);
-        s.cipher = sealed.cipher;
-        Ok(key)
+                );
+                s.holder = sealed.keys.first().map(|r| r.holder.clone());
+                if under.is_some() {
+                    s.holder = Some(PASSPHRASE.into());
+                }
+                s.locked = Some(t.why);
+                Err(Error::new(ErrorCode::Conflict, why))
+            }
+        }
     }
 
-    fn find_data_key(&self, rows: &[KeyRow]) -> Result<Held, Trouble> {
+    fn find_data_key(&self, rows: &[KeyRow], ask: bool) -> Result<Held, Trouble> {
+        if rows.iter().any(|r| r.holder == PASSPHRASE) {
+            return Err(
+                "it is kept under a passphrase; give it with `oxytalon secrets unlock`"
+                    .to_string()
+                    .into(),
+            );
+        }
         let Some(row) = rows.iter().find(|r| is_account(&r.holder)) else {
             return Err(held_elsewhere("it", rows));
         };
-        let key = self.holder_key(row, false, "unlock it and try again", |place, wrong| {
-            format!("{place} {wrong}; put the right one back, {ONLY_WAY}")
-        })?;
+        let key = self.holder_key(
+            row,
+            ask,
+            "let it ask with `oxytalon secrets unlock`",
+            |place, wrong| format!("{place} {wrong}; put the right one back, {ONLY_WAY}"),
+        )?;
         Held::unwrap(key, row, data_place)
             .ok_or_else(|| format!("what {DB_FILE} has of it is damaged").into())
     }
 
-    /// A key for a project that is to be encrypted.
-    pub fn new_data_key(&self, cipher: Cipher) -> Result<([u8; KEY_LEN], KeyRow), Error> {
-        let (holder, with) = self
-            .choose(false)
-            .map_err(|t| Error::new(ErrorCode::Conflict, t.why))?;
+    /// A key for a project that is to be encrypted, kept by `keeps`, or by
+    /// whoever keeps the keys of new projects.
+    pub fn new_data_key(
+        &self,
+        cipher: Cipher,
+        keeps: Option<Keeps>,
+    ) -> Result<([u8; KEY_LEN], KeyRow), Error> {
+        let keeps = match keeps {
+            Some(k) => k,
+            None => {
+                let (holder, with) = self
+                    .choose(false)
+                    .map_err(|t| Error::new(ErrorCode::Conflict, t.why))?;
+                Keeps::account(holder, with)
+            }
+        };
         let key = random()?;
-        let row = wrap_data_key(&key, holder, &with)?;
-        self.hold_data_key(key, &row, with);
+        let row = keeps.wrap(&key, data_place)?;
+        self.hold_data_key(key, &row, keeps.with);
         self.state().cipher = cipher;
         Ok((key, row))
     }
@@ -740,7 +832,65 @@ impl ProjectVault {
             key_ref: row.key_ref.clone(),
             with,
         });
+        s.encrypted = true;
         s.gone = None;
+    }
+
+    /// `holder` with its key, `passphrase` being a new one.
+    pub fn keeps(&self, holder: &str, passphrase: Option<&str>, ask: bool) -> Result<Keeps, Error> {
+        check_holder(holder, passphrase)?;
+        match passphrase {
+            Some(p) => Keeps::passphrase(p),
+            None => self
+                .account_key(holder, ask)
+                .map(|k| Keeps::account(holder, k))
+                .map_err(|t| Error::new(ErrorCode::Conflict, t.why)),
+        }
+    }
+
+    /// Who keeps the key of this project now.
+    pub fn keeps_now(&self) -> Option<Keeps> {
+        self.state().kept().map(|h| Keeps {
+            holder: h.holder.clone(),
+            key_ref: h.key_ref.clone(),
+            with: h.with,
+        })
+    }
+
+    /// Open the stored secrets with the passphrase their key is under.
+    pub fn open_secrets(&self, store: &mut Store, passphrase: &str) -> Result<(), Error> {
+        let rows = store.secret_keys()?;
+        if let Some(row) = rows.iter().find(|r| r.holder == PASSPHRASE) {
+            let held =
+                self.try_passphrase(row, passphrase, wrapped_place, "project's stored secrets")?;
+            self.settle(store, &rows, Ok(held))?;
+        }
+        Ok(())
+    }
+
+    /// Encrypt the secrets in `copy`, a copy of the project that `from` has
+    /// the key of, with a new key that this vault's project keeps.
+    pub fn take_secrets(&self, from: &Self, copy: &mut Store, actor: &Origin) -> Result<(), Error> {
+        if copy.secret_keys()?.is_empty() {
+            return Ok(());
+        }
+        let open = {
+            let s = from.state();
+            let (_, h) = s.open.as_ref().ok_or_else(|| s.away())?;
+            (cipher(&h.key), h.clone())
+        };
+        let with = {
+            let mut s = self.state();
+            s.open = Some(open);
+            s.secrets_holder()
+                .ok_or_else(|| Error::internal("no key for the copy"))?
+        };
+        let keeps = Keeps::account(PROJECT, with);
+        self.rekey(copy, actor, "secrets.key.move", keeps).map(drop)
+    }
+
+    pub fn cipher(&self) -> Cipher {
+        self.state().cipher
     }
 
     fn is_encrypted(&self) -> bool {
@@ -889,15 +1039,21 @@ impl ProjectVault {
 
     /// The project's key out of a row that a passphrase wraps. Slow, which is
     /// the point of it: without the store or the state locked.
-    fn try_passphrase(&self, row: &KeyRow, passphrase: &str) -> Result<Held, Error> {
+    fn try_passphrase(
+        &self,
+        row: &KeyRow,
+        passphrase: &str,
+        place: fn(&str) -> String,
+        of: &str,
+    ) -> Result<Held, Error> {
         let _one = self.trying.lock().unwrap_or_else(|p| p.into_inner());
         let how = Stretch::parse(&row.key_ref).ok_or_else(|| {
             locked("their key is kept in a way this version of OxyTalon does not know")
         })?;
-        Held::unwrap(how.key(passphrase), row, wrapped_place).ok_or_else(|| {
+        Held::unwrap(how.key(passphrase), row, place).ok_or_else(|| {
             Error::new(
                 ErrorCode::PermissionDenied,
-                "that is not the passphrase of this project's stored secrets",
+                format!("that is not the passphrase of this {of}"),
             )
         })
     }
@@ -909,17 +1065,11 @@ impl ProjectVault {
         store: &mut Store,
         actor: &Origin,
         action: &str,
-        holder: &str,
-        key_ref: String,
-        with: [u8; KEY_LEN],
+        keeps: Keeps,
     ) -> Result<(usize, Vec<String>), Error> {
         let key = random()?;
         let new = cipher(&key);
-        let row = KeyRow {
-            holder: holder.into(),
-            key_ref,
-            wrapped: encrypt(&cipher(&with), &wrapped_place(holder), &key)?,
-        };
+        let row = keeps.wrap(&key, wrapped_place)?;
         let mut secrets = store.sealed_secrets()?;
         // Held until the new key is in use: who reads a secret meanwhile,
         // through another connection, waits here and then has the right key.
@@ -940,7 +1090,7 @@ impl ProjectVault {
             key,
             holder: row.holder,
             key_ref: row.key_ref,
-            with,
+            with: keeps.with,
         });
         if !damaged.is_empty() {
             tracing::error!(
@@ -1108,8 +1258,8 @@ impl ProjectVault {
                 state,
                 can_ask: s.can_ask && problem.is_some(),
                 needs_passphrase: s.needs_passphrase(),
-                encrypted: s.project.is_some(),
-                cipher: s.project.is_some().then(|| s.cipher.name()),
+                encrypted: s.encrypted,
+                cipher: s.encrypted.then(|| s.cipher.name()),
                 holder,
                 place,
                 problem,
@@ -1160,11 +1310,7 @@ impl Vault for ProjectVault {
                 .map_err(|t| Error::new(ErrorCode::Conflict, t.why))?,
         };
         let key = random::<KEY_LEN>()?;
-        let row = KeyRow {
-            holder: holder.into(),
-            key_ref: key_ref(&account),
-            wrapped: encrypt(&cipher(&account), &wrapped_place(holder), &key)?,
-        };
+        let row = Keeps::account(holder, account).wrap(&key, wrapped_place)?;
         self.state().hold(Held {
             key,
             holder: row.holder.clone(),
@@ -1354,7 +1500,10 @@ impl Engine {
         {
             let rows = self.store().secret_keys()?;
             if let Some(row) = rows.iter().find(|r| r.holder == PASSPHRASE) {
-                let held = self.keys.try_passphrase(row, passphrase)?;
+                let of = "project's stored secrets";
+                let held = self
+                    .keys
+                    .try_passphrase(row, passphrase, wrapped_place, of)?;
                 self.keys.settle(&mut self.store(), &rows, Ok(held))?;
             }
         }
@@ -1376,24 +1525,10 @@ impl Engine {
     pub fn move_secret_key(&self, actor: &Origin, req: &MoveKeyReq) -> Result<KeyStatus, Error> {
         crate::agent::human_only(actor, "choose where the key of the stored secrets is kept")?;
         let holder = &*req.holder;
-        if !is_known(holder) {
-            return Err(Error::invalid(format!(
-                "the key is kept in the {KEYCHAIN}, in the {KEY_FILE} or under a {PASSPHRASE}, not in {holder:?}"
-            )));
-        }
-        let passphrase = match (&req.passphrase, holder == PASSPHRASE) {
-            (Some(p), true) => {
-                check_passphrase(p)?;
-                Some(p)
-            }
-            (None, true) => return Err(Error::invalid("which passphrase? None was given")),
-            (Some(_), false) => {
-                return Err(Error::invalid(format!("the {holder} takes no passphrase")));
-            }
-            (None, false) => None,
-        };
+        let passphrase = req.passphrase.as_deref();
+        check_holder(holder, passphrase)?;
         if self.keys.is_encrypted() {
-            return self.move_data_key(actor, holder);
+            return self.move_data_key(actor, holder, passphrase);
         }
         let there = |s: &State| s.open.is_some() && s.holder.as_deref() == Some(holder);
         let problem = self.key_status().problem;
@@ -1403,49 +1538,28 @@ impl Engine {
         if self.keys.is_locked() {
             return Err(self.keys.state().away());
         }
-        let (key_ref, with) = match passphrase {
-            Some(p) => {
-                let how = Stretch::new()?;
-                (how.to_string(), how.key(p))
-            }
-            None => {
-                let k = self
-                    .keys
-                    .account_key(holder, true)
-                    .map_err(|t| Error::new(ErrorCode::Conflict, t.why))?;
-                (key_ref(&k), k)
-            }
-        };
-        self.keys.rekey(
-            &mut self.store(),
-            actor,
-            "secrets.key.move",
-            holder,
-            key_ref,
-            with,
-        )?;
+        let keeps = self.keys.keeps(holder, passphrase, true)?;
+        self.keys
+            .rekey(&mut self.store(), actor, "secrets.key.move", keeps)?;
         self.unlock_secrets()?;
         Ok(self.key_status())
     }
 
     /// The same for an encrypted project. Its data stays encrypted with the
-    /// key it has, so here a copy of the key that somebody made is not made
-    /// useless.
-    fn move_data_key(&self, actor: &Origin, holder: &str) -> Result<KeyStatus, Error> {
-        if holder == PASSPHRASE {
-            return Err(Error::new(
-                ErrorCode::Conflict,
-                "an encrypted project cannot be kept under a passphrase yet",
-            ));
-        }
+    /// key it has, so here what had the key keeps opening it, also an earlier
+    /// copy of `project.db` with the earlier holder: only
+    /// [`crate::encrypt::encrypt_project`] gives it another key.
+    fn move_data_key(
+        &self,
+        actor: &Origin,
+        holder: &str,
+        passphrase: Option<&str>,
+    ) -> Result<KeyStatus, Error> {
         let status = self.key_status();
-        if status.holder == holder && status.problem.is_none() {
+        if passphrase.is_none() && status.holder == holder && status.problem.is_none() {
             return Ok(status);
         }
-        let with = self
-            .keys
-            .account_key(holder, true)
-            .map_err(|t| Error::new(ErrorCode::Conflict, t.why))?;
+        let keeps = self.keys.keeps(holder, passphrase, true)?;
         let store = self.store();
         let had = {
             let s = self.keys.state();
@@ -1454,9 +1568,9 @@ impl Engine {
         let Some((key, cipher)) = had else {
             return Err(Error::internal("an encrypted project without its key"));
         };
-        let row = wrap_data_key(&key, holder, &with)?;
+        let row = keeps.wrap(&key, data_place)?;
         write_stub(store.dir(), cipher, &row)?;
-        self.keys.hold_data_key(key, &row, with);
+        self.keys.hold_data_key(key, &row, keeps.with);
         drop(store);
         self.store().append_audit(
             actor,
@@ -1474,7 +1588,7 @@ impl Engine {
         if self.keys.is_encrypted() {
             return Err(Error::new(
                 ErrorCode::Conflict,
-                "an encrypted project cannot get a new key yet",
+                "an encrypted project gets a new key while its daemon is stopped: `oxytalon stop`, then `oxytalon encrypt --again`",
             ));
         }
         // With a holder that lost its key, a new one would be lost as well.
@@ -1494,9 +1608,11 @@ impl Engine {
                 &mut store,
                 actor,
                 "secrets.key.rotate",
-                &h.holder,
-                h.key_ref,
-                h.with,
+                Keeps {
+                    holder: h.holder,
+                    key_ref: h.key_ref,
+                    with: h.with,
+                },
             )?
         };
         Ok(Rotated {
@@ -1569,9 +1685,12 @@ mod tests {
             });
             for _ in 0..200 {
                 let h = vault.state().open.as_ref().map(|(_, h)| h.clone()).unwrap();
-                vault
-                    .rekey(&mut store, &me, "test", &h.holder, h.key_ref, h.with)
-                    .unwrap();
+                let keeps = Keeps {
+                    holder: h.holder,
+                    key_ref: h.key_ref,
+                    with: h.with,
+                };
+                vault.rekey(&mut store, &me, "test", keeps).unwrap();
             }
             done.store(true, Relaxed);
             assert!(reader.join().unwrap() > 0);

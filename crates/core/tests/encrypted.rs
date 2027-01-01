@@ -6,6 +6,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 use std::sync::{Arc, Mutex};
 
+use oxytalon_core::encrypt::{EncryptReq, Encrypted, encrypt_project, needs};
 use oxytalon_core::keychain::{Keychain, Refused};
 use oxytalon_core::keys::{KEY_FILE, KEYCHAIN, KeyPlace, KeyState, MoveKeyReq, PASSPHRASE};
 use oxytalon_core::modules::ModuleChoice;
@@ -13,7 +14,7 @@ use oxytalon_core::notes::{NoteWrite, SaveNote};
 use oxytalon_core::replay::ReplaySource;
 use oxytalon_core::secrets::ForgetReq;
 use oxytalon_core::session::SessionChange;
-use oxytalon_core::{Cipher, Engine, SystemScopeSource};
+use oxytalon_core::{Cipher, Engine, Locked, Opening, SystemScopeSource};
 use oxytalon_model::scope::SystemScope;
 use oxytalon_model::{CapturedMessage, Error, ErrorCode, HttpVersion, NewFlow, Origin, Scheme};
 use serde_json::json;
@@ -366,19 +367,250 @@ fn moves_its_key(cipher: Cipher) {
     all_there(&lab.opened());
 }
 
+const PASS: &str = "correct horse battery";
+const OTHER: &str = "another staple entirely";
+
+fn under(passphrase: &str) -> MoveKeyReq {
+    MoveKeyReq {
+        holder: PASSPHRASE.into(),
+        passphrase: Some(passphrase.into()),
+    }
+}
+
+impl Lab {
+    /// A project of the kind every release before this made, filled.
+    fn plain() -> Self {
+        let lab = Self::empty();
+        oxytalon_core::create_project(&lab.project()).unwrap();
+        let e = lab.opened();
+        fill(&e);
+        closed(e);
+        lab
+    }
+
+    fn encrypt(&self, req: &EncryptReq) -> Result<Encrypted, Error> {
+        self.encrypt_as(&me(), req)
+    }
+
+    fn encrypt_as(&self, who: &Origin, req: &EncryptReq) -> Result<Encrypted, Error> {
+        encrypt_project(&self.project(), who, req, self.in_chain(), &|_, _| {})
+    }
+
+    fn start(&self) -> Opening {
+        Engine::start_with(
+            &self.project(),
+            SystemScopeSource::Fixed(SystemScope::Absent),
+            Default::default(),
+            "test",
+            self.in_chain(),
+        )
+        .unwrap()
+    }
+
+    fn locked(&self) -> Locked {
+        match self.start() {
+            Opening::Locked(l) => l,
+            Opening::Open(_) => panic!("the project opened"),
+        }
+    }
+
+    /// Nothing that was stored is in a file.
+    fn shows_nothing(&self) {
+        for (path, bytes) in files(&self.project()) {
+            for planted in [HEAD, BODY, NOTE, REPLAY, TOKEN, "app.acme.test"] {
+                assert!(!has(&bytes, planted), "{planted} in {path:?}");
+            }
+        }
+    }
+}
+
 #[test]
-fn what_cannot_be_done_yet_is_refused_and_changes_nothing() {
+fn a_project_that_exists_is_encrypted_and_nothing_of_it_stays_readable() {
+    for cipher in Cipher::ALL {
+        let lab = Lab::plain();
+        assert!(files(&lab.project()).iter().any(|f| has(&f.1, NOTE)));
+        let before = {
+            let e = lab.opened();
+            let n = e.audit(1000).unwrap().len();
+            closed(e);
+            n
+        };
+        let bot = Origin::Agent("bot".into());
+        let req = EncryptReq {
+            cipher: Some(cipher),
+            ..Default::default()
+        };
+        let no = lab.encrypt_as(&bot, &req).unwrap_err();
+        assert_eq!(no.code, ErrorCode::PermissionDenied);
+        // Not under a running engine either.
+        let e = lab.opened();
+        assert_eq!(lab.encrypt(&req).unwrap_err().code, ErrorCode::Conflict);
+        closed(e);
+
+        let done = lab.encrypt(&req).unwrap();
+        assert_eq!(done.keys.cipher, Some(cipher.name()));
+        assert_eq!(done.keys.holder, KEY_FILE, "its secrets' key was there");
+        lab.shows_nothing();
+        assert!(!lab.project().join(".moving").exists());
+        let again = lab.encrypt(&req).unwrap_err();
+        assert!(again.message.contains("--again"), "{again}");
+
+        let e = lab.opened();
+        all_there(&e);
+        e.verify_audit().unwrap();
+        let log = e.audit(1000).unwrap();
+        assert!(log.len() > before);
+        assert!(log.iter().any(|a| a.action == "project.encrypt"));
+        closed(e);
+        lab.shows_nothing();
+    }
+}
+
+#[test]
+fn a_new_key_leaves_nothing_for_who_had_the_old_one() {
     let lab = Lab::new();
     let e = lab.opened();
     fill(&e);
-    let under = MoveKeyReq {
-        holder: PASSPHRASE.into(),
-        passphrase: Some("correct horse battery".into()),
-    };
-    assert!(e.move_secret_key(&me(), &under).is_err());
-    assert!(e.rotate_secret_key(&me()).is_err());
     closed(e);
+    // Somebody took the key and what it is wrapped in.
+    let stub = lab.project().join("project.db");
+    let (old_stub, old_key) = (
+        std::fs::read(&stub).unwrap(),
+        std::fs::read(lab.file()).unwrap(),
+    );
+    let old = files(&lab.project());
+    let req = EncryptReq {
+        again: true,
+        cipher: Some(Cipher::Aegis),
+        ..Default::default()
+    };
+    let done = lab.encrypt(&req).unwrap();
+    assert_eq!(done.keys.cipher, Some(Cipher::Aegis.name()));
+    for (path, bytes) in files(&lab.project()) {
+        let same = old.iter().any(|o| o.1 == bytes && bytes.len() > 64);
+        assert!(!same, "{path:?} is as it was");
+    }
+    let new_stub = std::fs::read(&stub).unwrap();
+    std::fs::write(&stub, old_stub).unwrap();
+    std::fs::write(lab.file(), old_key).unwrap();
+    lab.refused(KeyPlace::File(lab.file()));
+    std::fs::write(&stub, new_stub).unwrap();
     all_there(&lab.opened());
+}
+
+#[test]
+fn under_a_passphrase_it_waits_for_a_person() {
+    let lab = Lab::new();
+    let e = lab.opened();
+    fill(&e);
+    assert!(e.move_secret_key(&me(), &under("short")).is_err());
+    let k = e.move_secret_key(&me(), &under(PASS)).unwrap();
+    assert_eq!((k.holder.as_str(), k.state), (PASSPHRASE, KeyState::Open));
+    closed(e);
+    std::fs::remove_file(lab.file()).unwrap();
+
+    // An engine that cannot wait says what to do, and this one waits.
+    let no = lab.refused(KeyPlace::File(lab.file()));
+    assert!(no.message.contains("secrets unlock"), "{no}");
+    let locked = lab.locked();
+    let s = locked.status();
+    assert!(s.needs_passphrase && s.encrypted, "{s:?}");
+    assert_eq!(s.cipher, Some(Cipher::default().name()));
+    // It has the project for itself meanwhile.
+    assert_eq!(
+        lab.encrypt(&EncryptReq::default()).unwrap_err().code,
+        ErrorCode::Conflict
+    );
+    let bot = Origin::Agent("bot".into());
+    let code = |r: Result<Arc<Engine>, Error>| r.err().unwrap().code;
+    assert_eq!(
+        code(locked.open(&bot, Some(PASS))),
+        ErrorCode::PermissionDenied
+    );
+    assert_eq!(
+        code(locked.open(&me(), Some(OTHER))),
+        ErrorCode::PermissionDenied
+    );
+    assert_eq!(code(locked.open(&me(), None)), ErrorCode::Conflict);
+    let e = locked.open(&me(), Some(PASS)).unwrap();
+    drop(locked);
+    all_there(&e);
+    assert!(!lab.file().exists(), "no key file was made for it");
+    let log = e.audit(50).unwrap();
+    let un = log.iter().find(|a| a.action == "project.unlock").unwrap();
+    let un = serde_json::to_string(un).unwrap();
+    assert!(un.contains("wrong_before") && !un.contains(PASS), "{un}");
+
+    // Another passphrase takes the place of the first.
+    e.move_secret_key(&me(), &under(OTHER)).unwrap();
+    closed(e);
+    let locked = lab.locked();
+    assert!(locked.open(&me(), Some(PASS)).is_err());
+    closed(locked.open(&me(), Some(OTHER)).unwrap());
+    drop(locked);
+    for (path, bytes) in files(&lab.project()) {
+        assert!(!has(&bytes, PASS) && !has(&bytes, OTHER), "{path:?}");
+    }
+}
+
+#[test]
+fn encrypting_takes_and_gives_passphrases() {
+    // A project whose stored secrets were under a passphrase already.
+    let lab = Lab::plain();
+    let e = lab.opened();
+    e.move_secret_key(&me(), &under(PASS)).unwrap();
+    closed(e);
+    let asks = needs(&lab.project(), lab.in_chain()).unwrap();
+    assert!(!asks.encrypted && asks.passphrase, "{asks:?}");
+    let no = lab.encrypt(&EncryptReq::default()).unwrap_err();
+    assert!(no.message.contains("stored secrets"), "{no}");
+    let with = |p: &str| EncryptReq {
+        current: Some(p.into()),
+        ..Default::default()
+    };
+    assert!(lab.encrypt(&with(OTHER)).is_err());
+    assert!(files(&lab.project()).iter().any(|f| has(&f.1, NOTE)));
+    // It stays under it, now as a whole.
+    let done = lab.encrypt(&with(PASS)).unwrap();
+    assert_eq!(done.keys.holder, PASSPHRASE);
+    lab.shows_nothing();
+    let asks = needs(&lab.project(), lab.in_chain()).unwrap();
+    assert!(asks.encrypted && asks.passphrase, "{asks:?}");
+
+    // A new key under another passphrase, for which the old one is needed.
+    let mut req = EncryptReq {
+        again: true,
+        holder: Some(PASSPHRASE.into()),
+        passphrase: Some(OTHER.into()),
+        ..Default::default()
+    };
+    assert!(lab.encrypt(&req).is_err());
+    req.current = Some(PASS.into());
+    lab.encrypt(&req).unwrap();
+    let locked = lab.locked();
+    assert!(locked.open(&me(), Some(PASS)).is_err());
+    let e = locked.open(&me(), Some(OTHER)).unwrap();
+    drop(locked);
+    all_there(&e);
+    assert!(e.rotate_secret_key(&me()).is_err(), "not while it runs");
+    closed(e);
+}
+
+#[test]
+fn a_keychain_that_wants_to_ask_is_waited_for() {
+    let lab = Lab::plain();
+    let req = EncryptReq {
+        holder: Some(KEYCHAIN.into()),
+        ..Default::default()
+    };
+    lab.encrypt(&req).unwrap();
+    lab.chain.locked.store(true, Relaxed);
+    let locked = lab.locked();
+    assert!(locked.status().can_ask);
+    assert!(locked.open(&me(), None).is_err());
+    lab.chain.locked.store(false, Relaxed);
+    let e = locked.open(&me(), None).unwrap();
+    all_there(&e);
 }
 
 #[test]
