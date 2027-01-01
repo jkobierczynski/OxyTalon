@@ -94,13 +94,7 @@ jobs:
           name: built-windows-x86_64
           path: built
       - name: Get jsign (a pinned release)
-        env:
-          JSIGN: "7.7"
-          SHA256: 61045bff112a523422fc0a8aa90b45c3606666608ad07b180809adc25dea4db1
-        run: |
-          curl -fsSL --retry 3 -o "$RUNNER_TEMP/jsign.jar" \
-            "https://github.com/ebourg/jsign/releases/download/$JSIGN/jsign-$JSIGN.jar"
-          echo "$SHA256  $RUNNER_TEMP/jsign.jar" | sha256sum -c
+        run: scripts/release/get-jsign.sh "$RUNNER_TEMP/jsign.jar"
       - name: Sign and package again
         env:
           JSIGN_JAR: ${{ runner.temp }}/jsign.jar
@@ -290,12 +284,14 @@ jobs:
         with:
           name: release-${{ needs.meta.outputs.version }}
           path: dist
-      - name: Verify checksums, provenance and SBOMs
+      - name: Verify checksums, provenance, SBOMs and programs
         env:
           GH_TOKEN: ${{ github.token }}
           OXYTALON_REF: ${{ github.ref }}
           OXYTALON_COMMIT: ${{ github.sha }}
           VERSION: ${{ needs.meta.outputs.version }}
+          # A release whose programs should be signed and are not stops here.
+          OXYTALON_UNSIGNED: ${{ github.ref_type != 'tag' && !inputs.sign && '1' || '' }}
         run: scripts/release/verify.sh "v$VERSION" dist | tee -a "$GITHUB_STEP_SUMMARY"
 
   publish:
@@ -320,9 +316,12 @@ jobs:
           # Publishing a release on GitHub's Releases page creates the tag,
           # which starts this workflow: add the files to that release
           # instead of making a second, draft one. Drafts count too.
-          read -r id draft < <(gh api --paginate "repos/$GITHUB_REPOSITORY/releases" \
-            --jq ".[] | select(.tag_name == \"$TAG\") | \"\(.id) \(.draft)\"" | head -n1) || true
-          if [ -n "$id" ]; then
+          read -r id draft immutable < <(gh api --paginate "repos/$GITHUB_REPOSITORY/releases" \
+            --jq ".[] | select(.tag_name == \"$TAG\") | \"\(.id) \(.draft) \(.immutable // false)\"" | head -n1) || true
+          if [ -n "$id" ] && [ "$immutable" = true ]; then
+            echo "::error::$TAG is already published and this repository locks published releases, so its files cannot be added any more. Release the next version by pushing its tag and publishing the draft that this workflow makes."
+            exit 1
+          elif [ -n "$id" ]; then
             echo "Release $id exists for $TAG: uploading to it."
             gh release upload "$TAG" dist/* --repo "$GITHUB_REPOSITORY" --clobber
             # It was published before it had files, so nothing has verified
