@@ -689,14 +689,14 @@ fn agent_approvals_through_the_client_layer() {
     assert_eq!(agents.pending_count(), 0);
     assert_eq!(seen.lock().unwrap().len(), 1);
     h.backend.agent_feed();
-    let (flows, audit) = h.reply("feed", |r| match r {
-        Reply::AgentFeed(f, a) => Some((f.clone(), a.clone())),
+    let (flows, audit, calls) = h.reply("feed", |r| match r {
+        Reply::AgentFeed(f, a, c) => Some((f.clone(), a.clone(), c.clone())),
         _ => None,
     });
     assert_eq!(flows.len(), 1);
     assert_eq!(flows[0].origin, "agent:helper");
     assert_eq!(Some(flows[0].id), outcome.flow_id);
-    agents.set_feed(&flows, &audit);
+    agents.set_feed(&flows, &audit, &calls);
     assert!(agents.feed.iter().any(|e| e.flow_id == outcome.flow_id));
     assert!(
         agents

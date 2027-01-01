@@ -1,7 +1,8 @@
 //! The Logger: traffic observability across every component. One timeline
 //! over what the daemon keeps (requests from the proxy, Replay, the
 //! Fuzzer, scanners, crawls, macros and agents; findings; OAST callbacks;
-//! jobs; audited actions, MCP calls by agents included), filtered by
+//! jobs; audited actions; every call by an agent and the daemon's own log,
+//! see [`crate::activity`]), filtered by
 //! origin, component, identity, test, endpoint and result, and a trace of
 //! one flow (or one finding) from request to response, analysis and
 //! finding.

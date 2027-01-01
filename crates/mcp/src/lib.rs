@@ -16,12 +16,12 @@
 //! stdin/stdout; [`Server::handle`] is transport-agnostic so an HTTP
 //! transport can be added beside [`serve`].
 
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
-use oxytalon_api::Client;
 use oxytalon_api::doors::{AgentConnection, END, ServeAgent};
+use oxytalon_api::{Client, pb};
 use serde_json::{Value, json};
 use tokio::io::{
     AsyncBufRead, AsyncBufReadExt, AsyncReadExt, AsyncWrite, AsyncWriteExt, BufReader,
@@ -116,6 +116,78 @@ pub struct Server {
     client: Client,
     opts: Options,
     legacy: Mutex<Option<Legacy>>,
+    /// The agents that said who they are on this connection.
+    seen: Mutex<BTreeSet<String>>,
+}
+
+/// The longest arguments told to the daemon, which cuts them again.
+const REPORT_ARGS_MAX: usize = 16 << 10;
+/// An answer waits no longer than this for the daemon to take the report.
+const REPORT_WAIT: Duration = Duration::from_secs(2);
+
+/// One call, told to the daemon for its Logger when it is over: reads and
+/// calls that failed too, and those that were cancelled.
+struct Report {
+    client: Client,
+    agent: String,
+    tool: String,
+    args: String,
+    started: Instant,
+    told: bool,
+}
+
+impl Report {
+    fn new(client: &Client, agent: &str, tool: &str, args: Option<&Value>) -> Self {
+        let mut text = match args {
+            None | Some(Value::Null) => String::new(),
+            Some(v) => v.to_string(),
+        };
+        text.truncate(text.floor_char_boundary(REPORT_ARGS_MAX));
+        Self {
+            client: client.clone(),
+            agent: agent.into(),
+            tool: tool.into(),
+            args: text,
+            started: Instant::now(),
+            told: false,
+        }
+    }
+
+    fn send(&mut self, result: &str, error: &str) -> impl Future<Output = ()> + Send + 'static {
+        self.told = true;
+        let mut r = tonic::Request::new(pb::ReportAgentCallRequest {
+            tool: self.tool.clone(),
+            args_json: std::mem::take(&mut self.args),
+            result: result.into(),
+            error: error.into(),
+            duration_ms: self.started.elapsed().as_millis() as u64,
+        });
+        if let Ok(v) = format!("agent:{}", self.agent).parse() {
+            r.metadata_mut().insert(oxytalon_api::ACTOR_KEY, v);
+        }
+        if let Ok(v) = self.tool.parse() {
+            r.metadata_mut().insert(oxytalon_api::TOOL_KEY, v);
+        }
+        let mut client = self.client.clone();
+        async move {
+            // A daemon from before this, or none: the call itself counts.
+            let _ = tokio::time::timeout(REPORT_WAIT, client.report_agent_call(r)).await;
+        }
+    }
+
+    async fn done(mut self, result: &str, error: &str) {
+        self.send(result, error).await;
+    }
+}
+
+impl Drop for Report {
+    fn drop(&mut self) {
+        if !self.told
+            && let Ok(rt) = tokio::runtime::Handle::try_current()
+        {
+            rt.spawn(self.send("cancelled", ""));
+        }
+    }
 }
 
 /// One request's context for tool handlers: the API client, the actor and
@@ -194,6 +266,7 @@ impl Server {
             client,
             opts,
             legacy: Mutex::new(None),
+            seen: Mutex::default(),
         })
     }
 
@@ -215,6 +288,29 @@ impl Server {
             .map(str::to_string);
         let name = from_meta.or_else(|| self.legacy().and_then(|l| l.client_name));
         sanitize_agent_name(name.as_deref().unwrap_or("mcp"))
+    }
+
+    /// Tell the daemon of an agent it has not heard of on this connection.
+    async fn greet(&self, agent: &str, info: Option<&Value>) {
+        let new = self
+            .seen
+            .lock()
+            .is_ok_and(|mut seen| seen.insert(agent.to_string()));
+        if new {
+            Report::new(&self.client, agent, "connect", info)
+                .done("ok", "")
+                .await;
+        }
+    }
+
+    /// The connection ended.
+    async fn farewell(&self) {
+        let seen = self.seen.lock().map(|mut s| std::mem::take(&mut *s));
+        for agent in seen.unwrap_or_default() {
+            Report::new(&self.client, &agent, "disconnect", None)
+                .done("ok", "")
+                .await;
+        }
     }
 
     /// Answer one request. Every request gets exactly one response.
@@ -261,6 +357,8 @@ impl Server {
                         client_name,
                     });
                 }
+                self.greet(&self.agent_for(&params), params.get("clientInfo"))
+                    .await;
                 jsonrpc::result(
                     id,
                     complete(json!({
@@ -309,6 +407,9 @@ impl Server {
                 )
             }
             "tools/call" => {
+                let agent = self.agent_for(&params);
+                let info = params.get("_meta").and_then(|m| m.get(META_CLIENT));
+                self.greet(&agent, info).await;
                 let Some(name) = params.get("name").and_then(Value::as_str) else {
                     return jsonrpc::error(
                         id,
@@ -317,9 +418,11 @@ impl Server {
                         None,
                     );
                 };
+                let report = Report::new(&self.client, &agent, name, params.get("arguments"));
                 if !tools::tools().iter().any(|t| t.name == name)
                     && !name.starts_with(tools::EXT_TOOL_PREFIX)
                 {
+                    report.done("not_found", "no such tool").await;
                     return jsonrpc::error(
                         id,
                         jsonrpc::INVALID_PARAMS,
@@ -332,6 +435,9 @@ impl Server {
                     None | Some(Value::Null) => &empty,
                     Some(Value::Object(m)) => m,
                     Some(_) => {
+                        report
+                            .done("invalid_argument", "arguments must be an object")
+                            .await;
                         return jsonrpc::error(
                             id,
                             jsonrpc::INVALID_PARAMS,
@@ -342,7 +448,7 @@ impl Server {
                 };
                 let ctx = Ctx {
                     client: self.client.clone(),
-                    agent: self.agent_for(&params),
+                    agent,
                     progress_token: params
                         .get("_meta")
                         .and_then(|m| m.get("progressToken"))
@@ -353,8 +459,14 @@ impl Server {
                     local_files: self.opts.local_files,
                 };
                 let (mut value, is_error) = match tools::call(&ctx, name, args).await {
-                    Ok(v) => (v, false),
-                    Err(e) => (e.to_json(), true),
+                    Ok(v) => {
+                        report.done("ok", "").await;
+                        (v, false)
+                    }
+                    Err(e) => {
+                        report.done(&e.code, &e.message).await;
+                        (e.to_json(), true)
+                    }
                 };
                 let picture = tools::take_picture(name, &mut value);
                 let value = guard::mark(value, render::MAX_RESULT_BYTES);
@@ -510,6 +622,7 @@ where
     }
     // Input closed: stop what is running and flush what was written.
     tasks.shutdown().await;
+    server.farewell().await;
     drop((tx, answer));
     match writer.join_next().await {
         Some(r) => r.map_err(std::io::Error::other)?,

@@ -69,6 +69,7 @@ mod retest;
 mod search;
 mod secrets;
 mod sequencer;
+mod server_log;
 mod session;
 mod smuggle;
 mod source;
@@ -1992,14 +1993,7 @@ fn cli_main() -> ExitCode {
     if let Some(notice) = project_notice(&cli, from, interactive) {
         eprintln!("{notice}");
     }
-    tracing_subscriber::fmt()
-        .with_env_filter(
-            tracing_subscriber::EnvFilter::try_from_env("OXYTALON_LOG")
-                .unwrap_or_else(|_| "info".into()),
-        )
-        .with_writer(std::io::stderr)
-        .with_ansi(std::io::stderr().is_terminal())
-        .init();
+    server_log::init(matches!(&cli.command, Command::Daemon));
     let ready = match &cli.command {
         Command::Browser {
             unlock_stdin: true, ..

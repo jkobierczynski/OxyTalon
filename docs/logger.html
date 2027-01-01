@@ -61,9 +61,9 @@
 
 
 <h1>24. Logger</h1>
-<p>OxyTalon is one daemon. The proxy, Replay, the Fuzzer, the scanners, the crawler, session macros, imports and every agent talk to targets through it, and it records what they did. The <strong>Logger</strong> reads that back as one <em>timeline</em>: every request with the component that sent it, findings, out-of-band callbacks, jobs and audited actions (agents' MCP calls included), newest first and filtered by origin, component, identity, test, endpoint and result. A <em>trace</em> follows one request from the moment it was sent, through the hook pipeline and the response, to the analysis and the findings it raised.</p>
+<p>OxyTalon is one daemon. The proxy, Replay, the Fuzzer, the scanners, the crawler, session macros, imports and every agent talk to targets through it, and it records what they did. The <strong>Logger</strong> reads that back as one <em>timeline</em>: every request with the component that sent it, findings, out-of-band callbacks, jobs, audited actions, every call an agent makes and the server's own log, newest first and filtered by origin, component, identity, test, endpoint and result. A <em>trace</em> follows one request from the moment it was sent, through the hook pipeline and the response, to the analysis and the findings it raised.</p>
 <p>Its second face is the <a href="#table"><em>request table</em></a>: every request in the columns you choose, narrowed by a query, with saved views and an export. Users of Burp's Logger++ will know it.</p>
-<p>The Logger sends nothing and stores no second copy: it reads the tables that already hold each kind of record, so it covers everything since the project was created, survives restarts and costs nothing while nobody looks.</p>
+<p>The Logger sends nothing. Requests, findings, callbacks, jobs and actions are read from the tables that already hold them, so they go back to the day the project was created. Agents' calls and the server's log have a place of their own, which keeps the newest 20,000 calls and 10,000 lines. Everybody on a team project sees all of it, viewers too.</p>
 
 <h2 id="sources">24.1 Who sent each request</h2>
 <p>Every flow records four things besides its origin (<code>proxy</code>, <code>user:NAME</code>, <code>agent:NAME</code>, <code>system</code>):</p>
@@ -88,17 +88,22 @@ oxytalon flows query 'NOT component:proxy AND origin~"agent:"'   <span class="c"
 <tr><td><code>callback</code></td><td>an OAST interaction (DNS, HTTP, SMTP) with its payload and the job, flow or finding it belongs to; component <code>oast</code></td><td><code>on time</code> or <code>late</code></td></tr>
 <tr><td><code>job</code></td><td>a fuzz, race, scan, crawl, discovery or Sequencer job when it was created; component is its kind</td><td>its state</td></tr>
 <tr><td><code>action</code></td><td>an audit-log entry: every change by a person, an agent (through MCP) or the system; component is its area (<code>replay</code>, <code>organizer</code>, <code>approval</code>, ...)</td><td><code>ok</code>, or for an agent action held for approval <code>pending</code>, <code>approved</code>, <code>rejected</code></td></tr>
+<tr><td><code>call</code></td><td>a tool an agent called through MCP, with its arguments: what it only read, what was refused and what failed too, and <code>connect</code> and <code>disconnect</code>; component <code>mcp</code></td><td><code>ok</code>, <code>cancelled</code>, or the error's code such as <code>not_found</code> or <code>permission_denied</code></td></tr>
+<tr><td><code>server</code></td><td>a line of the daemon's log: start and stop, people and clients that come and go, listeners, warnings and errors; component <code>server</code></td><td><code>info</code>, <code>warning</code> or <code>error</code></td></tr>
 </table>
+<p>What people only read is not listed. Credentials in an agent's arguments and in the log are hidden as they are in exports, and a long text is cut. An agent's call comes from its MCP server, and one with a shell can reach OxyTalon without it; an <a href="agents.html#agent-account">account of its own</a> closes that way. Calls and log lines are for watching: the audit log is still the record that cannot be changed.</p>
 <pre>oxytalon logger timeline                                   <span class="c"># the last 50 of everything</span>
 oxytalon logger timeline --kind request --component fuzz --result 5xx
 oxytalon logger timeline --origin agent --since 1h         <span class="c"># what agents did in the last hour</span>
+oxytalon logger timeline --kind call --result permission_denied   <span class="c"># what agents were refused</span>
+oxytalon logger timeline --kind server --result error      <span class="c"># what went wrong in the server</span>
 oxytalon logger timeline --identity bob --endpoint /api/orders
 oxytalon logger timeline --test sqli --kind finding
 oxytalon logger timeline --job 12                          <span class="c"># a job, its requests, its findings</span>
 oxytalon logger timeline --limit 200 --cursor 1796679584275:request:812   <span class="c"># the page before</span></pre>
 <ul>
 <li><strong>Filters.</strong> <code>--kind</code> (repeatable), <code>--origin</code> (<code>proxy</code>, <code>system</code>, <code>user</code>, <code>agent</code>, or <code>user:NAME</code>, <code>agent:NAME</code>), <code>--component</code>, <code>--identity</code>, <code>--test</code> (text in a test label or a finding's check id), <code>--job</code>, <code>--endpoint</code> (text in a host, path or URL), <code>--result</code>, <code>--since</code> and <code>--until</code> (an age such as <code>30s</code>, <code>15m</code>, <code>2h</code>, <code>1d</code>, or epoch milliseconds). Every filter given must match.</li>
-<li><strong>A filter a kind does not have leaves that kind out.</strong> <code>--identity</code> shows requests and jobs only; <code>--endpoint</code> shows requests, findings and jobs; <code>--origin agent</code> shows the agent's requests and actions.</li>
+<li><strong>A filter a kind does not have leaves that kind out.</strong> <code>--identity</code> shows requests and jobs only; <code>--endpoint</code> shows requests, findings and jobs; <code>--origin agent</code> shows the agent's requests, actions and calls.</li>
 <li><strong>Paging.</strong> A full page ends with <code>more: --cursor C</code>; pass it for the page before. Up to 1000 entries per page.</li>
 <li>With <code>--json</code> (or when piped) the page is <code>{"entries": [...], "next": ..., "latest": ...}</code>.</li>
 </ul>
@@ -164,7 +169,7 @@ oxytalon logger export '#auth' --format jsonl --out - | jq .</pre>
 
 <h2 id="logger-agents">24.6 Agents</h2>
 <p>Agents read the Logger with five read-only MCP tools (<a href="agents.html#tools">§37.2</a>): <code>logger_timeline</code> (the filters above, a cursor to page back, and <code>newer</code> with the <code>latest</code> cursor to see only what happened since the last call) and <code>logger_trace</code> (a <code>flow_id</code> or a <code>finding_id</code>), <code>logger_table</code> (the request table: a view, a filter and columns, headers and captured values included), <code>logger_views_list</code> and <code>logger_sends</code> (what was sent outside jobs). They are never held for approval. An agent can check what its own job sent, see which identity a request ran as, or follow a finding back to the request that raised it before it writes it up.</p>
-<p>Because every agent call is audited, <code>oxytalon logger timeline --origin agent:NAME</code> is also the record of what an agent did: the tools it called, the requests it sent and the approvals it waited for. For only the traffic, <code>oxytalon logger sends --origin agent:NAME</code> groups what an agent sent outside jobs, such as Replay sends; the desktop's <a href="replay.html#dashboard">Dashboard</a> shows that together with its jobs.</p>
+<p>Every call of an agent is in the timeline, what it only read too, so <code>oxytalon logger timeline --origin agent:NAME</code> shows what an agent did: the tools it called, the requests it sent and the approvals it waited for. For only the traffic, <code>oxytalon logger sends --origin agent:NAME</code> groups what an agent sent outside jobs, such as Replay sends; the desktop's <a href="replay.html#dashboard">Dashboard</a> shows that together with its jobs.</p>
 
 <h2 id="logger-lab">24.7 Lab walkthrough</h2>
 <p>DVWA's SQL-injection page on Metasploitable&nbsp;2 (<code>192.168.56.101</code>, security <em>low</em>), with an agent connected.</p>
@@ -173,7 +178,7 @@ oxytalon logger export '#auth' --format jsonl --out - | jq .</pre>
 <li><strong>Fuzz as a user.</strong> Start a fuzz job on <code>id</code> with a session profile (<a href="replay.html#fuzz">chapter 10</a>, <code>--session admin</code>). Its requests appear as <code>fuzz</code>, with the job id, <code>as admin</code> and each payload as the test.</li>
 <li><strong>Narrow.</strong> <code>oxytalon logger timeline --job JOB --result 5xx</code> lists the payloads that broke the query; <code>oxytalon flows query 'job=JOB AND resp.body~"mysql_"'</code> does the same in the query language.</li>
 <li><strong>Trace.</strong> <code>oxytalon logger trace FLOW</code> on one of them shows the payload, the response and the finding the passive checks raised. <code>oxytalon logger trace --finding ID</code> goes the other way.</li>
-<li><strong>Review the agent.</strong> Ask the agent to confirm the injection. Afterwards, <code>oxytalon logger timeline --origin agent</code> shows every request it sent and every tool call that changed something, in order, with what was approved.</li>
+<li><strong>Review the agent.</strong> Ask the agent to confirm the injection. Afterwards, <code>oxytalon logger timeline --origin agent</code> shows every request it sent and every tool it called, in order, with what was approved.</li>
 </ol>
 <h2 id="logger-desktop">24.8 In the desktop app</h2>
 <p>The <strong>Logger</strong> tab shows the same timeline, newest first, with each request's component, identity and test in columns. The bar above it has a toggle per kind, a time range (<em>last 15 min</em> to <em>last 7 days</em>) and fields for origin, component (<strong>▾</strong> lists the components that send requests), identity, test, job, endpoint and result; they apply as you type. With <strong>Follow</strong> on, new entries are added at the top as they are stored. Scrolling to the end loads older ones.</p>

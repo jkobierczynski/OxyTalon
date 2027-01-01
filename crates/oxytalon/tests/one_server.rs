@@ -236,3 +236,34 @@ fn a_machine_for_several_projects_can_switch_the_limit_off() {
     assert!(out.status.success(), "{out:?}");
     assert!(c.runs("a") && c.runs("b"));
 }
+
+/// What the server does is in its Logger, not only in a file beside it.
+#[test]
+fn the_server_tells_what_it_does() {
+    let c = Computer::new();
+    let out = c
+        .command(c.dir.path(), &["--project", "a", "status"])
+        .env("OXYTALON_LOG", "info")
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{out:?}");
+    let lines = || {
+        let (code, v) = c.on("a", &["logger", "timeline", "--kind", "server"]);
+        assert_eq!(code, 0, "{v}");
+        v["data"].to_string()
+    };
+    let until = Instant::now() + Duration::from_secs(20);
+    while !lines().contains("daemon listening") {
+        assert!(Instant::now() < until, "{}", lines());
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    // The last thing it says is there when it is started again.
+    assert_eq!(c.on("a", &["stop"]).0, 0);
+    let until = Instant::now() + Duration::from_secs(20);
+    while c.runs("a") {
+        assert!(Instant::now() < until, "the server still runs");
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    c.start("a");
+    assert!(lines().contains("daemon stopped"), "{}", lines());
+}

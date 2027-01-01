@@ -13,6 +13,7 @@ mod active_grpc;
 mod active_rules;
 mod active_session;
 mod active_ssrf;
+mod activity;
 mod agent_imports;
 mod agent_names;
 mod agent_people;

@@ -44,6 +44,7 @@ pub mod rules;
 pub mod search;
 mod secrets;
 mod sends;
+pub mod server_log;
 mod sessions;
 mod settings;
 pub mod sitemap;
@@ -239,6 +240,7 @@ BEGIN SELECT RAISE(ABORT, 'the audit log is append-only'); END;
     vault::REST_MIGRATION,
     people::MIGRATION,
     versions::MIGRATION,
+    server_log::MIGRATION,
 ];
 
 const GENESIS: &str = "0000000000000000000000000000000000000000000000000000000000000000";

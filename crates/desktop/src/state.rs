@@ -408,14 +408,26 @@ impl InterceptQueue {
 /// Flows sent by agents.
 pub const AGENT_FLOWS_QUERY: &str = "origin~\"agent:\"";
 
-/// One line of the agent feed: a flow an agent sent, or an audit entry by
-/// or about an agent.
+/// One line of the agent feed: a call an agent made, a flow it sent, or an
+/// audit entry by or about an agent.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FeedEntry {
     pub ts_ms: i64,
     pub actor: String,
     pub text: String,
     pub flow_id: Option<i64>,
+    /// The call's number in the log.
+    pub call_id: Option<i64>,
+}
+
+/// The most lines the agent feed holds.
+const FEED_MAX: usize = 300;
+
+/// A call an agent made, on one line.
+pub fn call_text(tool: &str, result: &str, detail: &str) -> String {
+    format!("{tool} → {result} {}", clip_text(detail, 200))
+        .trim_end()
+        .to_string()
 }
 
 /// The Agent view: policy, approvals and what agents did.
@@ -487,8 +499,14 @@ impl Agents {
             .map(|a| a.id)
     }
 
-    /// Merge agent flows and the audit entries by or about agents.
-    pub fn set_feed(&mut self, flows: &[pb::FlowSummary], audit: &[pb::AuditEntry]) {
+    /// Merge agents' flows and calls (entries of the Logger's timeline) and
+    /// the audit entries by or about agents.
+    pub fn set_feed(
+        &mut self,
+        flows: &[pb::FlowSummary],
+        audit: &[pb::AuditEntry],
+        calls: &[serde_json::Value],
+    ) {
         let mut feed: Vec<FeedEntry> = flows
             .iter()
             .filter(|f| f.origin.starts_with("agent:"))
@@ -510,8 +528,28 @@ impl Agents {
                     }
                 ),
                 flow_id: Some(f.id),
+                call_id: None,
             })
             .collect();
+        let text = |e: &serde_json::Value, k: &str| e[k].as_str().unwrap_or_default().to_string();
+        let newest = calls.iter().filter_map(|e| e["id"].as_i64()).max();
+        // Calls told of while this answer was on its way.
+        feed.extend(self.feed.drain(..).filter(|e| e.call_id > newest));
+        feed.extend(calls.iter().map(|e| {
+            let tool = text(e, "test");
+            let summary = text(e, "summary");
+            FeedEntry {
+                ts_ms: e["ts_ms"].as_i64().unwrap_or_default(),
+                actor: text(e, "actor"),
+                text: call_text(
+                    &tool,
+                    &text(e, "result"),
+                    summary.strip_prefix(&tool).unwrap_or(&summary).trim_start(),
+                ),
+                flow_id: None,
+                call_id: e["id"].as_i64(),
+            }
+        }));
         feed.extend(
             audit
                 .iter()
@@ -527,11 +565,21 @@ impl Agents {
                     actor: e.actor.clone(),
                     text: format!("{} {} {}", e.action, e.result, clip_text(&e.args_json, 160)),
                     flow_id: None,
+                    call_id: None,
                 }),
         );
         feed.sort_by_key(|a| std::cmp::Reverse(a.ts_ms));
-        feed.truncate(300);
+        feed.truncate(FEED_MAX);
         self.feed = feed;
+    }
+
+    /// An agent made a call just now.
+    pub fn on_call(&mut self, e: FeedEntry) {
+        if self.feed.iter().all(|x| x.call_id != e.call_id) {
+            let at = self.feed.partition_point(|x| x.ts_ms > e.ts_ms);
+            self.feed.insert(at, e);
+            self.feed.truncate(FEED_MAX);
+        }
     }
 }
 
@@ -1036,6 +1084,7 @@ mod tests {
                 entry(17, "user:me", "scope.working.set"),
                 entry(30, "user:me", "agent.stop"),
             ],
+            &[],
         );
         let texts: Vec<&str> = a.feed.iter().map(|f| f.text.as_str()).collect();
         assert_eq!(texts.len(), 4, "{texts:?}");
@@ -1043,6 +1092,30 @@ mod tests {
         assert_eq!(texts[1], "flow #5 GET http://h:80/x → 200");
         assert!(texts[2].starts_with("approval.approve"));
         assert_eq!(a.feed[1].flow_id, Some(5));
+    }
+
+    #[test]
+    fn calls_come_in_live_and_once() {
+        let mut a = Agents::default();
+        let call = |id: i64, ts: i64| FeedEntry {
+            ts_ms: ts,
+            actor: "agent:a".into(),
+            text: call_text("flows_query", "ok", r#"{"limit":5}"#),
+            flow_id: None,
+            call_id: Some(id),
+        };
+        a.on_call(call(1, 10));
+        a.on_call(call(2, 20));
+        a.on_call(call(2, 20));
+        assert_eq!(a.feed.len(), 2);
+        // An answer that was read before the second call keeps it.
+        let listed = serde_json::json!({
+            "id": 1, "ts_ms": 10, "actor": "agent:a", "test": "flows_query",
+            "result": "ok", "summary": r#"flows_query {"limit":5}"#,
+        });
+        a.set_feed(&[], &[], &[listed]);
+        assert_eq!(a.feed, [call(2, 20), call(1, 10)]);
+        assert_eq!(a.feed[0].text, r#"flows_query → ok {"limit":5}"#);
     }
 
     #[test]
