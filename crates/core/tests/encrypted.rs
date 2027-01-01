@@ -21,18 +21,18 @@ use oxytalon_model::{CapturedMessage, Error, ErrorCode, HttpVersion, NewFlow, Or
 use serde_json::json;
 
 /// What the project is given, each in another place of it.
-const HEAD: &str = "planted-in-a-request-head";
-const BODY: &str = "planted-in-a-response-body";
-const NOTE: &str = "planted-in-a-note";
-const REPLAY: &str = "planted-in-a-replay-session";
-const TOKEN: &str = "planted-session-token";
+pub(crate) const HEAD: &str = "planted-in-a-request-head";
+pub(crate) const BODY: &str = "planted-in-a-response-body";
+pub(crate) const NOTE: &str = "planted-in-a-note";
+pub(crate) const REPLAY: &str = "planted-in-a-replay-session";
+pub(crate) const TOKEN: &str = "planted-session-token";
 
-fn me() -> Origin {
+pub(crate) fn me() -> Origin {
     Origin::User("tester".into())
 }
 
 #[derive(Default)]
-struct Chain {
+pub(crate) struct Chain {
     entry: Mutex<Option<String>>,
     locked: AtomicBool,
 }
@@ -63,18 +63,18 @@ impl Keychain for Chain {
     }
 }
 
-struct Lab {
-    dir: tempfile::TempDir,
+pub(crate) struct Lab {
+    pub(crate) dir: tempfile::TempDir,
     chain: Arc<Chain>,
 }
 
 impl Lab {
     /// A new encrypted project with its key in a file.
-    fn new() -> Self {
+    pub(crate) fn new() -> Self {
         Self::with(Cipher::default())
     }
 
-    fn with(cipher: Cipher) -> Self {
+    pub(crate) fn with(cipher: Cipher) -> Self {
         let lab = Self::empty();
         let (_, _, key) = oxytalon_core::init_encrypted(
             &lab.project(),
@@ -90,26 +90,26 @@ impl Lab {
         lab
     }
 
-    fn empty() -> Self {
+    pub(crate) fn empty() -> Self {
         Self {
             dir: tempfile::tempdir().unwrap(),
             chain: Arc::default(),
         }
     }
 
-    fn project(&self) -> PathBuf {
+    pub(crate) fn project(&self) -> PathBuf {
         self.dir.path().join("p")
     }
 
-    fn file(&self) -> PathBuf {
+    pub(crate) fn file(&self) -> PathBuf {
         self.dir.path().join("secret.key")
     }
 
-    fn in_chain(&self) -> KeyPlace {
+    pub(crate) fn in_chain(&self) -> KeyPlace {
         KeyPlace::Keychain(self.chain.clone(), self.file())
     }
 
-    fn open(&self, place: KeyPlace) -> Result<Arc<Engine>, Error> {
+    pub(crate) fn open(&self, place: KeyPlace) -> Result<Arc<Engine>, Error> {
         Engine::open_with(
             &self.project(),
             SystemScopeSource::Fixed(SystemScope::Absent),
@@ -119,11 +119,11 @@ impl Lab {
         )
     }
 
-    fn opened(&self) -> Arc<Engine> {
+    pub(crate) fn opened(&self) -> Arc<Engine> {
         self.open(KeyPlace::File(self.file())).unwrap()
     }
 
-    fn refused(&self, place: KeyPlace) -> Error {
+    pub(crate) fn refused(&self, place: KeyPlace) -> Error {
         match self.open(place) {
             Ok(_) => panic!("the project opened"),
             Err(e) => e,
@@ -131,7 +131,7 @@ impl Lab {
     }
 }
 
-fn closed(e: Arc<Engine>) {
+pub(crate) fn closed(e: Arc<Engine>) {
     let gone = Arc::downgrade(&e);
     drop(e);
     for _ in 0..1000 {
@@ -143,7 +143,7 @@ fn closed(e: Arc<Engine>) {
     panic!("the engine is still in use");
 }
 
-fn files(dir: &Path) -> Vec<(PathBuf, Vec<u8>)> {
+pub(crate) fn files(dir: &Path) -> Vec<(PathBuf, Vec<u8>)> {
     let mut all = Vec::new();
     for f in std::fs::read_dir(dir).unwrap() {
         let p = f.unwrap().path();
@@ -156,48 +156,50 @@ fn files(dir: &Path) -> Vec<(PathBuf, Vec<u8>)> {
     all
 }
 
-fn has(bytes: &[u8], text: &str) -> bool {
+pub(crate) fn has(bytes: &[u8], text: &str) -> bool {
     bytes.windows(text.len()).any(|w| w == text.as_bytes())
 }
 
-/// Traffic, a note, a Replay session and a stored secret.
-fn fill(e: &Engine) {
+/// A flow with the planted request head and this response body.
+pub(crate) fn flow(body: &str) -> NewFlow {
     let message = |head: String, body: &str| CapturedMessage {
         head: head.into_bytes(),
         body: body.as_bytes().to_vec(),
         body_truncated: false,
         trailers: Vec::new(),
     };
-    let flow = e
-        .record_flow(NewFlow {
-            origin: Origin::Proxy,
-            scheme: Scheme::Https,
-            host: "app.acme.test".into(),
-            port: 443,
-            ip: Some("93.184.216.34".parse().unwrap()),
-            http_version: HttpVersion::Http11,
-            method: "GET".into(),
-            target: "/".into(),
-            request: message(
-                format!("GET / HTTP/1.1\r\nHost: app.acme.test\r\nX-A: {HEAD}\r\n\r\n"),
-                "",
-            ),
-            response: Some(message(
-                "HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\n\r\n".into(),
-                BODY,
-            )),
-            status: Some(200),
-            started_ms: oxytalon_store::now_ms(),
-            ttfb_ms: None,
-            duration_ms: None,
-            tls: None,
-            error: None,
-            original_request: None,
-            original_response: None,
-            hooks: Vec::new(),
-        })
-        .unwrap()
-        .0;
+    NewFlow {
+        origin: Origin::Proxy,
+        scheme: Scheme::Https,
+        host: "app.acme.test".into(),
+        port: 443,
+        ip: Some("93.184.216.34".parse().unwrap()),
+        http_version: HttpVersion::Http11,
+        method: "GET".into(),
+        target: "/".into(),
+        request: message(
+            format!("GET / HTTP/1.1\r\nHost: app.acme.test\r\nX-A: {HEAD}\r\n\r\n"),
+            "",
+        ),
+        response: Some(message(
+            "HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\n\r\n".into(),
+            body,
+        )),
+        status: Some(200),
+        started_ms: oxytalon_store::now_ms(),
+        ttfb_ms: None,
+        duration_ms: None,
+        tls: None,
+        error: None,
+        original_request: None,
+        original_response: None,
+        hooks: Vec::new(),
+    }
+}
+
+/// Traffic, a note, a Replay session and a stored secret.
+pub(crate) fn fill(e: &Engine) {
+    let flow = e.record_flow(flow(BODY)).unwrap().0;
     e.create_replay_session_in(&me(), Some(REPLAY), ReplaySource::Flow(flow), "")
         .unwrap();
     let save: SaveNote = serde_json::from_value(json!({ "body": NOTE })).unwrap();
@@ -215,7 +217,7 @@ fn fill(e: &Engine) {
 }
 
 /// Everything `fill` gave it is there, the traffic found by its body.
-fn all_there(e: &Engine) {
+pub(crate) fn all_there(e: &Engine) {
     let found = |q: &str| e.query_flows(q, 10, None, false).unwrap().flows.len();
     assert_eq!(found(&format!("resp.body~\"{BODY}\"")), 1);
     assert_eq!(found(&format!("req.head~\"{HEAD}\"")), 1);
@@ -368,10 +370,10 @@ fn moves_its_key(cipher: Cipher) {
     all_there(&lab.opened());
 }
 
-const PASS: &str = "correct horse battery";
-const OTHER: &str = "another staple entirely";
+pub(crate) const PASS: &str = "correct horse battery";
+pub(crate) const OTHER: &str = "another staple entirely";
 
-fn under(passphrase: &str) -> MoveKeyReq {
+pub(crate) fn under(passphrase: &str) -> MoveKeyReq {
     MoveKeyReq {
         holder: PASSPHRASE.into(),
         passphrase: Some(passphrase.into()),

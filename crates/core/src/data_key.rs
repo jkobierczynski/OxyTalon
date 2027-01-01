@@ -120,6 +120,8 @@ mod tests {
             derive(&key, "oxytalon blobs v1"),
             derive(&key, "oxytalon blob names v1"),
             derive(&key, keys::SECRETS),
+            derive(&key, keys::BACKUP),
+            derive(&key, keys::BACKUP_TEXT),
         ];
         for (i, a) in all.iter().enumerate() {
             assert!(all[i + 1..].iter().all(|b| a != b));

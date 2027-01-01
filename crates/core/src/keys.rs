@@ -74,6 +74,10 @@ const PROJECT: &str = "project";
 /// What the secrets' key is derived from the project's for.
 pub(crate) const SECRETS: &str = "oxytalon stored secrets v1";
 
+/// The keys of a backup: what its own is under for who has the project's, and
+/// what its text is encrypted with.
+pub(crate) const BACKUP: &str = "oxytalon backup key v1";
+pub(crate) const BACKUP_TEXT: &str = "oxytalon backup text v1";
 const FILE_NAME: &str = "secret.key";
 const HEADER: &str = "oxytalon-key-v1 ";
 pub(crate) const KEY_LEN: usize = 32;
@@ -262,6 +266,140 @@ impl Keeps {
             key_ref: self.key_ref.clone(),
             wrapped: encrypt(&cipher(&self.with), &place(&self.holder), key)?,
         })
+    }
+}
+
+/// What the key of a backup is encrypted with. It is readable in the file,
+/// like what `project.db` has of the key of a project.
+#[derive(Serialize, serde::Deserialize)]
+pub(crate) struct BackupKeys {
+    /// What people open the project with, and the backup's key for who has
+    /// the project's.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    project: Option<OfProject>,
+    /// The backup's key under a passphrase of its own.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    passphrase: Option<Wrapped>,
+}
+
+#[derive(Serialize, serde::Deserialize)]
+struct OfProject {
+    rows: Vec<Wrapped>,
+    key: String,
+}
+
+/// A [`KeyRow`] as text.
+#[derive(Serialize, serde::Deserialize)]
+struct Wrapped {
+    holder: String,
+    key_ref: String,
+    wrapped: String,
+}
+
+impl Wrapped {
+    fn of(row: &KeyRow) -> Self {
+        Self {
+            holder: row.holder.clone(),
+            key_ref: row.key_ref.clone(),
+            wrapped: BASE64.encode(&row.wrapped),
+        }
+    }
+
+    fn row(&self) -> Option<KeyRow> {
+        Some(KeyRow {
+            holder: self.holder.clone(),
+            key_ref: self.key_ref.clone(),
+            wrapped: BASE64.decode(&self.wrapped).ok()?,
+        })
+    }
+
+    /// The key in it, if `text` is the passphrase or recovery key it is under.
+    fn open(&self, text: &str, place: fn(&str) -> String) -> Option<[u8; KEY_LEN]> {
+        let row = self.row()?;
+        let with = match row.holder.as_str() {
+            PASSPHRASE => Stretch::parse(&row.key_ref)?.key(text),
+            RECOVERY => RecoveryKey::parse(text)?.with(),
+            _ => return None,
+        };
+        Held::unwrap(with, &row, place).map(|h| h.key)
+    }
+}
+
+/// What opened a backup.
+pub(crate) enum OpenedBy {
+    Own,
+    Passphrase,
+    Recovery(RecoveryKey),
+}
+
+impl OpenedBy {
+    /// What keeps the key of the restored project when nobody says: the
+    /// project's passphrase, where it had one, rather than less than that.
+    pub fn keeps(&self, text: &str) -> Result<Option<Keeps>, Error> {
+        match self {
+            Self::Passphrase => Keeps::passphrase(text).map(Some),
+            _ => Ok(None),
+        }
+    }
+}
+
+/// The key that the text of a backup is encrypted with. Its database has
+/// others out of the same one.
+pub(crate) fn backup_content(key: &[u8; KEY_LEN]) -> [u8; KEY_LEN] {
+    derive(key, BACKUP_TEXT)
+}
+
+fn backup_place(holder: &str) -> String {
+    format!("backup-key:{holder}")
+}
+
+impl BackupKeys {
+    pub fn opens_with(&self) -> Vec<&'static str> {
+        let of = self.project.iter().flat_map(|p| &p.rows);
+        of.map(|r| match r.holder.as_str() {
+            RECOVERY => "recovery key",
+            _ => "project passphrase",
+        })
+        .chain(self.passphrase.iter().map(|_| "own passphrase"))
+        .collect()
+    }
+
+    /// The backup's key, and which of the ways `text` was.
+    pub fn open(&self, text: &str) -> Result<([u8; KEY_LEN], OpenedBy), Error> {
+        let own = self.passphrase.as_ref();
+        if let Some(key) = own.and_then(|w| w.open(text, backup_place)) {
+            return Ok((key, OpenedBy::Own));
+        }
+        for (of, row) in self
+            .project
+            .iter()
+            .flat_map(|p| p.rows.iter().map(move |r| (p, r)))
+        {
+            let Some(project) = row.open(text, data_place) else {
+                continue;
+            };
+            let key = BASE64.decode(&of.key).ok().and_then(|sealed| {
+                let with = cipher(&derive(&project, BACKUP));
+                decrypt(&with, &backup_place(PROJECT), &sealed)?
+                    .try_into()
+                    .ok()
+            });
+            let by = match RecoveryKey::parse(text) {
+                Some(k) if row.holder == RECOVERY => OpenedBy::Recovery(k),
+                _ => OpenedBy::Passphrase,
+            };
+            return Ok((
+                key.ok_or_else(|| Error::invalid("the backup is damaged"))?,
+                by,
+            ));
+        }
+        Err(Error::new(
+            ErrorCode::PermissionDenied,
+            format!(
+                "that does not open this backup. What does: {}",
+                self.opens_with().join(", ")
+            ),
+        ))
     }
 }
 
@@ -887,6 +1025,70 @@ impl ProjectVault {
         rows.retain(|r| r.holder != RECOVERY);
         rows.push(row);
         Ok((recovery, rows))
+    }
+
+    /// A vault for a project whose key is in hand, which a backup is.
+    pub fn with_key(cipher: Cipher, key: [u8; KEY_LEN]) -> Arc<Self> {
+        let vault = Self::at(KeyPlace::Account);
+        let row = KeyRow {
+            holder: "backup".into(),
+            key_ref: String::new(),
+            wrapped: Vec::new(),
+        };
+        vault.hold_data_key(key, &row, key);
+        vault.state().cipher = cipher;
+        vault
+    }
+
+    /// What `key` of a backup is encrypted with: what people open this
+    /// project with, and `passphrase`. What only this computer has is left
+    /// out, since a backup is for when that is gone.
+    pub fn backup_keys(
+        &self,
+        sealed: &Option<Sealed>,
+        key: &[u8; KEY_LEN],
+        passphrase: Option<&str>,
+    ) -> Result<BackupKeys, Error> {
+        let of: Vec<_> = sealed
+            .iter()
+            .flat_map(|s| &s.keys)
+            .filter(|r| [PASSPHRASE, RECOVERY].contains(&r.holder.as_str()))
+            .map(Wrapped::of)
+            .collect();
+        let held = self.state().project.as_ref().map(|h| h.key);
+        let project = match held {
+            Some(project) if !of.is_empty() => {
+                let with = cipher(&derive(&project, BACKUP));
+                Some(OfProject {
+                    rows: of,
+                    key: BASE64.encode(encrypt(&with, &backup_place(PROJECT), key)?),
+                })
+            }
+            _ => None,
+        };
+        let passphrase = passphrase
+            .map(|p| {
+                check_passphrase(p)?;
+                let row = Keeps::passphrase(p)?.wrap(key, backup_place)?;
+                Ok::<_, Error>(Wrapped::of(&row))
+            })
+            .transpose()?;
+        Ok(BackupKeys {
+            project,
+            passphrase,
+        })
+    }
+
+    /// The recovery key that opened a backup, for the project made of it: who
+    /// wrote it down keeps it.
+    pub fn same_recovery_key(&self, by: &OpenedBy) -> Result<Option<KeyRow>, Error> {
+        let mut s = self.state();
+        let (OpenedBy::Recovery(recovery), Some(held)) = (by, &s.project) else {
+            return Ok(None);
+        };
+        let row = Keeps::account(RECOVERY, recovery.with()).wrap(&held.key, data_place)?;
+        s.recovery = true;
+        Ok(Some(row))
     }
 
     /// `holder` with its key, `passphrase` being a new one.

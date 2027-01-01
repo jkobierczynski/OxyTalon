@@ -28,6 +28,7 @@ pub mod api_infer;
 pub mod api_undocumented;
 pub mod apis;
 pub mod auth;
+pub mod backup;
 pub mod browser_crawl;
 pub mod browser_open;
 mod ca;

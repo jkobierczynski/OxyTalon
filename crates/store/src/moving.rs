@@ -46,7 +46,7 @@ fn conflict(why: String) -> Error {
     Error::new(ErrorCode::Conflict, why)
 }
 
-fn io(what: &str, path: &Path, e: &std::io::Error) -> Error {
+pub(crate) fn io(what: &str, path: &Path, e: &std::io::Error) -> Error {
     Error::internal(format!("cannot {what} {}: {e}", path.display()))
 }
 
@@ -69,7 +69,7 @@ pub fn is_decided(dir: &Path) -> bool {
 }
 
 /// Renames are on disk only once their directory is.
-fn sync_dir(dir: &Path) -> Result<(), Error> {
+pub(crate) fn sync_dir(dir: &Path) -> Result<(), Error> {
     #[cfg(unix)]
     std::fs::File::open(dir)
         .and_then(|d| d.sync_all())
@@ -97,7 +97,10 @@ fn rename(from: &Path, to: &Path) -> Result<(), Error> {
 
 /// Do `f` for every item, several at a time, because each waits for the
 /// disk. The first error ends it.
-fn each<T: Sync>(items: &[T], f: impl Fn(&T) -> Result<(), Error> + Sync) -> Result<(), Error> {
+pub(crate) fn each<T: Sync>(
+    items: &[T],
+    f: impl Fn(&T) -> Result<(), Error> + Sync,
+) -> Result<(), Error> {
     let next = AtomicUsize::new(0);
     let failed = Mutex::new(None);
     let work = || {
@@ -120,7 +123,7 @@ fn each<T: Sync>(items: &[T], f: impl Fn(&T) -> Result<(), Error> + Sync) -> Res
 }
 
 /// Every file below `dir`, which may not be there.
-fn files(dir: &Path) -> Result<Vec<PathBuf>, Error> {
+pub(crate) fn files(dir: &Path) -> Result<Vec<PathBuf>, Error> {
     let mut all = Vec::new();
     let mut dirs = vec![dir.to_path_buf()];
     while let Some(d) = dirs.pop() {
@@ -206,7 +209,7 @@ fn contents(conn: &Connection) -> Result<Vec<(String, u64, [u8; 32])>, Error> {
 }
 
 /// Leave a database as one file, with nothing of it in a log beside it.
-fn close(store: Store) -> Result<(), Error> {
+pub(crate) fn close(store: Store) -> Result<(), Error> {
     let file = access::data_file(&store.dir, store.access.as_ref());
     let mode: String = store
         .conn
@@ -252,6 +255,31 @@ pub struct Moved {
 }
 
 impl Store {
+    /// Copy the database as it is at this moment to `dir`, encrypted with
+    /// what `access` has. Others may go on writing to it.
+    pub fn copy_database(&self, dir: &Path, access: Access) -> Result<Store, Error> {
+        rusqlite::copy_encrypted(
+            &self.conn,
+            &dir.join(DATA_FILE),
+            access.cipher(),
+            access.db(),
+        )
+        .map_err(db_err)?;
+        let store = Store::open_db(dir, Some(access))?;
+        let check: String = store
+            .conn
+            .query_row("PRAGMA quick_check(1)", [], |r| r.get(0))
+            .map_err(db_err)?;
+        if check != "ok" {
+            return Err(Error::internal(format!(
+                "the copy of the database is damaged: {check}"
+            )));
+        }
+        // It has nothing in it that was deleted from the old one.
+        store.forget_rebuild()?;
+        Ok(store)
+    }
+
     /// Copy the whole project, encrypted with what `access` has. Whoever
     /// calls this has the lock of the project.
     pub fn copy_encrypted(&self, access: Access, how: &Options<'_>) -> Result<Moved, Error> {
@@ -315,30 +343,12 @@ impl Moved {
             .map_err(|e| io("make", &work, &e))?;
         (how.progress)(0, total);
 
-        rusqlite::copy_encrypted(
-            &from.conn,
-            &work.join(DATA_FILE),
-            access.cipher(),
-            access.db(),
-        )
-        .map_err(db_err)?;
-        let store = Store::open_db(&work, Some(access))?;
+        let store = from.copy_database(&work, access)?;
         if contents(&from.conn)? != contents(&store.conn)? {
             return Err(Error::internal(
                 "the copy of the database is not the same as the original",
             ));
         }
-        let check: String = store
-            .conn
-            .query_row("PRAGMA quick_check(1)", [], |r| r.get(0))
-            .map_err(db_err)?;
-        if check != "ok" {
-            return Err(Error::internal(format!(
-                "the copy of the database is damaged: {check}"
-            )));
-        }
-        // It has nothing in it that was deleted from the old one.
-        store.forget_rebuild()?;
         (how.progress)(database, total);
 
         let (old, new) = (from.blobs(), store.blobs());

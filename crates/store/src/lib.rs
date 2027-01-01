@@ -16,6 +16,7 @@ use sha2::{Digest, Sha256};
 pub mod access;
 pub mod apis;
 pub mod attachments;
+pub mod backup;
 pub mod blob;
 pub mod components;
 pub mod dom;
