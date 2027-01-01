@@ -33,6 +33,7 @@ mod logger;
 mod manual;
 mod marks;
 pub mod miner;
+pub mod moving;
 pub mod note_pictures;
 pub mod notes;
 mod oast;
