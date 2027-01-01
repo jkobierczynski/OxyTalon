@@ -5,6 +5,11 @@ name: Release
 # verifies those attestations and creates a draft GitHub Release. The
 # maintainer reviews and publishes the draft. docs/RELEASES.md explains it.
 #
+# When the Windows programs are signed on the maintainer's PC, the draft waits
+# for that: scripts/release/sign-on-pc.ps1 hands them back and starts this
+# workflow at the tag with `finish`, which builds nothing, checks that they are
+# the programs that were built, and puts them in the draft.
+#
 # Run it by hand (Actions > Release > Run workflow, or
 # `gh workflow run release.yml --ref BRANCH`) to do the same without a
 # release: the files are kept as workflow artifacts.
@@ -19,6 +24,10 @@ on:
         default: false
       sign:
         description: Use the signing certificates that are set up
+        type: boolean
+        default: false
+      finish:
+        description: Finish a draft whose Windows programs were signed on a PC (sign-on-pc.ps1 sets this)
         type: boolean
         default: false
 
@@ -38,13 +47,22 @@ jobs:
     runs-on: ubuntu-latest
     outputs:
       version: ${{ steps.v.outputs.version }}
+      # 1 when the Windows programs are still to be signed on a PC.
+      waiting: ${{ steps.v.outputs.waiting }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
       - id: v
         name: Version (a tag must match the crate version)
+        env:
+          FINISH: ${{ inputs.finish }}
+          SIGNED_HERE: ${{ vars.WINDOWS_SIGN_STORETYPE }}
         run: |
+          if [ "$FINISH" = true ] && [ "$GITHUB_REF_TYPE" != tag ]; then
+            echo "::error::finish works on the draft of a tag: start it with --ref vX.Y.Z"
+            exit 1
+          fi
           crate=$(sed -n 's/^version = "\(.*\)"$/\1/p' Cargo.toml | head -n1)
           if [ "$GITHUB_REF_TYPE" = tag ]; then
             if [ "$GITHUB_REF_NAME" != "v$crate" ]; then
@@ -55,10 +73,18 @@ jobs:
           else
             version="$crate-dev.${GITHUB_SHA::7}"
           fi
+          waiting=
+          if [ "$GITHUB_REF_TYPE" = tag ] && [ "$FINISH" != true ] && [ -z "$SIGNED_HERE" ] \
+            && [ -n "$(python3 scripts/release/programs.py signer windows-x86_64 "$version")" ]; then
+            waiting=1
+            echo "::notice::The Windows programs still have to be signed: scripts/release/sign-on-pc.ps1 -Version $version"
+          fi
+          echo "waiting=$waiting" >> "$GITHUB_OUTPUT"
           echo "version=$version" >> "$GITHUB_OUTPUT"
           echo "Version: $version"
 
   build:
+    if: "!inputs.finish"
     needs: meta
     uses: ./.github/workflows/release-build.yml
     with:
@@ -66,7 +92,7 @@ jobs:
       ref: ${{ github.sha }}
 
   rebuild:
-    if: inputs.rebuild
+    if: inputs.rebuild && !inputs.finish
     needs: meta
     uses: ./.github/workflows/release-build.yml
     with:
@@ -111,8 +137,38 @@ jobs:
           path: signed/*
           if-no-files-found: error
 
+  # The draft as the workflow built it, and in it the programs that came back
+  # signed. They are only read here, never run.
+  take-draft:
+    if: inputs.finish
+    needs: meta
+    runs-on: ubuntu-latest
+    permissions:
+      # Drafts are shown only to who may change them.
+      contents: write
+      attestations: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Take the draft and the signed programs
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: scripts/release/take-draft.sh "$GITHUB_REF_NAME" "$GITHUB_SHA" built signed
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: built-draft
+          path: built/*
+          if-no-files-found: error
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: signed-windows-x86_64
+          path: signed/*
+          if-no-files-found: error
+
   check-windows:
-    needs: [meta, sign-windows]
+    if: "!cancelled() && (needs.sign-windows.result == 'success' || needs.take-draft.result == 'success')"
+    needs: [meta, sign-windows, take-draft]
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -168,9 +224,9 @@ jobs:
   assemble:
     # A signing job that was skipped is fine; one that failed is not.
     if: >-
-      !cancelled() && needs.build.result == 'success'
+      !cancelled() && (needs.build.result == 'success' || needs.take-draft.result == 'success')
       && !contains(needs.*.result, 'failure')
-    needs: [meta, build, check-windows, sign-windows, sign-macos]
+    needs: [meta, build, take-draft, check-windows, sign-windows, sign-macos]
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -199,7 +255,9 @@ jobs:
           mv built/oxytalon-* dist/
           # A signed archive takes the place of the unsigned one.
           if [ -d signed ]; then mv -v signed/oxytalon-* dist/; fi
-          python3 scripts/release/buildinfo.py merge dist/BUILDINFO.json built/buildinfo-*.json
+          # A draft that is finished has its record already.
+          if [ -f built/BUILDINFO.json ]; then mv built/BUILDINFO.json dist/
+          else python3 scripts/release/buildinfo.py merge dist/BUILDINFO.json built/buildinfo-*.json; fi
           for p in linux-x86_64 linux-aarch64 macos-aarch64 macos-x86_64 windows-x86_64; do
             ext=tar.gz; case "$p" in windows-*) ext=zip ;; esac
             for f in "dist/oxytalon-$VERSION-$p".{$ext,cdx.json}; do
@@ -217,7 +275,9 @@ jobs:
             for f in *; do echo "| $f | $(numfmt --to=iec-i --suffix=B "$(stat -c %s "$f")") ($(stat -c %s "$f") bytes) |"; done
             echo
             echo "### Smoke tests"
-            for f in ../built/smoke-*.txt; do echo '```'; cat "$f"; echo '```'; done
+            for f in ../built/smoke-*.txt; do
+              if [ -f "$f" ]; then echo '```'; cat "$f"; echo '```'; fi
+            done
           } >> "$GITHUB_STEP_SUMMARY"
       - uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
         with:
@@ -290,8 +350,9 @@ jobs:
           OXYTALON_REF: ${{ github.ref }}
           OXYTALON_COMMIT: ${{ github.sha }}
           VERSION: ${{ needs.meta.outputs.version }}
-          # A release whose programs should be signed and are not stops here.
-          OXYTALON_UNSIGNED: ${{ github.ref_type != 'tag' && !inputs.sign && '1' || '' }}
+          # A release whose programs should be signed and are not stops here,
+          # unless it is the draft that waits for them.
+          OXYTALON_UNSIGNED: ${{ github.ref_type != 'tag' && !inputs.sign && '1' || (needs.meta.outputs.waiting && 'windows' || '') }}
         run: scripts/release/verify.sh "v$VERSION" dist | tee -a "$GITHUB_STEP_SUMMARY"
 
   publish:
@@ -312,7 +373,11 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ github.ref_name }}
           BRANCH: ${{ github.event.repository.default_branch }}
+          WAITING: ${{ needs.meta.outputs.waiting }}
+          FINISH: ${{ inputs.finish }}
         run: |
+          title="OxyTalon $TAG"
+          if [ -n "$WAITING" ]; then title="$title (Windows not signed yet, do not publish)"; fi
           # Publishing a release on GitHub's Releases page creates the tag,
           # which starts this workflow: add the files to that release
           # instead of making a second, draft one. Drafts count too.
@@ -320,6 +385,12 @@ jobs:
             --jq ".[] | select(.tag_name == \"$TAG\") | \"\(.id) \(.draft) \(.immutable // false)\"" | head -n1) || true
           if [ -n "$id" ] && [ "$immutable" = true ]; then
             echo "::error::$TAG is already published and this repository locks published releases, so its files cannot be added any more. Release the next version by pushing its tag and publishing the draft that this workflow makes."
+            exit 1
+          elif [ -n "$id" ] && [ "$draft" = false ] && [ -n "$WAITING$FINISH" ]; then
+            echo "::error::$TAG is already published, and its Windows programs have to be signed while it is a draft. Make it a draft again, or release the next version by pushing its tag."
+            exit 1
+          elif [ -z "$id" ] && [ "$FINISH" = true ]; then
+            echo "::error::the draft of $TAG is gone"
             exit 1
           elif [ -n "$id" ]; then
             echo "Release $id exists for $TAG: uploading to it."
@@ -329,9 +400,16 @@ jobs:
             if [ "$draft" = false ]; then
               gh workflow run verify-release.yml --repo "$GITHUB_REPOSITORY" --ref "$BRANCH" -f tag="$TAG"
             fi
+            # The title says last that the draft is ready.
+            if [ "$FINISH" = true ]; then
+              gh release delete-asset "$TAG" windows-signed-on-pc.zip --repo "$GITHUB_REPOSITORY" --yes
+            fi
+            if [ -n "$WAITING$FINISH" ]; then
+              gh release edit "$TAG" --repo "$GITHUB_REPOSITORY" --title "$title"
+            fi
           else
             gh release create "$TAG" dist/* \
               --repo "$GITHUB_REPOSITORY" \
               --draft --verify-tag --generate-notes \
-              --title "OxyTalon $TAG"
+              --title "$title"
           fi

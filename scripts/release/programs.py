@@ -4,7 +4,8 @@
     programs.py check BUILDINFO DIR     the archives in DIR hold what was built
     programs.py hash PROGRAM...         SHA-256 without the code signature
     programs.py same ARCHIVE ARCHIVE    two archives differ in signatures only
-    programs.py signer PLATFORM         who signs it (may be empty)
+    programs.py take BUILT ZIP DIR      the signed programs in ZIP, if they were built
+    programs.py signer PLATFORM [VERSION]   who signs it (may be empty)
     programs.py signed VERSION          the platforms somebody must have signed
 
 A code signature changes a program's bytes, so the checksum of a signed
@@ -14,7 +15,8 @@ without the signature. `check` reads the published archives the same way:
 only README.txt (it tells whether the programs are signed) and the files that
 hold a signature may differ. signers.json names who signs, as in
 {"windows": {"name": NAME, "since": VERSION}}: a release that should be signed
-and is not is refused, unless OXYTALON_UNSIGNED=1 says that this is a test.
+and is not is refused, unless OXYTALON_UNSIGNED=1 says that this is a test, or
+OXYTALON_UNSIGNED=windows that the Windows programs are still to be signed.
 Standard library only.
 """
 
@@ -221,16 +223,37 @@ def check(build, archive, must_be_signed):
     return problems, "without their signatures, the programs are the ones that were built"
 
 
+def take(built, signed):
+    """The signed Windows programs of a zip of just those, and the licence texts
+    of the archive they were built into. Raises Strange for any other program."""
+    names = ["oxytalon-desktop.exe", "oxytalon.exe"]
+    top = built.name.removesuffix(".zip") + "/"
+    files = {name.removeprefix(top): data for name, data in members(built)}
+    found = {"THIRD-PARTY-LICENSES.txt": files["THIRD-PARTY-LICENSES.txt"]}
+    with zipfile.ZipFile(signed) as z:
+        if sorted(z.namelist()) != names:
+            raise Strange(f"it should hold {' and '.join(names)}, and holds {', '.join(z.namelist())}")
+        for name in names:
+            data = z.read(name)
+            if data[:2] != b"MZ" or digest(data) != digest(files[name]):
+                raise Strange(f"{name} is not what was built")
+            if not is_signed(data):
+                raise Strange(f"{name} is not signed")
+            found[name] = data
+    return found
+
+
 def main():
     match sys.argv[1:]:
         case ["check", info, folder]:
-            test = os.environ.get("OXYTALON_UNSIGNED") == "1"
+            unsigned_ok = os.environ.get("OXYTALON_UNSIGNED", "")
             good, seen = True, set()
             for build in json.loads(pathlib.Path(info).read_text("utf-8"))["builds"]:
                 archive = pathlib.Path(folder) / pathlib.Path(build["archive"]["name"]).name
                 if not archive.is_file():
                     continue
                 seen.add(archive.name)
+                test = unsigned_ok in ("1", build["platform"].split("-")[0])
                 must = not test and signer(build["platform"], build["version"]) is not None
                 problems, found = check(build, archive, must)
                 for p in problems:
@@ -250,8 +273,15 @@ def main():
             found = list(differences(contents(one), contents(other)))
             print("\n".join(found) or "the same programs, signatures aside")
             sys.exit(1 if found else 0)
-        case ["signer", platform]:
-            print(signer(platform) or "")
+        case ["take", built, archive, folder]:
+            try:
+                found = take(pathlib.Path(built), archive)
+            except (Strange, KeyError, zipfile.BadZipFile) as e:
+                sys.exit(f"FAILED  {archive}: {e}")
+            for name, data in found.items():
+                (pathlib.Path(folder) / name).write_bytes(data)
+        case ["signer", platform, *version] if len(version) < 2:
+            print(signer(platform, *version) or "")
         case ["signed", version]:
             runners = {"windows-x86_64": "windows-latest", "macos-aarch64": "macos-15", "macos-x86_64": "macos-15"}
             print(json.dumps([{"platform": p, "os": os_} for p, os_ in runners.items() if signer(p, version)]))

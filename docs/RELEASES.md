@@ -139,17 +139,47 @@ Two things no test sees, so a review has to: a field that disappears from a **JS
 1. Set the version in `Cargo.toml` (`[workspace.package]`) and run `cargo update --workspace`. Then run `scripts/compat/release.sh` and commit what it writes in `compat/`: later versions are held to it. Merge.
 2. Push a tag `vVERSION` on `main`. It must equal `v` plus the version, or the workflow stops.
 3. `.github/workflows/release.yml` builds and smoke-tests every platform, signs where that is switched on, writes the SBOMs, `BUILDINFO.json` and `SHA256SUMS`, attests all of them, verifies that, and creates a **draft** release.
-4. Review the draft and publish it. The verification of the published release then starts by itself.
+4. When the draft's title says **Windows not signed yet**, [sign the Windows programs](#sign-the-windows-programs). GitHub checks them and takes those words out of the title.
+5. Review the draft and publish it. The verification of the published release then starts by itself.
 
-You can also publish a release for a new tag on GitHub's Releases page, which creates the tag: the workflow then adds the files to that release. They appear once everything is built. This does not work with immutable releases, below.
+You can also publish a release for a new tag on GitHub's Releases page, which creates the tag: the workflow then adds the files to that release. They appear once everything is built. This does not work with immutable releases, below, and not when the Windows programs are signed on a PC: those have to be signed before anybody can download them.
 
 **Immutable releases** (Settings > General > Releases > **Enable release immutability**) lock the files and the tag of a release once it is published, so that nobody can exchange a download later, not even with your account. Recommended: the steps above already fit, because the files are in the draft before you publish it. The title, the notes and whether it is a pre-release can still be changed. A mistake in the files then needs a new version, also when you delete the release: its tag name cannot be used again.
 
 To test without a release: Actions > Release > Run workflow, on any branch. **rebuild** builds everything twice, in different directories, and compares; **sign** uses the certificates. The files are kept as workflow artifacts.
 
+## Sign the Windows programs
+
+Certum's SimplySign asks a person to log in, so this step happens on the maintainer's own Windows PC, once per release. Nothing that can sign is stored on GitHub.
+
+**Once:** install the [GitHub CLI](https://cli.github.com) and sign in with `gh auth login`; install **Windows SDK Signing Tools for Desktop Apps** with the [Windows SDK](https://developer.microsoft.com/windows/downloads/windows-sdk/) installer (the rest of the SDK is not needed). The certificate must be a **code signing** one.
+
+**Try it**, in a clone of this repository, while you are logged in to SimplySign Desktop. This signs a copy of the latest release's programs, shows what came out and sends nothing:
+
+```
+powershell -ExecutionPolicy Bypass -File scripts\release\sign-on-pc.ps1 -Try
+```
+
+**For a release**, when the Release workflow is done and the draft is there:
+
+```
+powershell -ExecutionPolicy Bypass -File scripts\release\sign-on-pc.ps1 -Version 1.2.0
+```
+
+What happens then:
+
+1. The script downloads the Windows archive of the draft and verifies its attestation, so that you only sign what the release workflow built from the tag.
+2. Windows' `signtool` signs both programs with your certificate and adds a timestamp by Certum, which keeps the signature valid after the certificate has expired.
+3. The script adds the signed programs to the draft and starts the Release workflow at the tag with **finish**.
+4. GitHub verifies the draft's files again and compares the programs with the build: **nothing but a signature may have been added**. A Windows machine checks the signature and who made it, and starts the programs. Then the signed archive replaces the unsigned one, and everything is listed, attested and verified anew.
+
+When a step fails, the draft keeps its title and you can run the command again. SmartScreen can still warn about a signed program until enough people have run it; the warning then shows your name.
+
+A draft waits for this from the version on that `signers.json` names under `windows` ([Afterwards](#afterwards)). Before that, the script works too, for a draft that you choose to sign.
+
 ## Switch on code signing
 
-Both steps are in the release workflow and off until you set them up. They run apart from the builds: no crate is compiled where a signing secret can be read.
+Signing on GitHub's machines, for macOS and for providers that let a machine sign. Both steps are in the release workflow and off until you set them up. They run apart from the builds: no crate is compiled where a signing secret can be read.
 
 First create the environment `release-signing` (Settings > Environments > New environment), and in it:
 
@@ -158,25 +188,9 @@ First create the environment `release-signing` (Settings > Environments > New en
 
 Secrets go in that environment, variables in the repository (Settings > Secrets and variables > Actions > Variables). A step is on when its first variable is set.
 
-### Windows with SimplySign (Certum)
+### Windows
 
-This needs a **code signing** certificate in SimplySign. One for documents or e-mail does not work for programs.
-
-| | Name | Value |
-| --- | --- | --- |
-| Variable | `WINDOWS_SIGN_STORETYPE` | `CERTUMCLOUD` |
-| Variable | `WINDOWS_SIGN_ALIAS` | Only if you have several certificates: the name (CN) or the SHA-1 thumbprint of the one to use |
-| Secret | `WINDOWS_SIGN_STOREPASS` | Your SimplySign e-mail address, a `\|`, and the token's seed: `you@example.com\|SEED` |
-
-The seed is the `secret=` part of the QR code that activates the SimplySign mobile app (its text starts with `otpauth://`). If the app is already active and you did not keep that code, you need a new one from your Certum account or Certum's support; read its text with an offline QR reader before you scan it with the app. **Who has the seed and the address can sign in your name**: that is why the environment should ask you first.
-
-The workflow signs with [jsign](https://ebourg.github.io/jsign/), which talks to SimplySign itself, so SimplySign Desktop is not needed. It adds a timestamp by Certum, which keeps the signature valid after the certificate has expired. A Windows machine then checks the signatures and starts the programs.
-
-SmartScreen can still warn about a signed program until enough people have run it; the warning then shows your name.
-
-### Windows with another provider
-
-`WINDOWS_SIGN_STORETYPE` takes any type jsign knows:
+For a certificate that a machine may use without a person; with SimplySign, [sign on your PC](#sign-the-windows-programs) and leave these variables out. The workflow signs with [jsign](https://ebourg.github.io/jsign/), and `WINDOWS_SIGN_STORETYPE` takes any type it knows:
 
 | Provider | `STORETYPE` | `KEYSTORE` (variable) | `ALIAS` (variable) | `STOREPASS` (secret) | `KEYPASS` (secret) |
 | --- | --- | --- | --- | --- | --- |
@@ -205,13 +219,13 @@ The workflow signs the app and the client, has Apple notarize them and attaches 
 
 ### Test it
 
-`.github/workflows/rehearse-signing.yml` tries the signing scripts without any of this: it signs the programs of the latest release with certificates that it makes and throws away, has Windows and macOS check them, and compares the programs with the unsigned ones. It runs for every pull request that changes `scripts/release/`, or by hand. What it cannot try is SimplySign's service and Apple's notarization.
+`.github/workflows/rehearse-signing.yml` tries the signing scripts without any of this: it signs the programs of the latest release with certificates that it makes and throws away, has Windows and macOS check them, and compares the programs with the unsigned ones. It also runs `sign-on-pc.ps1` on a Windows machine, and takes its programs back as the release workflow does. It runs for every pull request that changes `scripts/release/`, or by hand. What it cannot try is SimplySign itself and Apple's notarization.
 
-With the real certificates: run the release workflow by hand on `main` with **sign** ticked. When a step is on but a secret is missing, the workflow fails instead of releasing unsigned programs.
+With the real certificates: `sign-on-pc.ps1 -Try` for SimplySign. For those on GitHub, run the release workflow by hand on `main` with **sign** ticked. When a step is on but a secret is missing, the workflow fails instead of releasing unsigned programs.
 
 ### Afterwards
 
-Once a test with **sign** was good, put who signs, and the first version that will be signed, in `scripts/release/signers.json`, with the name exactly as the test run shows it:
+Once a test was good, put who signs, and the first version that will be signed, in `scripts/release/signers.json`, with the name exactly as the test shows it:
 
 ```
 {
@@ -220,4 +234,4 @@ Once a test with **sign** was good, put who signs, and the first version that wi
 }
 ```
 
-From then on a release of that version or later that is not signed, or is signed by somebody else, fails in the release workflow and in the weekly check, and everybody who verifies a download can see which name to expect. Before you switch to a certificate with another name, change it here.
+From then on a release of that version or later that is not signed, or is signed by somebody else, fails in the release workflow and in the weekly check (only a draft may wait for its Windows signature), and everybody who verifies a download can see which name to expect. Before you switch to a certificate with another name, change it here.
