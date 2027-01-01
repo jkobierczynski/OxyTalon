@@ -27,6 +27,7 @@ mod active;
 mod agent_run;
 mod api;
 mod auth;
+mod backup;
 mod collab_everywhere;
 mod compare;
 mod connection;
@@ -187,6 +188,11 @@ enum Command {
     /// new key. Every file is written again, so the daemon must be stopped;
     /// when it is interrupted, the next command on the project puts it right.
     Encrypt(encrypt::EncryptArgs),
+    /// Write an encrypted backup of the whole project to a new file, while
+    /// it is in use. Also with --remote: the file is then written here.
+    Backup(backup::BackupArgs),
+    /// Make a project from a backup, in a directory where nothing is yet.
+    Restore(backup::RestoreArgs),
     /// Run the daemon in the foreground.
     Daemon,
     /// Show daemon, project and scope state.
@@ -1817,6 +1823,7 @@ fn works_at_entrance(cmd: &Command, over_ssh: bool) -> bool {
     match cmd {
         Command::Init(_)
         | Command::Encrypt(_)
+        | Command::Restore(_)
         | Command::Daemon
         | Command::Stop
         | Command::Lock(_) => false,
@@ -1837,7 +1844,8 @@ fn uses_project(cmd: &Command) -> bool {
         | Command::Encode(_)
         | Command::AgentConnect { .. }
         | Command::AgentRun { .. }
-        | Command::AgentProbe => true,
+        | Command::AgentProbe
+        | Command::Restore(_) => true,
         Command::Sequencer(c) => c.is_local(),
         Command::Compare(c) => c.is_local(),
         Command::Ext(c) => c.is_local(),
@@ -2123,6 +2131,7 @@ async fn run(cli: Cli, out: &Output) -> Result<ExitCode, Error> {
         cli.command,
         Command::Init(_)
             | Command::Encrypt(_)
+            | Command::Restore(_)
             | Command::Daemon
             | Command::Stop
             | Command::Events(_)
@@ -2239,6 +2248,13 @@ async fn dispatch(cli: Cli, out: &Output, oneshot: Option<Client>) -> Result<Exi
                      stopped: log in on {} and run `oxytalon --project {} encrypt`",
                     r.url.host_label(),
                     r.url.path
+                )));
+            }
+            Command::Restore(_) => {
+                return Err(Error::invalid(format!(
+                    "`restore` makes a project on the computer it runs on: log in on {} and \
+                     run it there",
+                    r.url.host_label()
                 )));
             }
             Command::Bridge => {
@@ -2384,6 +2400,8 @@ async fn dispatch(cli: Cli, out: &Output, oneshot: Option<Client>) -> Result<Exi
             });
         }
         Command::Encrypt(args) => encrypt::encrypt(args, &project, out).await?,
+        Command::Backup(args) => backup::backup(args, &mut client().await?, out).await?,
+        Command::Restore(args) => backup::restore(args, out).await?,
         Command::Daemon => {
             let agents = oxytalon_mcp::serve_agents();
             oxytalon_api::serve_with(&project, system_scope(), Some(agents)).await?;
@@ -5978,9 +5996,8 @@ fn ca_info_text(i: &pb::CaInfo) -> String {
     )
 }
 
-/// Write a new file only the owner can read (refuses to overwrite).
-fn write_new_private(path: &std::path::Path, data: &[u8]) -> Result<(), Error> {
-    use std::io::Write;
+/// A new file only the owner can read (refuses to overwrite).
+fn create_new_private(path: &std::path::Path) -> Result<std::fs::File, Error> {
     let mut opts = std::fs::OpenOptions::new();
     opts.write(true).create_new(true);
     #[cfg(unix)]
@@ -5988,9 +6005,15 @@ fn write_new_private(path: &std::path::Path, data: &[u8]) -> Result<(), Error> {
         use std::os::unix::fs::OpenOptionsExt;
         opts.mode(0o600);
     }
-    let err = |e: std::io::Error| Error::invalid(format!("{}: {e}", path.display()));
-    let mut f = opts.open(path).map_err(err)?;
-    f.write_all(data).map_err(err)
+    opts.open(path)
+        .map_err(|e| Error::invalid(format!("{}: {e}", path.display())))
+}
+
+fn write_new_private(path: &std::path::Path, data: &[u8]) -> Result<(), Error> {
+    use std::io::Write;
+    create_new_private(path)?
+        .write_all(data)
+        .map_err(|e| Error::invalid(format!("{}: {e}", path.display())))
 }
 
 #[cfg(test)]

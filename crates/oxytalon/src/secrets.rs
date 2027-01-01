@@ -135,10 +135,15 @@ pub(crate) fn new_key_note(key: &Value) -> String {
         return String::new();
     }
     let note = text(key, "note");
+    let other = match key["recovery_key"] == true {
+        true => "Without that key only the recovery key it had opens the project.",
+        false => {
+            "Without that key nobody can open the project. Make a recovery key, the only other way\n\
+             in, with `oxytalon secrets recovery-key`, and keep it apart from the project."
+        }
+    };
     format!(
-        "\nThe project is encrypted ({}). Its key is {}.\n\
-         Without that key nobody can open the project. Make a recovery key, the only other way\n\
-         in, with `oxytalon secrets recovery-key`, and keep it apart from the project.{}{note}",
+        "\nThe project is encrypted ({}). Its key is {}.\n{other}{}{note}",
         text(key, "cipher"),
         key_place(text(key, "holder"), text(key, "place")),
         if note.is_empty() { "" } else { "\n" },

@@ -22,6 +22,7 @@ use tokio::sync::Notify;
 use tokio_stream::Stream;
 use tonic::{Request, Response, Status};
 
+mod backup;
 pub mod convert;
 pub mod doors;
 mod gate;
@@ -441,6 +442,7 @@ fn admission(
     }
 }
 
+type BackupStream = Pin<Box<dyn Stream<Item = Result<pb::BackupPart, Status>> + Send>>;
 type AskStream = Pin<Box<dyn Stream<Item = Result<pb::BrowserAsk, Status>> + Send>>;
 type EventStream = Pin<Box<dyn Stream<Item = Result<pb::Event, Status>> + Send>>;
 
@@ -4461,6 +4463,49 @@ impl OxyTalon for Service {
         Ok(json_reply(
             &blocking(&self.engine, move |e| e.rotate_secret_key(&actor)).await?,
         ))
+    }
+
+    type BackupStream = BackupStream;
+
+    async fn backup(
+        &self,
+        req: Request<pb::SecretsJsonRequest>,
+    ) -> Result<Response<BackupStream>, Status> {
+        let actor = self.actor(&req);
+        let r = from_json(&req.into_inner().json, "backup")?;
+        let (made, mut parts) = tokio::sync::mpsc::channel(2);
+        let (engine, mut events) = (self.engine.clone(), self.engine.subscribe());
+        tokio::task::spawn_blocking(move || backup::make(&engine, &actor, &r, &made));
+        // A refusal is the answer to the call itself, so that a client can ask
+        // for the lock's passphrase and call again.
+        let first = match parts.recv().await {
+            Some(part) => part?,
+            None => return Err(Status::internal("the backup ended without a word")),
+        };
+        let (tx, out) = tokio::sync::mpsc::channel(1);
+        tokio::spawn(async move {
+            use tokio::sync::broadcast::error::RecvError;
+            let mut next = Some(Ok(first));
+            while let Some(part) = next {
+                if tx.send(part).await.is_err() {
+                    return;
+                }
+                next = loop {
+                    tokio::select! {
+                        part = parts.recv() => break part,
+                        // An open stream would hold up a daemon that stops.
+                        e = events.recv() => match e {
+                            Ok(e) if matches!(e.kind, EventKind::ShuttingDown) => return,
+                            Err(RecvError::Closed) => return,
+                            _ => {}
+                        },
+                    }
+                };
+            }
+        });
+        Ok(Response::new(Box::pin(
+            tokio_stream::wrappers::ReceiverStream::new(out),
+        )))
     }
 
     async fn new_recovery_key(

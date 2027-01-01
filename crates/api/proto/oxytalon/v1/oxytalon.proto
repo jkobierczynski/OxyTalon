@@ -567,6 +567,13 @@ service OxyTalon {
   // one is refused without `replace`, which ends the old one. For people only.
   // Request {"replace": bool}; reply {"recovery_key": "...", "key": KeyStatus}.
   rpc NewRecoveryKey(SecretsJsonRequest) returns (OrganizerJsonReply);
+  // An encrypted backup of the whole project, made while it is in use. The
+  // `data` of all parts in their order is the file; without the last part,
+  // the one with `json`, it is not whole. What opens the project on another
+  // computer (its passphrase, its recovery key) opens the backup, and so does
+  // `passphrase`, which a project without either needs. For people only.
+  // Request {"passphrase": "..."}, optional.
+  rpc Backup(SecretsJsonRequest) returns (stream BackupPart);
 
   // Pipes: saved external command-line tools a message or a selection is
   // run through, like Burp's Piper. {"allowed": bool, "tools": [...]}.
@@ -5617,6 +5624,16 @@ message DomJsonRequest { string json = 1; }
 message PanesJsonRequest { string json = 1; }
 message PipesJsonRequest { string json = 1; }
 message SecretsJsonRequest { string json = 1; }
+
+message BackupPart {
+  bytes data = 1;
+  // How many bytes of how many are done; `total` is an estimate.
+  uint64 done = 2;
+  uint64 total = 3;
+  // In the last part only: {"bytes", "bodies", "damaged": [name],
+  // "opens_with": [what]}.
+  string json = 4;
+}
 
 message NotesJsonRequest { string json = 1; }
 message LoggerJsonRequest { string json = 1; }

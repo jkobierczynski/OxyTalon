@@ -794,12 +794,15 @@ oxytalon init --encrypt --cipher aegis-256   # with AEGIS-256 instead of ChaCha2
 oxytalon encrypt                             # encrypt a project that exists (stop its daemon first)
 oxytalon encrypt passphrase                  # the same, and its key under a passphrase
 oxytalon encrypt --again                     # encrypt an encrypted project again, with a new key
+oxytalon secrets recovery-key                # a second way in, to write down
 oxytalon status                              # says whether the project is encrypted, and where its key is
 ```
 
 An encrypted project has its traffic, notes, pictures, Replay sessions, findings, settings and audit log encrypted on disk, the search index included. A copy of it, in a backup or on a lost disk, gives nothing away without its key. In use it is the same as any other project: search, queries, a team, agents and exports work as before.
 
-It is off unless you ask for it, when you make a project or later. A recovery key and a backup command are still to come, so **if you lose the key, or forget the passphrase, the project is gone**.
+It is off unless you ask for it, when you make a project or later. **If you lose the key, or forget the passphrase, only a recovery key still opens the project.** Without one it is gone.
+
+**A recovery key** is made with `oxytalon secrets recovery-key`. It is shown once and stored nowhere: write it down and keep it apart from the project, because whoever has both can read everything. It opens the project on any computer. Give it to `oxytalon secrets unlock` (with `--recovery-key` where a keychain would otherwise be asked), then choose with `oxytalon secrets key` who keeps the key from now on. `--replace` ends the old one and makes another, and `oxytalon encrypt --again` ends it too. Until there is one, `oxytalon status` reminds you, unless the key is under a passphrase.
 
 **A project that exists** is encrypted with `oxytalon encrypt`, on the computer that holds it. Its daemon has to be stopped (`oxytalon stop`), since every file is written again: the copy is read back and compared before it takes the place of the old files, which are then written over and removed. That needs free space for a second copy of the project. When it is stopped halfway, by you or by a power cut, the project is the old one or the new one the next time it is opened, never half of each. A recorded body that is damaged stops it, unless you leave those out with `--skip-damaged`; the result names them. While the passphrase lock (`oxytalon lock`) is on, it asks for that passphrase first. Agents can't do it.
 
@@ -827,6 +830,22 @@ What to know:
 - **Moving the key, or changing the passphrase, does not reach earlier copies.** Somebody with an old copy of `project.db` and what opened it then has the key of the data as it is now too. After `oxytalon encrypt --again` they can read only what they copied.
 - **Exports, reports and screenshots are ordinary files**, encrypted only if you do that.
 - **Not protected against programs of your own account** while you can open the project, as above.
+
+#### Backups
+
+```
+oxytalon backup acme.oxybackup               # a backup of the project, in one new file
+oxytalon backup acme.oxybackup --passphrase  # the same, with a passphrase of its own
+oxytalon restore acme.oxybackup ~/acme       # make a project of it, in a new directory
+```
+
+A backup holds the whole project, its stored secrets and the CA included, and is always encrypted, also when the project is not. You can go on working while it is made. What is recorded after it began is not in it.
+
+**What opens it** is the project's recovery key, its passphrase if it has one, and the passphrase you give with `--passphrase`, each of them alone. A project that has none of these needs `--passphrase`. The keychain or key file of your computer is not enough, since it would be gone with the computer. A backup goes on opening with what opened it when it was made, whatever you change in the project later.
+
+**Restoring** asks for one of them, reads the whole file and only then writes. A file that was cut off or changed is refused and leaves nothing behind. The directory must be new or empty. The restored project is always encrypted. Its key goes where a new project's would, or stays under the project's passphrase when you opened the backup with that; `--key` and `--cipher` choose otherwise. If you opened it with the recovery key, that key opens the restored project too, otherwise make a new one.
+
+Only the owner of a project, or a lead of its team, can make a backup, and it is in the audit log. Agents can't. With `--remote` or `--entrance` the file is written on your own computer, encrypted before it leaves the server. Restoring works on the computer that will hold the project.
 
 #### Credentials in exports
 

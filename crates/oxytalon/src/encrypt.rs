@@ -40,7 +40,7 @@ pub(crate) struct EncryptArgs {
 }
 
 /// Progress on a terminal: one line that is written over.
-fn progress() -> impl Fn(u64, u64) + Sync {
+pub(crate) fn progress(what: &'static str) -> impl Fn(u64, u64) + Sync {
     let shown = std::io::stderr().is_terminal();
     let last = Mutex::new(None::<Instant>);
     move |done, of| {
@@ -54,7 +54,7 @@ fn progress() -> impl Fn(u64, u64) + Sync {
         let mib = of >> 20;
         let end = if done >= of { "\n" } else { "" };
         let mut err = std::io::stderr().lock();
-        let _ = write!(err, "\rencrypting: {percent}% of {mib} MiB{end}");
+        let _ = write!(err, "\r{what}: {percent}% of {mib} MiB{end}");
         let _ = err.flush();
     }
 }
@@ -103,7 +103,13 @@ pub(crate) async fn encrypt(args: EncryptArgs, project: &Path, out: &Output) -> 
     let done = {
         let project = project.to_path_buf();
         tokio::task::spawn_blocking(move || {
-            encrypt_project(&project, &owner, &req, KeyPlace::default(), &progress())
+            encrypt_project(
+                &project,
+                &owner,
+                &req,
+                KeyPlace::default(),
+                &progress("encrypting"),
+            )
         })
         .await
         .map_err(|e| Error::internal(e.to_string()))??

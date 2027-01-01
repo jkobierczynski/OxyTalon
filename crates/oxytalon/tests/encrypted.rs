@@ -252,3 +252,91 @@ fn a_recovery_key_opens_it_when_the_key_file_is_gone() {
     lab.ok(&["stop"]);
     lab.ok(&["notes", "list"]);
 }
+
+/// A backup of a project in use, restored on a computer that has none of its
+/// keys.
+#[test]
+fn a_backup_is_restored_on_another_computer() {
+    let (lab, other) = (Lab::new(), Lab::new());
+    lab.ok(&["init"]);
+    lab.ok(&["notes", "add", "a planted title"]);
+    let file = lab.dir.path().join("p.oxybackup");
+    let name = file.to_str().unwrap();
+
+    // Nothing could open it: said before there is a file.
+    let (code, text) = lab.run(&["backup", name]);
+    assert_ne!(code, 0, "{text}");
+    assert!(text.contains("recovery-key"), "{text}");
+    assert!(!file.exists());
+
+    let own = "a passphrase of its own";
+    let (code, text) = typed(&lab, &["backup", name, "--passphrase"], &[own]);
+    assert_eq!(code, 0, "{text}");
+    assert!(text.contains("own passphrase"), "{text}");
+    assert!(!text.contains(own), "{text}");
+    assert!(!has(&file, "planted"));
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = std::fs::metadata(&file).unwrap().permissions().mode();
+        assert_eq!(mode & 0o777, 0o600);
+    }
+    // It never takes the place of a file.
+    let before = std::fs::read(&file).unwrap();
+    let (code, text) = typed(&lab, &["backup", name, "--passphrase"], &[own]);
+    assert_ne!(code, 0, "{text}");
+    assert_eq!(std::fs::read(&file).unwrap(), before);
+
+    let to = other.project();
+    let to = to.to_str().unwrap();
+    let (code, text) = typed(&other, &["restore", name, to], &["not the passphrase"]);
+    assert_ne!(code, 0, "{text}");
+    assert!(!other.project().exists());
+    for args in [
+        &["--oneshot", "restore", name, to][..],
+        &["--remote", "ssh://somebody@host/p", "restore", name, to],
+    ] {
+        // `--remote` and `--project` exclude each other, which `run` gives.
+        assert_ne!(typed(&other, args, &[own]).0, 0);
+        assert!(!other.project().exists());
+    }
+    let (code, text) = typed(&other, &["restore", name, to], &[own]);
+    assert_eq!(code, 0, "{text}");
+    assert_eq!(other.ok(&["status"])["keys"]["encrypted"], true);
+    let notes = other.ok(&["notes", "list"]).to_string();
+    assert!(notes.contains("a planted title"), "{notes}");
+    other.ok(&["stop"]);
+    assert!(!has(&other.project().join("data.db"), "planted"));
+
+    // Nor does a restore take the place of a project.
+    let data = std::fs::read(other.project().join("data.db")).unwrap();
+    let (code, text) = typed(&other, &["restore", name, to], &[own]);
+    assert_ne!(code, 0, "{text}");
+    assert_eq!(
+        std::fs::read(other.project().join("data.db")).unwrap(),
+        data
+    );
+}
+
+/// An encrypted project needs no passphrase for it: its recovery key does.
+#[test]
+fn a_recovery_key_opens_a_backup() {
+    let (lab, other) = (Lab::new(), Lab::new());
+    lab.ok(&["init", "--encrypt"]);
+    let key = lab.ok(&["secrets", "recovery-key"])["recovery_key"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    lab.ok(&["notes", "add", "a planted title"]);
+    lab.ok(&["stop"]);
+    let file = lab.dir.path().join("p.oxybackup");
+    let name = file.to_str().unwrap();
+    let made = lab.ok(&["--oneshot", "backup", name]);
+    assert_eq!(made["opens_with"], serde_json::json!(["recovery key"]));
+    let to = other.project();
+    let to = to.to_str().unwrap();
+    let (code, text) = typed(&other, &["restore", name, to], &[&key]);
+    assert_eq!(code, 0, "{text}");
+    let notes = other.ok(&["notes", "list"]).to_string();
+    assert!(notes.contains("a planted title"), "{notes}");
+}
