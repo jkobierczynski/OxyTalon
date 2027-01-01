@@ -217,7 +217,7 @@ gh attestation verify oxytalon-VERSION-windows-x86_64.zip --repo jkobierczynski/
 `README.txt` in the archive says whether its programs are code-signed. Where they are not, the first launch asks:
 
 - **macOS** (Gatekeeper): a downloaded app or binary is blocked with "cannot be opened" or "Apple could not verify ...". Either remove the quarantine flag once with `xattr -dr com.apple.quarantine oxytalon OxyTalon.app`, or try to open it, then go to System Settings > Privacy & Security and click **Open Anyway** (on macOS 14 and older, right-click the app and choose **Open**). Without a Developer ID the binaries carry an ad-hoc signature only.
-- **Windows** (SmartScreen): "Windows protected your PC". Click **More info**, then **Run anyway**. Or clear the download mark first: `Get-ChildItem .\*.exe | Unblock-File`.
+- **Windows** (SmartScreen): "Windows protected your PC". Releases after 1.1.0 are signed, and **More info** must then name `Open Source Developer Jurgen Kobierczynski` as the publisher; the warning can stay until enough people have run a new version. Click **More info**, then **Run anyway**. Or clear the download mark first: `Get-ChildItem .\*.exe | Unblock-File`.
 - **Linux**: nothing to confirm. The desktop app loads its display libraries at run time; a desktop installation has them. Otherwise, on Debian or Ubuntu: `sudo apt install libgl1 libegl1 libxkbcommon-x11-0 libxcursor1 libxrandr2 libxi6 libwayland-client0 libwayland-egl1`.
 
 **Releases (maintainers).** Set the version in `Cargo.toml`, merge, push a tag `vVERSION` on `main`, then review and publish the draft release that the workflow creates. [docs/RELEASES.md](docs/RELEASES.md) explains the workflow, testing it without a release, and how to switch on code signing.

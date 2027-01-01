@@ -228,6 +228,52 @@ class Programs(unittest.TestCase):
         self.assertIsNone(programs.signer("macos-aarch64", "9.0.0", self.signers))
         self.assertIsNone(programs.signer("linux-x86_64", "9.0.0", self.signers))
 
+    def test_only_what_was_built_and_then_signed_is_taken_back(self):
+        names = ("oxytalon.exe", "oxytalon-desktop.exe")
+        plain = {n: windows_program(n.encode().ljust(24)) for n in names}
+        signed = {n: windows_program(n.encode().ljust(24), b"s" * 64) for n in names}
+        archive = self.archive({**plain, "THIRD-PARTY-LICENSES.txt": b"texts"})
+        back = self.dir / "back.zip"
+
+        def take(files):
+            with zipfile.ZipFile(back, "w") as z:
+                for name, data in files.items():
+                    z.writestr(name, data)
+            return programs.take(archive, back)
+
+        self.assertEqual(take(signed), {**signed, "THIRD-PARTY-LICENSES.txt": b"texts"})
+        swapped = dict(zip(names, reversed(signed.values())))
+        for files, says in (
+            (plain, "is not signed"),
+            ({**signed, names[1]: windows_program(b"evil" * 5, b"s" * 64)}, "is not what was built"),
+            (swapped, "is not what was built"),
+            ({names[0]: signed[names[0]]}, "it should hold"),
+            ({**signed, "version.dll": b"d"}, "it should hold"),
+            ({names[0]: signed[names[0]], "../oxytalon-desktop.exe": signed[names[1]]}, "it should hold"),
+        ):
+            with self.assertRaisesRegex(programs.Strange, says):
+                take(files)
+        out = self.dir / "taken"
+        out.mkdir()
+        done = run(sys.executable, HERE / "programs.py", "take", archive, back, out)
+        self.assertEqual(done.returncode, 1, done.stderr)
+        self.assertIn("FAILED", done.stderr)
+        self.assertEqual(list(out.iterdir()), [])
+
+    def test_a_draft_may_wait_for_its_windows_signature_only(self):
+        # A copy of the script, beside a list of who signs of its own.
+        tool = self.dir / "programs.py"
+        tool.write_bytes((HERE / "programs.py").read_bytes())
+        (self.dir / "buildinfo.py").write_bytes((HERE / "buildinfo.py").read_bytes())
+        build = self.built({"oxytalon.exe": windows_program()})
+        (self.dir / "b.json").write_text(json.dumps({"builds": [build]}))
+        (self.dir / "signers.json").write_text(json.dumps(self.signers))
+        for unsigned, code in (("", 1), ("windows", 0), ("1", 0), ("macos", 1)):
+            done = run(sys.executable, tool, "check", self.dir / "b.json", self.dir / "built", OXYTALON_UNSIGNED=unsigned)
+            self.assertEqual(done.returncode, code, (unsigned, done.stdout, done.stderr))
+        for version, name in (("1.1.0", ""), ("1.2.0", "N")):
+            self.assertEqual(run(sys.executable, tool, "signer", "windows-x86_64", version).stdout.strip(), name)
+
     def test_the_signers_file_is_well_formed(self):
         entries = json.loads((HERE / "signers.json").read_text())
         self.assertEqual(set(entries), {"macos", "windows"})
@@ -369,6 +415,74 @@ class Verify(unittest.TestCase):
         for f in self.files:
             (self.dist / f).unlink()
         self.assertEqual(self.verify().returncode, 2)
+
+
+# A `gh` with one release, in $RELEASE, that vouches for all but $UNATTESTED.
+DRAFT_GH = """#!/bin/sh
+case "$1 $2" in
+  "release view") echo "$DRAFT" ;;
+  "release download") cp "$RELEASE"/* "$7" ;;
+  "attestation verify")
+    case " $* " in *" --source-ref refs/tags/v1.2.0 --source-digest abc --deny-self-hosted-runners "*) ;; *) exit 9 ;; esac
+    [ "$(basename "$3")" != "$UNATTESTED" ] ;;
+  *) exit 9 ;;
+esac
+"""
+
+
+@unittest.skipIf(sys.platform == "win32", "bash scripts")
+class TakeDraft(unittest.TestCase):
+    ARCHIVE = "oxytalon-1.2.0-windows-x86_64.zip"
+
+    def setUp(self):
+        self.dir = pathlib.Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.release = self.dir / "release"
+        (self.dir / "bin").mkdir()
+        gh = self.dir / "bin" / "gh"
+        gh.write_text(DRAFT_GH)
+        gh.chmod(0o755)
+        for name, data in (
+            ("cli", windows_program()), ("desktop", windows_program(b"desk" * 5)), ("licences", b"texts"),
+        ):  # fmt: skip
+            (self.dir / name).write_bytes(data)
+        done = run("bash", HERE / "package.sh", "1.2.0", "windows-x86_64", self.dir / "cli", self.dir / "desktop",
+                   self.release, THIRD_PARTY=str(self.dir / "licences"))  # fmt: skip
+        self.assertEqual(done.returncode, 0, done.stderr)
+        for platform in ("linux-x86_64", "linux-aarch64", "macos-aarch64", "macos-x86_64"):
+            (self.release / f"oxytalon-1.2.0-{platform}.tar.gz").write_text("archive")
+            (self.release / f"oxytalon-1.2.0-{platform}.cdx.json").write_text("sbom")
+        (self.release / "oxytalon-1.2.0-windows-x86_64.cdx.json").write_text("sbom")
+        (self.release / "BUILDINFO.json").write_text("{}")
+        with zipfile.ZipFile(self.release / "windows-signed-on-pc.zip", "w") as z:
+            z.writestr("oxytalon.exe", windows_program(signature=b"s" * 64))
+            z.writestr("oxytalon-desktop.exe", windows_program(b"desk" * 5, b"s" * 64))
+
+    def take(self, **env):
+        return run("bash", HERE / "take-draft.sh", "v1.2.0", "abc", self.dir / "b", self.dir / "s", **{
+            "PATH": f"{self.dir / 'bin'}:{os.environ['PATH']}", "RELEASE": str(self.release), "DRAFT": "true",
+            "UNATTESTED": "", **env,
+        })  # fmt: skip
+
+    def test_a_signed_draft_is_taken_and_can_be_taken_again(self):
+        for _ in range(2):
+            done = self.take()
+            self.assertEqual(done.returncode, 0, done.stderr)
+            self.assertEqual(len(list((self.dir / "b").iterdir())), 11)
+            self.assertEqual([f.name for f in (self.dir / "s").iterdir()], [self.ARCHIVE])
+            with zipfile.ZipFile(self.dir / "s" / self.ARCHIVE) as z:
+                top = self.ARCHIVE.removesuffix(".zip")
+                self.assertTrue(programs.is_signed(z.read(f"{top}/oxytalon.exe")))
+                self.assertIn(b"are code-signed", z.read(f"{top}/README.txt"))
+            # As after a try that stopped when the signed archive was uploaded.
+            (self.release / self.ARCHIVE).write_bytes((self.dir / "s" / self.ARCHIVE).read_bytes())
+
+    def test_what_may_not_be_finished_is_refused(self):
+        self.assertIn("not a draft", self.take(DRAFT="false").stderr)
+        for name in (self.ARCHIVE, "BUILDINFO.json", "oxytalon-1.2.0-linux-x86_64.tar.gz"):
+            self.assertNotEqual(self.take(UNATTESTED=name).returncode, 0, name)
+        (self.release / "windows-signed-on-pc.zip").unlink()
+        self.assertIn("sign-on-pc.ps1 -Version 1.2.0", self.take().stderr)
+        self.assertFalse((self.dir / "s").exists())
 
 
 if __name__ == "__main__":
