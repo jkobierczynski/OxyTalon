@@ -16,6 +16,10 @@ use tokio::net::windows::named_pipe::{NamedPipeServer, ServerOptions};
 use windows_sys::Win32::Foundation::{
     ERROR_ACCESS_DENIED, HANDLE, HANDLE_FLAG_INHERIT, LocalFree, SetHandleInformation,
 };
+use windows_sys::Win32::NetworkManagement::NetManagement::{
+    LG_INCLUDE_INDIRECT, LOCALGROUP_USERS_INFO_0, MAX_PREFERRED_LENGTH, NetApiBufferFree,
+    NetUserGetLocalGroups,
+};
 use windows_sys::Win32::Security::Authorization::{
     ConvertSecurityDescriptorToStringSecurityDescriptorW, ConvertSidToStringSidW,
     ConvertStringSecurityDescriptorToSecurityDescriptorW, ConvertStringSidToSidW,
@@ -43,7 +47,7 @@ pub use windows_sys::Win32::System::Threading::{
 };
 
 /// A NUL-terminated UTF-16 copy of `s`.
-fn wide(s: &OsStr) -> Vec<u16> {
+pub(crate) fn wide(s: &OsStr) -> Vec<u16> {
     s.encode_wide().chain(Some(0)).collect()
 }
 
@@ -57,7 +61,7 @@ fn check(ok: i32) -> io::Result<()> {
 }
 
 /// `WIN32_ERROR` result to `io::Result`.
-fn check_status(status: u32) -> io::Result<()> {
+pub(crate) fn check_status(status: u32) -> io::Result<()> {
     if status == 0 {
         Ok(())
     } else {
@@ -86,6 +90,15 @@ impl Drop for LocalBox {
 /// used by anyone after this call.
 unsafe fn take_local_string(p: *mut u16) -> String {
     let _owner = LocalBox(p.cast());
+    // SAFETY: as the caller says, and `_owner` frees it after this.
+    unsafe { wide_string(p) }
+}
+
+/// A copy of a UTF-16 string.
+///
+/// # Safety
+/// `p` is null or a NUL-terminated string that stays valid during the call.
+unsafe fn wide_string(p: *const u16) -> String {
     if p.is_null() {
         return String::new();
     }
@@ -96,7 +109,7 @@ unsafe fn take_local_string(p: *mut u16) -> String {
         len += 1;
     }
     // SAFETY: `len` code units before the NUL are initialised and stay
-    // valid until `_owner` frees them at the end of this function.
+    // valid during this call (caller).
     String::from_utf16_lossy(unsafe { std::slice::from_raw_parts(p, len) })
 }
 
@@ -129,6 +142,71 @@ pub fn resolve_sid(sid: &str) -> io::Result<String> {
 /// machine or its domain. Refuses groups and the built-in identities such as
 /// SYSTEM, which are not accounts of a person or a program.
 pub fn user_account(name: &str) -> io::Result<(String, String)> {
+    let (sid, domain, kind) = name_sid(name)?;
+    if kind != SidTypeUser {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            format!("{name} is not a user account"),
+        ));
+    }
+    let short = name.rsplit('\\').next().unwrap_or(name);
+    Ok((sid, format!("{domain}\\{short}")))
+}
+
+/// The SIDs of this machine's groups that the account `name` is in, also by
+/// way of a group of its domain, each followed by the group's name.
+pub fn groups_of(name: &str) -> io::Result<Vec<String>> {
+    let user = wide(OsStr::new(name));
+    let mut list: *mut u8 = ptr::null_mut();
+    let (mut count, mut total) = (0u32, 0u32);
+    // SAFETY: `user` is NUL-terminated and outlives the call, a null server
+    // is this machine, and the out pointers are valid.
+    let status = unsafe {
+        NetUserGetLocalGroups(
+            ptr::null(),
+            user.as_ptr(),
+            0,
+            LG_INCLUDE_INDIRECT,
+            &mut list,
+            MAX_PREFERRED_LENGTH,
+            &mut count,
+            &mut total,
+        )
+    };
+    let list = NetBuffer(list.cast());
+    check_status(status)?;
+    let mut names = Vec::new();
+    if !list.0.is_null() {
+        // SAFETY: on success `list` holds `count` entries of level 0, each
+        // with a NUL-terminated name in the same buffer, freed by its owner
+        // after this.
+        let groups = unsafe { std::slice::from_raw_parts(list.0, count as usize) };
+        for g in groups {
+            // SAFETY: as above.
+            names.push(unsafe { wide_string(g.lgrui0_name) });
+        }
+    }
+    let mut all = Vec::new();
+    for g in names {
+        all.push(name_sid(&g)?.0);
+        all.push(g);
+    }
+    Ok(all)
+}
+
+/// What a `Net` function allocated.
+struct NetBuffer(*mut LOCALGROUP_USERS_INFO_0);
+
+impl Drop for NetBuffer {
+    fn drop(&mut self) {
+        // SAFETY: null, or allocated by a `Net` function and freed once.
+        unsafe { NetApiBufferFree(self.0.cast()) };
+    }
+}
+
+/// The SID that `name` stands for on this machine, its domain and what kind
+/// of thing it is.
+fn name_sid(name: &str) -> io::Result<(String, String, SID_NAME_USE)> {
     let text = wide(OsStr::new(name));
     // The largest SID is 68 bytes (SECURITY_MAX_SID_SIZE); kept in u32s,
     // because a SID is read with that alignment.
@@ -150,17 +228,10 @@ pub fn user_account(name: &str) -> io::Result<(String, String)> {
             &mut kind,
         )
     })?;
-    if kind != SidTypeUser {
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidInput,
-            format!("{name} is not a user account"),
-        ));
-    }
     // SAFETY: on success `sid` holds a valid SID.
     let sid = unsafe { sid_string(sid.as_mut_ptr().cast()) }?;
     let domain = String::from_utf16_lossy(&domain[..(domain_len as usize).min(domain.len())]);
-    let short = name.rsplit('\\').next().unwrap_or(name);
-    Ok((sid, format!("{domain}\\{short}")))
+    Ok((sid, domain, kind))
 }
 
 /// Whether `sddl` grants access to nobody but the current user and SYSTEM
@@ -173,10 +244,10 @@ pub fn grants_only_me(sddl: &str, protected: bool) -> io::Result<bool> {
 }
 
 /// A security descriptor allocated by Win32 (`LocalFree` on drop).
-struct SecurityDescriptor(LocalBox);
+pub(crate) struct SecurityDescriptor(LocalBox);
 
 impl SecurityDescriptor {
-    fn from_sddl(sddl: &str) -> io::Result<Self> {
+    pub(crate) fn from_sddl(sddl: &str) -> io::Result<Self> {
         let text = wide(OsStr::new(sddl));
         let mut sd: PSECURITY_DESCRIPTOR = ptr::null_mut();
         // SAFETY: `text` is NUL-terminated and outlives the call; `sd` is a
@@ -192,7 +263,7 @@ impl SecurityDescriptor {
         Ok(Self(LocalBox(sd)))
     }
 
-    fn as_ptr(&self) -> PSECURITY_DESCRIPTOR {
+    pub(crate) fn as_ptr(&self) -> PSECURITY_DESCRIPTOR {
         self.0.0
     }
 

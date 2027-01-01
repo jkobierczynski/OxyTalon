@@ -223,6 +223,19 @@ impl Engine {
             n => n,
         };
         check_name(name)?;
+        // The list of what an agent may do here is no limit to one that rules
+        // the machine.
+        if role == Role::Agent {
+            let powers = oxytalon_accounts::probe::powers_of(account)?;
+            if !powers.is_empty() {
+                return Err(Error::invalid(format!(
+                    "{account} is no account for an agent: it is in groups that make it an \
+                     administrator of this machine ({}). Take it out of them, or make an account \
+                     with `oxytalon accounts setup`",
+                    powers.join(", ")
+                )));
+            }
+        }
         let mut new = Account {
             account: full,
             id,
