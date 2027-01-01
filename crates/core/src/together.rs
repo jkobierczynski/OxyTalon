@@ -226,6 +226,7 @@ pub(crate) fn replaced_by(action: &Action) -> Option<String> {
         Action::SuppressRulesSet(_) => oxytalon_store::suppress::SUPPRESS_SETTING.into(),
         Action::InterceptRulesSet(_) => crate::intercept_rules::SETTING.into(),
         Action::TemplateDirsSet { .. } => crate::templates::SETTING_DIRS.into(),
+        Action::ReplayDefaultsSet(_) => crate::replay::DEFAULTS_KEY.into(),
         Action::ApiAuthzPolicySet { api, .. } => crate::api_authz::policy_key(*api),
         Action::WorkflowSave(w) => format!("workflow:{}", w.name),
         Action::WorkflowDelete { name } => format!("workflow:{name}"),
