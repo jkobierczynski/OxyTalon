@@ -291,15 +291,15 @@ impl Server {
     }
 
     /// Tell the daemon of an agent it has not heard of on this connection.
-    async fn greet(&self, agent: &str, info: Option<&Value>) {
+    /// No answer waits for it: a client may send its first call right after
+    /// `initialize` and read the answers in that order.
+    fn greet(&self, agent: &str, info: Option<&Value>) {
         let new = self
             .seen
             .lock()
             .is_ok_and(|mut seen| seen.insert(agent.to_string()));
         if new {
-            Report::new(&self.client, agent, "connect", info)
-                .done("ok", "")
-                .await;
+            tokio::spawn(Report::new(&self.client, agent, "connect", info).done("ok", ""));
         }
     }
 
@@ -357,8 +357,7 @@ impl Server {
                         client_name,
                     });
                 }
-                self.greet(&self.agent_for(&params), params.get("clientInfo"))
-                    .await;
+                self.greet(&self.agent_for(&params), params.get("clientInfo"));
                 jsonrpc::result(
                     id,
                     complete(json!({
@@ -409,7 +408,7 @@ impl Server {
             "tools/call" => {
                 let agent = self.agent_for(&params);
                 let info = params.get("_meta").and_then(|m| m.get(META_CLIENT));
-                self.greet(&agent, info).await;
+                self.greet(&agent, info);
                 let Some(name) = params.get("name").and_then(Value::as_str) else {
                     return jsonrpc::error(
                         id,
@@ -684,5 +683,22 @@ mod tests {
         let v = complete(json!({ "tools": [] }));
         assert_eq!(v["resultType"], "complete");
         assert_eq!(v["_meta"][META_SERVER]["name"], "oxytalon");
+    }
+
+    /// A client may send its first call right after `initialize` and take
+    /// the answers in that order, so this answer waits for nothing.
+    #[tokio::test]
+    async fn the_handshake_is_answered_without_waiting_for_the_daemon() {
+        let dir = tempfile::tempdir().unwrap();
+        let p = oxytalon_core::create_project(&dir.path().join("p")).unwrap();
+        let system = oxytalon_core::SystemScopeSource::Fixed(oxytalon_model::SystemScope::Absent);
+        let one = oxytalon_api::in_process(&p, system).await.unwrap();
+        let server = Server::new(one.client.clone(), Options::default()).unwrap();
+        let (tx, _rx) = mpsc::unbounded_channel();
+        let params = json!({ "protocolVersion": "2025-06-18", "clientInfo": { "name": "t" } });
+        let answer = server.handle(json!(1), "initialize", params, tx);
+        let mut cx = std::task::Context::from_waker(std::task::Waker::noop());
+        let first = std::pin::pin!(answer).poll(&mut cx);
+        assert!(first.is_ready(), "the answer waited");
     }
 }
