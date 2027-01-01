@@ -154,6 +154,11 @@ fn random<const N: usize>() -> Result<[u8; N], Error> {
     Ok(b)
 }
 
+/// A word that nobody can guess, for what lasts as long as one process.
+pub fn random_word() -> Result<String, Error> {
+    Ok(random::<32>()?.iter().map(|b| format!("{b:02x}")).collect())
+}
+
 fn cipher(key: &[u8; KEY_LEN]) -> LessSafeKey {
     LessSafeKey::new(UnboundKey::new(&AES_256_GCM, key).expect("a key of 32 bytes"))
 }

@@ -9,6 +9,8 @@
 //! `setup_makes_an_account_and_check_finds_what_is_wrong` makes and removes
 //! an account itself, so it runs only with `OXYTALON_SETUP_ACCOUNT` set to
 //! a name that is free, as administrator on Windows.
+//! `OXYTALON_NO_SERVICE_MANAGER` says that this machine starts no services,
+//! as most containers.
 //!
 //! What the account is refused is tried from inside it, with the same
 //! command that works for the owner.
@@ -680,15 +682,25 @@ fn setup_makes_an_account_and_check_finds_what_is_wrong() {
     // Setup closes it on Unix; on Windows homes are closed as they are made.
     open(&home, cfg!(unix));
     let run = |args: &[&str]| lab.owner_at(&home, "Aa1!correct horse battery\n", args);
+    // As in most containers: then the rules are gone after a restart, which
+    // setup and check say.
+    let unmanaged = std::env::var_os("OXYTALON_NO_SERVICE_MANAGER").is_some();
     let check = || {
         let (code, v) = run(&["accounts", "check", name, "--password-stdin"]);
         let points = v["data"]["check"].as_array().cloned();
         let points = points.unwrap_or_else(|| panic!("no check: {v}"));
-        let bad: Vec<Value> = points
+        let mut bad: Vec<Value> = points
             .into_iter()
             .filter(|p| p["state"] == "problem")
             .collect();
         assert_eq!(code != 0, !bad.is_empty(), "{bad:?}");
+        if unmanaged {
+            bad.retain(|p| {
+                !p["what"]
+                    .to_string()
+                    .contains("until this machine starts again")
+            });
+        }
         bad
     };
     let exists = || run(&["accounts", "delete", name, "--print"]).0 == 0;
@@ -705,7 +717,7 @@ fn setup_makes_an_account_and_check_finds_what_is_wrong() {
     let (code, v) = run(&["accounts", "setup", name, "--yes", "--password-stdin"]);
     // Take it away again whatever follows.
     let tried = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        assert_eq!(code, 0, "{v}");
+        assert_eq!(code != 0, unmanaged, "{v}");
         let program = v["data"]["mcp_config"]["mcpServers"]["oxytalon"]["command"].clone();
         assert!(Path::new(program.as_str().unwrap()).is_absolute(), "{v}");
         assert!(!v.to_string().contains("correct horse"), "{v}");
@@ -713,18 +725,10 @@ fn setup_makes_an_account_and_check_finds_what_is_wrong() {
         // Nothing is left to do.
         let (_, v) = run(&["accounts", "setup", name, "--print"]);
         let left = v["data"]["steps"].as_array().unwrap();
-        // Without systemd, whether the rule is loaded cannot be seen.
-        let unseen = |s: &Value| {
-            let what = s["what"].to_string();
-            !Path::new("/run/systemd/system").exists()
-                && (what.contains("firewall rule") || what.contains("no systemd"))
-        };
-        let left: Vec<&Value> = left
-            .iter()
-            .filter(|s| !(cfg!(target_os = "linux") && unseen(s)))
-            .collect();
         assert!(left.is_empty(), "{left:?}");
         network(&lab, name, &lab.accounts()[0]);
+        #[cfg(target_os = "linux")]
+        flushed(&lab, name, &lab.accounts()[0]);
 
         // Each thing that is wrong is told, and only that.
         let only = |what: &str| {
@@ -768,6 +772,14 @@ fn setup_makes_an_account_and_check_finds_what_is_wrong() {
         assert!(v.to_string().contains("It can change what you run"), "{v}");
         lab.ok(&["accounts", "rm", name]);
         only("not on this project's list");
+        // What an agent may do here is no limit to an account that rules the
+        // machine.
+        rules_the_machine(name, true);
+        let (code, v) = lab.owner(&["accounts", "allow", name]);
+        rules_the_machine(name, false);
+        assert_ne!(code, 0, "{v}");
+        assert!(v.to_string().contains("administrator of"), "{v}");
+        assert_eq!(lab.accounts().len(), 0);
         lab.ok(&["accounts", "allow", name]);
         assert_eq!(check(), Vec::<Value>::new());
         // An open network is a problem unless it was asked for, and setup
@@ -776,7 +788,7 @@ fn setup_makes_an_account_and_check_finds_what_is_wrong() {
             let mut args = vec!["accounts", "setup", name, "--yes", "--password-stdin"];
             args.extend(more);
             let (code, v) = run(&args);
-            assert_eq!(code, 0, "{v}");
+            assert!(code == 0 || unmanaged, "{v}");
         };
         again(&["--open-network"]);
         let bad = check();
@@ -808,6 +820,23 @@ fn setup_makes_an_account_and_check_finds_what_is_wrong() {
     // An account that somebody else made is not removed.
     assert_ne!(run(&["accounts", "delete", &lab.account, "--yes"]).0, 0);
     assert!(run(&["accounts", "setup", &lab.account, "--print"]).0 == 0);
+}
+
+/// Make `name` an administrator of this machine, or take that away.
+fn rules_the_machine(name: &str, yes: bool) {
+    let (program, args) = if cfg!(windows) {
+        let how = if yes { "/add" } else { "/delete" };
+        ("net", vec!["localgroup", "Administrators", name, how])
+    } else if cfg!(target_os = "macos") {
+        let how = if yes { "-a" } else { "-d" };
+        let edit = ["dseditgroup", "-o", "edit", how, name, "-t", "user"];
+        ("sudo", [&["-n"], &edit[..], &["admin"]].concat())
+    } else {
+        let how = if yes { "-a" } else { "-d" };
+        ("sudo", vec!["-n", "gpasswd", how, name, "sudo"])
+    };
+    let done = Command::new(program).args(args).output().unwrap();
+    assert!(done.status.success(), "{done:?}");
 }
 
 /// A web server that says `body` to everybody, and counts whom it met.
@@ -856,8 +885,8 @@ fn network(lab: &Lab, name: &str, a: &Value) {
     let url = |port: u16| format!("http://127.0.0.1:{port}/");
 
     // Straight to a server of the owner: what a proxy or another service of
-    // this machine is. Windows filters nothing that stays on the machine.
-    if cfg!(unix) {
+    // this machine is.
+    {
         let direct = ["-sS", "-m", "10", &url(shut_port)];
         let own = Command::new(&curl).args(direct).output().unwrap();
         assert_eq!(own.stdout, b"secret");
@@ -874,13 +903,21 @@ fn network(lab: &Lab, name: &str, a: &Value) {
         let udp = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
         udp.set_read_timeout(Some(Duration::from_secs(3))).unwrap();
         let to = udp.local_addr().unwrap().port();
-        let send = format!("echo hello > /dev/udp/127.0.0.1/{to}");
-        let bash = find("bash");
+        let (shell, flag, send) = if cfg!(windows) {
+            let send = format!(
+                "$u = New-Object Net.Sockets.UdpClient; \
+                 [void]$u.Send([byte[]](1..6), 6, '127.0.0.1', {to})"
+            );
+            (find("powershell.exe"), "-Command", send)
+        } else {
+            let send = format!("echo hello > /dev/udp/127.0.0.1/{to}");
+            (find("bash"), "-c", send)
+        };
         let mut b = [0; 16];
-        let own = Command::new(&bash).args(["-c", &send]).status().unwrap();
+        let own = Command::new(&shell).args([flag, &send]).status().unwrap();
         assert!(own.success());
         assert_eq!(udp.recv(&mut b).unwrap(), 6);
-        other(&bash, &["-c", &send]);
+        other(&shell, &[flag, &send]);
         assert!(udp.recv(&mut b).is_err(), "a UDP packet got out");
     }
 
@@ -913,10 +950,101 @@ fn network(lab: &Lab, name: &str, a: &Value) {
     let r = through(open_port);
     assert_eq!(r.code, 0, "{}", r.err);
     assert_eq!(r.out.len(), BIG.len());
+
+    // While it runs, its port is there for every program of the machine. One
+    // that does not know the word of this run gets nowhere.
+    let silent = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let slow = silent.local_addr().unwrap().port();
+    let held = format!("127.0.0.1:{slow}");
+    lab.ok(&["accounts", "hosts", name, "--add", &held]);
+    std::thread::scope(|s| {
+        let running = s.spawn(|| through(slow));
+        // Its own program is through, and waits for an answer.
+        let (mut own, _) = silent.accept().unwrap();
+        let met_before = met.load(Ordering::Relaxed);
+        let asked = (17100..=17115)
+            .filter_map(|p| ask_proxy(p, &host))
+            .collect::<Vec<_>>();
+        assert!(!asked.is_empty());
+        for a in &asked {
+            assert!(a.starts_with("HTTP/1.1 407 "), "{a}");
+        }
+        assert_eq!(met.load(Ordering::Relaxed), met_before);
+        use std::io::Write;
+        let _ =
+            own.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok");
+        drop(own);
+        let r = running.join().unwrap();
+        assert!(r.out.ends_with("ok"), "{} {}", r.out, r.err);
+    });
     assert_ne!(through(shut_port).code, 0);
     assert_eq!(never.load(Ordering::Relaxed), 0);
     lab.ok(&["accounts", "hosts", name, "--remove", &host]);
     assert_ne!(through(open_port).code, 0);
+}
+
+/// What a proxy on `port` says to somebody who asks for `host`.
+fn ask_proxy(port: u16, host: &str) -> Option<String> {
+    use std::io::{Read, Write};
+    let mut s = std::net::TcpStream::connect(("127.0.0.1", port)).ok()?;
+    s.set_read_timeout(Some(Duration::from_secs(10))).unwrap();
+    write!(s, "CONNECT {host} HTTP/1.1\r\nHost: {host}\r\n\r\n").unwrap();
+    let mut b = [0; 256];
+    let n = s.read(&mut b).unwrap();
+    Some(String::from_utf8_lossy(&b[..n]).into_owned())
+}
+
+/// Somebody else's firewall program throws every rule away: the account's is
+/// back soon. Where it cannot come back, the agent is ended.
+#[cfg(target_os = "linux")]
+fn flushed(lab: &Lab, name: &str, a: &Value) {
+    let root = |args: &[&str]| {
+        let done = Command::new("sudo").arg("-n").args(args).status().unwrap();
+        assert!(done.success(), "{args:?}");
+    };
+    let id: String = name.to_string();
+    let table = format!("oxytalon_agent_{id}");
+    let there = || {
+        let mut c = Command::new("sudo");
+        c.args(["-n", "nft", "list", "table", "inet", &table]);
+        c.output().unwrap().status.success()
+    };
+    let soon = |what: &dyn Fn() -> bool| {
+        let began = Instant::now();
+        while !what() {
+            assert!(began.elapsed() < Duration::from_secs(20));
+            std::thread::sleep(Duration::from_millis(200));
+        }
+    };
+    assert!(there());
+    root(&["nft", "delete", "table", "inet", &table]);
+    soon(&there);
+
+    let rules = format!("/etc/oxytalon/agent-{id}.nft");
+    let aside = format!("{rules}.aside");
+    let run = [
+        "agent-run",
+        a["address"].as_str().unwrap(),
+        "--",
+        "sleep",
+        "60",
+    ];
+    let began = Instant::now();
+    std::thread::scope(|s| {
+        let agent = s.spawn(|| run_with(name, "", &lab.dir, &lab.bin, &run, "", 0));
+        let runs = || {
+            let found = Command::new("pgrep").args(["-u", name, "sleep"]).output();
+            found.unwrap().status.success()
+        };
+        soon(&runs);
+        root(&["mv", &rules, &aside]);
+        root(&["nft", "delete", "table", "inet", &table]);
+        let ended = agent.join().unwrap();
+        assert_ne!(ended.code, 0);
+        assert!(began.elapsed() < Duration::from_secs(40));
+    });
+    root(&["mv", &aside, &rules]);
+    soon(&there);
 }
 
 /// The full path of a program of the system.

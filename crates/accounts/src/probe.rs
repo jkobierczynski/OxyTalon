@@ -10,6 +10,7 @@
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
+use oxytalon_model::Error;
 use serde::{Deserialize, Serialize};
 
 /// Goes up when an answer means something else than before. The account's
@@ -63,6 +64,9 @@ pub struct Reach {
     pub owner: bool,
     /// The person chose to leave the account's network open.
     pub open: bool,
+    /// A closed network stays so, and is closed again when the machine
+    /// starts.
+    pub kept: bool,
 }
 
 impl Ask {
@@ -245,6 +249,19 @@ pub(crate) fn groups() -> Vec<String> {
         .filter(|f| !f.is_empty() && *f != ",")
         .map(str::to_string)
         .collect()
+}
+
+/// The groups of the account `name` that make it an administrator of this
+/// machine, or as good as one.
+pub fn powers_of(name: &str) -> Result<Vec<String>, Error> {
+    #[cfg(unix)]
+    let all = says("id", &["-Gn", "--", name])
+        .map(|t| t.split_whitespace().map(str::to_string).collect::<Vec<_>>())
+        .ok_or_else(|| Error::internal(format!("cannot read the groups of {name}")))?;
+    #[cfg(windows)]
+    let all = oxytalon_winsec::groups_of(name)
+        .map_err(|e| Error::internal(format!("cannot read the groups of {name}: {e}")))?;
+    Ok(powerful(&all))
 }
 
 /// Of the groups an account is in, those whose members can take the machine
@@ -440,6 +457,14 @@ fn network(answer: &Answer, reach: Reach, points: &mut Vec<Point>) {
             "Its network is open: it can send what it learns to any host",
             CLOSE,
         );
+    } else if !reach.kept {
+        say(
+            State::Problem,
+            "Its network is closed until this machine starts again, and open after that: OxyTalon \
+             knows no way to start something here with the machine",
+            "Start the script that `oxytalon accounts setup` names with the machine, or use a \
+             system with systemd, OpenRC, runit or init.d",
+        );
     } else if reach.owner {
         say(State::Ok, "It cannot send to other machines by itself", "");
     } else {
@@ -454,13 +479,6 @@ fn network(answer: &Answer, reach: Reach, points: &mut Vec<Point>) {
             State::Ok,
             "It cannot connect to programs that listen on this machine",
             "",
-        );
-    } else if cfg!(windows) {
-        say(
-            State::Warning,
-            "It can connect to programs that listen on this machine, a proxy of this project \
-             included: Windows does not close that",
-            "Stop the proxy while the agent runs, and give other local services a password",
         );
     } else {
         say(
@@ -498,6 +516,7 @@ mod tests {
             let reach = Reach {
                 owner: true,
                 open: false,
+                kept: true,
             };
             let all = judge(a, "1001", reach);
             all.into_iter().filter(|p| p.state == state).collect()
@@ -530,7 +549,12 @@ mod tests {
     fn an_open_network_is_told_and_an_untried_one_too() {
         let states = |a: &Answer, owner, open| -> Vec<State> {
             let mut l = Vec::new();
-            network(a, Reach { owner, open }, &mut l);
+            let reach = Reach {
+                owner,
+                open,
+                kept: true,
+            };
+            network(a, reach, &mut l);
             l.iter().map(|p| p.state).collect()
         };
         let mut a = good();
@@ -538,13 +562,22 @@ mod tests {
         assert_eq!(states(&a, false, false), [State::Warning, State::Ok]);
         a.network = true;
         a.port = true;
-        let local = if cfg!(windows) {
-            State::Warning
-        } else {
-            State::Problem
-        };
-        assert_eq!(states(&a, true, false), [State::Problem, local]);
+        assert_eq!(states(&a, true, false), [State::Problem, State::Problem]);
         assert_eq!(states(&a, true, true), [State::Warning, State::Warning]);
+    }
+
+    /// Closed now, and open after the next start of the machine.
+    #[test]
+    fn a_network_that_does_not_stay_closed_is_told() {
+        let reach = Reach {
+            owner: true,
+            open: false,
+            kept: false,
+        };
+        let mut l = Vec::new();
+        network(&good(), reach, &mut l);
+        assert_eq!(l[0].state, State::Problem);
+        assert!(l[0].what.contains("until this machine starts again"));
     }
 
     /// The probe itself, by an account that can do all of it: this one.
