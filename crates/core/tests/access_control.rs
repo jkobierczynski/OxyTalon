@@ -9,10 +9,12 @@ use std::sync::Arc;
 use oxytalon_core::access::{
     AccessSpec, AccessVerdict, HorizontalSpec, IdSwap, VerticalSpec, discover_ids,
 };
-use oxytalon_core::session::{SessionChange, SessionRule, SessionRuleKind};
+use oxytalon_core::agent::{Action, PolicyMode};
+use oxytalon_core::jobs::JobSource;
+use oxytalon_core::session::{SessionChange, SessionRule, SessionRuleKind, Trigger};
 use oxytalon_core::{Engine, SystemScopeSource};
 use oxytalon_model::scope::SystemScope;
-use oxytalon_model::{CapturedMessage, HttpVersion, NewFlow, Origin, Scheme, Scope};
+use oxytalon_model::{CapturedMessage, ErrorCode, HttpVersion, NewFlow, Origin, Scheme, Scope};
 use oxytalon_net::Resolver;
 use oxytalon_store::{FindingFilter, Store};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -603,4 +605,120 @@ async fn a_horizontal_scan_without_ids_or_sources_is_an_error() {
         .await
         .unwrap_err();
     assert!(err.message.contains("no flows"), "{}", err.message);
+}
+
+/// The kill switch stops an agent's horizontal scan at once: with agents
+/// stopped, the scan aborts before any send and records no access flows.
+/// Regression for a scan that kept hammering the target after `agent stop`.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_agent_horizontal_scan_stops_at_the_kill_switch() {
+    let port = idor_origin().await;
+    let dir = tempfile::tempdir().unwrap();
+    let e = engine(dir.path(), port);
+    user_profile(&e);
+
+    let admins_order = record(&e, port, "/api/orders/101");
+    let users_order = record_as(&e, port, "GET", "/api/orders/202", "role=user");
+
+    let agent = Origin::Agent("scanner".into());
+    e.stop_agents(&me(), "enough").unwrap();
+
+    let err = e
+        .horizontal_scan(
+            &agent,
+            HorizontalSpec {
+                flow_id: admins_order,
+                swaps: vec![IdSwap {
+                    profile: "user".into(),
+                    source_flows: vec![users_order],
+                }],
+                similarity: 0.5,
+            },
+        )
+        .await
+        .unwrap_err();
+    assert_eq!(err.code, ErrorCode::PermissionDenied);
+    assert!(err.message.contains("kill switch"), "{}", err.message);
+
+    // Nothing was sent: no scan flows recorded under the access component.
+    let sent = e
+        .query_flows("component=access", 1000, None, false)
+        .unwrap();
+    assert!(
+        sent.flows.is_empty(),
+        "the stopped scan still sent {} flows",
+        sent.flows.len()
+    );
+
+    // A person is never held by the kill switch: the same scan runs.
+    let report = e
+        .horizontal_scan(
+            &me(),
+            HorizontalSpec {
+                flow_id: admins_order,
+                swaps: vec![IdSwap {
+                    profile: "user".into(),
+                    source_flows: vec![users_order],
+                }],
+                similarity: 0.5,
+            },
+        )
+        .await
+        .unwrap();
+    assert_eq!(report.findings, 1, "{:#?}", report.comparisons);
+}
+
+/// A horizontal scan charges the agent budget for every candidate id it will
+/// replay, times each swap profile's before-macro steps (re-run on each send).
+/// Regression for a scan that charged one per source flow and ignored macros.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_horizontal_scan_budgets_its_candidates_and_macros() {
+    let port = idor_origin().await;
+    let dir = tempfile::tempdir().unwrap();
+    let e = engine(dir.path(), port);
+    user_profile(&e);
+
+    let admins_order = record(&e, port, "/api/orders/101");
+    let users_order = record_as(&e, port, "GET", "/api/orders/202", "role=user");
+
+    // Give the lower identity one before-macro (one step), so each candidate
+    // send costs the swap (1) plus the macro step (1).
+    e.change_session(
+        &me(),
+        "user",
+        SessionChange::AddMacro {
+            name: "login".into(),
+            trigger: Trigger::Before,
+            steps: vec![JobSource::Flow(users_order)],
+            extract: vec![],
+        },
+    )
+    .unwrap();
+
+    let spec = HorizontalSpec {
+        flow_id: admins_order,
+        swaps: vec![IdSwap {
+            profile: "user".into(),
+            source_flows: vec![users_order],
+        }],
+        similarity: 0.5,
+    };
+
+    // One baseline, one candidate id, the macro step per candidate = 3.
+    e.set_agent_policy(&me(), Some(PolicyMode::Auto), Some(2))
+        .unwrap();
+    let agent = Origin::Agent("scanner".into());
+    let err = e
+        .perform(&agent, Action::HorizontalScan(Box::new(spec.clone())))
+        .await
+        .unwrap_err();
+    assert_eq!(err.code, ErrorCode::PermissionDenied);
+    assert!(err.message.contains("plans 3 requests"), "{}", err.message);
+
+    // With room for all three, the scan is admitted and runs.
+    e.set_agent_policy(&me(), Some(PolicyMode::Auto), Some(100))
+        .unwrap();
+    e.perform(&agent, Action::HorizontalScan(Box::new(spec)))
+        .await
+        .unwrap();
 }

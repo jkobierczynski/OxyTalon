@@ -83,7 +83,7 @@ impl Step {
 }
 
 /// One word for a Unix shell.
-fn sh(word: &str) -> String {
+pub(crate) fn sh(word: &str) -> String {
     let plain = |b: u8| b.is_ascii_alphanumeric() || b"-_./=:,+@%".contains(&b);
     if !word.is_empty() && word.bytes().all(plain) {
         word.to_string()
@@ -358,6 +358,7 @@ mod tests {
     fn the_network_is_closed_unless_it_is_to_stay_open() {
         for os in [Os::Linux, Os::Mac, Os::Windows] {
             let mut m = fresh();
+            m.network.init = crate::network::Init::Systemd;
             let rules = |m: &Machine| {
                 let l = setup(os, "oxyagent", m).unwrap();
                 l.iter().filter(|s| s.what.contains("network")).count()

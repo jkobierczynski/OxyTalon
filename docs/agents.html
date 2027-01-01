@@ -398,18 +398,21 @@ oxytalon --project acme accounts setup ai           <span class="c"># shows them
 <p><code>delete</code> removes only accounts that <code>setup</code> made.</p>
 
 <h4 id="agent-network">3. What it may reach, and starting it</h4>
-<p>The AI's own network is closed: no program of that account can send anything to another computer. On Linux and macOS it cannot connect to other programs on this computer either, your proxy included. It works on targets through OxyTalon, in scope and recorded. What it needs besides, such as its own model or a package registry, you list for the project:</p>
+<p>The AI's own network is closed: no program of that account can send anything to another computer, and none can connect to other programs on this computer, your proxy included. It works on targets through OxyTalon, in scope and recorded. What it needs besides, such as its own model or a package registry, you list for the project:</p>
 <pre>oxytalon --project acme accounts hosts ai --add api.anthropic.com
 oxytalon --project acme accounts hosts ai --add '*.npmjs.org' --add git.example.com:8443
 oxytalon --project acme accounts hosts ai                    <span class="c"># shows the list; --remove takes one off</span></pre>
 <p>Then start the AI through <code>agent-run</code>, with the address that <code>setup</code> and <code>allow</code> show:</p>
 <pre>sudo -H -u ai -- /usr/local/lib/oxytalon-agent/oxytalon agent-run ADDRESS -- claude   <span class="c"># Linux and macOS</span></pre>
-<p>On Windows, use the <code>runas</code> line that <code>setup</code> prints. <code>agent-run</code> gives the program a proxy in <code>HTTPS_PROXY</code> and <code>HTTP_PROXY</code>, for as long as it runs. Your daemon decides at the other end what is on the list, so the AI cannot change that. A program that ignores those variables gets no network.</p>
+<p>On Windows, use the <code>runas</code> line that <code>setup</code> prints. <code>agent-run</code> gives the program a proxy in <code>HTTPS_PROXY</code> and <code>HTTP_PROXY</code>, for as long as it runs. Your daemon decides at the other end what is on the list, so the AI cannot change that. A program that ignores those variables gets no network, and neither does one that leaves out the user name and password in them: they are new for each run, and only what <code>agent-run</code> started knows them.</p>
+<p>The network stays closed after a restart, and when something else on the computer throws the firewall rules away: a small service puts them back within seconds, and ends what the account runs when it cannot. <code>agent-run</code> starts nothing when the network that setup closed is open, looks again every few seconds, and ends the AI when it opens.</p>
 <ul>
 <li>The list starts empty, belongs to one account in one project and is not the scope: do not put targets on it. Every change is in the audit log.</li>
 <li>The port is 443 unless you name one. A single <code>*</code> for every host is refused.</li>
 <li>To leave the network open, use <code>accounts setup ai --open-network</code>, and <code>accounts check ai --open-network</code> to have it reported as a warning. Running <code>setup</code> without it closes the network again.</li>
-<li>On Linux this needs nftables (<code>nft</code>), and systemd to load the rule when the computer starts. Setup says so when one is missing.</li>
+<li>On Linux this needs nftables (<code>nft</code>), and systemd, OpenRC, runit or <code>init.d</code> to close the network when the computer starts. Where there is none of them, setup and <code>check</code> report a problem: the network would be open after a restart.</li>
+<li>Windows closes it twice, with a firewall rule and with filters below it that also hold for connections inside the computer and while Windows Firewall is switched off.</li>
+<li>If you set an account up with version 1.1 or older, run <code>accounts setup ai</code> once more to get all of this. <code>accounts check ai</code> says when it is needed.</li>
 </ul>
 
 <h4>4. Other projects, and shutting it out</h4>
@@ -417,7 +420,7 @@ oxytalon --project acme accounts hosts ai                    <span class="c"># s
 <pre>oxytalon --project acme accounts allow ai --name sandbox
 oxytalon --project acme accounts list            <span class="c"># who may come in, where, and how many are connected</span>
 oxytalon --project acme accounts rm ai           <span class="c"># shut it out; open connections end at once</span></pre>
-<p><code>allow</code> shows an address and the MCP configuration for the AI. Run the AI as in step 3 with that configuration; the <code>command</code> is where <code>setup</code> put the copy:</p>
+<p><code>allow</code> refuses an account that can become administrator (in <code>sudo</code>, <code>wheel</code>, <code>admin</code> or <code>docker</code>, or an administrator on Windows), because nothing here holds such an account. One that was let in before stays on the list, and <code>check</code> reports it. <code>allow</code> shows an address and the MCP configuration for the AI. Run the AI as in step 3 with that configuration; the <code>command</code> is where <code>setup</code> put the copy:</p>
 <pre>{ "mcpServers": { "oxytalon": { "command": "/usr/local/lib/oxytalon-agent/oxytalon", "args": ["agent-connect", "/tmp/oxytalon-1000/0e67bf51ca05726d.sock"] } } }</pre>
 <ul>
 <li>The operating system tells the daemon which account is connecting. No other account gets in at that address, and the address is no secret.</li>
@@ -433,7 +436,7 @@ oxytalon --project acme accounts rm ai           <span class="c"># shut it out; 
 <img src="screenshots/desktop/agent-accounts.png" alt="The accounts for AI agents in the Project view" style="max-width:100%;border:1px solid #2a3550;border-radius:8px">
 <figcaption>One account, let in as <code>agent:sandbox</code>, that may reach two hosts.</figcaption>
 </figure>
-<div class="note"><strong>What this does not stop.</strong> A host on the list can be used to send things out: whoever can write to a service you allow can receive data there. Services of the system that look up names do so for every account, so a little can leave in the names that are asked for; on macOS <code>ping</code> stays possible too. On Windows the AI's account can still connect to programs on this computer: if your proxy runs, it can send through it, within the scope and recorded, but not under the agent's name, so stop the proxy meanwhile. While <code>agent-run</code> runs, other accounts of this computer can use its port, for the same hosts. If you use <code>--open-network</code>, the AI can send requests outside OxyTalon, its scope and its records. The boundary is the one your operating system keeps between accounts, so a flaw in that is a flaw here.</div>
+<div class="note"><strong>What this does not stop.</strong> A host on the list can be used to send things out: whoever can write to a service you allow can receive data there. Services of the system that look up names do so for every account, so a little can leave in the names that are asked for; on macOS <code>ping</code> stays possible too. When another program throws the firewall rules away, the network can be open for up to about two seconds before they are back. On Windows, services of the system that fetch something for a program, such as file shares, are not held by a rule for the AI's account. If you use <code>--open-network</code>, the AI can send requests outside OxyTalon, its scope and its records. The boundary is the one your operating system keeps between accounts, so a flaw in that is a flaw here.</div>
 
 <h4 id="agent-ssh">From a container or another computer: over SSH</h4>
 <p>An entrance is for accounts of the same computer. An AI in a container or elsewhere can use one SSH key that can start <code>oxytalon mcp</code> on your account and nothing else. Three things make that work:</p>

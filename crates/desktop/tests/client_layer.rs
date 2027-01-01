@@ -611,9 +611,11 @@ fn agent_approvals_through_the_client_layer() {
         r
     }
     let request = format!("GET /from-agent HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\n\r\n");
+    // Set the session up as a person: agent create now waits for approval
+    // (it is governed), and this test's subject is the agent's *send*.
     h.backend
         .block_on(
-            raw.create_replay_session(as_agent(pb::CreateReplaySessionRequest {
+            raw.create_replay_session(tonic::Request::new(pb::CreateReplaySessionRequest {
                 name: "probe".into(),
                 source: Some(pb::create_replay_session_request::Source::Raw(
                     pb::RawReplaySource {

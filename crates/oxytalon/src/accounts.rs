@@ -327,6 +327,7 @@ fn check(
     entrance: Option<&pb::Account>,
     open: bool,
 ) -> Result<Vec<Point>, Error> {
+    let network = run::look(account)?.network;
     let (id, _) = oxytalon_accounts::lookup(account)?;
     let program = run::copy_path();
     if !program.exists() {
@@ -351,6 +352,8 @@ fn check(
     let reach = probe::Reach {
         owner: oxytalon_accounts::network::reaches_out(),
         open,
+        // One that is open is told of as such.
+        kept: !network.limited || network.is_kept(Os::here()),
     };
     let ran = run::as_account(
         account,

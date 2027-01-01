@@ -128,6 +128,7 @@ mod sys {
     use std::io::{Read, Write};
 
     use super::*;
+    use crate::network::Init;
     use crate::plan::Do;
 
     /// Do the steps in order, up to the first that fails.
@@ -169,7 +170,7 @@ mod sys {
         let mut n = Network::default();
         let mac = cfg!(target_os = "macos");
         if !mac {
-            n.systemd = std::path::Path::new("/run/systemd/system").is_dir();
+            n.init = init();
             n.nft = ["/usr/sbin/nft", "/sbin/nft", "/usr/bin/nft"]
                 .iter()
                 .map(PathBuf::from)
@@ -189,6 +190,14 @@ mod sys {
             }
         }
         let f = network::files(Os::here(), name, &n);
+        // By its command line: for those that no service manager answers for.
+        let guard = f.guard.0.to_string_lossy().into_owned();
+        let watched = || {
+            let all = std::fs::read_dir("/proc").into_iter().flatten().flatten();
+            let wanted = format!("/bin/sh\0{guard}\0watch\0").into_bytes();
+            let mut lines = all.filter_map(|p| std::fs::read(p.path().join("cmdline")).ok());
+            lines.any(|l| l == wanted)
+        };
         let same = |(path, text): &(PathBuf, String)| {
             std::fs::read_to_string(path).is_ok_and(|t| t == *text)
         };
@@ -196,6 +205,9 @@ mod sys {
         // Whether it is in use is for administrators to see, but anybody can
         // ask for the service that loaded it.
         let loaded = || {
+            if !mac && n.init != Init::Systemd {
+                return watched();
+            }
             let mut c = if mac {
                 let mut c = Command::new("launchctl");
                 c.args(["print", &format!("system/{}", f.label)]);
@@ -211,8 +223,31 @@ mod sys {
                 .status()
                 .is_ok_and(|s| s.success())
         };
-        n.current = (mac || n.systemd) && same(&f.rules) && same(&f.service) && loaded();
+        n.current =
+            same(&f.rules) && same(&f.guard) && f.service.as_ref().is_none_or(same) && loaded();
         n
+    }
+
+    /// What started this Linux machine.
+    fn init() -> Init {
+        let there = |p: &str| std::path::Path::new(p).exists();
+        if there("/run/systemd/system") {
+            return Init::Systemd;
+        }
+        if there("/run/openrc") && there("/sbin/openrc-run") {
+            return Init::OpenRc;
+        }
+        let first = std::fs::read_to_string("/proc/1/comm").unwrap_or_default();
+        let hooks = [
+            "/usr/sbin/update-rc.d",
+            "/sbin/chkconfig",
+            "/usr/sbin/chkconfig",
+        ];
+        match first.trim() {
+            "runit" => Init::Runit,
+            "init" if there("/etc/inittab") && hooks.into_iter().any(there) => Init::SysV,
+            _ => Init::None,
+        }
     }
 
     fn random() -> Result<String, Error> {
@@ -482,11 +517,16 @@ foreach ($t in $out, $err.Result) {
             ps(&network::rule_name(name))
         );
         let there = powershell(&script, "").is_ok_and(|r| r.out.trim() == "yes");
-        // A rule is for a number, and a new account has a new one.
-        let exists = crate::lookup(name).is_ok();
+        let program = copy_path();
+        let marked = network::is_marked(&program, name);
+        // Filters are for a number, and a new account has a new one. Where
+        // they cannot be asked for, `check` still tries what they do.
+        let filters = crate::lookup(name)
+            .is_ok_and(|(sid, _)| oxytalon_winsec::network_is_closed(&sid).unwrap_or(marked));
         Network {
-            limited: there,
-            current: there && exists,
+            limited: there || marked,
+            current: there && marked && filters,
+            program,
             ..Network::default()
         }
     }

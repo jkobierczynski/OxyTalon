@@ -581,11 +581,15 @@ async fn an_agent_works_under_supervision() {
         let sc = m.ok("scope_check", json!({ "url": format!("http://127.0.0.1:{outside_port}/") }));
         assert_eq!(sc["allowed"], false);
 
-        // --- Create (not gated), then send under ask: held, approved via the CLI.
+        // --- Create goes through the agent policy like any change: under
+        // auto it runs, then the send under ask is held and approved via the
+        // CLI.
+        oxy(&pp, &dd, &["agent", "policy", "set", "--mode", "auto"]);
         let c = m.ok("replay_create", json!({ "from_flow": 1, "name": "login" }));
         assert_eq!(c["session"]["name"], "login");
         let c = m.ok("replay_create", json!({ "text": "curl http://127.0.0.1/p -H 'X-A: 1'", "name": "pasted" }));
         assert_eq!(c["session"]["name"], "pasted", "{c}");
+        oxy(&pp, &dd, &["agent", "policy", "set", "--mode", "ask"]);
         let e = m.err("intercept_skip", json!({}));
         assert_eq!(e["code"], "invalid_argument", "{e}");
         let e = m.err("intercept_release", json!({ "action": "drop" }));
@@ -797,11 +801,13 @@ async fn an_agent_works_under_supervision() {
         );
 
         // --- Out of scope stays refused after approval.
+        oxy(&pp, &dd, &["agent", "policy", "set", "--mode", "auto"]);
         let c = m.ok(
             "replay_create",
             json!({ "name": "outside", "url": format!("http://127.0.0.1:{outside_port}"), "request": "GET /x HTTP/1.1\nHost: elsewhere\n" }),
         );
         assert_eq!(c["session"]["request_len"], 36, "CRLF added: {c}");
+        oxy(&pp, &dd, &["agent", "policy", "set", "--mode", "ask"]);
         let held = m.ok("replay_send", json!({ "session": "outside", "wait_s": 0 }));
         let oid = held["approval_id"].as_u64().unwrap();
         let (code, v) = oxy(&pp, &dd, &["approvals", "approve", &oid.to_string()]);
@@ -4414,9 +4420,13 @@ async fn an_agent_keeps_notes_and_changes_them_only_with_approval() {
         assert!(!content[0]["text"].as_str().unwrap().contains(DOT), "{r}");
         m.err("note_picture_get", json!({ "id": 99 }));
 
+        // Building the session to annotate is a change like any other, so run
+        // it under auto; the note edits below stay under ask.
+        oxy(&p, &d, &["agent", "policy", "set", "--mode", "auto"]);
         let r = m.ok("replay_create", json!({ "from_flow": flow, "name": "orders", "collection": "IDOR" }));
         assert_eq!(r["session"]["collection"], "IDOR", "{r}");
         let r = m.ok("replay_edit", json!({ "session": "orders", "note": "swap the id" }));
+        oxy(&p, &d, &["agent", "policy", "set", "--mode", "ask"]);
         assert_eq!(r["session"]["note"], "swap the id", "{r}");
         assert_eq!(r["session"]["collection"], "IDOR", "{r}");
 

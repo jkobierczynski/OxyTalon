@@ -1,7 +1,7 @@
 //! OxyTalon's Windows security calls, and the only crate allowed to use
 //! `unsafe` (approved by the maintainer on 2026-12-03; see AGENTS.md).
 //!
-//! On Windows it offers a safe API for five things the standard library and
+//! On Windows it offers a safe API for six things the standard library and
 //! tokio cannot do without `unsafe`:
 //!
 //! - **Owner-only named pipes** ([`create_pipe`]): every instance of the
@@ -20,6 +20,9 @@
 //!   whose stdout is a pipe kept that pipe open.
 //! - **Credential Manager** ([`read_credential`], [`write_credential`]):
 //!   one entry of the current user, kept on this computer only.
+//! - **Closing an account's network** ([`close_network`], [`open_network`],
+//!   [`network_is_closed`]): persistent filters of the Windows Filtering
+//!   Platform, which see connections inside this machine too.
 //!
 //! It also colours the desktop app's title bar ([`style_title_bars`]) with
 //! the app's theme: egui cannot reach the window's DWM attributes, and
@@ -44,15 +47,31 @@
 #[cfg(windows)]
 mod credential;
 #[cfg(windows)]
+mod network;
+#[cfg(windows)]
 mod title_bar;
 #[cfg(windows)]
 mod win;
 #[cfg(windows)]
 pub use credential::{delete_credential, has_no_credentials, read_credential, write_credential};
 #[cfg(windows)]
+pub use network::{close_network, network_is_closed, open_network};
+#[cfg(windows)]
 pub use title_bar::style_title_bars;
 #[cfg(windows)]
 pub use win::*;
+
+/// The key of the `n`th filter that closes the network of the account `sid`:
+/// the same each time, so that it is found again without a list of them
+/// (FNV-1a, 128 bits).
+#[cfg(any(windows, test))]
+fn network_filter_key(sid: &str, n: usize) -> u128 {
+    let text = format!("oxytalon agent network {sid} {n}");
+    text.bytes()
+        .fold(0x6c62272e07bb014262b821756295c58d, |h: u128, b| {
+            (h ^ u128::from(b)).wrapping_mul(0x0000000001000000000000000000013b)
+        })
+}
 
 /// How a window's title bar should look: the caption (background) and text
 /// colours as RGB, and whether the caption buttons and frame are dark.
@@ -245,6 +264,18 @@ mod tests {
     use super::*;
 
     const ME: &str = "S-1-5-21-1-2-3-1001";
+
+    #[test]
+    fn a_filter_keeps_its_key_and_shares_it_with_none() {
+        // What is installed on machines is found by these.
+        assert_eq!(network_filter_key(ME, 0), network_filter_key(ME, 0));
+        let mut all: Vec<u128> = (0..6)
+            .flat_map(|n| [ME, "S-1-5-21-1-2-3-100"].map(|sid| network_filter_key(sid, n)))
+            .collect();
+        all.sort_unstable();
+        all.dedup();
+        assert_eq!(all.len(), 12);
+    }
 
     #[test]
     fn colorref_is_bgr() {

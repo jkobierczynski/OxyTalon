@@ -292,6 +292,8 @@ pub struct VerticalReport {
     pub findings: u64,
 }
 
+/// Shown when the kill switch stops an agent's synchronous scan mid-run.
+const KILLED: &str = "agents were stopped (kill switch)";
 const IDOR_CHECK_ID: &str = "access/horizontal-idor";
 const VERTICAL_CHECK_ID: &str = "access/vertical-escalation";
 /// Methods a vertical scan swaps to when none are named.
@@ -320,15 +322,22 @@ impl crate::Engine {
         };
         let limits = self.decode_limits();
         let opts = oxytalon_replay::SendOptions::new(actor.clone());
+        // The kill switch: stop an agent's scan at once. Checked before each
+        // send and while pacing, so a stopped scan cannot keep hammering.
+        let agent = matches!(actor, oxytalon_model::Origin::Agent(_));
+        let stop = || agent && self.agents_stopped();
 
         let mut report = AccessReport::default();
         for &flow_id in &spec.flows {
+            if stop() {
+                return Err(Error::permission_denied(KILLED));
+            }
             let (target, request, _, _) =
                 self.replay_source(crate::replay::ReplaySource::Flow(flow_id))?;
             let send_target = crate::active::target_for(&target);
 
             // Baseline: as-is, or under the named baseline profile.
-            self.team.pace(&|| false).await;
+            self.team.pace(&stop).await;
             let baseline_flow = match &spec.baseline_profile {
                 Some(name) => {
                     let u = self.session_use(&crate::session::SessionSel::named(name.clone()))?;
@@ -361,9 +370,12 @@ impl crate::Engine {
             };
 
             for profile in &spec.profiles {
+                if stop() {
+                    return Err(Error::permission_denied(KILLED));
+                }
                 // The built-in unauthenticated identity sends the request
                 // without a session and without credential headers.
-                self.team.pace(&|| false).await;
+                self.team.pace(&stop).await;
                 let outcome = if profile == UNAUTHENTICATED {
                     let stripped = strip_credentials(&request);
                     oxytalon_replay::send(self.connector(), &send_target, &stripped, &opts).await
@@ -463,6 +475,46 @@ impl crate::Engine {
 }
 
 impl crate::Engine {
+    /// The replays a horizontal scan will send, per swap: `(profile, count)`,
+    /// counted exactly as [`Self::horizontal_scan`]'s loop picks candidate ids,
+    /// so the agent budget matches what the scan actually sends. A read (it
+    /// only resolves the stored requests, sends nothing).
+    pub(crate) fn horizontal_candidates(
+        &self,
+        spec: &HorizontalSpec,
+    ) -> Result<Vec<(String, u64)>, oxytalon_model::Error> {
+        let (_, request, _, _) =
+            self.replay_source(crate::replay::ReplaySource::Flow(spec.flow_id))?;
+        let slots = discover_ids(&request);
+        let mut out = Vec::with_capacity(spec.swaps.len());
+        for swap in &spec.swaps {
+            let mut source_ids: Vec<DiscoveredId> = Vec::new();
+            for &src in &swap.source_flows {
+                let (_, src_request, _, _) =
+                    self.replay_source(crate::replay::ReplaySource::Flow(src))?;
+                source_ids.extend(discover_ids(&src_request));
+            }
+            let mut n: u64 = 0;
+            for slot in &slots {
+                for id in source_ids
+                    .iter()
+                    .filter(|id| {
+                        id.slot.group == slot.slot.group && id.slot.param == slot.slot.param
+                    })
+                    .filter(|id| {
+                        id.value != slot_value(&request, &slot.slot).as_deref().unwrap_or("")
+                    })
+                {
+                    if apply_id(&request, &slot.slot, &id.value).is_some() {
+                        n += 1;
+                    }
+                }
+            }
+            out.push((swap.profile.clone(), n));
+        }
+        Ok(out)
+    }
+
     /// Send `request` as `profile` (the built-in unauthenticated identity
     /// strips credentials; anything else is a session profile). The recorded
     /// flow, when the send produced a response.
@@ -475,9 +527,13 @@ impl crate::Engine {
         opts: &oxytalon_replay::SendOptions,
         job: Option<i64>,
     ) -> Result<Option<oxytalon_replay::Sent>, oxytalon_model::Error> {
-        // A job has waited for its turn already.
+        // A job has waited for its turn already. A synchronous scan (no job)
+        // paces with the kill switch, so its wait ends the moment an agent is
+        // stopped; the scan loops also check before every call here.
         if job.is_none() {
-            self.team.pace(&|| false).await;
+            let agent = matches!(actor, oxytalon_model::Origin::Agent(_));
+            let stop = || agent && self.agents_stopped();
+            self.team.pace(&stop).await;
         }
         let outcome = if profile == UNAUTHENTICATED {
             let stripped = strip_credentials(request);
@@ -579,8 +635,14 @@ impl crate::Engine {
         let send_target = crate::active::target_for(&target);
         let opts = oxytalon_replay::SendOptions::new(actor.clone());
         let limits = self.decode_limits();
+        // The kill switch: stop an agent's scan at once.
+        let agent = matches!(actor, oxytalon_model::Origin::Agent(_));
+        let stop = || agent && self.agents_stopped();
 
-        self.team.pace(&|| false).await;
+        if stop() {
+            return Err(Error::permission_denied(KILLED));
+        }
+        self.team.pace(&stop).await;
         let baseline_flow = oxytalon_replay::send(self.connector(), &send_target, &request, &opts)
             .await?
             .flow;
@@ -627,6 +689,9 @@ impl crate::Engine {
                     let Some(modified) = apply_id(&request, &slot.slot, &id.value) else {
                         continue;
                     };
+                    if stop() {
+                        return Err(Error::permission_denied(KILLED));
+                    }
                     let flow = self
                         .send_under(actor, &send_target, &modified, &swap.profile, &opts, None)
                         .await?;
@@ -702,8 +767,14 @@ impl crate::Engine {
         let send_target = crate::active::target_for(&target);
         let opts = oxytalon_replay::SendOptions::new(actor.clone());
         let limits = self.decode_limits();
+        // The kill switch: stop an agent's scan at once.
+        let agent = matches!(actor, oxytalon_model::Origin::Agent(_));
+        let stop = || agent && self.agents_stopped();
 
-        self.team.pace(&|| false).await;
+        if stop() {
+            return Err(Error::permission_denied(KILLED));
+        }
+        self.team.pace(&stop).await;
         let baseline_flow = oxytalon_replay::send(self.connector(), &send_target, &request, &opts)
             .await?
             .flow;
@@ -738,6 +809,9 @@ impl crate::Engine {
                 variants.push((m.clone(), apply_method(&request, m)));
             }
             for (method, modified) in variants {
+                if stop() {
+                    return Err(Error::permission_denied(KILLED));
+                }
                 let flow = self
                     .send_under(actor, &send_target, &modified, profile, &opts, None)
                     .await?;
