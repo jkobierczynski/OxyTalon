@@ -47,6 +47,20 @@ fn is_digest(hash: &str) -> bool {
     hash.len() == 64 && hash.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
 }
 
+fn not_its_name(hash: &str) -> Error {
+    Error::internal(format!(
+        "blob store: blob {hash} is corrupt: content does not match its digest"
+    ))
+}
+
+fn decompress(frame: &[u8], called: &str) -> Result<Vec<u8>, Error> {
+    let mut out = Vec::new();
+    lz4_flex::frame::FrameDecoder::new(frame)
+        .read_to_end(&mut out)
+        .map_err(|e| Error::internal(format!("blob store: blob {called} is corrupt: {e}")))?;
+    Ok(out)
+}
+
 impl BlobStore {
     /// The blob store of a project directory. Nothing is created until the first write.
     pub fn new(project: &Path) -> Self {
@@ -120,24 +134,54 @@ impl BlobStore {
             )));
         }
         let name = self.name(hash);
-        let mut stored = std::fs::read(self.path(&name)).map_err(|e| {
+        let out = self.read(&self.path(&name), &name, hash)?;
+        if digest(&out) != hash {
+            return Err(not_its_name(hash));
+        }
+        Ok(out)
+    }
+
+    /// Read a file of the store that is not asked for by its digest, and
+    /// check that it is the blob its name says.
+    pub(crate) fn read_file(&self, file: &Path) -> Result<Vec<u8>, Error> {
+        let name = file.file_name().and_then(|n| n.to_str()).unwrap_or("");
+        let out = self.read(file, name, name)?;
+        if self.name(&digest(&out)) != name {
+            return Err(not_its_name(name));
+        }
+        Ok(out)
+    }
+
+    /// The same, compressed as it is stored but not encrypted.
+    pub(crate) fn read_frame(&self, file: &Path) -> Result<Vec<u8>, Error> {
+        let name = file.file_name().and_then(|n| n.to_str()).unwrap_or("");
+        let frame = self.stored(file, name, name)?;
+        if self.name(&digest(&decompress(&frame, name)?)) != name {
+            return Err(not_its_name(name));
+        }
+        Ok(frame)
+    }
+
+    /// Store what [`Self::read_frame`] of another store gave.
+    pub(crate) fn put_frame(&self, frame: &[u8]) -> Result<String, Error> {
+        self.put(&decompress(frame, "of a backup")?)
+    }
+
+    /// `called` is what messages call it.
+    fn read(&self, file: &Path, name: &str, called: &str) -> Result<Vec<u8>, Error> {
+        decompress(&self.stored(file, name, called)?, called)
+    }
+
+    fn stored(&self, file: &Path, name: &str, called: &str) -> Result<Vec<u8>, Error> {
+        let mut stored = std::fs::read(file).map_err(|e| {
             Error::internal(format!(
-                "blob store: blob {hash} is missing or unreadable: {e}"
+                "blob store: blob {called} is missing or unreadable: {e}"
             ))
         })?;
         if let Some(c) = &self.cipher {
-            stored = c.open(&name, &stored)?;
+            stored = c.open(name, &stored)?;
         }
-        let mut out = Vec::new();
-        lz4_flex::frame::FrameDecoder::new(&stored[..])
-            .read_to_end(&mut out)
-            .map_err(|e| Error::internal(format!("blob store: blob {hash} is corrupt: {e}")))?;
-        if digest(&out) != hash {
-            return Err(Error::internal(format!(
-                "blob store: blob {hash} is corrupt: content does not match its digest"
-            )));
-        }
-        Ok(out)
+        Ok(stored)
     }
 
     #[cfg(test)]

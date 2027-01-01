@@ -75,7 +75,7 @@ pub(crate) struct InitModules {
 }
 
 #[derive(Debug, Clone, Copy, Default, clap::ValueEnum)]
-enum CipherArg {
+pub(crate) enum CipherArg {
     #[default]
     #[value(name = "chacha20-poly1305", alias = "chacha20")]
     ChaCha20,
@@ -83,13 +83,19 @@ enum CipherArg {
     Aegis,
 }
 
+impl From<CipherArg> for oxytalon_core::Cipher {
+    fn from(c: CipherArg) -> Self {
+        match c {
+            CipherArg::ChaCha20 => Self::ChaCha20,
+            CipherArg::Aegis => Self::Aegis,
+        }
+    }
+}
+
 impl InitModules {
     /// With what the whole project is to be encrypted, if at all.
     pub(crate) fn cipher(&self) -> Option<oxytalon_core::Cipher> {
-        self.encrypt.then_some(match self.cipher {
-            CipherArg::ChaCha20 => oxytalon_core::Cipher::ChaCha20,
-            CipherArg::Aegis => oxytalon_core::Cipher::Aegis,
-        })
+        self.encrypt.then(|| self.cipher.into())
     }
 
     pub(crate) fn is_default(&self) -> bool {

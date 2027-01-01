@@ -541,8 +541,10 @@ service OxyTalon {
 
   // Every secret the project stores, by name and never with its value:
   // {"secrets": [{id, kind, owner, name, owner_name, what, set_ms,
-  // used_ms, expires_ms, keep}], "key": {state, holder, place, problem}}.
-  // `keep` says why one cannot be forgotten; `key` is as in KeyStatus.
+  // used_ms, expires_ms, old_copies: [{before_ms, how: stored|traffic}]?,
+  // keep}], "key": {state, holder, place, problem}}.
+  // `old_copies`: somebody with a copy of the project from before then, such
+  // as a backup, may have it. `keep` says why one cannot be forgotten; `key` is as in KeyStatus.
   rpc ListSecrets(SecretsJsonRequest) returns (OrganizerJsonReply);
   // Forget {"ids": [...]}, every one of a {"kind"}, or {"all": true};
   // {"dry_run": true} changes nothing. Person-only, audited by name. Replies
@@ -562,6 +564,18 @@ service OxyTalon {
   // {}: a new key where it is now, and every secret encrypted with it.
   // Person-only, audited. Replies {"secrets": n, "damaged": [id], "key"}.
   rpc RotateSecretKey(SecretsJsonRequest) returns (OrganizerJsonReply);
+  // Make a recovery key for an encrypted project, which opens it on any
+  // computer. The reply is the only time that it is shown. A project that has
+  // one is refused without `replace`, which ends the old one. For people only.
+  // Request {"replace": bool}; reply {"recovery_key": "...", "key": KeyStatus}.
+  rpc NewRecoveryKey(SecretsJsonRequest) returns (OrganizerJsonReply);
+  // An encrypted backup of the whole project, made while it is in use. The
+  // `data` of all parts in their order is the file; without the last part,
+  // the one with `json`, it is not whole. What opens the project on another
+  // computer (its passphrase, its recovery key) opens the backup, and so does
+  // `passphrase`, which a project without either needs. For people only.
+  // Request {"passphrase": "..."}, optional.
+  rpc Backup(SecretsJsonRequest) returns (stream BackupPart);
 
   // Pipes: saved external command-line tools a message or a selection is
   // run through, like Burp's Piper. {"allowed": bool, "tools": [...]}.
@@ -3229,6 +3243,11 @@ message KeyStatus {
   // What its database is encrypted with (`chacha20-poly1305`, `aegis-256`);
   // empty when the project is not encrypted.
   string cipher = 8;
+  // An encrypted project has a recovery key.
+  bool recovery_key = 9;
+  // What a person should still do so that the project can be opened when this
+  // computer is gone; empty when nothing.
+  string advice = 10;
 }
 
 message LockStatusRequest {
@@ -5607,6 +5626,16 @@ message DomJsonRequest { string json = 1; }
 message PanesJsonRequest { string json = 1; }
 message PipesJsonRequest { string json = 1; }
 message SecretsJsonRequest { string json = 1; }
+
+message BackupPart {
+  bytes data = 1;
+  // How many bytes of how many are done; `total` is an estimate.
+  uint64 done = 2;
+  uint64 total = 3;
+  // In the last part only: {"bytes", "bodies", "damaged": [name],
+  // "opens_with": [what]}.
+  string json = 4;
+}
 
 message NotesJsonRequest { string json = 1; }
 message LoggerJsonRequest { string json = 1; }

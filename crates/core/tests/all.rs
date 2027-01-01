@@ -29,6 +29,7 @@ mod api_undocumented;
 mod apis;
 mod auth;
 mod auth_redirect;
+mod backup;
 mod browser_audit;
 mod browser_crawl;
 mod browser_open;

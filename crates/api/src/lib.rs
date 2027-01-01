@@ -22,6 +22,7 @@ use tokio::sync::Notify;
 use tokio_stream::Stream;
 use tonic::{Request, Response, Status};
 
+mod backup;
 pub mod convert;
 pub mod doors;
 mod gate;
@@ -34,6 +35,7 @@ mod roles;
 mod signal;
 mod transport;
 mod versions;
+mod waiting;
 
 pub use keys::{Asker, Keyed, Keys};
 pub use oxytalon_store::versions::WORKING_SCOPE;
@@ -305,19 +307,35 @@ impl Service {
     /// Who is calling, for the calls that give the passphrase themselves: a
     /// declared agent, else the user, whether or not the lock is on.
     fn owner<T>(&self, req: &Request<T>) -> Origin {
-        if let Some(caller) = &self.caller {
-            return acts_as(caller, req.metadata());
+        match &self.caller {
+            Some(caller) => acts_as(caller, req.metadata()),
+            None => owner_of(req.metadata()),
         }
-        let suffix = if is_remote(req.metadata()) {
-            "@remote"
-        } else {
-            ""
-        };
-        if let Ok(Some(Origin::Agent(name))) = declared_actor(req.metadata()) {
-            return Origin::Agent(format!("{name}{suffix}"));
-        }
-        let user = oxytalon_core::accounts::owner_name();
-        Origin::User(format!("{user}{suffix}"))
+    }
+}
+
+/// The user who runs the daemon, or the agent that the call says it is.
+fn owner_of(md: &tonic::metadata::MetadataMap) -> Origin {
+    let suffix = if is_remote(md) { "@remote" } else { "" };
+    if let Ok(Some(Origin::Agent(name))) = declared_actor(md) {
+        return Origin::Agent(format!("{name}{suffix}"));
+    }
+    let user = oxytalon_core::accounts::owner_name();
+    Origin::User(format!("{user}{suffix}"))
+}
+
+fn key_status_to_pb(k: oxytalon_core::keys::KeyStatus) -> pb::KeyStatus {
+    pb::KeyStatus {
+        state: k.state.as_str().into(),
+        holder: k.holder,
+        place: k.place.unwrap_or_default(),
+        problem: k.problem.unwrap_or_default(),
+        can_ask: k.can_ask,
+        needs_passphrase: k.needs_passphrase,
+        encrypted: k.encrypted,
+        cipher: k.cipher.unwrap_or_default().into(),
+        recovery_key: k.recovery_key,
+        advice: k.advice.unwrap_or_default().into(),
     }
 }
 
@@ -424,6 +442,7 @@ fn admission(
     }
 }
 
+type BackupStream = Pin<Box<dyn Stream<Item = Result<pb::BackupPart, Status>> + Send>>;
 type AskStream = Pin<Box<dyn Stream<Item = Result<pb::BrowserAsk, Status>> + Send>>;
 type EventStream = Pin<Box<dyn Stream<Item = Result<pb::Event, Status>> + Send>>;
 
@@ -467,16 +486,7 @@ impl OxyTalon for Service {
             engagement: s.engagement.as_ref().map(convert::engagement_to_pb),
             proxy_listen: proxy_listen.map(|a| a.to_string()),
             lock: Some(lock),
-            keys: Some(pb::KeyStatus {
-                state: s.keys.state.as_str().into(),
-                holder: s.keys.holder,
-                place: s.keys.place.unwrap_or_default(),
-                problem: s.keys.problem.unwrap_or_default(),
-                can_ask: s.keys.can_ask,
-                needs_passphrase: s.keys.needs_passphrase,
-                encrypted: s.keys.encrypted,
-                cipher: s.keys.cipher.unwrap_or_default().into(),
-            }),
+            keys: Some(key_status_to_pb(s.keys)),
             caller: caller.to_string(),
         }))
     }
@@ -4457,6 +4467,70 @@ impl OxyTalon for Service {
         ))
     }
 
+    type BackupStream = BackupStream;
+
+    async fn backup(
+        &self,
+        req: Request<pb::SecretsJsonRequest>,
+    ) -> Result<Response<BackupStream>, Status> {
+        let actor = self.actor(&req);
+        let r = from_json(&req.into_inner().json, "backup")?;
+        let (made, mut parts) = tokio::sync::mpsc::channel(2);
+        let (engine, mut events) = (self.engine.clone(), self.engine.subscribe());
+        tokio::task::spawn_blocking(move || backup::make(&engine, &actor, &r, &made));
+        // A refusal is the answer to the call itself, so that a client can ask
+        // for the lock's passphrase and call again.
+        let first = match parts.recv().await {
+            Some(part) => part?,
+            None => return Err(Status::internal("the backup ended without a word")),
+        };
+        let (tx, out) = tokio::sync::mpsc::channel(1);
+        tokio::spawn(async move {
+            use tokio::sync::broadcast::error::RecvError;
+            let mut next = Some(Ok(first));
+            while let Some(part) = next {
+                if tx.send(part).await.is_err() {
+                    return;
+                }
+                next = loop {
+                    tokio::select! {
+                        part = parts.recv() => break part,
+                        // An open stream would hold up a daemon that stops.
+                        e = events.recv() => match e {
+                            Ok(e) if matches!(e.kind, EventKind::ShuttingDown) => return,
+                            Err(RecvError::Closed) => return,
+                            _ => {}
+                        },
+                    }
+                };
+            }
+        });
+        Ok(Response::new(Box::pin(
+            tokio_stream::wrappers::ReceiverStream::new(out),
+        )))
+    }
+
+    async fn new_recovery_key(
+        &self,
+        req: Request<pb::SecretsJsonRequest>,
+    ) -> Result<Response<pb::OrganizerJsonReply>, Status> {
+        #[derive(serde::Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct Req {
+            #[serde(default)]
+            replace: bool,
+        }
+        let actor = self.actor(&req);
+        let r: Req = from_json(&req.into_inner().json, "recovery key")?;
+        Ok(json_reply(
+            &blocking(&self.engine, move |e| {
+                let key = e.new_recovery_key(&actor, r.replace)?;
+                Ok(serde_json::json!({ "recovery_key": key, "key": e.key_status() }))
+            })
+            .await?,
+        ))
+    }
+
     async fn get_pipes(
         &self,
         _req: Request<pb::PipesJsonRequest>,
@@ -5735,8 +5809,8 @@ pub async fn serve_with(
     let _host = host::take(&project).await?;
     // Takes the project lock: from here on no other engine can run, so a
     // socket file left behind by a crash is safe to remove.
-    let engine = Engine::open(&project, system, Resolver::System, "daemon")?;
-    serve_engine_with(engine, agents).await
+    let opening = Engine::start(&project, system, Resolver::System, "daemon")?;
+    serve_opening(&project, opening, agents).await
 }
 
 /// Whose proxy or Intercept a request means: a name, the shared one when it
@@ -5780,60 +5854,45 @@ pub async fn serve_engine_with(
     agents: Option<doors::ServeAgent>,
 ) -> Result<(), Error> {
     let project = engine.status()?.project;
-    let listener = transport::bind(&project)?;
-    // Saved proxy listeners marked to start with the daemon.
-    engine.start_saved_listeners().await;
+    serve_opening(&project, oxytalon_core::Opening::Open(engine), agents).await
+}
 
-    let shutdown = Arc::new(Notify::new());
-    let service = Service {
-        engine: engine.clone(),
-        shutdown: shutdown.clone(),
-        doors: Arc::default(),
-        caller: None,
-    };
-    let mut entrances = tokio::task::JoinSet::new();
-    if let Some(agents) = agents {
-        let doors = service.doors.clone();
-        let people = people::People {
-            engine: Arc::downgrade(&engine),
-            shutdown: shutdown.clone(),
-            doors: Arc::downgrade(&doors),
-        };
-        entrances.spawn(doors.run(engine.clone(), project.clone(), agents, people));
-    }
-    engine.store_log();
-    tracing::info!(endpoint = %transport::describe(&project), "daemon listening");
+/// Serve a project that is open, or that waits for its key
+/// ([`waiting::Waiting`]).
+async fn serve_opening(
+    project: &Path,
+    opening: oxytalon_core::Opening,
+    agents: Option<doors::ServeAgent>,
+) -> Result<(), Error> {
+    let listener = transport::bind(project)?;
+    let service = waiting::Waiting::new(opening, agents).await?;
+    tracing::info!(endpoint = %transport::describe(project), "daemon listening");
 
     let stop = {
-        let engine = engine.clone();
+        let (service, shutdown) = (service.clone(), service.shutdown());
         async move {
             let by_call = tokio::select! {
                 _ = shutdown.notified() => true,
                 _ = signal::stop() => false,
             };
             // Their calls would keep the server from ending.
-            entrances.shutdown().await;
-            if by_call {
-                return;
+            service.close_entrances().await;
+            if let (false, Some(engine)) = (by_call, service.engine()) {
+                engine.drain_intercept(&Origin::System).await;
+                engine.close_oast().await;
+                engine.shutting_down(&Origin::System);
             }
-            engine.drain_intercept(&Origin::System).await;
-            engine.close_oast().await;
-            engine.shutting_down(&Origin::System);
         }
     };
     let served = tonic::transport::Server::builder()
-        .add_service(tonic::service::interceptor::InterceptedService::new(
-            versions::Versioned {
-                engine: engine.clone(),
-                inner: OxyTalonServer::new(service),
-            },
-            admission(engine.clone()),
-        ))
+        .add_service(service.clone())
         .serve_with_incoming_shutdown(listener.incoming(), stop)
         .await
         .map_err(|e| Error::internal(format!("server: {e}")));
     tracing::info!("daemon stopped");
-    let _ = engine.store_log_lines();
+    if let Some(engine) = service.engine() {
+        let _ = engine.store_log_lines();
+    }
     served
 }
 

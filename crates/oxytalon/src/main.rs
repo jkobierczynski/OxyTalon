@@ -27,6 +27,7 @@ mod active;
 mod agent_run;
 mod api;
 mod auth;
+mod backup;
 mod collab_everywhere;
 mod compare;
 mod connection;
@@ -37,6 +38,7 @@ mod crawl;
 mod defaults;
 mod discover;
 mod dom;
+mod encrypt;
 mod ext;
 mod fuzz;
 mod grep;
@@ -181,6 +183,16 @@ enum Command {
     /// discovery, Attack surface (Param Miner) and request smuggling; change
     /// that here or later with `oxytalon modules`.
     Init(modules::InitModules),
+    /// Encrypt a project that exists: traffic, notes, Replay sessions and
+    /// everything else it stores. With --again, give an encrypted project a
+    /// new key. Every file is written again, so the daemon must be stopped;
+    /// when it is interrupted, the next command on the project puts it right.
+    Encrypt(encrypt::EncryptArgs),
+    /// Write an encrypted backup of the whole project to a new file, while
+    /// it is in use. Also with --remote: the file is then written here.
+    Backup(backup::BackupArgs),
+    /// Make a project from a backup, in a directory where nothing is yet.
+    Restore(backup::RestoreArgs),
     /// Run the daemon in the foreground.
     Daemon,
     /// Show daemon, project and scope state.
@@ -1816,7 +1828,12 @@ fn project_label(cli: &Cli) -> String {
 /// project's files or the owner's own channel.
 fn works_at_entrance(cmd: &Command, over_ssh: bool) -> bool {
     match cmd {
-        Command::Init(_) | Command::Daemon | Command::Stop | Command::Lock(_) => false,
+        Command::Init(_)
+        | Command::Encrypt(_)
+        | Command::Restore(_)
+        | Command::Daemon
+        | Command::Stop
+        | Command::Lock(_) => false,
         // The other end of `over_ssh`.
         Command::Bridge => !over_ssh,
         // They use the proxy, which is on the daemon's machine.
@@ -1835,6 +1852,7 @@ fn uses_project(cmd: &Command) -> bool {
         | Command::AgentConnect { .. }
         | Command::AgentRun { .. }
         | Command::AgentProbe
+        | Command::Restore(_)
         | Command::AgentNetwork { .. } => true,
         Command::Sequencer(c) => c.is_local(),
         Command::Compare(c) => c.is_local(),
@@ -1857,9 +1875,13 @@ fn joins_running(cli: &Cli, from: ProjectFrom) -> bool {
         && uses_project(&cli.command)
         && !matches!(
             cli.command,
-            Command::Init(_) | Command::Daemon | Command::Stop | Command::Bridge
+            Command::Init(_)
+                | Command::Encrypt(_)
+                | Command::Daemon
+                | Command::Stop
+                | Command::Bridge
         )
-        && !cli.project.join(oxytalon_core::PROJECT_MARKER).exists()
+        && !oxytalon_core::is_project(&cli.project)
 }
 
 /// The line that says which project a command reaches when none was named
@@ -2119,7 +2141,7 @@ async fn run(cli: Cli, out: &Output) -> Result<ExitCode, Error> {
             "init, daemon, stop, bridge, lock and accounts setup|check|delete are for the \
              account that the project belongs to; they do not work through an entrance"
         } else {
-            "init, daemon, stop, browser, lock, proxy forward and accounts \
+            "init, encrypt, daemon, stop, browser, lock, proxy forward and accounts \
              setup|check|delete do not work with --entrance"
         }));
     }
@@ -2134,6 +2156,8 @@ async fn run(cli: Cli, out: &Output) -> Result<ExitCode, Error> {
     if matches!(
         cli.command,
         Command::Init(_)
+            | Command::Encrypt(_)
+            | Command::Restore(_)
             | Command::Daemon
             | Command::Stop
             | Command::Events(_)
@@ -2149,7 +2173,7 @@ async fn run(cli: Cli, out: &Output) -> Result<ExitCode, Error> {
             | Command::Proxy(ProxyCmd::Forward { .. })
     ) {
         return Err(Error::invalid(
-            "--oneshot works with commands that query or change the project, not with init, daemon, stop, events, flows tail, logger tail, search find --watch, intercept, mcp, approvals, browser, bridge or proxy forward",
+            "--oneshot works with commands that query or change the project, not with init, encrypt, daemon, stop, events, flows tail, logger tail, search find --watch, intercept, mcp, approvals, browser, bridge or proxy forward",
         ));
     }
     // The engine ends with this process: a job must finish before it does.
@@ -2243,6 +2267,21 @@ async fn dispatch(cli: Cli, out: &Output, oneshot: Option<Client>) -> Result<Exi
                      the daemon is started over ssh by any other command (or run \
                      `oxytalon --project P daemon` on the remote host)",
                 ));
+            }
+            Command::Encrypt(_) => {
+                return Err(Error::invalid(format!(
+                    "`encrypt` runs on the machine that holds the project, with the daemon \
+                     stopped: log in on {} and run `oxytalon --project {} encrypt`",
+                    r.url.host_label(),
+                    r.url.path
+                )));
+            }
+            Command::Restore(_) => {
+                return Err(Error::invalid(format!(
+                    "`restore` makes a project on the computer it runs on: log in on {} and \
+                     run it there",
+                    r.url.host_label()
+                )));
             }
             Command::Bridge => {
                 return Err(Error::invalid(
@@ -2387,6 +2426,9 @@ async fn dispatch(cli: Cli, out: &Output, oneshot: Option<Client>) -> Result<Exi
                 s
             });
         }
+        Command::Encrypt(args) => encrypt::encrypt(args, &project, out).await?,
+        Command::Backup(args) => backup::backup(args, &mut client().await?, out).await?,
+        Command::Restore(args) => backup::restore(args, out).await?,
         Command::Daemon => {
             let agents = oxytalon_mcp::serve_agents();
             oxytalon_api::serve_with(&project, system_scope(), Some(agents)).await?;
@@ -5362,14 +5404,16 @@ fn engagement_is(e: &pb::Engagement, want: &str) -> bool {
     e.name == want || want.parse::<i64>().is_ok_and(|id| id == e.id)
 }
 
-/// Wait until a daemon that was told to stop takes no more connections.
-/// Until then the next command could still reach it, and fail when it ends
-/// in the middle of the call. The wait has a limit, because somebody else may
+/// Wait until a daemon that was told to stop takes no more connections and
+/// has let go of the project. Until then the next command could still reach
+/// it, and fail when it ends in the middle of the call, or find the project
+/// in use. The wait has a limit, because somebody else may
 /// have started a new daemon meanwhile.
 async fn wait_until_gone(project: &Path) {
-    let until = tokio::time::Instant::now() + Duration::from_secs(5);
+    let until = tokio::time::Instant::now() + Duration::from_secs(10);
     while tokio::time::Instant::now() < until {
-        if oxytalon_api::connect(project).await.is_err() {
+        let gone = oxytalon_api::connect(project).await.is_err();
+        if gone && !oxytalon_core::is_in_use(project) {
             return;
         }
         tokio::time::sleep(Duration::from_millis(20)).await;
@@ -5384,7 +5428,7 @@ async fn client(project: &Path, start: bool) -> Result<Client, Error> {
         Err(e) if !start || e.code == ErrorCode::PermissionDenied => return Err(e),
         Err(_) => {}
     }
-    if !project.join(oxytalon_core::PROJECT_MARKER).exists() {
+    if !oxytalon_core::is_project(project) {
         return Err(Error::new(
             ErrorCode::NotFound,
             format!(
@@ -5979,9 +6023,8 @@ fn ca_info_text(i: &pb::CaInfo) -> String {
     )
 }
 
-/// Write a new file only the owner can read (refuses to overwrite).
-fn write_new_private(path: &std::path::Path, data: &[u8]) -> Result<(), Error> {
-    use std::io::Write;
+/// A new file only the owner can read (refuses to overwrite).
+fn create_new_private(path: &std::path::Path) -> Result<std::fs::File, Error> {
     let mut opts = std::fs::OpenOptions::new();
     opts.write(true).create_new(true);
     #[cfg(unix)]
@@ -5989,9 +6032,15 @@ fn write_new_private(path: &std::path::Path, data: &[u8]) -> Result<(), Error> {
         use std::os::unix::fs::OpenOptionsExt;
         opts.mode(0o600);
     }
-    let err = |e: std::io::Error| Error::invalid(format!("{}: {e}", path.display()));
-    let mut f = opts.open(path).map_err(err)?;
-    f.write_all(data).map_err(err)
+    opts.open(path)
+        .map_err(|e| Error::invalid(format!("{}: {e}", path.display())))
+}
+
+fn write_new_private(path: &std::path::Path, data: &[u8]) -> Result<(), Error> {
+    use std::io::Write;
+    create_new_private(path)?
+        .write_all(data)
+        .map_err(|e| Error::invalid(format!("{}: {e}", path.display())))
 }
 
 #[cfg(test)]

@@ -63,7 +63,7 @@ fn database(cipher: Cipher) -> &'static str {
     }
 }
 
-fn access(cipher: Cipher, key: &[u8; KEY_LEN]) -> Access {
+pub(crate) fn access(cipher: Cipher, key: &[u8; KEY_LEN]) -> Access {
     let names = derive(key, "oxytalon blob names v1");
     Access::new(
         cipher,
@@ -75,17 +75,21 @@ fn access(cipher: Cipher, key: &[u8; KEY_LEN]) -> Access {
     )
 }
 
-/// Open the store of `project`, with its key when it is encrypted.
-pub(crate) fn open(project: &Path, place: KeyPlace) -> Result<(Store, Arc<ProjectVault>), Error> {
-    let vault = ProjectVault::at(place);
-    let store = match access::sealed(project)? {
-        None => Store::open(project)?,
+/// Open the store of `project`, with its key when it is encrypted. `ask` and
+/// `passphrase` are for [`ProjectVault::take_data_key`].
+pub(crate) fn open(
+    project: &Path,
+    vault: &ProjectVault,
+    ask: bool,
+    passphrase: Option<&str>,
+) -> Result<Store, Error> {
+    match access::sealed(project)? {
+        None => Store::open(project),
         Some(sealed) => {
-            let key = vault.take_data_key(&sealed)?;
-            Store::open_encrypted(project, access(sealed.cipher, &key))?
+            let key = vault.take_data_key(&sealed, ask, passphrase)?;
+            Store::open_encrypted(project, access(sealed.cipher, &key))
         }
-    };
-    Ok((store, vault))
+    }
 }
 
 /// Make an encrypted project.
@@ -95,7 +99,7 @@ pub(crate) fn create(
     place: KeyPlace,
 ) -> Result<(Store, Arc<ProjectVault>), Error> {
     let vault = ProjectVault::at(place);
-    let (key, row) = vault.new_data_key(cipher)?;
+    let (key, row) = vault.new_data_key(cipher, None)?;
     Ok((
         Store::create_encrypted(dir, access(cipher, &key), &row)?,
         vault,
@@ -116,6 +120,8 @@ mod tests {
             derive(&key, "oxytalon blobs v1"),
             derive(&key, "oxytalon blob names v1"),
             derive(&key, keys::SECRETS),
+            derive(&key, keys::BACKUP),
+            derive(&key, keys::BACKUP_TEXT),
         ];
         for (i, a) in all.iter().enumerate() {
             assert!(all[i + 1..].iter().all(|b| a != b));

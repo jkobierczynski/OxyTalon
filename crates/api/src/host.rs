@@ -291,6 +291,14 @@ mod tests {
         let first = imp::take(&name).ok().expect("free");
         assert!(matches!(imp::take(&name), Err(Refused::Held)));
         drop(first);
-        assert!(imp::take(&name).is_ok());
+        // A program that another test starts at this moment holds it too,
+        // until it runs its own code.
+        for _ in 0..100 {
+            if imp::take(&name).is_ok() {
+                return;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+        panic!("it was not given back");
     }
 }

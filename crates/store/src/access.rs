@@ -24,6 +24,7 @@ pub use rusqlite::Cipher;
 use rusqlite::{Connection, OpenFlags, params};
 
 use crate::blob::{BlobCipher, BlobStore};
+use crate::moving;
 use crate::vault::KeyRow;
 use crate::{DB_FILE, OLDEST_READER_KEY, db_err, now_ms};
 
@@ -51,6 +52,10 @@ pub struct Access {
 impl Access {
     pub fn new(cipher: Cipher, db: [u8; 32], blobs: Arc<dyn BlobCipher>) -> Self {
         Self { cipher, db, blobs }
+    }
+
+    pub(crate) fn db(&self) -> &[u8; 32] {
+        &self.db
     }
 
     pub(crate) fn cipher(&self) -> Cipher {
@@ -112,6 +117,12 @@ pub fn sealed(dir: &Path) -> Result<Option<Sealed>, Error> {
     let file = dir.join(DB_FILE);
     let data = dir.join(DATA_FILE).exists();
     if !file.exists() {
+        if moving::is_decided(dir) {
+            return Err(conflict(format!(
+                "moving {} to encrypted files was stopped before its end. Opening it with this OxyTalon finishes that",
+                dir.display()
+            )));
+        }
         return Err(match data {
             true => half(dir),
             false => Error::new(
@@ -189,6 +200,13 @@ pub(crate) fn check_new(dir: &Path) -> Result<(), Error> {
     if dir.join(DATA_FILE).exists() {
         return Err(half(dir));
     }
+    let work = dir.join(moving::WORK);
+    if work.exists() {
+        return Err(conflict(format!(
+            "{} is what a move of a project to encrypted files left, and may have its data",
+            work.display()
+        )));
+    }
     Ok(())
 }
 
@@ -200,9 +218,9 @@ fn is_stub(file: &Path) -> Result<bool, Error> {
     Ok(head.get(APPLICATION_ID_AT..APPLICATION_ID_AT + 4) == Some(&APPLICATION_ID.to_be_bytes()))
 }
 
-/// Write the readable half of a project that is encrypted with the key in
-/// `key`. What was there is replaced as a whole, or not at all.
-pub fn write_stub(dir: &Path, cipher: Cipher, key: &KeyRow) -> Result<(), Error> {
+/// Write the readable half of a project that is encrypted with the key that
+/// each of `keys` has wrapped. What was there is replaced as a whole, or not at all.
+pub fn write_stub(dir: &Path, cipher: Cipher, keys: &[KeyRow]) -> Result<(), Error> {
     let fail = |e: std::io::Error| Error::internal(format!("cannot write {DB_FILE}: {e}"));
     // Owner-only like every file `tempfile` makes, and removed on an error.
     let tmp = tempfile::Builder::new()
@@ -231,10 +249,13 @@ pub fn write_stub(dir: &Path, cipher: Cipher, key: &KeyRow) -> Result<(), Error>
                 cipher.name()
             ],
         )?;
-        conn.execute(
-            "INSERT INTO data_keys VALUES (?1, ?2, ?3, ?4)",
-            params![key.holder, key.key_ref, key.wrapped, now_ms()],
-        )
+        for key in keys {
+            conn.execute(
+                "INSERT INTO data_keys VALUES (?1, ?2, ?3, ?4)",
+                params![key.holder, key.key_ref, key.wrapped, now_ms()],
+            )?;
+        }
+        Ok(())
     })
     .map_err(db_err)?;
     conn.close().map_err(|(_, e)| db_err(e))?;
@@ -247,7 +268,7 @@ pub fn write_stub(dir: &Path, cipher: Cipher, key: &KeyRow) -> Result<(), Error>
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::Store;
     use crate::secrets::tests::on_disk;
@@ -272,15 +293,15 @@ mod tests {
 
     const PLANTED: &str = "a planted sentence nobody else writes";
 
-    fn access(key: u8) -> Access {
+    pub(crate) fn access(key: u8) -> Access {
         with(Cipher::default(), key)
     }
 
-    fn with(cipher: Cipher, key: u8) -> Access {
+    pub(crate) fn with(cipher: Cipher, key: u8) -> Access {
         Access::new(cipher, [key; 32], Arc::new(Fake))
     }
 
-    fn row() -> KeyRow {
+    pub(crate) fn row() -> KeyRow {
         KeyRow {
             holder: "key-file".into(),
             key_ref: "ref".into(),

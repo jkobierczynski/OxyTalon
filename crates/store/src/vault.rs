@@ -644,11 +644,17 @@ impl Store {
             return Ok(false);
         }
         self.conn.execute_batch("VACUUM").map_err(db_err)?;
-        self.conn
-            .execute("DELETE FROM settings WHERE key = ?1", [REBUILD])
-            .map_err(db_err)?;
+        self.forget_rebuild()?;
         self.cut_log();
         Ok(true)
+    }
+
+    /// For a database that was written anew already.
+    pub(crate) fn forget_rebuild(&self) -> Result<(), Error> {
+        self.conn
+            .execute("DELETE FROM settings WHERE key = ?1", [REBUILD])
+            .map(|_| ())
+            .map_err(db_err)
     }
 }
 
