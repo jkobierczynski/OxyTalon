@@ -1,0 +1,123 @@
+name: Rehearse signing
+
+# Runs the signing scripts of release.yml on the programs of the latest
+# release, with certificates that are made here and thrown away. It shows that
+# signing, packing and checking work before there is a real certificate, and
+# after every change of the scripts. No secrets, and nothing is released: no
+# computer but these machines trusts what comes out. What it cannot try is the
+# certificate provider's service and Apple's notarization.
+on:
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - "scripts/release/**"
+      - ".github/workflows/rehearse-signing.yml"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: rehearse-signing-${{ github.ref }}
+  cancel-in-progress: true
+
+defaults:
+  run:
+    shell: bash
+
+env:
+  SIGNER: OxyTalon signing rehearsal
+  PASSWORD: rehearsal
+
+jobs:
+  windows-sign:
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.get.outputs.version }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Get the latest release's archive and jsign
+        id: get
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          tag=$(gh api "repos/$GITHUB_REPOSITORY/releases/latest" --jq .tag_name)
+          gh release download "$tag" --repo "$GITHUB_REPOSITORY" --dir built --pattern '*-windows-x86_64.zip'
+          echo "version=${tag#v}" >> "$GITHUB_OUTPUT"
+          scripts/release/get-jsign.sh "$RUNNER_TEMP/jsign.jar"
+      - name: Sign and package again
+        env:
+          VERSION: ${{ steps.get.outputs.version }}
+          JSIGN_JAR: ${{ runner.temp }}/jsign.jar
+          WINDOWS_SIGN_STORETYPE: PKCS12
+          WINDOWS_SIGN_KEYSTORE: ${{ runner.temp }}/rehearsal.p12
+          WINDOWS_SIGN_STOREPASS: rehearsal
+        run: |
+          mkdir signed
+          scripts/release/rehearsal-certificate.sh "$SIGNER" "$PASSWORD" "$WINDOWS_SIGN_KEYSTORE" signed/rehearsal.cer
+          archive="oxytalon-$VERSION-windows-x86_64.zip"
+          scripts/release/sign-windows.sh "$VERSION" "built/$archive" signed
+          python3 scripts/release/programs.py same "built/$archive" "signed/$archive"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: rehearsal-not-for-use
+          path: signed/*
+          retention-days: 1
+          if-no-files-found: error
+
+  windows-check:
+    needs: windows-sign
+    runs-on: windows-latest
+    env:
+      VERSION: ${{ needs.windows-sign.outputs.version }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: rehearsal-not-for-use
+          path: signed
+      - name: A certificate that Windows does not trust is refused
+        run: |
+          if scripts/release/smoke.sh "$VERSION" windows-x86_64 "signed/oxytalon-$VERSION-windows-x86_64.zip" signed; then
+            echo "::error::an untrusted signature passed"; exit 1
+          fi
+      - name: Trust it on this machine
+        shell: powershell
+        run: Import-Certificate -FilePath signed\rehearsal.cer -CertStoreLocation Cert:\LocalMachine\Root
+      - name: Another signer is refused
+        run: |
+          if SIGNER=Somebody scripts/release/smoke.sh "$VERSION" windows-x86_64 "signed/oxytalon-$VERSION-windows-x86_64.zip" signed; then
+            echo "::error::a signature by somebody else passed"; exit 1
+          fi
+      - name: Signatures and smoke test
+        run: scripts/release/smoke.sh "$VERSION" windows-x86_64 "signed/oxytalon-$VERSION-windows-x86_64.zip" signed
+
+  macos:
+    runs-on: macos-15
+    env:
+      PLATFORM: macos-aarch64
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Sign, package again and check
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          tag=$(gh api "repos/$GITHUB_REPOSITORY/releases/latest" --jq .tag_name)
+          VERSION=${tag#v} archive="oxytalon-${tag#v}-$PLATFORM.tar.gz"
+          gh release download "$tag" --repo "$GITHUB_REPOSITORY" --dir built --pattern "$archive"
+          scripts/release/rehearsal-certificate.sh "$SIGNER" "$PASSWORD" "$RUNNER_TEMP/r.p12" "$RUNNER_TEMP/r.cer"
+          sudo security add-trusted-cert -d -r trustRoot -p codeSign \
+            -k /Library/Keychains/System.keychain "$RUNNER_TEMP/r.cer"
+          REHEARSAL=1 MACOS_SIGN_IDENTITY="$SIGNER" MACOS_SIGN_CERTIFICATE_PASSWORD="$PASSWORD" \
+            MACOS_SIGN_CERTIFICATE="$(base64 -i "$RUNNER_TEMP/r.p12")" \
+            scripts/release/sign-macos.sh "$VERSION" "$PLATFORM" "built/$archive" signed
+          python3 scripts/release/programs.py same "built/$archive" "signed/$archive"
+          if SIGNER=Somebody scripts/release/smoke.sh "$VERSION" "$PLATFORM" "signed/$archive" rehearsal; then
+            echo "::error::a signature by somebody else passed"; exit 1
+          fi
+          scripts/release/smoke.sh "$VERSION" "$PLATFORM" "signed/$archive" rehearsal

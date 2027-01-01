@@ -91,6 +91,10 @@ for f in LICENSE-MIT LICENSE-APACHE NOTICE; do
 done
 if [ -n "${THIRD_PARTY:-}" ]; then cp "$THIRD_PARTY" "$STAGE/THIRD-PARTY-LICENSES.txt"; fi
 
+PUBLISHER=
+if [ -n "$SIGNED" ]; then
+  PUBLISHER=$("$(command -v python3 || command -v python)" "$ROOT/scripts/release/programs.py" signer "$PLATFORM" | tr -d '\r')
+fi
 # What the system says at the first launch.
 case "$PLATFORM${SIGNED:+-signed}" in
   macos-*-signed)
@@ -106,7 +110,7 @@ Security > Open Anyway (on macOS 14 and older: right-click > Open)." ;;
   windows-*-signed)
     LAUNCH="The executables are code-signed. A new version can still make Windows
 SmartScreen show \"Windows protected your PC\" until enough people have run it:
-click More info, check the publisher, then Run anyway." ;;
+click More info, check the publisher${PUBLISHER:+ ($PUBLISHER)}, then Run anyway." ;;
   windows-*)
     LAUNCH="The executables are not code-signed. Windows SmartScreen may show
 \"Windows protected your PC\" on first launch: click More info > Run anyway.
@@ -170,12 +174,15 @@ server for AI agents, all clients of the same API.
 
 $PLATFORM_NOTES
 
-Verify the download against SHA256SUMS from the same release:
+Check where the download comes from. One command with the GitHub CLI
+(https://cli.github.com) proves that this project's release workflow built it
+from the source code of version $VERSION:
+  gh attestation verify $NAME.$EXT --repo jkobierczynski/OxyTalon --signer-workflow jkobierczynski/OxyTalon/.github/workflows/release.yml --source-ref refs/tags/v$VERSION
+A checksum shows only that the download is complete. Compare with SHA256SUMS:
   sha256sum -c SHA256SUMS --ignore-missing      (Linux)
   shasum -a 256 -c SHA256SUMS --ignore-missing  (macOS)
   Get-FileHash $NAME.$EXT -Algorithm SHA256      (Windows; compare by eye)
-and its build provenance (GitHub CLI):
-  gh attestation verify $NAME.$EXT --repo jkobierczynski/OxyTalon
+More ways to check: $REPO_URL/blob/main/docs/RELEASES.md#check-a-download
 What is inside, as an SBOM (CycloneDX): $NAME.cdx.json in the same release.
 
 Documentation: $REPO_URL#readme

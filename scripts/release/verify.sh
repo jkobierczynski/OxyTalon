@@ -1,7 +1,9 @@
 #!/usr/bin/env bash
 # Verify the files of an OxyTalon release: that they are what SHA256SUMS lists,
 # and that GitHub's signed attestations say this repository's release workflow
-# built them, on GitHub's own machines, from the tagged commit.
+# built them, on GitHub's own machines, from the tagged commit. Then that the
+# programs in the archives are the ones that were built, also where a code
+# signature was added later (programs.py; needs Python 3.10 or newer).
 #
 #   scripts/release/verify.sh TAG [DIR]
 #
@@ -15,6 +17,7 @@
 set -euo pipefail
 
 TAG=$1
+HERE=$(cd "$(dirname "$0")" && pwd)
 cd "${2:-.}"
 REPO=jkobierczynski/OxyTalon
 WORKFLOW="$REPO/.github/workflows/release.yml"
@@ -87,6 +90,14 @@ for f in oxytalon-* BUILDINFO.json; do
     problem "$f: not in SHA256SUMS"
   fi
 done
+# Only a BUILDINFO.json that holds itself says anything about the programs.
+if [ -f BUILDINFO.json ] && [ "$failed" -eq 0 ]; then
+  if python3 -I -c 'import sys; sys.exit(sys.version_info < (3, 10))' 2>/dev/null; then
+    python3 -I "$HERE/programs.py" check BUILDINFO.json . || failed=1
+  else
+    echo "absent  Python 3.10 or newer: the programs were not compared with BUILDINFO.json"
+  fi
+fi
 if [ "$checked" -eq 0 ]; then echo "none of the listed files is here" >&2; exit 2; fi
 if [ "$failed" -ne 0 ]; then echo "Do not use this download." >&2; exit 1; fi
 echo "Verified: $checked files."

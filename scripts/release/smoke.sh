@@ -3,9 +3,11 @@
 # binaries, start and stop a daemon, and run a WebAssembly extension (compiled
 # code in memory is what a hardened macOS binary may not do by default).
 #
-#   scripts/release/smoke.sh VERSION PLATFORM ARCHIVE [signed]
+#   scripts/release/smoke.sh VERSION PLATFORM ARCHIVE [signed|rehearsal]
 #
-# With `signed` the code signatures must be ones the system trusts.
+# With `signed` the code signatures must be ones the system trusts, by who is
+# named in signers.json (or by SIGNER). `rehearsal` is the same without Apple's
+# notarization, which only a real certificate gets.
 set -euo pipefail
 
 VERSION=$1 PLATFORM=$2 ARCHIVE=$3 SIGNED=${4:-}
@@ -42,6 +44,13 @@ app="$top/OxyTalon.app"
 case "$PLATFORM" in macos-*) desktop="$app/Contents/MacOS/oxytalon-desktop" ;; esac
 trap cleanup EXIT
 
+if [ -n "$SIGNED" ]; then
+  SIGNER=${SIGNER:-$("$(command -v python3 || command -v python)" "$HERE/programs.py" signer "$PLATFORM" | tr -d '\r')}
+  if [ -z "$SIGNER" ]; then
+    echo "::warning::signers.json does not say who signs for $PLATFORM: only that somebody did is checked"
+  fi
+fi
+
 echo "## $PLATFORM (${RUNNER_OS:-$(uname -s)} ${RUNNER_ARCH:-$(uname -m)}, ${ImageOS:-})"
 for f in "$cli" "$desktop"; do
   if command -v file >/dev/null; then file -b "$f"; fi
@@ -53,6 +62,16 @@ case "$PLATFORM" in
     codesign -dv "$app" 2>&1 | grep -E '^(Identifier|Signature|Format|TeamIdentifier|CodeDirectory)' || true
     for f in "$app" "$cli"; do codesign --verify --deep --strict --verbose=2 "$f"; done
     if [ -n "$SIGNED" ]; then
+      for f in "$app" "$desktop" "$app/Contents/MacOS/oxytalon" "$cli"; do
+        who=$(codesign -dvv "$f" 2>&1 | sed -n 's/^Authority=//p' | head -n1)
+        echo "${f#"$top"/}: signed by ${who:-nobody}"
+        if [ -z "$who" ] || [ "$who" != "${SIGNER:-$who}" ]; then
+          echo "expected ${SIGNER:-a signature}" >&2
+          exit 1
+        fi
+      done
+    fi
+    if [ "$SIGNED" = signed ]; then
       xcrun stapler validate "$app"
       spctl --assess --type execute --verbose=2 "$app"
       # A bare binary cannot carry its ticket: ask Apple's service for it.
@@ -61,10 +80,12 @@ case "$PLATFORM" in
   windows-*)
     if [ -n "$SIGNED" ]; then
       for f in "$cli" "$desktop"; do
-        FILE=$(cygpath -w "$f") powershell -NoProfile -Command '
+        FILE=$(cygpath -w "$f") SIGNER=$SIGNER powershell -NoProfile -Command '
           $s = Get-AuthenticodeSignature -LiteralPath $env:FILE
           "{0}: {1}, {2}" -f (Split-Path -Leaf $env:FILE), $s.Status, $s.SignerCertificate.Subject
-          if ($s.Status -ne "Valid" -or -not $s.TimeStamperCertificate) { exit 1 }'
+          if ($s.Status -ne "Valid" -or -not $s.TimeStamperCertificate) { exit 1 }
+          $who = $s.SignerCertificate.GetNameInfo("SimpleName", $false)
+          if ($env:SIGNER -and $who -ne $env:SIGNER) { "expected $env:SIGNER"; exit 1 }'
       done
     fi ;;
 esac
