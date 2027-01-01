@@ -1390,6 +1390,39 @@ impl Engine {
                 return self.execute(actor, action).await.map(Performed::Done);
             }
         }
+        // Record every agent outcome on the live activity feed, whatever the
+        // transport. A cooperating MCP client self-reports its calls, but an
+        // agent speaking gRPC straight to the daemon does not, so the daemon
+        // logs the state-changing action here itself.
+        let kind = action.kind();
+        let started = now_ms();
+        let outcome = self.perform_governed(actor, action).await;
+        let (result, error) = match &outcome {
+            Ok(Performed::Done(_)) => ("ok".to_string(), String::new()),
+            Ok(Performed::Pending(_)) => ("pending_approval".to_string(), String::new()),
+            Err(e) => (e.code.as_str().to_string(), e.message.clone()),
+        };
+        let _ = self.agent_called(
+            actor,
+            crate::activity::AgentCall {
+                tool: kind.to_string(),
+                args: String::new(),
+                result,
+                error,
+                duration_ms: (now_ms() - started).max(0) as u64,
+            },
+        );
+        outcome
+    }
+
+    /// The governed body of [`perform`]: policy ask/auto, the send budget, the
+    /// kill switch and the approval queue. [`perform`] wraps this to record the
+    /// outcome on the live activity feed.
+    async fn perform_governed(
+        self: &Arc<Self>,
+        actor: &Origin,
+        mut action: Action,
+    ) -> Result<Performed, Error> {
         lock::writer(actor)?;
         let who = actor.to_string();
         let class = action.class();

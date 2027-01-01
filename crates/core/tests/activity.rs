@@ -87,3 +87,57 @@ fn what_an_agent_writes_is_cut_shown_and_without_credentials() {
         assert!(!text.contains(['\u{202e}', '\u{1b}']), "{text:?}");
     }
 }
+
+/// Finding 6: an agent that speaks straight to the daemon never self-reports a
+/// `ReportAgentCall`, yet its state-changing actions must still appear live.
+/// `Engine::perform` logs them itself, whatever the transport.
+#[tokio::test]
+async fn a_governed_agent_write_is_logged_by_the_daemon_itself() {
+    use oxytalon_core::agent::{Action, PolicyMode};
+    use oxytalon_core::intercept_rules::InterceptRules;
+
+    let dir = tempfile::tempdir().unwrap();
+    let e = team(&dir.path().join("p"));
+    let agent = Origin::Agent("tom/strata".into());
+
+    // A held write, driven through the engine with no MCP client in the loop,
+    // so nothing self-reports it.
+    e.set_agent_policy(&owner(), Some(PolicyMode::Ask), None)
+        .unwrap();
+    let held = Action::InterceptRulesSet(InterceptRules::defaults());
+    assert!(
+        matches!(
+            e.perform(&agent, held).await.unwrap(),
+            oxytalon_core::agent::Performed::Pending(_)
+        ),
+        "an agent's change waits for approval"
+    );
+
+    // A write the kill switch refuses, also straight through the engine.
+    e.stop_agents(&owner(), "stop").unwrap();
+    let refused = Action::InterceptRulesSet(InterceptRules::defaults());
+    assert!(
+        e.perform(&agent, refused).await.is_err(),
+        "the kill switch refuses it"
+    );
+
+    // Both are on the live feed, as the agent, with their governed outcome,
+    // though nothing self-reported them.
+    let all = calls(&e);
+    assert_eq!(all.len(), 2, "{all:?}");
+    assert!(
+        all.iter()
+            .all(|(a, _, summary)| a == "agent:tom/strata"
+                && summary.starts_with("intercept.rules.set")),
+        "only the agent's own changes, named by their action: {all:?}"
+    );
+    let results: std::collections::BTreeSet<&str> =
+        all.iter().map(|(_, r, _)| r.as_str()).collect();
+    assert_eq!(
+        results,
+        ["pending_approval", "permission_denied"]
+            .into_iter()
+            .collect(),
+        "the held and the refused change are both shown: {all:?}"
+    );
+}
