@@ -705,7 +705,7 @@ impl App {
             title_bar: Default::default(),
             title: String::new(),
             other_server: None,
-            encrypt_new: None,
+            encrypt_new: Some("chacha20-poly1305"),
             backend,
             config,
             config_path,
@@ -1023,6 +1023,7 @@ impl App {
         self.ext_views.reset();
         self.network_reset();
         self.replay_profile.clear();
+        self.secrets = secrets::SecretsUi::default();
     }
 
     // ---- Messages from the backend ------------------------------------
@@ -1037,6 +1038,11 @@ impl App {
                 }
                 if let ConnState::Failed(e) = &c {
                     self.log.error("connect", e.clone());
+                }
+                // Only there can it be unlocked.
+                if matches!(c, ConnState::Locked(_)) && !matches!(self.conn, ConnState::Locked(_)) {
+                    self.secrets = secrets::SecretsUi::default();
+                    self.view = View::Project;
                 }
                 self.conn = c;
             }
@@ -1061,7 +1067,7 @@ impl App {
         self.backend.list_extensions();
         self.ext_cells.clear();
         self.lock.ask_when_locked = true;
-        self.secrets = secrets::SecretsUi::default();
+        self.secrets.reload();
         self.accounts = accounts::AccountsUi::default();
         self.backend.status();
         self.backend.proxy_status();
@@ -2452,6 +2458,7 @@ impl App {
                     None => "connected".into(),
                 },
             ),
+            ConnState::Locked(_) => (AMBER, "locked · needs its key".into()),
             ConnState::Disconnected(_) => (RED, "daemon not running · retrying".into()),
             ConnState::Failed(_) if self.other_server.is_some() => {
                 (RED, "another project's server runs".into())
@@ -2465,6 +2472,9 @@ impl App {
             }
             ConnState::Failed(e) => {
                 r.on_hover_text(e.to_string());
+            }
+            ConnState::Locked(k) => {
+                r.on_hover_text(&k.problem);
             }
             ConnState::Connected => {
                 if let Some(e) = &self.project {
@@ -2674,6 +2684,12 @@ impl App {
                 });
             }
             self.other_server_ui(ui);
+            if let ConnState::Locked(k) = &self.conn {
+                let k = k.clone();
+                ui.separator();
+                self.unlock_section(ui, &k);
+                return;
+            }
             ui.horizontal(|ui| {
                 match &self.conn {
                     // The choice above says it.
@@ -2687,7 +2703,7 @@ impl App {
                             });
                         if can_make {
                             secrets::cipher_choice(ui, &mut self.encrypt_new).on_hover_text(
-                                "Encrypt everything the new project stores: traffic, notes, \
+                                "Everything the new project stores is encrypted: traffic, notes, \
                                  Replay sessions. The key goes into the keychain of the computer \
                                  that holds the project, or into a file of yours there. Without \
                                  that key nobody can open the project. AEGIS is faster on a \

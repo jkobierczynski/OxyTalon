@@ -179,6 +179,9 @@ struct Cli {
 #[derive(Subcommand)]
 enum Command {
     /// Create a project directory (with --remote: on the remote host, over ssh).
+    /// The whole project is encrypted, with a key in the system's keychain, or
+    /// in a file of your own where there is none; without that key nobody opens
+    /// the project, you included. `--no-encrypt` leaves it readable.
     /// Every built-in module starts on except the active scanner, OAST,
     /// discovery, Attack surface (Param Miner) and request smuggling; change
     /// that here or later with `oxytalon modules`.
@@ -2391,7 +2394,8 @@ async fn dispatch(cli: Cli, out: &Output, oneshot: Option<Client>) -> Result<Exi
                     defaults,
                     cipher,
                     oxytalon_core::keys::KeyPlace::default(),
-                )?;
+                )
+                .map_err(secrets::without_a_key)?;
                 (store, applied, Some(key))
             } else {
                 let (store, applied) = oxytalon_core::init_project(&project, &choice, defaults)?;

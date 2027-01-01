@@ -789,8 +789,9 @@ oxytalon secrets rotate-key         # a new key for this project; everything is 
 #### Encrypted projects
 
 ```
-oxytalon init --encrypt                      # encrypt everything the new project stores
-oxytalon init --encrypt --cipher aegis-256   # with AEGIS-256 instead of ChaCha20-Poly1305
+oxytalon init                                # a new project is encrypted
+oxytalon init --cipher aegis-256             # with AEGIS-256 instead of ChaCha20-Poly1305
+oxytalon init --no-encrypt                   # leave it readable
 oxytalon encrypt                             # encrypt a project that exists (stop its daemon first)
 oxytalon encrypt passphrase                  # the same, and its key under a passphrase
 oxytalon encrypt --again                     # encrypt an encrypted project again, with a new key
@@ -800,7 +801,11 @@ oxytalon status                              # says whether the project is encry
 
 An encrypted project has its traffic, notes, pictures, Replay sessions, findings, settings and audit log encrypted on disk, the search index included. A copy of it, in a backup or on a lost disk, gives nothing away without its key. In use it is the same as any other project: search, queries, a team, agents and exports work as before.
 
-It is off unless you ask for it, when you make a project or later. **If you lose the key, or forget the passphrase, only a recovery key still opens the project.** Without one it is gone.
+New projects are encrypted unless you say `--no-encrypt`. Projects that you have stay as they are until you run `oxytalon encrypt`. **If you lose the key, or forget the passphrase, only a recovery key still opens the project.** Without one it is gone, so make one when you start a project.
+
+**In the desktop app**, **Stored secrets** in the Project view says whether the project is encrypted, makes a recovery key and writes a backup. A project that waits for its passphrase or recovery key asks for it when you open it. Encrypting a project that exists, and restoring a backup, are done on the command line.
+
+![The recovery key, shown once](screenshots/desktop/project-recovery-key.png)
 
 **A recovery key** is made with `oxytalon secrets recovery-key`. It is shown once and stored nowhere: write it down and keep it apart from the project, because whoever has both can read everything. It opens the project on any computer. Give it to `oxytalon secrets unlock` (with `--recovery-key` where a keychain would otherwise be asked), then choose with `oxytalon secrets key` who keeps the key from now on. `--replace` ends the old one and makes another, and `oxytalon encrypt --again` ends it too. Until there is one, `oxytalon status` reminds you, unless the key is under a passphrase.
 
@@ -831,7 +836,8 @@ What to know:
 - **Without its key an encrypted project does not open**, for you neither. OxyTalon says so, changes nothing, and never makes a new key in its place.
 - **`project.db` is only the door.** It says that the project is encrypted and holds its encrypted key. The data is in `data.db` and `blobs/`. Copy the whole directory, with the daemon stopped; when one of the two files is missing, or belongs to another project, OxyTalon refuses to go on.
 - **Older versions refuse it.** 1.1.0 and older say that the project is from a newer OxyTalon.
-- **What still shows:** the size of the database, how many bodies there are and how large each is, and the dates of the files. The daemon's log, `run/daemon.log`, is not encrypted: it has no traffic, but it does name hosts and files. An external tool that asks for a file gets one in `run/` while it runs.
+- **What still shows:** the size of the database, how many bodies there are and how large each is, and the dates of the files. The daemon's log, `run/daemon.log`, says only when something happened and where in OxyTalon's code. Its text, which can name hosts, is in the [Logger](#logger-traffic-observability).
+- **What is readable while it is used:** an external tool that asks for a file (`{file}`) gets a readable one for as long as it runs. On Linux that file is in memory; elsewhere it is in `run/` and is written over afterwards. The managed browser keeps its profile in the system's directory for temporary files, outside the project, and removes it when it exits.
 - **Moving the key, or changing the passphrase, does not reach earlier copies.** Somebody with an old copy of `project.db` and what opened it then has the key of the data as it is now too. After `oxytalon encrypt --again` they can read only what they copied.
 - **Exports, reports and screenshots are ordinary files**, encrypted only if you do that.
 - **Not protected against programs of your own account** while you can open the project, as above.
@@ -1894,7 +1900,7 @@ oxytalon pipe run jq --flow 42 --response
 oxytalon pipe run upper --in req.txt --message --out new.txt   # the message with its body replaced
 ```
 
-- **Input and output.** The tool reads the input on its standard input, or in a temporary file where an argument says `{file}` (owner-only, removed afterwards), and its standard output is the result. A newline that the tool adds at the end is left out when the input had none. A non-zero exit, or a run past the tool's time limit (10 seconds, at most 120), is an error, and nothing is replaced.
+- **Input and output.** The tool reads the input on its standard input, or in a temporary file where an argument says `{file}` (owner-only, written over and removed afterwards; in memory for an encrypted project on Linux), and its standard output is the result. A newline that the tool adds at the end is left out when the input had none. A non-zero exit, or a run past the tool's time limit (10 seconds, at most 120), is an error, and nothing is replaced.
 - **A selection** goes to the tool as it is. Of **a whole message** the tool gets the part it was saved with: the decoded body (the default), the head, or both (`--part`). The message comes back rebuilt around the output, with `Content-Length` right and, when the body was compressed or chunked, without that coding.
 - **In the desktop app**, right-click a message and pick **Pipe through**. In Replay and Intercept the output replaces the selection or the message (in Replay, ◀ Back returns to what it was); in History, the Site map, the Intruder and Replay's response it opens in a window. The tools are edited in Proxy > Settings, **External tools**, where a draft can be tried on a flow.
 - **In workflows**, a [`pipe` step](WORKFLOWS.md) runs a saved tool by its id.

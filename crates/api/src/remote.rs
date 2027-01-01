@@ -598,12 +598,17 @@ impl Remote {
     }
 
     /// Create the remote project (`oxytalon --project P init` there), encrypted
-    /// as a whole with a key kept on that host when `encrypt` names a cipher.
+    /// as a whole with a key kept on that host when `encrypt` names a cipher,
+    /// else not.
     pub async fn init(&self, encrypt: Option<&str>) -> Result<serde_json::Value, Error> {
         self.not_at_an_entrance("create a project")?;
-        match encrypt {
-            Some(c) => self.run_cli(&["init", "--encrypt", "--cipher", c]).await,
-            None => self.run_cli(&["init"]).await,
+        let made = self.run_cli(&init_args(encrypt)).await;
+        match made {
+            Err(e) if is_before_encryption(&e.message) => match encrypt {
+                None => self.run_cli(&["init"]).await,
+                Some(_) => Err(Error::new(e.code, NO_ENCRYPTION_THERE)),
+            },
+            made => made,
         }
     }
 
@@ -958,6 +963,28 @@ pub fn classify(
     Error::internal(format!("{what} on {host}: {status}{detail}"))
 }
 
+/// The arguments that make a project, encrypted with the cipher named or not
+/// at all. An `oxytalon` from before encrypted projects knows none of these
+/// switches ([`is_before_encryption`]).
+pub fn init_args(encrypt: Option<&str>) -> Vec<&str> {
+    match encrypt {
+        Some(cipher) => vec!["init", "--encrypt", "--cipher", cipher],
+        None => vec!["init", "--no-encrypt"],
+    }
+}
+
+/// Whether the command line refused a switch of [`init_args`] because it does
+/// not know it. It then made nothing.
+pub fn is_before_encryption(message: &str) -> bool {
+    ["--encrypt", "--no-encrypt"]
+        .iter()
+        .any(|s| message.contains(&format!("unexpected argument '{s}'")))
+}
+
+/// Said instead of making a project that is not encrypted unasked.
+pub const NO_ENCRYPTION_THERE: &str = "this `oxytalon` is from before encrypted projects: update \
+     it, or choose to make the project without encryption";
+
 /// The last meaningful lines of ssh's standard error, without the banner
 /// lines of a changed host key and without warnings.
 fn last_lines(stderr: &str) -> String {
@@ -1203,6 +1230,17 @@ mod tests {
         assert!((9, 4) >= STDIO_FORWARD_MIN_VERSION);
         assert!((10, 0) >= STDIO_FORWARD_MIN_VERSION);
         assert!((9, 3) < STDIO_FORWARD_MIN_VERSION);
+    }
+
+    #[test]
+    fn a_project_is_never_made_unencrypted_unasked() {
+        assert!(init_args(Some("aegis-256")).contains(&"--encrypt"));
+        assert!(init_args(None).contains(&"--no-encrypt"));
+        let old = |s: &str| is_before_encryption(s);
+        assert!(old("on host: unexpected argument '--no-encrypt' found"));
+        assert!(old("unexpected argument '--encrypt' found"));
+        assert!(!old("the keychain does not give the key"));
+        assert!(!old("unexpected argument '--cipher' found"));
     }
 
     #[test]

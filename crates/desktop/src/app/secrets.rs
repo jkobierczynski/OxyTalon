@@ -1,12 +1,20 @@
 //! The stored secrets in the Project view: which there are, by name, and
-//! forgetting them. The app never has a value to show.
+//! forgetting them. The app never has a value to show. Here too: the key they
+//! or the whole project are encrypted with, unlocking a project, its recovery
+//! key and its backups.
+
+use std::path::PathBuf;
+use std::sync::Arc;
+use std::sync::atomic::Ordering;
 
 use eframe::egui::{self, RichText};
 use serde_json::{Value, json};
 
 use super::extensions::{Pending, answer};
 use super::{AMBER, App, RED};
+use crate::client::BackupRun;
 use crate::state;
+use oxytalon_api::pb;
 
 #[derive(Default)]
 pub struct SecretsUi {
@@ -29,7 +37,37 @@ pub struct SecretsUi {
     confirm: Option<String>,
     /// What the last action did, or why it or the list failed.
     note: Option<Result<String, String>>,
+    making_recovery: Pending<Value>,
+    /// The recovery key just made, until the person has it: nothing can show
+    /// it again.
+    recovery: Option<String>,
+    backup: Option<BackupForm>,
 }
+
+/// The backup being asked for, written or done.
+struct BackupForm {
+    to: String,
+    typed: [String; 2],
+    round: u32,
+    run: Option<Running>,
+    note: Option<Result<String, String>>,
+}
+
+/// A backup being written. It stops when it is no longer on view, as when
+/// another project is opened, since nobody would hear how it ended.
+struct Running {
+    run: Arc<BackupRun>,
+    answer: Pending<Value>,
+}
+
+impl Drop for Running {
+    fn drop(&mut self) {
+        self.run.stop.store(true, Ordering::Relaxed);
+    }
+}
+
+/// Marks the second click on the button that replaces the recovery key.
+const REPLACE: &str = "*recovery";
 
 const ALL: &str = "*";
 
@@ -98,13 +136,19 @@ struct Key {
     open: bool,
     /// Where else it could be kept: the name, and the button's text.
     others: &'static [(&'static str, &'static str)],
+    /// It is the key of the whole project, not only of its secrets.
+    whole: bool,
+    under_passphrase: bool,
+    recovery_key: bool,
+    /// What the person should still do to not lose the project.
+    advice: Option<String>,
 }
 
 /// What a new project can be encrypted with, and not at all.
 const CIPHERS: [(Option<&str>, &str); 3] = [
-    (None, "not encrypted"),
     (Some("chacha20-poly1305"), "encrypted, ChaCha20-Poly1305"),
     (Some("aegis-256"), "encrypted, AEGIS-256"),
+    (None, "not encrypted"),
 ];
 
 pub(super) fn cipher_choice(
@@ -144,10 +188,6 @@ fn key(k: &Value) -> Key {
     Key {
         // A key that is away cannot be moved.
         others: match (text("state"), holder) {
-            // These move the key as it is; a new one or a passphrase for a
-            // whole project comes later.
-            ("open", "key-file") if whole => &[("keychain", "Keep it in the keychain")],
-            ("open", _) if whole => &[("key-file", "Keep it in a file")],
             ("open" | "unused", "key-file") => &[
                 ("keychain", "Keep it in the keychain"),
                 ("passphrase", "Keep it under a passphrase…"),
@@ -168,7 +208,57 @@ fn key(k: &Value) -> Key {
         problem: k["problem"].as_str().map(str::to_string),
         can_ask: k["can_ask"] == true,
         needs_passphrase: k["needs_passphrase"] == true,
+        whole,
+        under_passphrase: holder == "passphrase",
+        recovery_key: k["recovery_key"] == true,
+        advice: k["advice"].as_str().map(str::to_string),
     }
+}
+
+/// How a project that waits for its key can be opened.
+#[derive(Debug, PartialEq, Eq)]
+struct Waits {
+    /// What can be typed, if anything.
+    field: Option<&'static str>,
+    /// The button that tries without it.
+    button: Option<&'static str>,
+}
+
+fn waits(k: &pb::KeyStatus) -> Waits {
+    let under = k.holder == "passphrase";
+    Waits {
+        field: match (under, k.recovery_key) {
+            (true, true) => Some("passphrase or recovery key"),
+            (true, false) => Some("passphrase"),
+            (false, true) => Some("recovery key"),
+            (false, false) => None,
+        },
+        button: match (under, k.can_ask) {
+            (true, _) => None,
+            (_, true) => Some("Unlock…"),
+            // The key file is back, or the keychain is open again.
+            _ => Some("Try again"),
+        },
+    }
+}
+
+/// One line on a finished backup.
+fn backed_up(v: &Value, to: &str) -> String {
+    let list = |k: &str| -> Vec<String> {
+        let all = v[k].as_array().into_iter().flatten();
+        all.filter_map(|o| o.as_str().map(str::to_string)).collect()
+    };
+    let opens = list("opens_with").join(" or the ");
+    let size = super::jsminer::size_text(v["bytes"].as_i64().unwrap_or_default());
+    let mut line = format!("{to} is written ({size}). It opens with the {opens}.");
+    let damaged = list("damaged");
+    if !damaged.is_empty() {
+        line += &format!(
+            " {} recorded bodies are damaged in the project, so not in it.",
+            damaged.len()
+        );
+    }
+    line
 }
 
 /// One line on what an action on the key did: it answers with the key's
@@ -186,7 +276,7 @@ fn keyed(v: &Value) -> String {
 }
 
 /// What is wrong with a new passphrase as typed, if anything.
-fn passphrase_problem(typed: &[String; 2]) -> Option<&'static str> {
+pub(super) fn passphrase_problem(typed: &[String; 2]) -> Option<&'static str> {
     if typed[0].chars().count() < 12 {
         Some("at least 12 characters")
     } else if typed[0] != typed[1] {
@@ -227,7 +317,266 @@ fn summary(v: &Value) -> String {
     line
 }
 
+impl Key {
+    /// The project can be read, so more can be made for it.
+    fn open_now(&self) -> bool {
+        !self.others.is_empty()
+    }
+}
+
+/// What opens a backup made now without a passphrase of its own.
+fn backup_opens(k: &Key) -> &'static str {
+    if k.whole && (k.recovery_key || k.under_passphrase) {
+        "The file is encrypted. Without a passphrase here it opens with what opens this project \
+         on another computer: its recovery key or its passphrase."
+    } else {
+        "The file is encrypted, and only this passphrase will open it: nothing brings a \
+         forgotten one back."
+    }
+}
+
+/// What is missing before the backup can be written.
+fn backup_problem(b: &BackupForm, k: &Key) -> Option<&'static str> {
+    if b.to.trim().is_empty() {
+        return Some("name a file");
+    }
+    if b.typed.iter().all(String::is_empty) {
+        let opens = k.whole && (k.recovery_key || k.under_passphrase);
+        return (!opens).then_some("give it a passphrase, or nobody could open it");
+    }
+    passphrase_problem(&b.typed)
+}
+
+impl SecretsUi {
+    /// List again after a new connection. A recovery key on view stays: it
+    /// cannot be shown a second time.
+    pub(super) fn reload(&mut self) {
+        let recovery = self.recovery.take();
+        *self = Self {
+            recovery,
+            ..Default::default()
+        };
+    }
+}
+
 impl App {
+    /// What a project that waits for its key shows in the place of everything
+    /// else.
+    pub(super) fn unlock_section(&mut self, ui: &mut egui::Ui, k: &pb::KeyStatus) {
+        let s = &mut self.secrets;
+        if let Some(Err(e)) = answer(&mut s.keying) {
+            s.note = Some(Err(e));
+        }
+        ui.heading("This project is locked");
+        ui.label("It is encrypted, and its server needs the key before anything can be shown.");
+        if k.needs_passphrase {
+            // The daemon's own words name the commands to type.
+            ui.label(if k.recovery_key {
+                "Its key is kept under a passphrase. The recovery key opens it too."
+            } else {
+                "Its key is kept under a passphrase."
+            });
+        } else if !k.problem.is_empty() {
+            ui.label(RichText::new(&k.problem).color(AMBER));
+        }
+        let how = waits(k);
+        let mut give = None;
+        ui.horizontal_wrapped(|ui| {
+            ui.add_enabled_ui(s.keying.is_none(), |ui| {
+                if let Some(hint) = how.field {
+                    let enter = passphrase_field(ui, s.round, &mut s.typed[0], hint);
+                    if (ui.button("Unlock").clicked() || enter) && !s.typed[0].is_empty() {
+                        give = Some(Some(std::mem::take(&mut s.typed[0])));
+                    }
+                }
+                if let Some(label) = how.button
+                    && ui
+                        .button(label)
+                        .on_hover_text(
+                            "Ask for the key where it is kept. A question of the keychain \
+                             appears on the computer the project's server runs on.",
+                        )
+                        .clicked()
+                {
+                    give = Some(None);
+                }
+            });
+            if s.keying.is_some() {
+                ui.spinner();
+            }
+        });
+        if let Some(Err(e)) = &s.note {
+            ui.label(RichText::new(e).color(RED));
+        }
+        if let Some(passphrase) = give {
+            s.round += 1;
+            s.note = None;
+            s.keying = Some(self.backend.open_secret_key(passphrase));
+        }
+    }
+
+    /// The recovery key and the backups.
+    fn keep_safe(&mut self, ui: &mut egui::Ui) {
+        let s = &mut self.secrets;
+        if let Some(r) = answer(&mut s.making_recovery) {
+            match r {
+                Ok(v) => {
+                    s.recovery = v["recovery_key"].as_str().map(str::to_string);
+                    s.list = None;
+                }
+                Err(e) => s.note = Some(Err(e)),
+            }
+        }
+        if let Some(why) = &s.key.advice {
+            ui.label(RichText::new(why).color(AMBER));
+        }
+        ui.horizontal_wrapped(|ui| {
+            if s.key.whole && s.key.open_now() {
+                let idle = s.making_recovery.is_none() && s.recovery.is_none();
+                let had = s.key.recovery_key;
+                let make = ui
+                    .add_enabled_ui(idle, |ui| {
+                        if had {
+                            confirm_button(
+                                ui,
+                                &mut s.confirm,
+                                REPLACE,
+                                "New recovery key…",
+                                "Really? The one before no longer opens this project",
+                            )
+                        } else {
+                            ui.button("Make a recovery key…")
+                                .on_hover_text(
+                                    "A code to write down. It opens this project and its \
+                                     backups when the computer or the passphrase is gone.",
+                                )
+                                .clicked()
+                        }
+                    })
+                    .inner;
+                if make {
+                    s.note = None;
+                    s.making_recovery = Some(self.backend.new_recovery_key(had));
+                }
+            }
+            let name = self
+                .status
+                .as_ref()
+                .and_then(|s| s.project.rsplit(['/', '\\']).find(|p| !p.is_empty()))
+                .unwrap_or("project");
+            if ui
+                .add_enabled(s.backup.is_none(), egui::Button::new("Back up…"))
+                .on_hover_text(
+                    "Write the whole project into one encrypted file on this computer. \
+                     `oxytalon restore` makes a project of it again.",
+                )
+                .clicked()
+            {
+                let to = crate::config::default_export_path(&format!("{name}.oxybackup"));
+                s.backup = Some(BackupForm {
+                    to: to.display().to_string(),
+                    typed: Default::default(),
+                    round: 0,
+                    run: None,
+                    note: None,
+                });
+            }
+        });
+        if let Some(code) = &s.recovery {
+            let mut done = false;
+            egui::Frame::group(ui.style()).show(ui, |ui| {
+                ui.label(RichText::new("The recovery key").strong());
+                ui.label(RichText::new(code).font(crate::fonts::code(15.0)).strong());
+                ui.label(
+                    "It opens this project on any computer, and is not shown again. Write it \
+                     down and keep it apart from the project: whoever has both can read \
+                     everything. An earlier one still opens copies made before now.",
+                );
+                ui.horizontal(|ui| {
+                    if ui.button("Copy").clicked() {
+                        ui.ctx().copy_text(code.clone());
+                    }
+                    done = ui.button("I have it").clicked();
+                });
+            });
+            if done {
+                s.recovery = None;
+            }
+        }
+        let key = &s.key;
+        let Some(b) = &mut s.backup else { return };
+        if let Some(r) = b.run.as_mut().and_then(|r| answer(&mut r.answer)) {
+            b.run = None;
+            b.note = Some(r.map(|v| backed_up(&v, &b.to)));
+        }
+        let (mut start, mut close) = (false, false);
+        egui::Frame::group(ui.style()).show(ui, |ui| {
+            ui.label(RichText::new("Back up this project").strong());
+            if let Some(r) = &b.run {
+                let (done, total) = (
+                    r.run.done.load(Ordering::Relaxed),
+                    r.run.total.load(Ordering::Relaxed),
+                );
+                // An estimate, so it is not full before the answer is there.
+                let part = (done as f32 / total.max(1) as f32).min(0.99);
+                ui.add(egui::ProgressBar::new(part).desired_width(crate::panes::z(320.0)));
+                close = ui.button("Stop").clicked();
+                return;
+            }
+            ui.add_enabled_ui(!matches!(b.note, Some(Ok(_))), |ui| {
+                ui.horizontal(|ui| {
+                    ui.label("New file on this computer");
+                    ui.add(
+                        egui::TextEdit::singleline(&mut b.to).desired_width(crate::panes::z(420.0)),
+                    );
+                });
+                ui.horizontal_wrapped(|ui| {
+                    ui.label("A passphrase of its own");
+                    passphrase_field(ui, b.round, &mut b.typed[0], "passphrase for the backup");
+                    passphrase_field(ui, b.round, &mut b.typed[1], "the same again");
+                });
+                ui.label(RichText::new(backup_opens(key)).weak());
+            });
+            ui.horizontal_wrapped(|ui| {
+                if !matches!(b.note, Some(Ok(_))) {
+                    let problem = backup_problem(b, key);
+                    start = ui
+                        .add_enabled(problem.is_none(), egui::Button::new("Write it"))
+                        .clicked();
+                    close = ui.button("Cancel").clicked();
+                    if let Some(p) = problem {
+                        ui.label(RichText::new(p).weak());
+                    }
+                } else {
+                    close = ui.button("Close").clicked();
+                }
+            });
+            match &b.note {
+                Some(Ok(t)) => {
+                    ui.label(t);
+                }
+                Some(Err(e)) => {
+                    ui.label(RichText::new(e).color(RED));
+                }
+                None => {}
+            }
+        });
+        if close {
+            s.backup = None;
+        } else if start {
+            let [typed, _] = std::mem::take(&mut b.typed);
+            b.round += 1;
+            b.note = None;
+            let run = Arc::<BackupRun>::default();
+            let to = PathBuf::from(b.to.trim());
+            let passphrase = (!typed.is_empty()).then_some(typed);
+            b.run = Some(Running {
+                answer: Some(self.backend.backup(to, passphrase, run.clone())),
+                run,
+            });
+        }
+    }
+
     pub(super) fn secrets_section(&mut self, ui: &mut egui::Ui) {
         let s = &mut self.secrets;
         if let Some(r) = answer(&mut s.listing) {
@@ -288,7 +637,12 @@ impl App {
                     for &(holder, label) in s.key.others {
                         let clicked = ui
                             .button(label)
-                            .on_hover_text(if holder == "passphrase" {
+                            .on_hover_text(if s.key.whole {
+                                "The project keeps its key and only its place changes, so an \
+                                 earlier copy still opens with what opened it then. To give the \
+                                 project a new key: `oxytalon stop`, then `oxytalon encrypt \
+                                 --again`."
+                            } else if holder == "passphrase" {
                                 "For a project you copy to another computer: its files and the \
                                  passphrase are all it needs there. You give it again after every \
                                  start of the daemon."
@@ -331,12 +685,17 @@ impl App {
                     s.round += 1;
                     s.typed = Default::default();
                 }
-                ui.label(
-                    RichText::new(problem.unwrap_or(
-                        "Nothing brings a forgotten passphrase back: the secrets are lost with it.",
-                    ))
-                    .weak(),
-                );
+                let lost = match (s.key.whole, s.key.recovery_key) {
+                    (false, _) => {
+                        "Nothing brings a forgotten passphrase back: the secrets are lost with it."
+                    }
+                    (true, false) => {
+                        "Nothing brings a forgotten passphrase back: the whole project is lost \
+                         with it, unless you make a recovery key."
+                    }
+                    (true, true) => "When you forget it, only the recovery key opens the project.",
+                };
+                ui.label(RichText::new(problem.unwrap_or(lost)).weak());
             });
         }
         if ask || to.is_some() || rotate {
@@ -357,6 +716,18 @@ impl App {
         if let Some(why) = &s.key.problem {
             ui.label(RichText::new(why).color(RED));
         }
+        if !s.key.whole && !s.key.line.is_empty() {
+            ui.label(
+                RichText::new(
+                    "Recorded traffic, notes and Replay sessions of this project are not encrypted. \
+                     To encrypt all of it: `oxytalon stop`, then `oxytalon encrypt`, in the \
+                     project's directory.",
+                )
+                .weak(),
+            );
+        }
+        self.keep_safe(ui);
+        let s = &mut self.secrets;
         let mut forget = None;
         ui.horizontal(|ui| {
             if ui.button("Refresh").clicked() {
@@ -516,6 +887,92 @@ mod tests {
         assert!(typed("short", "short").is_some());
         assert!(typed("long enough now", "long enough not").is_some());
         assert_eq!(typed("long enough now", "long enough now"), None);
+    }
+
+    #[test]
+    fn an_encrypted_project_says_how_it_can_be_opened_and_kept() {
+        let whole = |holder: &str, recovery: bool| {
+            key(&json!({
+                "state": "open", "holder": holder, "place": "the keychain", "encrypted": true,
+                "cipher": "aegis-256", "recovery_key": recovery,
+                "advice": if recovery { Value::Null } else { "make one".into() },
+            }))
+        };
+        let k = whole("keychain", false);
+        assert!(
+            k.line
+                .starts_with("The whole project is encrypted (aegis-256)")
+        );
+        assert_eq!(k.advice.as_deref(), Some("make one"));
+        assert!(
+            !k.open,
+            "only `oxytalon encrypt --again` gives it another key"
+        );
+        assert!(k.others.iter().any(|o| o.0 == "passphrase"));
+        assert!(whole("keychain", true).advice.is_none());
+
+        let form = |to: &str, a: &str, b: &str| BackupForm {
+            to: to.into(),
+            typed: [a.into(), b.into()],
+            round: 0,
+            run: None,
+            note: None,
+        };
+        let pass = "long enough now";
+        // One that nobody could open is not offered.
+        assert!(backup_problem(&form("f", "", ""), &k).is_some());
+        let file = key(&json!({ "state": "open", "holder": "passphrase" }));
+        assert!(backup_problem(&form("f", "", ""), &file).is_some());
+        assert_eq!(backup_problem(&form("f", pass, pass), &k), None);
+        for safe in [whole("keychain", true), whole("passphrase", false)] {
+            assert_eq!(backup_problem(&form("f", "", ""), &safe), None);
+            assert!(backup_problem(&form("f", pass, "other"), &safe).is_some());
+            assert!(backup_problem(&form(" ", "", ""), &safe).is_some());
+        }
+        let done = json!({ "bytes": 2048, "opens_with": ["recovery key", "own passphrase"],
+                           "damaged": ["ab"] });
+        assert_eq!(
+            backed_up(&done, "/b"),
+            "/b is written (2.0 KiB). It opens with the recovery key or the own passphrase. \
+             1 recorded bodies are damaged in the project, so not in it."
+        );
+
+        let locked = |holder: &str, recovery_key, can_ask| {
+            waits(&pb::KeyStatus {
+                holder: holder.into(),
+                recovery_key,
+                can_ask,
+                ..Default::default()
+            })
+        };
+        assert_eq!(locked("passphrase", false, false).field, Some("passphrase"));
+        assert_eq!(locked("passphrase", true, false).button, None);
+        assert_eq!(locked("keychain", false, true).button, Some("Unlock…"));
+        assert_eq!(locked("keychain", false, true).field, None);
+        assert_eq!(locked("key-file", true, false).field, Some("recovery key"));
+        assert_eq!(locked("key-file", true, false).button, Some("Try again"));
+    }
+
+    #[test]
+    fn a_new_connection_keeps_the_recovery_key_on_view_and_stops_a_backup() {
+        let run = Arc::<BackupRun>::default();
+        let mut s = SecretsUi {
+            recovery: Some("CODE".into()),
+            backup: Some(BackupForm {
+                to: "f".into(),
+                typed: Default::default(),
+                round: 0,
+                run: Some(Running {
+                    run: run.clone(),
+                    answer: None,
+                }),
+                note: None,
+            }),
+            ..Default::default()
+        };
+        s.reload();
+        assert_eq!(s.recovery.as_deref(), Some("CODE"));
+        assert!(s.backup.is_none() && run.stop.load(Ordering::Relaxed));
     }
 
     #[test]

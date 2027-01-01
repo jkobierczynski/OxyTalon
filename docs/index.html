@@ -139,12 +139,12 @@
 <p>One directory is one project: one daemon, one engagement at a time, one database. A computer runs one daemon at a time, whoever starts it, so the desktop app and an AI agent are always at the same one.</p>
 <table>
 <tr><th>Path</th><th>What it holds</th></tr>
-<tr><td><code>project.db</code> (+ <code>-wal</code>, <code>-shm</code>)</td><td>SQLite in WAL mode: engagements, scope, flows' metadata, the full-text index, findings, jobs and results, session profiles, replay sessions, imports, OAST payloads and callbacks, settings, the audit log. In an <a href="settings.html#encrypted">encrypted project</a> only its encrypted key.</td></tr>
+<tr><td><code>project.db</code> (+ <code>-wal</code>, <code>-shm</code>)</td><td>SQLite in WAL mode: engagements, scope, flows' metadata, the full-text index, findings, jobs and results, session profiles, replay sessions, imports, OAST payloads and callbacks, settings, the audit log. In an <a href="settings.html#encrypted">encrypted project</a>, as new ones are, only its encrypted key.</td></tr>
 <tr><td><code>data.db</code> (+ <code>-wal</code>, <code>-shm</code>)</td><td>Only in an encrypted project: all of the above, encrypted.</td></tr>
 <tr><td><code>blobs/</code></td><td>Request and response bodies, stored by content hash (de-duplicated).</td></tr>
 <tr><td><code>ca/</code></td><td>Only in projects from older versions: the certificate authority used for TLS interception. Its keys are moved into the database, encrypted, when the project is opened.</td></tr>
 <tr><td><code>run/daemon.sock</code></td><td>The control socket (Unix).</td></tr>
-<tr><td><code>run/daemon.log</code></td><td>The daemon's log. Read it when something fails to start.</td></tr>
+<tr><td><code>run/daemon.log</code></td><td>The daemon's log. Read it when something fails to start. In an encrypted project its text is in the Logger, and the file has only times and places in the code.</td></tr>
 <tr><td><code>run/engine.lock</code></td><td>Ensures only one engine (a daemon or a <code>--oneshot</code> command) owns the project at a time.</td></tr>
 </table>
 <p>Back up a project by stopping the daemon and copying the directory. Treat it as sensitive: it holds every captured request and response, including credentials and session cookies. An <a href="settings.html#encrypted">encrypted project</a> can't be read without its key, which is not in the directory: back that up too, somewhere else.</p>

@@ -1,4 +1,4 @@
-//! `oxytalon init --encrypt`, and what people are told when the key of a
+//! Encrypted projects, which `oxytalon init` makes, and what people are told when the key of a
 //! project is not there.
 
 use std::path::{Path, PathBuf};
@@ -84,7 +84,9 @@ fn has(file: &Path, text: &str) -> bool {
 #[test]
 fn a_project_is_encrypted_with_the_cipher_asked_for() {
     for (args, cipher) in [
-        (&["init", "--encrypt"][..], "chacha20-poly1305"),
+        (&["init"][..], "chacha20-poly1305"),
+        (&["init", "--encrypt"], "chacha20-poly1305"),
+        (&["init", "--cipher", "aegis"], "aegis-256"),
         (&["init", "--encrypt", "--cipher", "aegis"], "aegis-256"),
     ] {
         let lab = Lab::new();
@@ -100,6 +102,45 @@ fn a_project_is_encrypted_with_the_cipher_asked_for() {
             assert!(!has(&lab.project().join(f), "planted"), "{f}");
         }
     }
+}
+
+/// Without the key nothing in the directory tells what was done in the
+/// project, the log of its daemon included.
+#[test]
+fn nothing_beside_the_database_can_be_read_either() {
+    let run = |init: &[&str]| {
+        let lab = Lab::new();
+        lab.ok(init);
+        lab.ok(&["session", "new", "planted-name"]);
+        let new = [
+            "replay",
+            "new",
+            "--name",
+            "planted-name",
+            "--from-text",
+            "-",
+        ];
+        let (code, text) = lab.run_with(&new, "http://planted.invalid:81/planted");
+        assert_eq!(code, 0, "{text}");
+        assert_ne!(lab.run(&["replay", "send", "planted-name"]).0, 0);
+        lab.ok(&["stop"]);
+        let log = lab.project().join("run/daemon.log");
+        assert!(has(&log, "INFO"), "it still says what the daemon did");
+        let mut found = Vec::new();
+        let mut dirs = vec![lab.project()];
+        while let Some(d) = dirs.pop() {
+            for e in std::fs::read_dir(d).unwrap().map(|e| e.unwrap().path()) {
+                if e.is_dir() {
+                    dirs.push(e);
+                } else if e.is_file() && has(&e, "planted") {
+                    found.push(e);
+                }
+            }
+        }
+        found
+    };
+    assert_eq!(run(&["init"]), Vec::<PathBuf>::new());
+    assert!(!run(&["init", "--no-encrypt"]).is_empty());
 }
 
 #[test]
@@ -133,7 +174,7 @@ const OTHER: &str = "another staple entirely";
 #[test]
 fn a_project_that_exists_is_encrypted() {
     let lab = Lab::new();
-    lab.ok(&["init"]);
+    lab.ok(&["init", "--no-encrypt"]);
     lab.ok(&["notes", "add", "a planted title"]);
     lab.ok(&["session", "new", "alice"]);
     let bearer = ["session", "credential", "bearer", "alice"];
@@ -148,8 +189,12 @@ fn a_project_that_exists_is_encrypted() {
     assert!(text.contains("oxytalon stop"), "{text}");
     lab.ok(&["stop"]);
     assert!(has(&db, "planted"));
+    // What its daemon wrote while the project could be read.
+    let log = lab.project().join("run/daemon.log");
+    std::fs::write(&log, "GET /a?planted=1").unwrap();
     let done = lab.ok(&["encrypt", "--cipher", "aegis"]);
     assert_eq!(done["key"]["cipher"], "aegis-256", "{done}");
+    assert_eq!(std::fs::read(&log).unwrap_or_default(), b"");
     for f in ["project.db", "data.db"] {
         assert!(!has(&lab.project().join(f), "planted"), "{f}");
     }
@@ -171,7 +216,7 @@ fn a_project_that_exists_is_encrypted() {
 #[test]
 fn a_project_under_a_passphrase_waits_for_it() {
     let lab = Lab::new();
-    lab.ok(&["init"]);
+    lab.ok(&["init", "--no-encrypt"]);
     lab.ok(&["notes", "add", "a planted title"]);
     lab.ok(&["stop"]);
     // Never taken from anywhere but a person or standard input.
@@ -210,7 +255,7 @@ fn a_project_under_a_passphrase_waits_for_it() {
 #[test]
 fn the_owners_lock_holds_for_encrypting_too() {
     let lab = Lab::new();
-    lab.ok(&["init"]);
+    lab.ok(&["init", "--no-encrypt"]);
     let (code, text) = typed(&lab, &["lock", "set"], &[PASS]);
     assert_eq!(code, 0, "{text}");
     assert_eq!(typed(&lab, &["stop"], &[PASS]).0, 0);
@@ -229,8 +274,9 @@ fn the_owners_lock_holds_for_encrypting_too() {
 fn a_cipher_is_only_for_a_project_that_is_encrypted() {
     let lab = Lab::new();
     for args in [
-        &["init", "--cipher", "aegis-256"][..],
-        &["init", "--encrypt", "--cipher", "rot13"],
+        &["init", "--no-encrypt", "--cipher", "aegis-256"][..],
+        &["init", "--no-encrypt", "--encrypt"],
+        &["init", "--cipher", "rot13"],
     ] {
         assert_ne!(lab.run(args).0, 0);
         assert!(!lab.project().join("project.db").exists());

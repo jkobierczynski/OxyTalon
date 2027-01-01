@@ -911,6 +911,9 @@ impl Engine {
         resolver: Resolver,
         mode: &str,
     ) -> Result<Arc<Self>, Error> {
+        if store.is_encrypted() {
+            activity::keep_text_out_of_the_log();
+        }
         store.set_decode_limits(oxytalon_proxy::ProxyConfig::default().decode);
         keys::open(&keys, &mut store)?;
         // Jobs a previous engine left live cannot continue.

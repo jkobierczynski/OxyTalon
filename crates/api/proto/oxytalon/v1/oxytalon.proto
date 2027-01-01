@@ -3238,7 +3238,7 @@ message KeyStatus {
   // The key waits for a passphrase: OpenSecretKey takes it.
   bool needs_passphrase = 6;
   // The whole project is encrypted with this key, not only its stored
-  // secrets: traffic, notes, Replay sessions, everything but the logs.
+  // secrets: traffic, notes, Replay sessions, findings, settings.
   bool encrypted = 7;
   // What its database is encrypted with (`chacha20-poly1305`, `aegis-256`);
   // empty when the project is not encrypted.

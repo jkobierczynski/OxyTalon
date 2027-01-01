@@ -496,7 +496,8 @@ fn existing_project_is_tightened_on_daemon_start() {
     use oxytalon_winsec::{grants_only_me, path_dacl};
     let dir = tempdir();
     let p = dir.path().join("p");
-    assert_eq!(oxy(&p, &["init"]).0, 0);
+    // The log of an encrypted one does not name what it is about.
+    assert_eq!(oxy(&p, &["init", "--no-encrypt"]).0, 0);
     let out = dir.path().join("ca.pem");
     let (code, v) = oxy(
         &p,

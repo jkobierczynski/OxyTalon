@@ -12,8 +12,8 @@
 //!    meanwhile the directory is no project, for earlier versions too.
 //! 3. The old files go to `.moving` one by one and the new ones come out,
 //!    `project.db` last.
-//! 4. What is left in `.moving` is written over and removed,
-//!    `old-project.db` last.
+//! 4. The daemon's log and what is left in `.moving` are written over, and
+//!    `.moving` is removed.
 //!
 //! Whoever opens a project holds its lock and calls [`settle`] first.
 
@@ -35,6 +35,8 @@ use crate::{DB_FILE, Store, db_err};
 
 /// Where a move does its work.
 pub const WORK: &str = ".moving";
+/// The daemon's log, in a project.
+pub const DAEMON_LOG: &str = "run/daemon.log";
 /// What the old files are called there.
 const OLD: &str = "old-";
 
@@ -509,6 +511,12 @@ fn finish(dir: &Path) -> Result<(), Error> {
 }
 
 fn wipe_old(work: &Path) -> Result<(), Error> {
+    // What the daemon logged before: names, addresses and errors. It is only
+    // emptied, since the daemon that finishes a move is writing to it.
+    let log = work.with_file_name(DAEMON_LOG);
+    if is_there(&log) {
+        write_over(&log)?;
+    }
     for name in PARTS {
         let path = work.join(old(name));
         if path.is_dir() {
@@ -524,7 +532,13 @@ fn wipe_old(work: &Path) -> Result<(), Error> {
 
 /// Write over a file and remove it. Nobody can promise that a disk keeps no
 /// other copy of it: SSDs, snapshots and backups do.
-fn wipe(file: &Path) -> Result<(), Error> {
+pub fn wipe(file: &Path) -> Result<(), Error> {
+    write_over(file)?;
+    std::fs::remove_file(file).map_err(|e| io("remove", file, &e))
+}
+
+/// Write over what is in a file, and leave it empty. What a link names stays.
+fn write_over(file: &Path) -> Result<(), Error> {
     let over = || -> std::io::Result<()> {
         if file.symlink_metadata()?.is_symlink() {
             return Ok(());
@@ -537,10 +551,10 @@ fn wipe(file: &Path) -> Result<(), Error> {
             f.write_all(&zeros[..n as usize])?;
             left -= n;
         }
-        f.sync_all()
+        f.sync_all()?;
+        f.set_len(0)
     };
-    over().map_err(|e| io("write over", file, &e))?;
-    std::fs::remove_file(file).map_err(|e| io("remove", file, &e))
+    over().map_err(|e| io("write over", file, &e))
 }
 
 #[cfg(test)]
@@ -607,6 +621,9 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let s = Store::create(dir.path()).unwrap();
         let hash = fill(&s);
+        let log = dir.path().join(DAEMON_LOG);
+        std::fs::create_dir_all(log.parent().unwrap()).unwrap();
+        std::fs::write(log, format!("refused {PLANTED}\n")).unwrap();
         (dir, s, hash)
     }
 
@@ -637,6 +654,8 @@ mod tests {
         assert_eq!(with_text(dir.path(), PLANTED), Vec::<PathBuf>::new());
         assert_eq!(with_text(dir.path(), DELETED), Vec::<PathBuf>::new());
         assert!(!dir.path().join(WORK).exists());
+        // A daemon may be writing to it.
+        assert_eq!(std::fs::read(dir.path().join(DAEMON_LOG)).unwrap(), b"");
         let s = Store::open_encrypted(dir.path(), access(7)).unwrap();
         holds(&s, &hash);
 
