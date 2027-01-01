@@ -701,7 +701,10 @@ mod tests {
 
         // The copy is not thrown away where the original is not there.
         let (dir, s, _) = plain();
-        std::mem::forget(s.copy_encrypted(access(7), &how()).unwrap());
+        let mut copy = s.copy_encrypted(access(7), &how()).unwrap();
+        // A process that died has no file open, which Windows minds.
+        copy.store = None;
+        std::mem::forget(copy);
         drop(s);
         let marker = dir.path().join(DB_FILE);
         std::fs::rename(&marker, dir.path().join("taken")).unwrap();
