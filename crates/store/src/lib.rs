@@ -44,6 +44,7 @@ pub mod rules;
 pub mod search;
 mod secrets;
 mod sends;
+pub mod server_log;
 mod sessions;
 mod settings;
 pub mod sitemap;
@@ -242,6 +243,7 @@ BEGIN SELECT RAISE(ABORT, 'the audit log is append-only'); END;
     vault::REST_MIGRATION,
     people::MIGRATION,
     versions::MIGRATION,
+    server_log::MIGRATION,
 ];
 
 /// How many of [`MIGRATIONS`] a build has to know to work on a project that has

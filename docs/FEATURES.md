@@ -1551,10 +1551,10 @@ Screenshot: `docs/screenshots/desktop/notes.png`. Limits: 10,000 notes, 256 KiB 
 
 Everything that talks to a target goes through the daemon, so the daemon can say who sent what. Every flow records the **component** that sent it (`proxy`, `replay`, `fuzz`, `race`, `active`, `template`, `crawl`, `discover`, `sequencer`, `access`, `compare`, `websocket`, `macro`, `import`), its **job**, the **identity** (session profile or user) it was sent as and its **test** case (`#7 1'` for a job result, the replay session, `login step 1`, the imported operation). Flows from older versions are filled in when the project is opened, from the job results, replay sends, macros and imports that link them. The four are query-language fields: `component:fuzz AND job=12 AND status>=500`.
 
-The Logger reads one **timeline** from what the project already holds (no second event store): requests, findings, OAST callbacks, jobs and audited actions (every change by a person, an agent through MCP or the system), newest first.
+The Logger reads one **timeline** of everything that happens in the project, newest first: requests, findings, OAST callbacks, jobs, audited actions (every change by a person, an agent or the system), **every call an agent makes** through MCP (what it only reads, what was refused or failed, and when it connects and disconnects), and **the server's own log** (starting and stopping, people and clients that come and go, warnings and errors). Everybody on the project sees all of it live, viewers too. What people only read is not listed. Credentials in an agent's calls and in the log are hidden, long texts are cut, and the newest 20,000 calls and 10,000 log lines are kept.
 
 ```
-oxytalon logger timeline [--kind request|finding|callback|job|action]... [--origin proxy|system|user|agent|agent:NAME]
+oxytalon logger timeline [--kind request|finding|callback|job|action|call|server]... [--origin proxy|system|user|agent|agent:NAME]
                          [--component C] [--identity NAME] [--test TEXT] [--job ID] [--endpoint TEXT]
                          [--result 5xx|refused|error|high|running|late|...] [--since 2h] [--until WHEN] [--limit N] [--cursor C]
 oxytalon logger tail [filters] [--last 20] [--interval-ms 1000]   # follow: past entries, then new ones; --json for one entry per line
@@ -1697,7 +1697,7 @@ The server speaks MCP 2026-07-28 (stateless: each request names its protocol ver
 | Collaborator Everywhere | `collab_everywhere_show` (read-only; a person changes it) |
 | Organizer | `organizer_save`, `organizer_update`, `organizer_collection` (changes; send nothing, not held), `organizer_delete` (change), `organizer_list`, `organizer_get`, `organizer_overview`, `organizer_compare`, `organizer_export` |
 | Notes | `notes_list`, `note_get`, `note_picture_get` (a picture in a note); `note_add` (writes a new note or adds to one; not held), `note_edit`, `note_delete` (changes) |
-| Logger | `logger_timeline` (requests with component, job, identity and test; findings, callbacks, jobs and audited actions; filtered and paged), `logger_trace` (a flow from request to finding, or a finding back to its flows), `logger_sends` (what was sent outside jobs, grouped; with `jobs_list` that is everything OxyTalon sent), `logger_table` (every request in chosen columns: fields, headers, values a regex captures), `logger_views_list` |
+| Logger | `logger_timeline` (requests with component, job, identity and test; findings, callbacks, jobs, audited actions, agents' calls and the server's log; filtered and paged), `logger_trace` (a flow from request to finding, or a finding back to its flows), `logger_sends` (what was sent outside jobs, grouped; with `jobs_list` that is everything OxyTalon sent), `logger_table` (every request in chosen columns: fields, headers, values a regex captures), `logger_views_list` |
 | Discovery | `discover_start`, `mine_start` (sends); `miner_inputs_list`, `miner_words_list`, `miner_auto_show`, `wordlists_show` |
 | Highlighter | `highlight_rules_list`, `extracts_list`, `highlight_rule_test`, `highlight_rules_set` (change) |
 | Auth workbench | `auth_inspect_token`, `auth_analyze_oauth`, `auth_check_pkce`, `auth_inspect_saml`, `auth_verify_saml`, `auth_saml_replay`, `auth_mint_token`, `auth_redirect_mutations`; `oauth_redirect_start` (send) |

@@ -938,8 +938,13 @@ pub enum Reply {
     /// Approve or reject succeeded; the approval as decided.
     Decided(Box<pb::Approval>),
     AgentPolicy(pb::AgentPolicy),
-    /// What agents did: their flows (newest first) and the audit tail.
-    AgentFeed(Vec<pb::FlowSummary>, Vec<pb::AuditEntry>),
+    /// What agents did: their flows (newest first), the audit tail and every
+    /// call they made (timeline entries, newest first).
+    AgentFeed(
+        Vec<pb::FlowSummary>,
+        Vec<pb::AuditEntry>,
+        Vec<serde_json::Value>,
+    ),
     /// Findings matching the view's filter, and the project's counts.
     Findings(pb::ListFindingsReply),
     /// Every finding, for the Dashboard's "new findings today" card (kept
@@ -6024,7 +6029,8 @@ impl Backend {
         });
     }
 
-    /// The agents' recent flows and the audit tail, for the live feed.
+    /// The agents' recent flows and calls and the audit tail, for the live
+    /// feed.
     pub fn agent_feed(&self) {
         self.call("AgentFeed", |mut c| async move {
             let flows = c
@@ -6044,7 +6050,20 @@ impl Backend {
                 .await?
                 .into_inner()
                 .entries;
-            Ok(Reply::AgentFeed(flows, audit))
+            // A daemon from before this kind refuses the filter.
+            let calls = c
+                .logger_timeline(pb::LoggerTimelineRequest {
+                    filter_json: serde_json::json!({ "kinds": ["call"], "limit": 200 }).to_string(),
+                })
+                .await
+                .ok()
+                .and_then(|r| serde_json::from_str::<serde_json::Value>(&r.into_inner().json).ok())
+                .and_then(|mut v| match v["entries"].take() {
+                    serde_json::Value::Array(a) => Some(a),
+                    _ => None,
+                })
+                .unwrap_or_default();
+            Ok(Reply::AgentFeed(flows, audit, calls))
         });
     }
 }

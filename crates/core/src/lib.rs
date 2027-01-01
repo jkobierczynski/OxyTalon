@@ -19,6 +19,7 @@ pub mod access;
 pub mod accounts;
 pub mod active;
 mod active_forms;
+pub mod activity;
 pub mod agent;
 mod agent_names;
 mod agent_tokens;
@@ -394,6 +395,17 @@ pub enum EventKind {
     },
     /// Somebody opened or closed something (`Engine::open_now`).
     OpenChanged,
+    /// An agent made a call, or the daemon wrote a line in its log; the
+    /// event's actor is who. See [`activity`].
+    ServerActivity {
+        /// `call` or `server`, with its id on the timeline.
+        kind: &'static str,
+        id: i64,
+        at_ms: i64,
+        name: String,
+        detail: String,
+        result: String,
+    },
 }
 
 /// What a flow list shows of a flow's source.

@@ -137,6 +137,7 @@ pub(crate) const VIEWER: &[&str] = &[
     "OrganizerExport",
     "ListNotes",
     "SetOpen",
+    "ReportAgentCall",
     "ListOpen",
     "GetNote",
     "GetNotePicture",

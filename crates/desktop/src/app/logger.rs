@@ -19,7 +19,9 @@ use super::{AMBER, App, BLUE, GREEN, RED, View};
 use crate::client::{ApiError, Reply};
 
 /// The timeline's kinds (the daemon's `LOG_KINDS`).
-const LOG_KINDS: [&str; 5] = ["request", "finding", "callback", "job", "action"];
+const LOG_KINDS: [&str; 7] = [
+    "request", "finding", "callback", "job", "action", "call", "server",
+];
 /// Components that send requests (the daemon's `FLOW_COMPONENTS`).
 const FLOW_COMPONENTS: [&str; 17] = [
     "proxy",
@@ -95,7 +97,7 @@ pub struct LoggerUi {
     next: Option<String>,
     latest: Option<String>,
     // Filters.
-    kinds: [bool; 5],
+    kinds: [bool; 7],
     origin: String,
     component: String,
     identity: String,
@@ -130,7 +132,7 @@ impl Default for LoggerUi {
             entries: Vec::new(),
             next: None,
             latest: None,
-            kinds: [true; 5],
+            kinds: [true; 7],
             origin: String::new(),
             component: String::new(),
             identity: String::new(),
@@ -259,8 +261,18 @@ fn kind_color(kind: &str, text: Color32) -> Color32 {
         "finding" => RED,
         "callback" => BLUE,
         "job" => AMBER,
-        "action" => Color32::GRAY,
+        "action" | "server" => Color32::GRAY,
+        "call" => BLUE,
         _ => text,
+    }
+}
+
+/// What the switch of a kind says.
+fn kind_label(kind: &str) -> String {
+    match kind {
+        "call" => "agent calls".into(),
+        "server" => "server log".into(),
+        k => format!("{k}s"),
     }
 }
 
@@ -269,8 +281,10 @@ fn result_color(result: &str, text: Color32) -> Color32 {
     match result {
         "2xx" | "ok" | "done" | "approved" | "on time" => GREEN,
         "3xx" | "low" | "running" | "queued" => BLUE,
-        "4xx" | "refused" | "medium" | "pending" | "paused" | "late" | "cancelled" => AMBER,
-        "5xx" | "error" | "high" | "critical" | "failed" | "rejected" | "interrupted" => RED,
+        "4xx" | "refused" | "medium" | "pending" | "paused" | "late" | "cancelled" | "warning"
+        | "pending_approval" | "out_of_scope" | "permission_denied" => AMBER,
+        "5xx" | "error" | "high" | "critical" | "failed" | "rejected" | "interrupted"
+        | "internal" => RED,
         _ => text,
     }
 }
@@ -547,7 +561,7 @@ impl App {
             ui.strong("Show");
             let text = ui.visuals().text_color();
             for (k, kind) in LOG_KINDS.iter().enumerate() {
-                let label = RichText::new(format!("{kind}s")).color(if l.kinds[k] {
+                let label = RichText::new(kind_label(kind)).color(if l.kinds[k] {
                     kind_color(kind, text)
                 } else {
                     Color32::GRAY
@@ -559,6 +573,8 @@ impl App {
                         "finding" => "Findings, when first raised",
                         "callback" => "Out-of-band (OAST) callbacks",
                         "job" => "Fuzz, race, scan, crawl and Sequencer jobs",
+                        "call" => "Every call an AI agent makes over MCP, what it only reads and what is refused included",
+                        "server" => "What the server does: starts and stops, who connects and leaves, warnings and errors",
                         _ => "Audited actions: every change by a person, an agent (MCP) or the system",
                     })
                     .changed()
@@ -1133,7 +1149,7 @@ mod tests {
         assert_eq!(f["kinds"], json!([]));
         assert!(f["identity"].is_null() && f["since_ms"].is_null() && f["job_id"].is_null());
         assert!(!l.filtered());
-        l.kinds = [true, true, false, false, false];
+        l.kinds = [true, true, false, false, false, false, false];
         l.identity = " bob ".into();
         l.job = "12".into();
         l.since = 2;

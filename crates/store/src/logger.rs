@@ -1,7 +1,7 @@
 //! The Logger's store side: which component sent each flow (with its job,
 //! identity and test), and one timeline over everything the daemon keeps
-//! (flows, audited actions, findings, jobs and OAST callbacks), with a
-//! trace of one flow from request to finding.
+//! (flows, audited actions, findings, jobs, OAST callbacks, calls by agents
+//! and the daemon's own log), with a trace of one flow from request to finding.
 //!
 //! Nothing here is a second copy of an event: the timeline is read from
 //! the tables that already hold each kind, so it survives restarts and
@@ -77,7 +77,9 @@ pub const FLOW_COMPONENTS: [&str; 17] = [
 ];
 
 /// What the timeline holds, in the order entries with the same time sort.
-pub const LOG_KINDS: [&str; 5] = ["request", "finding", "callback", "job", "action"];
+pub const LOG_KINDS: [&str; 7] = [
+    "request", "finding", "callback", "job", "action", "call", "server",
+];
 
 /// Most entries per page.
 pub const MAX_LOG_PAGE: usize = 1000;
@@ -436,6 +438,11 @@ impl Store {
         if wanted("action") {
             all.extend(self.log_actions(f, limit + 1)?);
         }
+        for kind in ["call", "server"] {
+            if wanted(kind) {
+                all.extend(self.log_server(kind, f, limit + 1)?);
+            }
+        }
         let key = |e: &LogEntry| (e.ts_ms, std::cmp::Reverse(rank(&e.kind)), e.id);
         if f.newer {
             all.sort_by_key(key);
@@ -767,6 +774,75 @@ impl Store {
                 duration_ms: None,
                 result: state,
                 cursor: cursor_of(ts, "job", id),
+            })
+        })
+    }
+
+    /// Calls by agents (`call`) or the daemon's own log (`server`).
+    fn log_server(
+        &self,
+        kind: &'static str,
+        f: &TimelineFilter,
+        limit: usize,
+    ) -> Result<Vec<LogEntry>, Error> {
+        let component = if kind == "call" { "mcp" } else { "server" };
+        if f.identity.is_some()
+            || f.endpoint.is_some()
+            || f.job_id.is_some()
+            || f.component
+                .as_deref()
+                .is_some_and(|c| !c.trim().eq_ignore_ascii_case(component))
+        {
+            return Ok(Vec::new());
+        }
+        let mut q = Q::new();
+        let p = q.p(kind.to_string());
+        q.and(format!("kind = {p}"));
+        bounds(&mut q, "ts_ms", "id", rank(kind), f)?;
+        if let Some(o) = &f.origin {
+            origin_cond(&mut q, "actor", o);
+        }
+        if let Some(t) = &f.test {
+            contains(&mut q, "name", t);
+        }
+        if let Some(r) = &f.result {
+            match r.trim().to_ascii_lowercase().as_str() {
+                "ok" => q.and("result = 'ok'".into()),
+                "failed" | "error" => q.and("result <> 'ok'".into()),
+                "refused" => q.and("result IN ('out_of_scope', 'permission_denied')".into()),
+                _ => return Ok(Vec::new()),
+            }
+        }
+        let sql = format!(
+            "SELECT id, ts_ms, actor, name, detail, result, duration_ms
+             FROM server_log WHERE {} ORDER BY ts_ms {o}, id {o} LIMIT {}",
+            q.where_sql(),
+            limit,
+            o = if f.newer { "ASC" } else { "DESC" },
+        );
+        self.run(&sql, &q, |r| {
+            let id: i64 = r.get(0)?;
+            let ts: i64 = r.get(1)?;
+            let name: String = r.get(3)?;
+            let detail: String = r.get(4)?;
+            Ok(LogEntry {
+                ts_ms: ts,
+                kind: kind.into(),
+                id,
+                actor: r.get(2)?,
+                component: Some(component.into()),
+                identity: None,
+                test: Some(name.clone()),
+                job_id: None,
+                flow_id: None,
+                finding_id: None,
+                endpoint: None,
+                method: None,
+                status: None,
+                duration_ms: r.get(6)?,
+                summary: format!("{name} {detail}").trim_end().to_string(),
+                result: r.get(5)?,
+                cursor: cursor_of(ts, kind, id),
             })
         })
     }
