@@ -371,6 +371,13 @@ enum Command {
     /// What `accounts check` runs as the agent's account.
     #[command(hide = true)]
     AgentProbe,
+    /// What `accounts setup` runs as an administrator on Windows.
+    #[command(hide = true)]
+    AgentNetwork {
+        #[arg(value_parser = ["close", "open"])]
+        how: String,
+        account: String,
+    },
     /// The approval queue: agent actions waiting for a person.
     #[command(subcommand)]
     Approvals(ApprovalsCmd),
@@ -1845,7 +1852,8 @@ fn uses_project(cmd: &Command) -> bool {
         | Command::AgentConnect { .. }
         | Command::AgentRun { .. }
         | Command::AgentProbe
-        | Command::Restore(_) => true,
+        | Command::Restore(_)
+        | Command::AgentNetwork { .. } => true,
         Command::Sequencer(c) => c.is_local(),
         Command::Compare(c) => c.is_local(),
         Command::Ext(c) => c.is_local(),
@@ -2091,6 +2099,24 @@ async fn run(cli: Cli, out: &Output) -> Result<ExitCode, Error> {
             accounts::probe()?;
             return Ok(ExitCode::SUCCESS);
         }
+        Command::AgentNetwork { how, account } => {
+            #[cfg(windows)]
+            {
+                // Setup's script reads what went wrong from here.
+                let done = oxytalon_accounts::network::set_filters(how == "close", &account);
+                return Ok(done.map_or_else(
+                    |e| {
+                        println!("{}", e.message);
+                        ExitCode::FAILURE
+                    },
+                    |()| ExitCode::SUCCESS,
+                ));
+            }
+            #[cfg(unix)]
+            return Err(Error::invalid(format!(
+                "cannot {how} the network of {account} here: this command is for Windows"
+            )));
+        }
         Command::Sequencer(cmd) if cmd.is_local() => {
             sequencer::analyze_local(cmd, out)?;
             return Ok(ExitCode::SUCCESS);
@@ -2310,7 +2336,8 @@ async fn dispatch(cli: Cli, out: &Output, oneshot: Option<Client>) -> Result<Exi
         | Command::Encode(_)
         | Command::AgentConnect { .. }
         | Command::AgentRun { .. }
-        | Command::AgentProbe => {
+        | Command::AgentProbe
+        | Command::AgentNetwork { .. } => {
             return Err(Error::internal("this command runs without a daemon"));
         }
         Command::Bridge => {

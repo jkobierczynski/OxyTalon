@@ -1682,7 +1682,7 @@ oxytalon accounts list
 oxytalon accounts rm oxyagent                     # ends its connections too
 ```
 
-Setup also closes that account's network with the system's own firewall (nftables, pf or Windows Firewall; `--open-network` leaves it open). What the agent needs is reached through the project's entrance, to the hosts on its list only, by programs started with `oxytalon agent-run ADDRESS -- PROGRAM`. The list starts empty and is not the scope: targets are reached over MCP.
+Setup also closes that account's network with the system's own firewall (nftables, pf or Windows Firewall; `--open-network` leaves it open). What the agent needs is reached through the project's entrance, to the hosts on its list only, by programs started with `oxytalon agent-run ADDRESS -- PROGRAM`. The list starts empty and is not the scope: targets are reached over MCP. The network stays closed after a restart (systemd, OpenRC, runit and `init.d` on Linux) and when something else throws the rules away, connections inside the computer included, and `agent-run` ends the agent when its network opens. Accounts that can become administrator are refused as agents.
 
 In the desktop app, the Project view has the same list under **Accounts for AI agents**: allow and remove accounts, edit their hosts, and copy the start command and the MCP configuration. `setup`, `check` and `delete` are for the terminal.
 

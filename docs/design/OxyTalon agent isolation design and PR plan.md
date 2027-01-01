@@ -37,13 +37,13 @@ The GitHub checks create a second account on Linux, macOS and Windows and run an
 | --- | --- | --- |
 | Linux | User id of the socket’s peer | nftables, by user |
 | macOS | User id of the socket’s peer | pf, by user |
-| Windows | The named pipe’s access list, by account | Windows Firewall, by account |
+| Windows | The named pipe’s access list, by account | Windows Firewall, and filters of the Windows Filtering Platform, by account |
 
 ## What it does not stop
 
 - The agent can put what it learns through MCP into requests to an allowed host, the model’s API included.
 - DNS lookups can leave through the system’s own resolver, which runs as another account.
-- Windows Firewall does not generally filter connections inside the machine, so local ports stay reachable there, the proxy’s included.
+- Services of the operating system that act for a program, such as Windows file shares.
 - A flaw in the operating system’s account separation. Use a virtual machine when that matters.
 
 ## Four pull requests
@@ -52,6 +52,10 @@ The GitHub checks create a second account on Linux, macOS and Windows and run an
 2. `setup`, `check` and removal of the account.
 3. The network gate and the firewall rules.
 4. The desktop app and the full documentation.
+
+## After version 1.1
+
+The rules now come back after a restart on Linux systems without systemd too, and after another program removed them; what cannot be closed is ended. Windows closes connections inside the machine as well. The way out of `agent-run` takes only the programs of that run, and an account that can become administrator is no agent’s account.
 
 ## Choices made here that you can change
 

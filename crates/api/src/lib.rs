@@ -10,7 +10,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use oxytalon_core::activity::AgentCall;
-use oxytalon_core::agent::{Action, Outcome, Performed, PolicyMode};
+use oxytalon_core::agent::{Action, Outcome, Performed, PolicyMode, ReplayCreateSource};
 use oxytalon_core::ext_trust::InstallOptions;
 use oxytalon_core::lock;
 use oxytalon_core::notes;
@@ -1695,22 +1695,13 @@ impl OxyTalon for Service {
         req: Request<pb::CreateReplaySessionRequest>,
     ) -> Result<Response<pb::ReplaySessionReply>, Status> {
         use pb::create_replay_session_request::Source;
-        let actor = self.writer(&req)?;
+        let actor = self.actor(&req);
         let r = req.into_inner();
         let name = (!r.name.is_empty()).then_some(r.name);
         let source = match r.source {
-            Some(Source::Text(text)) => {
-                let (session, notes) = blocking(&self.engine, move |e| {
-                    e.paste_replay_session(&actor, name.as_deref(), &text, &r.collection)
-                })
-                .await?;
-                return Ok(Response::new(pb::ReplaySessionReply {
-                    session: Some(convert::replay_session_to_pb(session)),
-                    notes,
-                }));
-            }
-            Some(Source::FlowId(id)) => ReplaySource::Flow(id),
-            Some(Source::Raw(raw)) => ReplaySource::Raw {
+            Some(Source::Text(text)) => ReplayCreateSource::Text(text),
+            Some(Source::FlowId(id)) => ReplayCreateSource::Build(ReplaySource::Flow(id)),
+            Some(Source::Raw(raw)) => ReplayCreateSource::Build(ReplaySource::Raw {
                 url: raw.url,
                 request: raw.request,
                 sni: raw.sni,
@@ -1720,7 +1711,7 @@ impl OxyTalon for Service {
                     .map(convert::http_version_from_str)
                     .transpose()
                     .map_err(to_status)?,
-            },
+            }),
             None => {
                 return Err(to_status(Error::invalid(
                     "give a source: a flow id, a raw request with a target URL, or a URL or \
@@ -1728,14 +1719,18 @@ impl OxyTalon for Service {
                 )));
             }
         };
-        let session = blocking(&self.engine, move |e| {
-            e.create_replay_session_in(&actor, name.as_deref(), source, &r.collection)
-        })
-        .await?;
-        Ok(Response::new(pb::ReplaySessionReply {
-            session: Some(convert::replay_session_to_pb(session)),
-            ..Default::default()
-        }))
+        let action = Action::ReplayCreate {
+            name,
+            source,
+            collection: r.collection,
+        };
+        match self.perform(&actor, action).await? {
+            Outcome::ReplaySaved { session, notes } => Ok(Response::new(pb::ReplaySessionReply {
+                session: Some(convert::replay_session_to_pb(*session)),
+                notes,
+            })),
+            o => Err(unexpected(o)),
+        }
     }
 
     async fn list_replay_sessions(
@@ -1771,7 +1766,7 @@ impl OxyTalon for Service {
         &self,
         req: Request<pb::UpdateReplaySessionRequest>,
     ) -> Result<Response<pb::ReplaySessionReply>, Status> {
-        let actor = self.writer(&req)?;
+        let actor = self.actor(&req);
         let r = req.into_inner();
         let edit = ReplayEdit {
             name: r.name,
@@ -1796,14 +1791,17 @@ impl OxyTalon for Service {
             collection: r.collection,
             note: r.note,
         };
-        let session = blocking(&self.engine, move |e| {
-            e.update_replay_session(&actor, &r.session, edit)
-        })
-        .await?;
-        Ok(Response::new(pb::ReplaySessionReply {
-            session: Some(convert::replay_session_to_pb(session)),
-            ..Default::default()
-        }))
+        let action = Action::ReplayUpdate {
+            session: r.session,
+            edit: Box::new(edit),
+        };
+        match self.perform(&actor, action).await? {
+            Outcome::ReplaySaved { session, .. } => Ok(Response::new(pb::ReplaySessionReply {
+                session: Some(convert::replay_session_to_pb(*session)),
+                ..Default::default()
+            })),
+            o => Err(unexpected(o)),
+        }
     }
 
     async fn delete_replay_session(
@@ -1918,16 +1916,19 @@ impl OxyTalon for Service {
         &self,
         req: Request<pb::SetReplayDefaultsRequest>,
     ) -> Result<Response<pb::ReplayDefaultsReply>, Status> {
-        let actor = self.writer(&req)?;
+        let actor = self.actor(&req);
         let s = req
             .into_inner()
             .settings
             .ok_or_else(|| to_status(Error::invalid("give the settings")))?;
         let s = convert::replay_settings_from_pb(s).map_err(to_status)?;
-        let s = blocking(&self.engine, move |e| e.set_replay_defaults(&actor, &s)).await?;
-        Ok(Response::new(pb::ReplayDefaultsReply {
-            settings: Some(convert::replay_settings_to_pb(s)),
-        }))
+        let action = Action::ReplayDefaultsSet(Box::new(s));
+        match self.perform(&actor, action).await? {
+            Outcome::ReplayDefaults(s) => Ok(Response::new(pb::ReplayDefaultsReply {
+                settings: Some(convert::replay_settings_to_pb(*s)),
+            })),
+            o => Err(unexpected(o)),
+        }
     }
 
     async fn diff_flows(

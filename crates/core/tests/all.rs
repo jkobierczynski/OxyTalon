@@ -86,6 +86,7 @@ mod passive;
 mod pipes;
 mod playbook;
 mod pwnfox;
+mod replay_agent;
 mod request_source;
 mod response_mods;
 mod retest;

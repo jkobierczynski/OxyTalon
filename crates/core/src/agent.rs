@@ -31,7 +31,9 @@ use crate::active::ActiveSpec;
 use crate::agent_names::{Standing, hosts_of};
 use crate::jobs::{FuzzSpec, JobOp, JobSource, RaceSpec};
 use crate::lock;
-use crate::replay::{ReplaySendOptions, ReplaySendResult};
+use crate::replay::{
+    ReplayEdit, ReplaySendOptions, ReplaySendResult, ReplaySettings, ReplaySource,
+};
 use crate::session::{CheckRun, MacroRun, SessionChange, SessionProfile, SessionSel, describe_use};
 use crate::{Engine, EventKind, HeldItem, InterceptSettings};
 use oxytalon_session::ProfileConfig;
@@ -212,6 +214,15 @@ pub fn below(role: Role, needs: Role, what: &str) -> Error {
     ))
 }
 
+/// How a [`Action::ReplayCreate`] builds the new session.
+#[derive(Debug, Clone)]
+pub enum ReplayCreateSource {
+    /// From a flow id or raw request bytes.
+    Build(ReplaySource),
+    /// From a pasted URL or `curl` command (only read, nothing run).
+    Text(String),
+}
+
 /// A sending or state-changing call, as data, so it can wait for approval
 /// and then run exactly as requested.
 #[derive(Debug, Clone)]
@@ -231,6 +242,23 @@ pub enum Action {
     ReplayReopen {
         session: String,
     },
+    /// Create a replay session. Held for approval under `ask` like any other
+    /// change: an agent must not stage a request a person will send without
+    /// the person seeing it first.
+    ReplayCreate {
+        name: Option<String>,
+        source: ReplayCreateSource,
+        collection: String,
+    },
+    /// Edit an existing replay session. The `edit` is copied into the
+    /// approval, so the person sees (and approves) the exact new request, not
+    /// whatever the session holds by the time they look.
+    ReplayUpdate {
+        session: String,
+        edit: Box<ReplayEdit>,
+    },
+    /// Set the project-wide replay defaults (redirect following and the rest).
+    ReplayDefaultsSet(Box<ReplaySettings>),
     InterceptSet(InterceptSettings),
     InterceptForward {
         id: u64,
@@ -639,6 +667,9 @@ impl Action {
             Action::ReplaySend { .. } => "replay.send",
             Action::ReplayDelete { .. } => "replay.delete",
             Action::ReplayReopen { .. } => "replay.reopen",
+            Action::ReplayCreate { .. } => "replay.create",
+            Action::ReplayUpdate { .. } => "replay.update",
+            Action::ReplayDefaultsSet(_) => "replay.defaults",
             Action::InterceptSet(_) => "intercept.set",
             Action::InterceptForward { raw: Some(_), .. } => "intercept.forward_edited",
             Action::InterceptForward { .. } => "intercept.forward",
@@ -766,6 +797,13 @@ pub enum Outcome {
     Module(Box<crate::modules::ModuleInfo>),
     Extension(Box<crate::extensions::ExtensionView>),
     ExtensionCommand(Box<crate::extensions::CommandRun>),
+    /// A replay session was created or edited; `notes` is non-empty only when
+    /// it was built from a pasted command.
+    ReplaySaved {
+        session: Box<ReplaySession>,
+        notes: Vec<String>,
+    },
+    ReplayDefaults(Box<ReplaySettings>),
     Session(Box<SessionProfile>),
     MacroRun(Box<MacroRun>),
     CheckRun(Box<CheckRun>),
@@ -1580,13 +1618,22 @@ impl Engine {
                 (spec.flows.len() as u64).saturating_mul(per_flow)
             }
             Action::HorizontalScan(spec) => {
-                // One baseline plus one replay per candidate id; ids are only
-                // known once the scan runs, so estimate per source flow.
-                1 + spec
-                    .swaps
-                    .iter()
-                    .map(|s| s.source_flows.len() as u64)
-                    .sum::<u64>()
+                // One baseline plus one replay per candidate id in each slot,
+                // counted exactly as the scan picks them, times each swap
+                // profile's before-macro steps (re-run on every send, since the
+                // scan opens the session afresh each time).
+                let mut total = 1u64;
+                for (profile, cands) in self.horizontal_candidates(spec)? {
+                    let macro_extra = if profile == crate::access::UNAUTHENTICATED {
+                        0
+                    } else {
+                        self.session_config(&profile)
+                            .map(|(_, c)| race_extra(&c))
+                            .unwrap_or(0)
+                    };
+                    total = total.saturating_add(cands.saturating_mul(1 + macro_extra));
+                }
+                total
             }
             Action::VerticalScan(spec) => {
                 // One baseline, the route as each identity, and the verb swaps.
@@ -1905,6 +1952,72 @@ impl Engine {
                     s => format!("open closed replay session {s:?} again"),
                 },
                 serde_json::json!({ "session": session }),
+            ),
+            Action::ReplayCreate {
+                name,
+                source,
+                collection,
+            } => {
+                let from = match source {
+                    ReplayCreateSource::Build(ReplaySource::Raw { request: r, .. }) => {
+                        request = Some(r.clone());
+                        "raw request".to_string()
+                    }
+                    ReplayCreateSource::Build(ReplaySource::Flow(id)) => format!("flow {id}"),
+                    ReplayCreateSource::Text(_) => "pasted request".to_string(),
+                };
+                (
+                    format!(
+                        "create replay session {} from {from}",
+                        name.as_deref().unwrap_or("(unnamed)"),
+                    ),
+                    serde_json::json!({
+                        "name": name,
+                        "from": from,
+                        "collection": collection,
+                    }),
+                )
+            }
+            Action::ReplayUpdate { session, edit } => {
+                if let Some(r) = &edit.request {
+                    request = Some(r.clone());
+                }
+                let mut changed = Vec::new();
+                if edit.name.is_some() {
+                    changed.push("name");
+                }
+                if edit.request.is_some() {
+                    changed.push("request");
+                }
+                if edit.url.is_some() {
+                    changed.push("url");
+                }
+                if edit.sni.is_some() {
+                    changed.push("sni");
+                }
+                if edit.http_version.is_some() {
+                    changed.push("http version");
+                }
+                if edit.settings.is_some() {
+                    changed.push("settings");
+                }
+                if edit.collection.is_some() {
+                    changed.push("collection");
+                }
+                if edit.note.is_some() {
+                    changed.push("note");
+                }
+                (
+                    format!("edit replay session {session:?} ({})", changed.join(", ")),
+                    serde_json::json!({ "session": session, "changed": changed }),
+                )
+            }
+            Action::ReplayDefaultsSet(settings) => (
+                format!(
+                    "set project replay defaults (follow redirects: {})",
+                    settings.follow_redirects.as_str(),
+                ),
+                serde_json::json!({ "settings": settings }),
             ),
             Action::InterceptSet(s) => (
                 format!(
@@ -3442,6 +3555,46 @@ impl Engine {
                 blocking(Box::new(move |e| {
                     e.reopen_replay_session(&a, &session)
                         .map(Outcome::ReplayReopened)
+                }))
+                .await
+            }
+            Action::ReplayCreate {
+                name,
+                source,
+                collection,
+            } => {
+                blocking(Box::new(move |e| {
+                    let name = name.as_deref();
+                    let (session, notes) = match source {
+                        ReplayCreateSource::Build(src) => (
+                            e.create_replay_session_in(&a, name, src, &collection)?,
+                            Vec::new(),
+                        ),
+                        ReplayCreateSource::Text(text) => {
+                            e.paste_replay_session(&a, name, &text, &collection)?
+                        }
+                    };
+                    Ok(Outcome::ReplaySaved {
+                        session: Box::new(session),
+                        notes,
+                    })
+                }))
+                .await
+            }
+            Action::ReplayUpdate { session, edit } => {
+                blocking(Box::new(move |e| {
+                    let s = e.update_replay_session(&a, &session, *edit)?;
+                    Ok(Outcome::ReplaySaved {
+                        session: Box::new(s),
+                        notes: Vec::new(),
+                    })
+                }))
+                .await
+            }
+            Action::ReplayDefaultsSet(settings) => {
+                blocking(Box::new(move |e| {
+                    e.set_replay_defaults(&a, &settings)
+                        .map(|s| Outcome::ReplayDefaults(Box::new(s)))
                 }))
                 .await
             }
