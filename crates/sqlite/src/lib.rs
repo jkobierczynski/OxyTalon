@@ -50,11 +50,28 @@ impl Cipher {
 
     /// The library's own defaults, said aloud: a later version of it may
     /// have others.
-    fn pragmas(self) -> &'static str {
+    fn settings(self) -> [(&'static str, &'static str); 2] {
         match self {
-            Self::ChaCha20 => "PRAGMA cipher='chacha20'; PRAGMA legacy=0;",
-            Self::Aegis => "PRAGMA cipher='aegis'; PRAGMA algorithm='aegis-256';",
+            Self::ChaCha20 => [("cipher", "chacha20"), ("legacy", "0")],
+            Self::Aegis => [("cipher", "aegis"), ("algorithm", "aegis-256")],
         }
+    }
+}
+
+fn raw(key: &[u8; 32]) -> String {
+    use std::fmt::Write;
+    let mut s = String::from("raw:");
+    for b in key {
+        let _ = write!(s, "{b:02x}");
+    }
+    s
+}
+
+/// rusqlite's error would have the statement, and so the key, in it.
+fn without_key(e: Error, what: &str) -> Error {
+    match e.sqlite_error().copied() {
+        Some(code) => Error::SqliteFailure(code, Some(what.into())),
+        None => Error::InvalidQuery,
     }
 }
 
@@ -63,17 +80,47 @@ impl Cipher {
 /// first read, as `NotADatabase`; what was changed in the file shows when it
 /// is read, as `DatabaseCorrupt`.
 pub fn encrypted(conn: &Connection, cipher: Cipher, key: &[u8; 32]) -> Result<()> {
+    let [a, b] = cipher
+        .settings()
+        .map(|(name, value)| format!("PRAGMA {name}='{value}';"));
+    conn.execute_batch(&format!("{a} {b} PRAGMA key='{}';", raw(key)))
+        .map_err(|e| without_key(e, "the key was not taken"))
+}
+
+/// Write everything that is in `conn` to a new database at `to`, encrypted
+/// with `key`, whether `conn` is to an encrypted one or not. Nothing of it
+/// is ever in `to` in the clear.
+pub fn copy_encrypted(
+    conn: &Connection,
+    to: &std::path::Path,
+    cipher: Cipher,
+    key: &[u8; 32],
+) -> Result<()> {
     use std::fmt::Write;
-    let mut sql = format!("{} PRAGMA key='raw:", cipher.pragmas());
-    for b in key {
-        let _ = write!(sql, "{b:02x}");
+    // Every byte of the path that could mean something in an address, its
+    // slashes too, is written as its number.
+    let mut uri = String::from("file:");
+    for b in to.as_os_str().as_encoded_bytes() {
+        match b {
+            b'a'..=b'z' | b'A'..=b'Z' | b'0'..=b'9' | b'.' | b'-' | b'_' => uri.push(*b as char),
+            _ => {
+                let _ = write!(uri, "%{b:02X}");
+            }
+        }
     }
-    sql.push_str("';");
-    // rusqlite's error would have the statement, and so the key, in it.
-    conn.execute_batch(&sql)
-        .map_err(|e| match e.sqlite_error().copied() {
-            Some(code) => Error::SqliteFailure(code, Some("the key was not taken".into())),
-            None => Error::InvalidQuery,
+    let [a, b] = cipher
+        .settings()
+        .map(|(name, value)| format!("{name}={value}"));
+    let _ = write!(uri, "?{a}&{b}&key={}", raw(key));
+    conn.execute("VACUUM INTO ?1", [uri])
+        .map(|_| ())
+        .map_err(|e| {
+            let why = match e.sqlite_error_code() {
+                Some(ErrorCode::DiskFull) => "there is not enough space for the copy",
+                Some(ErrorCode::DatabaseCorrupt) => "the database is damaged",
+                _ => "the copy could not be written",
+            };
+            without_key(e, why)
         })
 }
 
@@ -144,6 +191,51 @@ mod tests {
             }
             drop(c);
             assert_eq!(holds(dir.path(), WORDS.as_bytes()), [""; 0]);
+        }
+    }
+
+    #[test]
+    fn a_copy_is_encrypted_with_its_own_key_whatever_it_is_made_from() {
+        let sources = [None, Some(Cipher::ChaCha20), Some(Cipher::Aegis)];
+        for (from, to) in sources
+            .into_iter()
+            .flat_map(|f| Cipher::ALL.map(|t| (f, t)))
+        {
+            // A name that means something else in an address.
+            let dir = tempfile::tempdir().unwrap();
+            let sub = dir.path().join("a b%41#c&key=x\u{e9}");
+            std::fs::create_dir(&sub).unwrap();
+            let c = match from {
+                Some(f) => filled(&dir.path().join("x.db"), f, &[7; 32]),
+                None => {
+                    let c = Connection::open(dir.path().join("x.db")).unwrap();
+                    c.execute_batch("PRAGMA journal_mode=WAL; CREATE TABLE t (x TEXT);")
+                        .unwrap();
+                    for _ in 0..200 {
+                        c.execute("INSERT INTO t VALUES (?1)", [WORDS]).unwrap();
+                    }
+                    c
+                }
+            };
+            c.execute_batch("PRAGMA user_version=57;").unwrap();
+            let file = sub.join("y.db");
+            copy_encrypted(&c, &file, to, &[9; 32]).unwrap();
+            assert_eq!(holds(&sub, WORDS.as_bytes()), [""; 0], "{from:?} {to:?}");
+            assert_eq!(holds(&sub, b"SQLite format 3"), [""; 0]);
+            assert_eq!(count(&file, Some((to, &[9; 32]))).unwrap(), 200);
+            assert!(count(&file, Some((to, &[7; 32]))).is_err());
+            assert!(count(&file, None).is_err());
+            let y = Connection::open(&file).unwrap();
+            encrypted(&y, to, &[9; 32]).unwrap();
+            let v: i64 = y
+                .query_row("PRAGMA user_version", [], |r| r.get(0))
+                .unwrap();
+            assert_eq!(v, 57);
+            // The one it was made from still works, and a file that is there
+            // is not written over.
+            c.execute("INSERT INTO t VALUES ('more')", []).unwrap();
+            let e = copy_encrypted(&c, &file, to, &[9; 32]).unwrap_err();
+            assert!(!format!("{e} {e:?}").contains("0909"), "{e:?}");
         }
     }
 
