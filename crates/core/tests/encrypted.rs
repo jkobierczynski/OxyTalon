@@ -699,3 +699,111 @@ fn what_an_extension_keeps_is_encrypted_too() {
         assert!(!has(&bytes, "hello from wasm"), "{path:?}");
     }
 }
+
+/// Whoever keeps the key is gone with the computer, and the recovery key
+/// opens the project on another one.
+#[test]
+fn a_recovery_key_opens_it_where_its_key_is_not() {
+    let lab = Lab::new();
+    let e = lab.opened();
+    fill(&e);
+    let k = e.key_status();
+    assert!(!k.recovery_key && k.advice.is_some(), "{k:?}");
+    let bot = Origin::Agent("bot".into());
+    let no = e.new_recovery_key(&bot, false).unwrap_err();
+    assert_eq!(no.code, ErrorCode::PermissionDenied);
+
+    let first = e.new_recovery_key(&me(), false).unwrap();
+    let k = e.key_status();
+    assert!(k.recovery_key && k.advice.is_none(), "{k:?}");
+    // It is not lost by asking twice.
+    let no = e.new_recovery_key(&me(), false).unwrap_err();
+    assert_eq!(no.code, ErrorCode::Conflict);
+    let log = serde_json::to_string(&e.audit(50).unwrap()).unwrap();
+    assert!(log.contains("secrets.recovery_key"));
+    assert!(!log.contains(&first) && !log.contains(&first.replace('-', "")));
+    let key = e.new_recovery_key(&me(), true).unwrap();
+    assert_ne!(first, key);
+    closed(e);
+    for (path, bytes) in files(&lab.project()) {
+        for k in [&first, &key] {
+            assert!(
+                !has(&bytes, k) && !has(&bytes, &k.replace('-', "")),
+                "{path:?}"
+            );
+        }
+    }
+    // Where its key is, nothing changes.
+    closed(lab.opened());
+
+    std::fs::remove_file(lab.file()).unwrap();
+    let no = lab.refused(KeyPlace::File(lab.file()));
+    assert!(no.message.contains("recovery key"), "{no}");
+    let locked = lab.locked();
+    assert!(locked.status().needs_passphrase);
+    let mut wrong = key.clone();
+    let last = if wrong.ends_with('7') { "8" } else { "7" };
+    wrong.replace_range(wrong.len() - 1.., last);
+    for w in [PASS, &first, &wrong, ""] {
+        let no = locked.open(&me(), Some(w)).err().unwrap();
+        assert_eq!(no.code, ErrorCode::PermissionDenied, "{w}");
+    }
+    assert!(locked.open(&bot, Some(&key)).is_err());
+    let e = locked.open(&me(), Some(&key.to_lowercase())).unwrap();
+    drop(locked);
+    all_there(&e);
+    assert!(!lab.file().exists(), "no key file was made for it");
+    let k = e.key_status();
+    assert!(k.problem.unwrap().contains("secrets key"));
+
+    // This computer keeps it from now on, and the recovery key stays.
+    let k = e.move_secret_key(&me(), &to(KEY_FILE)).unwrap();
+    assert!(k.recovery_key && k.problem.is_none(), "{k:?}");
+    closed(e);
+    let e = lab.opened();
+    all_there(&e);
+    closed(e);
+    std::fs::remove_file(lab.file()).unwrap();
+    closed(lab.locked().open(&me(), Some(&key)).unwrap());
+}
+
+#[test]
+fn a_recovery_key_stands_beside_a_passphrase_and_ends_with_the_key() {
+    let lab = Lab::new();
+    let e = lab.opened();
+    fill(&e);
+    let key = e.new_recovery_key(&me(), false).unwrap();
+    e.move_secret_key(&me(), &under(PASS)).unwrap();
+    closed(e);
+    for p in [PASS, &key] {
+        let e = lab.locked().open(&me(), Some(p)).unwrap();
+        all_there(&e);
+        closed(e);
+    }
+    let asks = needs(&lab.project(), lab.in_chain()).unwrap();
+    assert!(asks.passphrase && asks.recovery_key, "{asks:?}");
+    let old = std::fs::read(lab.project().join("project.db")).unwrap();
+    let req = EncryptReq {
+        again: true,
+        current: Some(key.clone()),
+        holder: Some(PASSPHRASE.into()),
+        passphrase: Some(OTHER.into()),
+        ..Default::default()
+    };
+    let done = lab.encrypt(&req).unwrap();
+    assert!(done.recovery_key_ended && !done.keys.recovery_key);
+    assert!(lab.locked().open(&me(), Some(&key)).is_err());
+    // Nor with the old readable half, which still has it.
+    let stub = lab.project().join("project.db");
+    let new = std::fs::read(&stub).unwrap();
+    std::fs::write(&stub, old).unwrap();
+    assert!(lab.locked().open(&me(), Some(&key)).is_err());
+    std::fs::write(&stub, new).unwrap();
+    closed(lab.locked().open(&me(), Some(OTHER)).unwrap());
+
+    let plain = Lab::plain();
+    let e = plain.opened();
+    assert!(e.key_status().advice.is_none());
+    let no = e.new_recovery_key(&me(), false).unwrap_err();
+    assert!(no.message.contains("oxytalon encrypt"), "{no}");
+}

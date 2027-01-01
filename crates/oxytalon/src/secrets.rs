@@ -49,8 +49,22 @@ pub(crate) enum SecretsCmd {
         holder: Option<String>,
     },
     /// Get the key: give the passphrase it is kept under, or let the keychain
-    /// ask its question, which appears on the daemon's host.
-    Unlock,
+    /// ask its question, which appears on the daemon's host. An encrypted
+    /// project takes its recovery key in the place of a passphrase.
+    Unlock {
+        /// Ask for the recovery key, also where a keychain could be asked.
+        #[arg(long)]
+        recovery_key: bool,
+    },
+    /// Make a recovery key for an encrypted project: it opens the project on
+    /// any computer when whoever keeps its key is gone. It is shown this once
+    /// and stored nowhere, so write it down and keep it apart from the
+    /// project.
+    RecoveryKey {
+        /// The project has one: end it and make another.
+        #[arg(long)]
+        replace: bool,
+    },
     /// A new key, kept where it is now, and every stored secret encrypted
     /// with it. For when somebody may have had the old one.
     RotateKey,
@@ -84,6 +98,8 @@ fn key_of(v: &Value) -> pb::KeyStatus {
         needs_passphrase: v["needs_passphrase"] == true,
         encrypted: v["encrypted"] == true,
         cipher: text(v, "cipher").into(),
+        recovery_key: v["recovery_key"] == true,
+        advice: text(v, "advice").into(),
     }
 }
 
@@ -104,10 +120,10 @@ pub(crate) fn key_line(k: &pb::KeyStatus) -> String {
         // An older daemon.
         _ => return "unknown".into(),
     };
-    if k.problem.is_empty() {
-        state
-    } else {
-        format!("{state}\n            {}", k.problem)
+    // What is wrong goes before what could be better.
+    match (k.problem.as_str(), k.advice.as_str()) {
+        ("", "") => state,
+        ("", more) | (more, _) => format!("{state}\n            {more}"),
     }
 }
 
@@ -121,8 +137,8 @@ pub(crate) fn new_key_note(key: &Value) -> String {
     let note = text(key, "note");
     format!(
         "\nThe project is encrypted ({}). Its key is {}.\n\
-         Without that key nobody can open the project, and there is no other way in: keep a\n\
-         backup of the key apart from the project.{}{note}",
+         Without that key nobody can open the project. Make a recovery key, the only other way\n\
+         in, with `oxytalon secrets recovery-key`, and keep it apart from the project.{}{note}",
         text(key, "cipher"),
         key_place(text(key, "holder"), text(key, "place")),
         if note.is_empty() { "" } else { "\n" },
@@ -175,6 +191,15 @@ fn human_forgotten(v: &Value) -> String {
         lines.push("nothing to forget".into());
     }
     lines.join("\n")
+}
+
+/// How a person is asked for what opens the project.
+pub(crate) fn ask_for(recovery_only: bool, k: &pb::KeyStatus) -> &'static str {
+    match (k.holder == "passphrase" && !recovery_only, k.recovery_key) {
+        (true, true) => "Passphrase of this project, or its recovery key: ",
+        (true, false) => "Passphrase of this project: ",
+        (false, _) => "Recovery key of this project: ",
+    }
 }
 
 /// Answer the passphrase lock before asking for another passphrase, so that
@@ -262,11 +287,12 @@ pub(crate) async fn secrets(cmd: SecretsCmd, c: &mut Client, out: &Output) -> Re
                 )
             });
         }
-        SecretsCmd::Unlock => {
+        SecretsCmd::Unlock { recovery_key } => {
             let s = c.status(pb::StatusRequest {}).await.map_err(st)?;
-            let passphrase = if s.into_inner().keys.is_some_and(|k| k.needs_passphrase) {
+            let k = s.into_inner().keys.unwrap_or_default();
+            let passphrase = if recovery_key || k.needs_passphrase {
                 lock_first(c).await?;
-                Some(crate::lock::given("Passphrase of this project: ")?)
+                Some(crate::lock::given(ask_for(recovery_key, &k))?)
             } else {
                 None
             };
@@ -278,6 +304,27 @@ pub(crate) async fn secrets(cmd: SecretsCmd, c: &mut Client, out: &Output) -> Re
                 .map_err(st)?;
             let v = parse(&r.into_inner().json)?;
             out.ok(&v, || key_line(&key_of(&v)));
+        }
+        SecretsCmd::RecoveryKey { replace } => {
+            let r = c
+                .new_recovery_key(pb::SecretsJsonRequest {
+                    json: json!({ "replace": replace }).to_string(),
+                })
+                .await
+                .map_err(st)?;
+            let v = parse(&r.into_inner().json)?;
+            out.ok(&v, || {
+                let old = match replace {
+                    true => "\nThe one before no longer opens this project. It still opens copies made earlier.",
+                    false => "",
+                };
+                format!(
+                    "Recovery key:\n\n    {}\n\n\
+                     It opens this project on any computer, and is not shown again. Write it down and\n\
+                     keep it apart from the project: whoever has both can read everything.{old}",
+                    text(&v, "recovery_key")
+                )
+            });
         }
         SecretsCmd::RotateKey => {
             let r = c

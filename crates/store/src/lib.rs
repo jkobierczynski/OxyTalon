@@ -337,7 +337,7 @@ impl Store {
         let cipher = access.cipher();
         let store = Self::create_db(dir, Some(access))?;
         // Last: a directory without this file is no project.
-        access::write_stub(dir, cipher, key)?;
+        access::write_stub(dir, cipher, std::slice::from_ref(key))?;
         Ok(store)
     }
 

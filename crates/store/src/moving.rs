@@ -398,7 +398,7 @@ impl Moved {
             .map(Access::cipher)
             .expect("the copy is encrypted");
         close(store)?;
-        access::write_stub(&work, cipher, key)?;
+        access::write_stub(&work, cipher, std::slice::from_ref(key))?;
         let blobs = work.join(BLOB_DIR);
         for d in std::fs::read_dir(&blobs).map_err(|e| io("read", &blobs, &e))? {
             sync_dir(&d.map_err(|e| io("read", &blobs, &e))?.path())?;

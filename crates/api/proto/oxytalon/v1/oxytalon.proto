@@ -562,6 +562,11 @@ service OxyTalon {
   // {}: a new key where it is now, and every secret encrypted with it.
   // Person-only, audited. Replies {"secrets": n, "damaged": [id], "key"}.
   rpc RotateSecretKey(SecretsJsonRequest) returns (OrganizerJsonReply);
+  // Make a recovery key for an encrypted project, which opens it on any
+  // computer. The reply is the only time that it is shown. A project that has
+  // one is refused without `replace`, which ends the old one. For people only.
+  // Request {"replace": bool}; reply {"recovery_key": "...", "key": KeyStatus}.
+  rpc NewRecoveryKey(SecretsJsonRequest) returns (OrganizerJsonReply);
 
   // Pipes: saved external command-line tools a message or a selection is
   // run through, like Burp's Piper. {"allowed": bool, "tools": [...]}.
@@ -3229,6 +3234,11 @@ message KeyStatus {
   // What its database is encrypted with (`chacha20-poly1305`, `aegis-256`);
   // empty when the project is not encrypted.
   string cipher = 8;
+  // An encrypted project has a recovery key.
+  bool recovery_key = 9;
+  // What a person should still do so that the project can be opened when this
+  // computer is gone; empty when nothing.
+  string advice = 10;
 }
 
 message LockStatusRequest {

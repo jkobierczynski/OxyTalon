@@ -15,7 +15,7 @@ use oxytalon_model::{Error, ErrorCode, Origin};
 use oxytalon_net::Resolver;
 use oxytalon_store::{Store, access, moving};
 
-use crate::keys::{KeyPlace, KeyStatus, ProjectVault};
+use crate::keys::{KeyPlace, KeyStatus, PASSPHRASE, ProjectVault};
 use crate::{Engine, SystemScopeSource, data_key, lock_project, tighten_project};
 
 /// Take the lock of `project`, and finish or undo a move to encrypted files
@@ -118,9 +118,9 @@ impl Locked {
     /// The answer to everything but unlocking.
     pub fn refusal(&self) -> Error {
         let s = self.status();
-        let how = match (s.needs_passphrase, s.problem) {
-            (false, Some(why)) => format!(" ({why})"),
-            _ => " and its passphrase".into(),
+        let how = match (s.needs_passphrase, s.holder == PASSPHRASE, s.problem) {
+            (true, true, _) | (_, _, None) => " and its passphrase".into(),
+            (_, _, Some(why)) => format!(" ({why})"),
         };
         Error::new(
             ErrorCode::Conflict,

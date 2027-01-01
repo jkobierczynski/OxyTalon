@@ -333,6 +333,8 @@ fn key_status_to_pb(k: oxytalon_core::keys::KeyStatus) -> pb::KeyStatus {
         needs_passphrase: k.needs_passphrase,
         encrypted: k.encrypted,
         cipher: k.cipher.unwrap_or_default().into(),
+        recovery_key: k.recovery_key,
+        advice: k.advice.unwrap_or_default().into(),
     }
 }
 
@@ -4458,6 +4460,27 @@ impl OxyTalon for Service {
         let actor = self.actor(&req);
         Ok(json_reply(
             &blocking(&self.engine, move |e| e.rotate_secret_key(&actor)).await?,
+        ))
+    }
+
+    async fn new_recovery_key(
+        &self,
+        req: Request<pb::SecretsJsonRequest>,
+    ) -> Result<Response<pb::OrganizerJsonReply>, Status> {
+        #[derive(serde::Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct Req {
+            #[serde(default)]
+            replace: bool,
+        }
+        let actor = self.actor(&req);
+        let r: Req = from_json(&req.into_inner().json, "recovery key")?;
+        Ok(json_reply(
+            &blocking(&self.engine, move |e| {
+                let key = e.new_recovery_key(&actor, r.replace)?;
+                Ok(serde_json::json!({ "recovery_key": key, "key": e.key_status() }))
+            })
+            .await?,
         ))
     }
 

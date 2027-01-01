@@ -223,3 +223,32 @@ fn a_cipher_is_only_for_a_project_that_is_encrypted() {
         assert!(!lab.project().join("project.db").exists());
     }
 }
+
+#[test]
+fn a_recovery_key_opens_it_when_the_key_file_is_gone() {
+    let lab = Lab::new();
+    lab.ok(&["init", "--encrypt"]);
+    lab.ok(&["notes", "add", "a planted title"]);
+    let keys = lab.ok(&["status"])["keys"].clone();
+    assert!(keys["advice"].as_str().unwrap().contains("recovery-key"));
+    let made = lab.ok(&["secrets", "recovery-key"]);
+    let key = made["recovery_key"].as_str().unwrap();
+    let keys = lab.ok(&["status"])["keys"].clone();
+    assert_eq!(keys["recovery_key"], true, "{keys}");
+    assert_eq!(keys["advice"], "", "{keys}");
+    lab.ok(&["stop"]);
+
+    std::fs::remove_file(lab.key()).unwrap();
+    assert_eq!(lab.ok(&["status"])["keys"]["needs_passphrase"], true);
+    let (code, text) = lab.run(&["notes", "list"]);
+    assert!(code != 0 && text.contains("recovery key"), "{text}");
+    let unlock = ["secrets", "unlock", "--recovery-key"];
+    assert_ne!(typed(&lab, &unlock, &[PASS]).0, 0);
+    let (code, text) = typed(&lab, &unlock, &[key]);
+    assert_eq!(code, 0, "{text}");
+    let notes = lab.ok(&["notes", "list"]).to_string();
+    assert!(notes.contains("a planted title"), "{notes}");
+    lab.ok(&["secrets", "key", "key-file"]);
+    lab.ok(&["stop"]);
+    lab.ok(&["notes", "list"]);
+}

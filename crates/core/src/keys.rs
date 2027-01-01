@@ -52,6 +52,7 @@ use crate::Engine;
 use crate::data_key::derive;
 use crate::keychain::{self, Keychain, Refused};
 use crate::lock::{MAX_ROUNDS, ROUNDS, check_passphrase};
+use crate::recovery::RecoveryKey;
 
 /// Names another key file, and has new projects use it. Its value is a path,
 /// never a key.
@@ -64,6 +65,9 @@ pub const KEY_FILE: &str = "key-file";
 pub const KEYCHAIN: &str = "keychain";
 /// A passphrase as the holder of one project's key.
 pub const PASSPHRASE: &str = "passphrase";
+/// The recovery key as a second holder of an encrypted project's key. It
+/// stands beside the one that people choose and is never that one.
+pub const RECOVERY: &str = "recovery";
 /// The holder of the secrets' key in an encrypted project: the project's own
 /// key, which the holder that is shown to people keeps.
 const PROJECT: &str = "project";
@@ -86,6 +90,8 @@ const ASK_AGAIN: Duration = Duration::from_secs(10);
 const LOOK_AGAIN: Duration = Duration::from_secs(300);
 /// What helps when a key is gone for good.
 const ONLY_WAY: &str = "without it nobody can open this project";
+const NO_RECOVERY: &str = "this project has no recovery key: without its key nobody can open it, and a copy of it does not open on another computer. Make one with `oxytalon secrets recovery-key`";
+const RECOVERED: &str = "the project was opened with its recovery key, and this computer does not keep its key. So that it does: `oxytalon secrets key key-file` (or keychain, or passphrase)";
 const FORGET: &str = "or forget them with `oxytalon secrets forget --all` and set them again";
 
 fn is_known(holder: &str) -> bool {
@@ -159,7 +165,7 @@ pub fn default_file() -> Option<PathBuf> {
     Some(crate::defaults::user_dir()?.join(FILE_NAME))
 }
 
-fn random<const N: usize>() -> Result<[u8; N], Error> {
+pub(crate) fn random<const N: usize>() -> Result<[u8; N], Error> {
     let mut b = [0; N];
     SystemRandom::new()
         .fill(&mut b)
@@ -575,6 +581,13 @@ pub struct KeyStatus {
     /// What its database is encrypted with; its recorded bodies and its
     /// secrets are AES-256-GCM.
     pub cipher: Option<&'static str>,
+    /// There is a recovery key, which opens an encrypted project when its
+    /// holder does not.
+    pub recovery_key: bool,
+    /// What a person should still do, so that the project can be opened when
+    /// this computer is gone. A passphrase is in somebody's head, so a
+    /// project under one needs nothing.
+    pub advice: Option<&'static str>,
 }
 
 /// Where keys are kept: the account's own places, or for tests others, so
@@ -660,6 +673,8 @@ struct State {
     project: Option<Held>,
     /// The project is encrypted, whether or not its key is there.
     encrypted: bool,
+    /// It has a recovery key.
+    recovery: bool,
     cipher: Cipher,
     file: Option<PathBuf>,
     chain: Arc<dyn Keychain>,
@@ -699,6 +714,7 @@ impl ProjectVault {
             state: Mutex::new(State {
                 project: None,
                 encrypted: false,
+                recovery: false,
                 cipher: Cipher::default(),
                 file: default_file(),
                 chain: keychain::system(keychain::ENTRY),
@@ -738,7 +754,8 @@ impl ProjectVault {
 
     /// The key of an encrypted project out of what is beside its data. With
     /// `ask`, a person waits for it: the keychain may ask them. A key under
-    /// a passphrase takes the one given. Without the key the vault is
+    /// a passphrase takes the one given, and the recovery key passes for
+    /// either. Without the key the vault is
     /// locked, and its status says what would help.
     pub fn take_data_key(
         &self,
@@ -746,14 +763,27 @@ impl ProjectVault {
         ask: bool,
         passphrase: Option<&str>,
     ) -> Result<[u8; KEY_LEN], Error> {
+        let row = |holder| sealed.keys.iter().find(|r| r.holder == holder);
+        let (under, recovery) = (row(PASSPHRASE), row(RECOVERY));
         {
             let mut s = self.state();
             s.encrypted = true;
             s.cipher = sealed.cipher;
+            s.recovery = recovery.is_some();
         }
-        let under = sealed.keys.iter().find(|r| r.holder == PASSPHRASE);
-        let found = match (under, passphrase) {
-            (Some(row), Some(p)) => Ok(self.try_passphrase(row, p, data_place, "project")?),
+        let with = recovery.zip(passphrase).and_then(|(row, p)| {
+            let with = RecoveryKey::parse(p)?.with();
+            Held::unwrap(with, row, data_place)
+        });
+        let found = match (with, under, passphrase) {
+            (Some(held), _, _) => Ok(held),
+            (None, Some(row), Some(p)) => Ok(self.try_passphrase(row, p, data_place, "project")?),
+            (None, None, Some(_)) if recovery.is_some() => {
+                return Err(Error::new(
+                    ErrorCode::PermissionDenied,
+                    "that is not the recovery key of this project, or it has a typing mistake",
+                ));
+            }
             _ => self.find_data_key(&sealed.keys, ask),
         };
         let mut s = self.state();
@@ -775,6 +805,12 @@ impl ProjectVault {
                     s.holder = Some(PASSPHRASE.into());
                 }
                 s.locked = Some(t.why);
+                if s.recovery {
+                    let why = s.locked.get_or_insert_default();
+                    why.push_str(
+                        ". The recovery key opens the project too: `oxytalon secrets unlock --recovery-key`",
+                    );
+                }
                 Err(Error::new(ErrorCode::Conflict, why))
             }
         }
@@ -836,6 +872,23 @@ impl ProjectVault {
         s.gone = None;
     }
 
+    /// A new recovery key for a project with the keys `rows`, and the rows
+    /// that it has from then on.
+    fn new_recovery_key(&self, rows: Vec<KeyRow>) -> Result<(RecoveryKey, Vec<KeyRow>), Error> {
+        let Some(key) = self.state().project.as_ref().map(|h| h.key) else {
+            return Err(Error::new(
+                ErrorCode::Conflict,
+                "only an encrypted project can have a recovery key. Encrypt this one first: `oxytalon stop`, then `oxytalon encrypt`",
+            ));
+        };
+        let recovery = RecoveryKey::new()?;
+        let row = Keeps::account(RECOVERY, recovery.with()).wrap(&key, data_place)?;
+        let mut rows = rows;
+        rows.retain(|r| r.holder != RECOVERY);
+        rows.push(row);
+        Ok((recovery, rows))
+    }
+
     /// `holder` with its key, `passphrase` being a new one.
     pub fn keeps(&self, holder: &str, passphrase: Option<&str>, ask: bool) -> Result<Keeps, Error> {
         check_holder(holder, passphrase)?;
@@ -848,9 +901,11 @@ impl ProjectVault {
         }
     }
 
-    /// Who keeps the key of this project now.
+    /// Who keeps the key of this project now; nobody, when it was opened with
+    /// the recovery key.
     pub fn keeps_now(&self) -> Option<Keeps> {
-        self.state().kept().map(|h| Keeps {
+        let s = self.state();
+        s.kept().filter(|h| h.holder != RECOVERY).map(|h| Keeps {
             holder: h.holder.clone(),
             key_ref: h.key_ref.clone(),
             with: h.with,
@@ -1253,13 +1308,16 @@ impl ProjectVault {
                 KEY_FILE => s.file.as_ref().map(|f| f.display().to_string()),
                 _ => None,
             };
-            let problem = s.locked.clone().or(plain).or(s.gone.clone());
+            let recovered = (holder == RECOVERY).then(|| RECOVERED.to_string());
+            let problem = s.locked.clone().or(plain).or(s.gone.clone()).or(recovered);
             let status = KeyStatus {
                 state,
                 can_ask: s.can_ask && problem.is_some(),
                 needs_passphrase: s.needs_passphrase(),
                 encrypted: s.encrypted,
                 cipher: s.encrypted.then(|| s.cipher.name()),
+                recovery_key: s.recovery,
+                advice: (s.encrypted && !s.recovery && holder != PASSPHRASE).then_some(NO_RECOVERY),
                 holder,
                 place,
                 problem,
@@ -1375,8 +1433,17 @@ impl State {
     }
 
     fn needs_passphrase(&self) -> bool {
-        self.locked.is_some() && self.holder.as_deref() == Some(PASSPHRASE)
+        // The recovery key goes where the passphrase does. Before it is asked
+        // for, a keychain that only wants an answer may give the key.
+        let under = self.holder.as_deref() == Some(PASSPHRASE);
+        self.locked.is_some() && (under || self.recovery && !self.can_ask)
     }
+}
+
+/// The key of an encrypted project as each of its holders has it.
+fn data_rows(store: &Store) -> Result<Vec<KeyRow>, Error> {
+    let sealed = oxytalon_store::access::sealed(store.dir())?;
+    Ok(sealed.map(|s| s.keys).unwrap_or_default())
 }
 
 /// Whether something an older version stored is not encrypted yet.
@@ -1569,7 +1636,10 @@ impl Engine {
             return Err(Error::internal("an encrypted project without its key"));
         };
         let row = keeps.wrap(&key, data_place)?;
-        write_stub(store.dir(), cipher, &row)?;
+        let mut rows = data_rows(&store)?;
+        rows.retain(|r| r.holder == RECOVERY);
+        rows.insert(0, row.clone());
+        write_stub(store.dir(), cipher, &rows)?;
         self.keys.hold_data_key(key, &row, keeps.with);
         drop(store);
         self.store().append_audit(
@@ -1579,6 +1649,36 @@ impl Engine {
             "ok",
         )?;
         Ok(self.key_status())
+    }
+
+    /// Make a recovery key for an encrypted project and give it, this once
+    /// (person-only). One that it has already is ended by `replace` only.
+    pub fn new_recovery_key(&self, actor: &Origin, replace: bool) -> Result<String, Error> {
+        crate::agent::human_only(actor, "make a recovery key")?;
+        let store = self.store();
+        let rows = match self.keys.is_encrypted() {
+            true => data_rows(&store)?,
+            false => Vec::new(),
+        };
+        let had = rows.iter().any(|r| r.holder == RECOVERY);
+        if had && !replace {
+            return Err(Error::new(
+                ErrorCode::Conflict,
+                "this project has a recovery key, which cannot be shown again. Another one ends it: `oxytalon secrets recovery-key --replace`",
+            ));
+        }
+        let (key, rows) = self.keys.new_recovery_key(rows)?;
+        // Before it is made: an entry too many is better than a key nobody
+        // hears of.
+        store.append_audit(
+            actor,
+            "secrets.recovery_key",
+            &serde_json::json!({ "replaced": had }),
+            "ok",
+        )?;
+        write_stub(store.dir(), self.keys.cipher(), &rows)?;
+        self.keys.state().recovery = true;
+        Ok(key.text())
     }
 
     /// Give the project a new key and encrypt every secret with it, with the

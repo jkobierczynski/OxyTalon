@@ -82,6 +82,9 @@ pub(crate) async fn encrypt(args: EncryptArgs, project: &Path, out: &Output) -> 
     let owner = Owner::show(&me, lock_file.as_deref(), given.as_deref())?;
     let asks = needs(project, KeyPlace::default())?;
     let current = match asks.passphrase {
+        true if asks.recovery_key => Some(lock::given(
+            "Passphrase the project has now, or its recovery key: ",
+        )?),
         true => Some(lock::given("Passphrase the project has now: ")?),
         false => None,
     };
@@ -109,6 +112,7 @@ pub(crate) async fn encrypt(args: EncryptArgs, project: &Path, out: &Output) -> 
         "project": project,
         "key": done.keys,
         "damaged": done.damaged,
+        "recovery_key_ended": done.recovery_key_ended,
     });
     let slow = Cipher::ALL
         .into_iter()
@@ -118,6 +122,9 @@ pub(crate) async fn encrypt(args: EncryptArgs, project: &Path, out: &Output) -> 
     }
     out.ok(&data, || {
         let mut text = secrets::new_key_note(&data["key"]).trim_start().to_string();
+        if done.recovery_key_ended {
+            text += "\nThe recovery key it had does not open it any more: make a new one.";
+        }
         for name in &done.damaged {
             text += &format!("\nleft out, since it was damaged: {name}");
         }

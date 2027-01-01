@@ -364,6 +364,7 @@ pub(crate) const LEAD: &[&str] = &[
     "OpenSecretKey",
     "MoveSecretKey",
     "RotateSecretKey",
+    "NewRecoveryKey",
     "SetPipes",
     "RunPipe",
     "ConsoleList",

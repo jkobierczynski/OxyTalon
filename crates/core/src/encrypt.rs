@@ -38,6 +38,8 @@ pub struct Encrypted {
     pub keys: KeyStatus,
     /// Recorded bodies that were damaged and are left out.
     pub damaged: Vec<String>,
+    /// It had a recovery key, which does not open what there is now.
+    pub recovery_key_ended: bool,
 }
 
 /// What a person has to be asked before [`encrypt_project`] can start.
@@ -46,6 +48,8 @@ pub struct Needs {
     pub encrypted: bool,
     /// The passphrase it is under now.
     pub passphrase: bool,
+    /// Its recovery key does as well.
+    pub recovery_key: bool,
 }
 
 fn conflict(m: impl Into<String>) -> Error {
@@ -64,9 +68,11 @@ pub fn needs(project: &Path, place: KeyPlace) -> Result<Needs, Error> {
         // Said again, and better, when it is opened in earnest.
         Err(_) => {}
     }
+    let keys = vault.status();
     Ok(Needs {
         encrypted,
-        passphrase: vault.status().needs_passphrase,
+        passphrase: keys.needs_passphrase,
+        recovery_key: keys.recovery_key,
     })
 }
 
@@ -146,5 +152,6 @@ pub fn encrypt_project(
     Ok(Encrypted {
         keys: now.status(),
         damaged,
+        recovery_key_ended: before.recovery_key,
     })
 }

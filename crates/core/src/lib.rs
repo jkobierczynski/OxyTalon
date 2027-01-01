@@ -99,6 +99,7 @@ pub mod presets;
 mod profile_sends;
 pub mod proxy;
 pub mod pwnfox;
+mod recovery;
 pub mod reflections;
 pub mod replay;
 pub mod reproduce;

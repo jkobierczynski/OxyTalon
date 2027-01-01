@@ -218,9 +218,9 @@ fn is_stub(file: &Path) -> Result<bool, Error> {
     Ok(head.get(APPLICATION_ID_AT..APPLICATION_ID_AT + 4) == Some(&APPLICATION_ID.to_be_bytes()))
 }
 
-/// Write the readable half of a project that is encrypted with the key in
-/// `key`. What was there is replaced as a whole, or not at all.
-pub fn write_stub(dir: &Path, cipher: Cipher, key: &KeyRow) -> Result<(), Error> {
+/// Write the readable half of a project that is encrypted with the key that
+/// each of `keys` has wrapped. What was there is replaced as a whole, or not at all.
+pub fn write_stub(dir: &Path, cipher: Cipher, keys: &[KeyRow]) -> Result<(), Error> {
     let fail = |e: std::io::Error| Error::internal(format!("cannot write {DB_FILE}: {e}"));
     // Owner-only like every file `tempfile` makes, and removed on an error.
     let tmp = tempfile::Builder::new()
@@ -249,10 +249,13 @@ pub fn write_stub(dir: &Path, cipher: Cipher, key: &KeyRow) -> Result<(), Error>
                 cipher.name()
             ],
         )?;
-        conn.execute(
-            "INSERT INTO data_keys VALUES (?1, ?2, ?3, ?4)",
-            params![key.holder, key.key_ref, key.wrapped, now_ms()],
-        )
+        for key in keys {
+            conn.execute(
+                "INSERT INTO data_keys VALUES (?1, ?2, ?3, ?4)",
+                params![key.holder, key.key_ref, key.wrapped, now_ms()],
+            )?;
+        }
+        Ok(())
     })
     .map_err(db_err)?;
     conn.close().map_err(|(_, e)| db_err(e))?;
