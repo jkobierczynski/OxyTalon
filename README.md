@@ -206,15 +206,13 @@ Keep `oxytalon` and the desktop app together: the app starts the daemon with the
 <details>
 <summary><b>Verifying the download, first launch on macOS and Windows, releases</b></summary>
 
-**Verify** the download before you run it:
+**Verify** the download before you run it. This proves that this repository's release workflow built the file from the source of that version, on any system (with the [GitHub CLI](https://cli.github.com), signed in):
 
 ```
-sha256sum -c SHA256SUMS --ignore-missing        # Linux
-shasum -a 256 -c SHA256SUMS --ignore-missing    # macOS
-(Get-FileHash .\oxytalon-VERSION-windows-x86_64.zip).Hash   # Windows: compare with the line in SHA256SUMS
+gh attestation verify oxytalon-VERSION-windows-x86_64.zip --repo jkobierczynski/OxyTalon --signer-workflow jkobierczynski/OxyTalon/.github/workflows/release.yml --source-ref refs/tags/vVERSION
 ```
 
-Every file also has a build provenance attestation: proof that it was built by this repository's release workflow from the tagged commit. Check it with the GitHub CLI: `gh attestation verify oxytalon-VERSION-linux-x86_64.tar.gz --repo jkobierczynski/OxyTalon`. Each release from 1.0.0 on also has an SBOM per archive (`.cdx.json`, CycloneDX) and a `BUILDINFO.json` to [reproduce the build](docs/RELEASES.md#reproduce-a-build). [docs/RELEASES.md](docs/RELEASES.md) has the full check.
+`SHA256SUMS` shows that a download is complete (`sha256sum -c SHA256SUMS --ignore-missing`, on macOS `shasum -a 256 -c`). [Check a download](docs/RELEASES.md#check-a-download) has every check step by step: Windows, code signatures, and a whole release at once. Each release from 1.0.0 on also has an SBOM per archive (`.cdx.json`, CycloneDX) and a `BUILDINFO.json` to [reproduce the build](docs/RELEASES.md#reproduce-a-build).
 
 `README.txt` in the archive says whether its programs are code-signed. Where they are not, the first launch asks:
 

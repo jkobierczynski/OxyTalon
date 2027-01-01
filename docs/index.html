@@ -211,10 +211,16 @@ curl -s http://192.168.56.101/dvwa/login.php | grep -o '&lt;title&gt;.*'</pre>
 <tr><td>macOS Apple silicon / Intel</td><td><code>oxytalon-VERSION-macos-aarch64.tar.gz</code> / <code>-x86_64</code></td><td><code>oxytalon</code>, <code>OxyTalon.app</code> (macOS 11+)</td></tr>
 <tr><td>Windows x86_64</td><td><code>oxytalon-VERSION-windows-x86_64.zip</code></td><td><code>oxytalon.exe</code>, <code>oxytalon-desktop.exe</code></td></tr>
 </table>
-<pre>sha256sum -c SHA256SUMS --ignore-missing        <span class="c"># Linux (macOS: shasum -a 256 -c ...)</span>
-gh attestation verify oxytalon-VERSION-linux-x86_64.tar.gz --repo jkobierczynski/OxyTalon   <span class="c"># optional: build provenance</span>
-tar -xzf oxytalon-VERSION-linux-x86_64.tar.gz &amp;&amp; cd oxytalon-VERSION-linux-x86_64
+<pre>tar -xzf oxytalon-VERSION-linux-x86_64.tar.gz &amp;&amp; cd oxytalon-VERSION-linux-x86_64
 ./oxytalon --version</pre>
+<h4 id="verify">Check the download first</h4>
+<table>
+<tr><th>Question</th><th>Check</th></tr>
+<tr><td>Did this project build it, from the published source?</td><td>With the <a href="https://cli.github.com">GitHub CLI</a>, signed in with <code>gh auth login</code>, on any system and on one line:<br><code>gh attestation verify FILE --repo jkobierczynski/OxyTalon --signer-workflow jkobierczynski/OxyTalon/.github/workflows/release.yml --source-ref refs/tags/vVERSION</code></td></tr>
+<tr><td>Did it arrive whole?</td><td>Linux: <code>sha256sum -c SHA256SUMS --ignore-missing</code><br>macOS: <code>shasum -a 256 -c SHA256SUMS --ignore-missing</code><br>Windows (PowerShell): <code>(Get-FileHash FILE).Hash</code>, and compare it with the line in <code>SHA256SUMS</code></td></tr>
+<tr><td>Who signed the programs?</td><td>Windows (PowerShell): <code>Get-AuthenticodeSignature .\oxytalon.exe | Format-List Status, SignerCertificate</code><br>macOS: <code>spctl --assess -vv OxyTalon.app</code><br><a href="https://github.com/jkobierczynski/OxyTalon/blob/main/scripts/release/signers.json">signers.json</a> has the name to expect and the first signed version. <code>null</code> means not signed yet.</td></tr>
+</table>
+<div class="note">The first check is the one that proves where a file comes from. A checksum does not: who can replace the download can replace <code>SHA256SUMS</code> too. Do not run a file that fails the first check.</div>
 <p>Keep <code>oxytalon</code> and the desktop app together: the app starts the daemon with the <code>oxytalon</code> next to it (else the one on <code>PATH</code>). <code>README.txt</code> in the archive says whether the programs are code-signed. Where they are not, on macOS remove the quarantine flag (<code>xattr -dr com.apple.quarantine oxytalon OxyTalon.app</code>), on Windows choose <strong>More info → Run anyway</strong> in SmartScreen.</p>
 <p>Releases from 1.0.0 on also have an SBOM per archive (<code>.cdx.json</code>, CycloneDX) and a <code>BUILDINFO.json</code> to build the same bytes yourself. <a href="https://github.com/jkobierczynski/OxyTalon/blob/main/docs/RELEASES.md">docs/RELEASES.md</a> explains both, with a script that checks a whole release.</p>
 <p><strong>From source:</strong> Rust 1.97 (pinned in <code>rust-toolchain.toml</code>), no system <code>protoc</code> or OpenSSL needed: <code>cargo build --release</code>, then use <code>target/release/oxytalon</code> and <code>target/release/oxytalon-desktop</code>.</p>

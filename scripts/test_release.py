@@ -5,6 +5,7 @@ import copy
 import json
 import os
 import pathlib
+import struct
 import subprocess
 import sys
 import tarfile
@@ -19,6 +20,7 @@ sys.path.insert(0, str(HERE))
 
 import buildinfo  # noqa: E402
 import deps  # noqa: E402
+import programs  # noqa: E402
 
 EPOCH = "1700000000"
 CLEAN = {"PATH": os.environ["PATH"], "HOME": os.environ.get("HOME", "/"), "SOURCE_DATE_EPOCH": EPOCH}
@@ -109,6 +111,129 @@ class Compare(unittest.TestCase):
             (d / "b").write_text(json.dumps(built("macos-aarch64", commit="b" * 40)))
             self.assertNotEqual(run(sys.executable, HERE / "buildinfo.py", "merge", d / "o", d / "a", d / "b").returncode, 0)
             self.assertFalse((d / "o").exists())
+
+
+def windows_program(code=b"code" * 5, signature=b"", behind=b""):
+    """The smallest thing that is laid out as a 64-bit Windows program."""
+    data = bytearray(400) + code
+    data[:2] = b"MZ"
+    struct.pack_into("<I", data, 0x3C, 64)
+    data[64:68] = b"PE\0\0"
+    struct.pack_into("<H", data, 88, 0x20B)
+    if signature:
+        data += b"\0" * (-len(data) % 8)
+        struct.pack_into("<II", data, 88 + 144, len(data), len(signature))
+        struct.pack_into("<I", data, 88 + 64, 12345)  # the checksum follows
+    return bytes(data + signature + behind)
+
+
+def macos_program(code=b"code" * 5, signature=b"", behind=b""):
+    """A 64-bit Mach-O of one segment, with a signature of any length."""
+    start = 32 + 72 + 16
+    rest = code + b"\0" * (-(start + len(code)) % 16)
+    size = len(rest) + len(signature)
+    segment = struct.pack("<II16sQQQQIIII", 0x19, 72, b"__LINKEDIT", 0, size, start, size, 1, 1, 0, 0)
+    commands = segment + (struct.pack("<IIII", 0x1D, 16, start + len(rest), len(signature)) if signature else b"")
+    head = struct.pack("<IIIIIIII", 0xFEEDFACF, 0, 0, 2, 2 if signature else 1, len(commands), 0, 0)
+    return (head + commands).ljust(start, b"\0") + rest + signature + behind
+
+
+class Programs(unittest.TestCase):
+    """A signature is the only thing that may differ from the build."""
+
+    def setUp(self):
+        self.dir = pathlib.Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.signers = {"windows": {"name": "N", "since": "1.2.0"}, "macos": None}
+
+    def archive(self, files, where="."):
+        out = self.dir / where / "oxytalon-1.2.0-windows-x86_64.zip"
+        out.parent.mkdir(exist_ok=True)
+        with zipfile.ZipFile(out, "w") as z:
+            for name, data in files.items():
+                z.writestr(f"oxytalon-1.2.0-windows-x86_64/{name}", data)
+        return out
+
+    def built(self, files):
+        archive = self.archive(files, "built")
+        return {
+            "version": "1.2.0",
+            "platform": "windows-x86_64",
+            "archive": {"name": archive.name, "sha256": buildinfo.sha256(archive)},
+            "contents": programs.contents(archive),
+        }
+
+    def test_a_signature_does_not_change_the_hash_and_everything_else_does(self):
+        for make in (windows_program, macos_program):
+            plain = programs.digest(make())
+            self.assertEqual(plain, programs.digest(make(signature=b"s" * 64)), make)
+            self.assertEqual(plain, programs.digest(make(signature=b"t" * 4096)), make)
+            self.assertNotEqual(plain, programs.digest(make(code=b"evil" * 5)), make)
+            signed = make(signature=b"s" * 64)
+            for at in range(len(signed) - 64):
+                changed = bytearray(signed)
+                changed[at] ^= 0x41
+                try:
+                    other = programs.digest(bytes(changed))
+                except programs.Strange:
+                    continue
+                # Only what signing itself writes may change unseen: the
+                # checksum of a PE file, the sizes of a Mach-O's last segment.
+                free = range(152, 156) if make is windows_program else [*range(64, 72), *range(80, 88)]
+                self.assertTrue(other != plain or at in free, (make, at))
+
+    def test_bytes_that_no_signature_covers_are_refused(self):
+        for make in (windows_program, macos_program):
+            with self.assertRaises(programs.Strange):
+                programs.digest(make(signature=b"s" * 64, behind=b"extra"))
+            with self.assertRaises(programs.Strange):
+                programs.digest(make(signature=b"s" * 64)[:-8])
+        with self.assertRaises(programs.Strange):
+            programs.digest(b"MZ")
+
+    def test_a_signed_archive_is_held_against_the_build(self):
+        files = {"oxytalon.exe": windows_program(), "NOTICE": b"n", "README.txt": b"not signed"}
+        signed = {**files, "oxytalon.exe": windows_program(signature=b"s" * 64), "README.txt": b"signed"}
+        build = self.built(files)
+        self.assertEqual(programs.check(build, self.archive(signed), True)[0], [])
+        for change, says in (
+            ({"oxytalon.exe": windows_program(b"evil" * 5, b"s" * 64)}, "oxytalon.exe is not what was built"),
+            ({"NOTICE": b"m"}, "NOTICE is not what was built"),
+            ({"version.dll": b"d"}, "version.dll was not built"),
+            ({"../x": b"d"}, "unexpected file"),
+        ):
+            problems, _ = programs.check(build, self.archive({**signed, **change}), True)
+            self.assertIn(says, " ".join(problems))
+        del signed["NOTICE"]
+        self.assertEqual(programs.check(build, self.archive(signed), True)[0], ["NOTICE is missing"])
+
+    def test_an_archive_that_should_be_signed_and_is_not_is_refused(self):
+        files = {"oxytalon.exe": windows_program()}
+        build, archive = self.built(files), self.archive(files)
+        self.assertEqual(programs.check(build, archive, False)[0], [])
+        self.assertEqual(programs.check(build, archive, True)[0], ["it is not signed"])
+        # Packed again, so that it is not the archive that was built.
+        again = self.archive({**files, "README.txt": b"signed, it says"})
+        self.assertIn("oxytalon.exe is not signed", programs.check(build, again, True)[0])
+
+    def test_an_older_record_vouches_only_for_its_own_archive(self):
+        files = {"oxytalon.exe": windows_program()}
+        build = self.built(files)
+        del build["contents"]
+        self.assertEqual(programs.check(build, self.archive(files), False)[0], [])
+        self.assertTrue(programs.check(build, self.archive({"oxytalon.exe": windows_program(signature=b"s" * 8)}), False)[0])
+
+    def test_who_signs_counts_from_a_version_on(self):
+        for version, who in (("1.1.9", None), ("1.2.0", "N"), ("1.2.0-rc.1", "N"), ("1.10.0", "N"), ("2.0.0", "N")):
+            self.assertEqual(programs.signer("windows-x86_64", version, self.signers), who, version)
+        self.assertIsNone(programs.signer("macos-aarch64", "9.0.0", self.signers))
+        self.assertIsNone(programs.signer("linux-x86_64", "9.0.0", self.signers))
+
+    def test_the_signers_file_is_well_formed(self):
+        entries = json.loads((HERE / "signers.json").read_text())
+        self.assertEqual(set(entries), {"macos", "windows"})
+        for e in filter(None, entries.values()):
+            self.assertEqual(set(e), {"name", "since"})
+            programs.number(e["since"])
 
 
 @unittest.skipIf(sys.platform == "win32", "bash scripts")
@@ -210,6 +335,19 @@ class Verify(unittest.TestCase):
         done = self.verify()
         self.assertEqual(done.returncode, 0, done.stderr)
         self.assertIn("attested for this archive", done.stdout)
+
+    def test_programs_that_were_not_built_are_refused(self):
+        # Attested and in the list, but not what BUILDINFO.json describes.
+        name = f"{self.NAME}.tar.gz"
+        build = built(archive={"name": name, "sha256": buildinfo.sha256(self.dist / name)})
+        for digest, code in ((build["archive"]["sha256"], 0), ("0" * 64, 1)):
+            build["archive"]["sha256"] = digest
+            (self.dist / "BUILDINFO.json").write_text(json.dumps({"builds": [build]}))
+            files = [*self.files, "BUILDINFO.json"]
+            sums = subprocess.check_output(["shasum", "-a", "256", *files], cwd=self.dist)
+            (self.dist / "SHA256SUMS").write_bytes(sums)
+            done = self.verify(["SHA256SUMS", *files])
+            self.assertEqual(done.returncode, code, done.stdout + done.stderr)
 
     def test_a_changed_file_is_refused(self):
         (self.dist / self.files[0]).write_text("other")

@@ -2,7 +2,8 @@ name: Verify release
 
 # Checks a published release the way a user can: downloads it, verifies the
 # checksums, the build provenance and the SBOM attestations
-# (scripts/release/verify.sh), builds the tag again and compares the bytes.
+# (scripts/release/verify.sh), has Windows and macOS check the code signatures
+# where there should be any, builds the tag again and compares the bytes.
 # When a release is published, by hand for any tag, and weekly for the latest
 # release (without the rebuild) to notice files that were changed later. A
 # problem opens the issue labelled release-verification.
@@ -42,6 +43,7 @@ jobs:
     outputs:
       tag: ${{ steps.get.outputs.tag }}
       version: ${{ steps.get.outputs.version }}
+      signed: ${{ steps.get.outputs.signed }}
       files: ${{ steps.get.outputs.files }}
       buildinfo: ${{ steps.get.outputs.buildinfo }}
     steps:
@@ -68,8 +70,9 @@ jobs:
           fi
           gh release download "$TAG" --repo "$GITHUB_REPOSITORY" --dir dist
           echo "files=true" >> "$GITHUB_OUTPUT"
+          echo "signed=$(python3 scripts/release/programs.py signed "${TAG#v}")" >> "$GITHUB_OUTPUT"
           if [ -f dist/BUILDINFO.json ]; then echo "buildinfo=true" >> "$GITHUB_OUTPUT"; fi
-      - name: Verify checksums, provenance and SBOMs
+      - name: Verify checksums, provenance, SBOMs and programs
         if: steps.get.outputs.files == 'true'
         env:
           GH_TOKEN: ${{ github.token }}
@@ -80,6 +83,31 @@ jobs:
         with:
           name: released
           path: dist/BUILDINFO.json
+
+  # The system's own opinion of the published programs, and who signed them.
+  signatures:
+    if: needs.verify.outputs.files == 'true' && needs.verify.outputs.signed != '[]'
+    needs: verify
+    name: signatures (${{ matrix.target.platform }})
+    strategy:
+      fail-fast: false
+      matrix:
+        target: ${{ fromJSON(needs.verify.outputs.signed || '[]') }}
+    runs-on: ${{ matrix.target.os }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ needs.verify.outputs.tag }}
+          VERSION: ${{ needs.verify.outputs.version }}
+          PLATFORM: ${{ matrix.target.platform }}
+        run: |
+          ext=tar.gz; case "$PLATFORM" in windows-*) ext=zip ;; esac
+          file="oxytalon-$VERSION-$PLATFORM.$ext"
+          gh release download "$TAG" --repo "$GITHUB_REPOSITORY" --dir dist --pattern "$file"
+          scripts/release/smoke.sh "$VERSION" "$PLATFORM" "dist/$file" signed
 
   # Releases up to 0.9.1 have no BUILDINFO.json and were not built reproducibly.
   rebuild:
@@ -113,7 +141,7 @@ jobs:
 
   issue:
     if: "!cancelled() && (failure() || needs.verify.outputs.files == 'true')"
-    needs: [verify, rebuild, compare]
+    needs: [verify, signatures, rebuild, compare]
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -135,11 +163,12 @@ jobs:
             echo
             echo "| Step | Result |"
             echo "| --- | --- |"
-            echo "| Checksums, provenance, SBOMs | ${{ needs.verify.result }} |"
+            echo "| Checksums, provenance, SBOMs, programs | ${{ needs.verify.result }} |"
+            echo "| Code signatures | ${{ needs.signatures.result }} |"
             echo "| Rebuild | ${{ needs.rebuild.result }} |"
             echo "| Comparison with the rebuild | ${{ needs.compare.result }} |"
             echo
-            echo "A failed first step means that a file is not what the release workflow built, or that GitHub could not be asked: run it again, and if it still fails, take the release down. A failed comparison means that the build is not reproducible (or was tampered with): see docs/RELEASES.md."
+            echo "A failed first step means that a file is not what the release workflow built, or that GitHub could not be asked: run it again, and if it still fails, take the release down. Failed code signatures mean that Windows or macOS does not accept them, or that somebody else signed. A failed comparison means that the build is not reproducible (or was tampered with): see docs/RELEASES.md."
           } > body.md
           scripts/release/issue.sh open release-verification "Release verification failed" body.md
       # Only the check that found the problem can say that it is gone, so a
