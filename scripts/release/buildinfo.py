@@ -6,7 +6,8 @@
     buildinfo.py compare RELEASED REBUILT...
 
 `record` writes one platform's record: the commit, the tools and the SHA-256
-of the binaries and the archive, before any code signing. `merge` puts the
+of the binaries and the archive, before any code signing, and of each file in
+the archive without its code signature (programs.py). `merge` puts the
 records together as the release's BUILDINFO.json. `compare` holds the records
 of a rebuild against that file and prints a Markdown table; it exits with 1
 when a build differs although the tools were the same, and with 0 when all is
@@ -22,6 +23,8 @@ import platform
 import subprocess
 import sys
 import zlib
+
+import programs
 
 
 def output(*command):
@@ -64,6 +67,10 @@ def sha256(path):
 
 def record(version, target, archive, binaries):
     commit = output("git", "rev-parse", "HEAD")
+    contents = programs.contents(archive)
+    for b in binaries:
+        if programs.digest(pathlib.Path(b).read_bytes()) not in contents.values():
+            sys.exit(f"{b} is not in {archive}")
     return {
         "version": version,
         "platform": target,
@@ -72,6 +79,7 @@ def record(version, target, archive, binaries):
         "tools": tools(),
         "binaries": {pathlib.Path(b).name: sha256(b) for b in binaries},
         "archive": {"name": pathlib.Path(archive).name, "sha256": sha256(archive)},
+        "contents": contents,
     }
 
 

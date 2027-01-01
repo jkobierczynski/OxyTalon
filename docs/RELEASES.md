@@ -13,30 +13,76 @@
 | --- | --- |
 | `oxytalon-VERSION-PLATFORM.tar.gz` / `.zip` | The programs for one platform |
 | `oxytalon-VERSION-PLATFORM.cdx.json` | Its SBOM (software bill of materials) in CycloneDX 1.6: every crate that is linked in, with version, licence and hash, SQLite and Rust's standard library |
-| `BUILDINFO.json` | What each platform was built from and with: the commit, the tools, and the SHA-256 of the programs and of the archive **before** code signing |
+| `BUILDINFO.json` | What each platform was built from and with: the commit, the tools, and the SHA-256 of the programs and of the archive **before** code signing, and of each file in it without its signature |
 | `SHA256SUMS` | The checksums of all of these |
 
 Releases up to 0.9.1 have the archives and `SHA256SUMS` only.
 
 ## Check a download
 
-GitHub signs, for every file, a statement that says which workflow built it, on which machine, and from which commit (a [provenance attestation](https://docs.github.com/en/actions/concepts/security/artifact-attestations)). For one archive, with the [GitHub CLI](https://cli.github.com):
+Three questions, and what answers each. The first is the one that matters: it does not depend on the page or the mirror you downloaded from.
+
+| Question | Check | If it fails |
+| --- | --- | --- |
+| Did this project build it, from the published source? | [Provenance](#1-where-it-comes-from) | Do not run it |
+| Did the download arrive whole? | [Checksum](#2-whether-it-is-complete) | Download it again |
+| Does my system accept it, and who signed it? | [Code signature](#3-the-code-signature) | Do not run a program that should be signed and is not |
+
+### 1. Where it comes from
+
+GitHub signs, for every file, a statement that says which workflow built it, on which machine, and from which commit (a [provenance attestation](https://docs.github.com/en/actions/concepts/security/artifact-attestations)). Install the [GitHub CLI](https://cli.github.com), sign in once with `gh auth login`, and run this on one line, on any system, with the name of your file and its version:
 
 ```
-gh attestation verify oxytalon-VERSION-linux-x86_64.tar.gz --repo jkobierczynski/OxyTalon \
-  --signer-workflow jkobierczynski/OxyTalon/.github/workflows/release.yml --source-ref refs/tags/vVERSION
+gh attestation verify oxytalon-VERSION-windows-x86_64.zip --repo jkobierczynski/OxyTalon --signer-workflow jkobierczynski/OxyTalon/.github/workflows/release.yml --source-ref refs/tags/vVERSION
 ```
 
-For a whole release, the script in this repository checks the checksums, the provenance of each file (this repository's release workflow, on GitHub's own machines, from exactly the commit of the tag), and that each SBOM was attested for its archive:
+It must end without an error and name the file's digest and this repository. `--signer-workflow` and `--source-ref` matter: without them, a file that another workflow of this repository made, or another version, passes too.
+
+### 2. Whether it is complete
+
+Download `SHA256SUMS` from the same release, into the same directory.
 
 ```
+sha256sum -c SHA256SUMS --ignore-missing        # Linux
+shasum -a 256 -c SHA256SUMS --ignore-missing    # macOS
+```
+
+In PowerShell on Windows, which prints `True` when it is right:
+
+```
+$file = "oxytalon-VERSION-windows-x86_64.zip"
+(Select-String -Path SHA256SUMS -SimpleMatch $file).Line.StartsWith((Get-FileHash $file).Hash.ToLower())
+```
+
+Who can replace the download can replace `SHA256SUMS` too, so this says nothing about where the file comes from.
+
+### 3. The code signature
+
+[`scripts/release/signers.json`](../scripts/release/signers.json) says who signs the programs for Windows and macOS, and from which version on. `null` means that they are not signed yet: the system then warns at the first launch, and provenance is how you check them. `README.txt` in the archive says the same for that version.
+
+For a signed version, unpack the archive first.
+
+| System | Command | What must be there |
+| --- | --- | --- |
+| Windows (PowerShell) | `Get-AuthenticodeSignature .\oxytalon.exe, .\oxytalon-desktop.exe \| Format-List Status, SignerCertificate` | `Status : Valid` twice, and the name from `signers.json` after `CN=` |
+| macOS | `codesign --verify --strict --deep OxyTalon.app && spctl --assess -vv OxyTalon.app` | `accepted`, `source=Notarized Developer ID`, and the name from `signers.json` as `origin` |
+| macOS, the client | `codesign --verify --strict oxytalon && codesign -dvv oxytalon` | The same name as the first `Authority` |
+
+Linux has no such signature: provenance is the check there.
+
+### The whole release
+
+The script in this repository checks everything at once: the checksums, the provenance of each file (this repository's release workflow, on GitHub's own machines, from exactly the commit of the tag), that each SBOM was attested for its archive, and that the programs in the archives are the ones that were built, also where a code signature was added afterwards:
+
+```
+git clone https://github.com/jkobierczynski/OxyTalon && cd OxyTalon
 gh release download vVERSION --repo jkobierczynski/OxyTalon --dir release
 scripts/release/verify.sh vVERSION release
 ```
 
 An SBOM can be read by the usual scanners, for example to ask later whether a release has a vulnerable crate: `osv-scanner scan -L oxytalon-VERSION-linux-x86_64.cdx.json`, or `grype sbom:FILE`.
 
-**This also happens without you.** The release workflow runs the same script before it creates the release, so nothing is offered whose attestations do not hold. `.github/workflows/verify-release.yml` downloads the release again when it is published and every week after, and builds the tag a second time when it is published. A failure opens an issue with the label `release-verification`.
+**This also happens without you.** The release workflow runs the same script before it creates the release, so nothing is offered whose attestations do not hold. `.github/workflows/verify-release.yml` downloads the release again when it is published and every week after, has Windows and macOS check the signatures of a signed version, and builds the tag a second time when it is published. A failure opens an issue with the label `release-verification`.
 
 ## Reproduce a build
 
@@ -51,7 +97,7 @@ sha256sum target/x86_64-unknown-linux-musl/release/oxytalon \
 
 Compare with `binaries` in `BUILDINFO.json`. The targets of the other platforms are in `.github/workflows/release-build.yml`. What must be the same is under `tools` in `BUILDINFO.json`: rustup takes care of the compiler (`rust-toolchain.toml`), but the C compiler and linker are those of the system, so use the same one (for Linux, a container of Ubuntu 22.04 with `build-essential` and `musl-tools`). Other versions of those can give other bytes; that is no sign of tampering, and `scripts/release/buildinfo.py compare` says which tools differ.
 
-A code signature holds a time and can only be made by the owner of the certificate. The hashes in `BUILDINFO.json` are therefore those of the unsigned programs. To compare a signed Windows program, take the signature off a copy first (`java -jar jsign.jar remove FILE`, or `osslsigncode remove-signature`).
+A code signature holds a time and can only be made by the owner of the certificate. The hashes under `binaries` are therefore those of the programs before signing, and `contents` has the hash of every file in the archive, for a program without its signature. `scripts/release/programs.py hash FILE` gives that hash for any Windows or macOS program, signed or not, and `programs.py check BUILDINFO.json DIRECTORY` compares whole archives (`contents` is there from the first release after 1.1.0 on).
 
 What makes it work: `build.sh` takes the directories out of the binaries and gives the Windows linker a hash instead of the time, `Cargo.lock` fixes every crate, and `archive.py` packs with fixed times, owners, modes and order.
 
@@ -95,7 +141,9 @@ Two things no test sees, so a review has to: a field that disappears from a **JS
 3. `.github/workflows/release.yml` builds and smoke-tests every platform, signs where that is switched on, writes the SBOMs, `BUILDINFO.json` and `SHA256SUMS`, attests all of them, verifies that, and creates a **draft** release.
 4. Review the draft and publish it. The verification of the published release then starts by itself.
 
-You can also publish a release for a new tag on GitHub's Releases page, which creates the tag: the workflow then adds the files to that release. They appear once everything is built.
+You can also publish a release for a new tag on GitHub's Releases page, which creates the tag: the workflow then adds the files to that release. They appear once everything is built. This does not work with immutable releases, below.
+
+**Immutable releases** (Settings > General > Releases > **Enable release immutability**) lock the files and the tag of a release once it is published, so that nobody can exchange a download later, not even with your account. Recommended: the steps above already fit, because the files are in the draft before you publish it. The title, the notes and whether it is a pre-release can still be changed. A mistake in the files then needs a new version, also when you delete the release: its tag name cannot be used again.
 
 To test without a release: Actions > Release > Run workflow, on any branch. **rebuild** builds everything twice, in different directories, and compares; **sign** uses the certificates. The files are kept as workflow artifacts.
 
@@ -157,4 +205,19 @@ The workflow signs the app and the client, has Apple notarize them and attaches 
 
 ### Test it
 
-Run the release workflow by hand on `main` with **sign** ticked. When a step is on but a secret is missing, the workflow fails instead of releasing unsigned programs.
+`.github/workflows/rehearse-signing.yml` tries the signing scripts without any of this: it signs the programs of the latest release with certificates that it makes and throws away, has Windows and macOS check them, and compares the programs with the unsigned ones. It runs for every pull request that changes `scripts/release/`, or by hand. What it cannot try is SimplySign's service and Apple's notarization.
+
+With the real certificates: run the release workflow by hand on `main` with **sign** ticked. When a step is on but a secret is missing, the workflow fails instead of releasing unsigned programs.
+
+### Afterwards
+
+Once a test with **sign** was good, put who signs, and the first version that will be signed, in `scripts/release/signers.json`, with the name exactly as the test run shows it:
+
+```
+{
+  "macos": { "name": "Developer ID Application: NAME (TEAMID)", "since": "1.2.0" },
+  "windows": { "name": "NAME", "since": "1.2.0" }
+}
+```
+
+From then on a release of that version or later that is not signed, or is signed by somebody else, fails in the release workflow and in the weekly check, and everybody who verifies a download can see which name to expect. Before you switch to a certificate with another name, change it here.
