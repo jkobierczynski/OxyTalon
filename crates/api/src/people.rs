@@ -125,7 +125,14 @@ impl<S> ByRole<S> {
         let agent = declared_actor(&md)
             .map_err(|e| Status::permission_denied(e.message))?
             .ok_or_else(|| Status::permission_denied("no agent named"))?;
-        self.engine.admit(&agent).map_err(to_status)?;
+        if let Err(e) = self.engine.admit(&agent) {
+            let agent = match &agent {
+                Origin::Agent(name) => Origin::agent_of(&self.person, name),
+                other => other.clone(),
+            };
+            crate::report_refused(&self.engine, &agent, &md, &e);
+            return Err(to_status(e));
+        }
         self.engine.person_role(&self.person).map_err(to_status)
     }
 }
@@ -494,6 +501,87 @@ mod tests {
                 .iter()
                 .all(|o| !o.person.contains("agent"))
         );
+    }
+
+    /// Everybody of the team sees what an agent does, as it does it: the one
+    /// of a colleague too, and what was refused.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_viewer_sees_what_agents_do() {
+        let lab = Lab::new();
+        let owner = Origin::User("local".into());
+        let account = if cfg!(windows) { "Guest" } else { "nobody" };
+        let listed = oxytalon_core::accounts::Role::Tester;
+        let allow = lab.engine.allow_account(&owner, account, listed, "tom");
+        allow.unwrap();
+        let mut view = lab.open("vera", Role::Viewer).await;
+        let mut test = lab.open("tom", Role::Tester).await;
+        let mut events = view
+            .client
+            .subscribe(pb::SubscribeRequest::default())
+            .await
+            .unwrap()
+            .into_inner();
+        let call = |tool: &str| {
+            let mut r = tonic::Request::new(pb::ReportAgentCallRequest {
+                tool: tool.into(),
+                args_json: "{}".into(),
+                result: "ok".into(),
+                ..Default::default()
+            });
+            let md = r.metadata_mut();
+            md.insert(ACTOR_KEY, "agent:strata".parse().unwrap());
+            md.insert(crate::TOOL_KEY, tool.parse().unwrap());
+            r
+        };
+        test.client
+            .report_agent_call(call("flows_query"))
+            .await
+            .unwrap();
+        // Agents are stopped: that it still tries is worth seeing.
+        let lea = Origin::Member {
+            name: "lea".into(),
+            role: Role::Lead,
+        };
+        lab.engine.stop_agents(&lea, "enough").unwrap();
+        let r = test.client.report_agent_call(call("replay_send")).await;
+        assert_eq!(code(r), Some(ErrorCode::PermissionDenied));
+
+        let mut live = Vec::new();
+        while live.len() < 2 {
+            let next = tokio::time::timeout(std::time::Duration::from_secs(20), events.message());
+            let e = next.await.expect("an event").unwrap().unwrap();
+            if let Some(pb::event::Kind::ServerActivity(s)) = e.kind {
+                live.push((e.actor, s.name, s.result));
+            }
+        }
+        let is = |tool: &str, result: &str| {
+            let who = "agent:tom/strata".to_string();
+            (who, tool.to_string(), result.to_string())
+        };
+        let want = [
+            is("flows_query", "ok"),
+            is("replay_send", "permission_denied"),
+        ];
+        assert_eq!(live, want);
+        let r = view
+            .client
+            .logger_timeline(pb::LoggerTimelineRequest {
+                filter_json: r#"{"kinds":["call"]}"#.into(),
+            })
+            .await
+            .unwrap();
+        let page = r.into_inner().json;
+        assert_eq!(page.matches(r#""kind":"call""#).count(), 2, "{page}");
+        // Nobody writes lines in the name of an agent they are not.
+        let mut r = tonic::Request::new(call("x").into_inner());
+        r.metadata_mut()
+            .insert(crate::TOOL_KEY, "x".parse().unwrap());
+        let _ = view.client.report_agent_call(r).await;
+        let f = oxytalon_core::logger::TimelineFilter {
+            kinds: vec!["call".into()],
+            ..Default::default()
+        };
+        assert_eq!(lab.engine.timeline(&f).unwrap().entries.len(), 2);
     }
 
     /// What a client sends about itself changes neither its rights nor its

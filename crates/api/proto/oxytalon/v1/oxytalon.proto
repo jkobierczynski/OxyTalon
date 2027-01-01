@@ -1244,8 +1244,9 @@ service OxyTalon {
   // oxytalon_core::graphql_scan::GraphqlScanReq; `dry_run` previews.
   rpc StartGraphqlScan(ApiJsonRequest) returns (Job);
 
-  // Authorization matrix (D1): the expected policy of an API and each
-  // operation's expected cell per identity. JSON: GetApiAuthzPolicyReq {api}.
+  // For the MCP server: a call it answered, for the Logger.
+  rpc ReportAgentCall(ReportAgentCallRequest) returns (ReportAgentCallReply);
+
   // Say what this client has open, so that others see it, and learn what they
   // have open. Said again every 15 seconds; without a word for 45 seconds a
   // client has nothing open. Kept in memory, for people only: a call of an
@@ -1254,6 +1255,8 @@ service OxyTalon {
   // Who has what open.
   rpc ListOpen(ListOpenRequest) returns (OpenReply);
 
+  // Authorization matrix (D1): the expected policy of an API and each
+  // operation's expected cell per identity. JSON: GetApiAuthzPolicyReq {api}.
   rpc GetApiAuthzPolicy(ApiJsonRequest) returns (OrganizerJsonReply);
   // Set or clear an API's expected policy ({"api": N, "policy": {...}|null}).
   // Audited `api.authz.policy.set`; an agent action of class change.
@@ -3406,6 +3409,7 @@ message Event {
     DomLeadsChanged dom_leads_changed = 71;
     Saved saved = 72;
     OpenChanged open_changed = 73;
+    ServerActivity server_activity = 74;
   }
 }
 // The findings' suppression rules changed and were applied to the stored
@@ -3440,6 +3444,32 @@ message Saved {
 }
 // Somebody opened or closed something: ListOpen says what.
 message OpenChanged {}
+// An agent made a call, or the daemon wrote a line in its log; the event's
+// actor is who. LoggerTimeline has them as the kinds call and server.
+message ServerActivity {
+  // call or server.
+  string kind = 1;
+  int64 id = 2;
+  int64 at_ms = 3;
+  // The tool, or the part of the daemon.
+  string name = 4;
+  // The arguments or the line: credentials hidden, cut when long.
+  string detail = 5;
+  // ok, warning, cancelled, failed, error or an error code.
+  string result = 6;
+}
+// A call an agent made, told by the MCP server after it answered. Ignored
+// from others than agents.
+message ReportAgentCallRequest {
+  // The tool, or connect.
+  string tool = 1;
+  string args_json = 2;
+  // ok, cancelled or an error code.
+  string result = 3;
+  string error = 4;
+  uint64 duration_ms = 5;
+}
+message ReportAgentCallReply {}
 
 // What a client has open now, instead of what it said before.
 message SetOpenRequest {

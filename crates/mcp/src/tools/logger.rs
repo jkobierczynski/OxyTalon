@@ -1,6 +1,6 @@
 //! The Logger tools: one timeline over requests (with the component, job,
-//! identity and test that sent each), findings, OAST callbacks, jobs and
-//! audited actions, and the trace of a flow or finding from request to
+//! identity and test that sent each), findings, OAST callbacks, jobs,
+//! audited actions, agents' calls and the daemon's log, and the trace of a flow or finding from request to
 //! finding. Read-only mappings onto the gRPC API.
 
 use oxytalon_api::pb;
@@ -22,10 +22,10 @@ pub(super) fn tools() -> Vec<Tool> {
         ro(
             "logger_timeline",
             "Read the Logger timeline",
-            "One timeline, newest first, over requests (each with the component that sent it: proxy, replay, fuzz, race, active, template, crawl, discover, sequencer, access, compare, websocket, macro, import or workflow; its job, identity and test case), findings, OAST callbacks, jobs and audited actions (agents' MCP calls included). Every filter given must match; a filter a kind does not have leaves that kind out (identity shows requests and jobs only). Page back with cursor = next; follow with cursor = latest and newer = true. Read a request with flow_get on its id, or follow it with logger_trace.",
+            "One timeline, newest first, over requests (each with the component that sent it: proxy, replay, fuzz, race, active, template, crawl, discover, sequencer, access, compare, websocket, macro, import or workflow; its job, identity and test case), findings, OAST callbacks, jobs, audited actions, calls (every MCP call an agent made, reads and refused ones too) and server (what the daemon itself logs: starts, stops, clients that come and go, warnings, errors). Every filter given must match; a filter a kind does not have leaves that kind out (identity shows requests and jobs only). Page back with cursor = next; follow with cursor = latest and newer = true. Read a request with flow_get on its id, or follow it with logger_trace.",
             obj(
                 json!({
-                    "kinds": { "type": "array", "items": { "type": "string", "enum": ["request", "finding", "callback", "job", "action"] }, "description": "Only these kinds (default all)." },
+                    "kinds": { "type": "array", "items": { "type": "string", "enum": ["request", "finding", "callback", "job", "action", "call", "server"] }, "description": "Only these kinds (default all)." },
                     "origin": { "type": "string", "description": "proxy, system, user, agent, or user:NAME / agent:NAME." },
                     "component": { "type": "string", "description": "What sent a request, a finding's source, a job's kind or an action's area." },
                     "identity": { "type": "string", "description": "The session profile or user a request or job ran as." },

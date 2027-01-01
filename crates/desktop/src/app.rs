@@ -1200,7 +1200,10 @@ impl App {
                 self.backend.list_ws_rules();
             }
             // See `agent_event`.
-            K::ApprovalRequested(_) | K::ApprovalDecided(_) | K::AgentPolicyChanged(_) => {}
+            K::ApprovalRequested(_)
+            | K::ApprovalDecided(_)
+            | K::AgentPolicyChanged(_)
+            | K::ServerActivity(_) => {}
             // See `findings_event`.
             K::FindingRaised(_)
             | K::FindingChanged(_)

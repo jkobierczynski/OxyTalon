@@ -72,6 +72,15 @@ impl App {
                 }
             }
             K::AgentPolicyChanged(_) => self.backend.get_agent_policy(),
+            K::ServerActivity(s) if s.kind == "call" => {
+                self.agent.state.on_call(state::FeedEntry {
+                    ts_ms: s.at_ms,
+                    actor: actor.to_string(),
+                    text: state::call_text(&s.name, &s.result, &s.detail),
+                    flow_id: None,
+                    call_id: Some(s.id),
+                });
+            }
             K::FlowRecorded(f) if f.origin.starts_with("agent:") => self.backend.agent_feed(),
             _ => {}
         }
@@ -128,7 +137,9 @@ impl App {
                 self.agent.import_dir_input = p.import_dir.clone().unwrap_or_default();
                 self.agent.state.policy = Some(p);
             }
-            Reply::AgentFeed(flows, audit) => self.agent.state.set_feed(&flows, &audit),
+            Reply::AgentFeed(flows, audit, calls) => {
+                self.agent.state.set_feed(&flows, &audit, &calls);
+            }
             _ => {}
         }
     }
@@ -548,7 +559,10 @@ impl App {
     fn feed(&mut self, ui: &mut egui::Ui) {
         ui.horizontal(|ui| {
             ui.strong("What agents did");
-            ui.label(RichText::new("flows sent by agents and audit entries, newest first").weak());
+            ui.label(
+                RichText::new("every call, the requests they sent and audit entries, newest first")
+                    .weak(),
+            );
             if ui.small_button("Refresh").clicked() {
                 self.backend.agent_feed();
             }

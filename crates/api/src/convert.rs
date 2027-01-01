@@ -261,6 +261,21 @@ pub fn event_to_pb(e: Event) -> pb::Event {
         EventKind::NotesChanged { id } => Kind::NotesChanged(pb::NotesChanged { id }),
         EventKind::Saved { thing, change } => Kind::Saved(pb::Saved { thing, change }),
         EventKind::OpenChanged => Kind::OpenChanged(pb::OpenChanged {}),
+        EventKind::ServerActivity {
+            kind,
+            id,
+            at_ms,
+            name,
+            detail,
+            result,
+        } => Kind::ServerActivity(pb::ServerActivity {
+            kind: kind.into(),
+            id,
+            at_ms,
+            name,
+            detail,
+            result,
+        }),
         EventKind::DomLeadsChanged { new } => Kind::DomLeadsChanged(pb::DomLeadsChanged { new }),
         EventKind::FlowSourcesKnown { flows } => Kind::FlowSourcesKnown(pb::FlowSourcesKnown {
             flows: flows

@@ -9,6 +9,7 @@ use std::pin::Pin;
 use std::sync::Arc;
 use std::time::Duration;
 
+use oxytalon_core::activity::AgentCall;
 use oxytalon_core::agent::{Action, Outcome, Performed, PolicyMode};
 use oxytalon_core::ext_trust::InstallOptions;
 use oxytalon_core::lock;
@@ -54,6 +55,10 @@ pub const ERROR_CODE_KEY: &str = "x-oxytalon-code";
 /// grants the owner's rights, so this is attribution for the record, not a
 /// security boundary (tokens with roles arrive in phase 6).
 pub const ACTOR_KEY: &str = "x-oxytalon-actor";
+
+/// Request metadata key of `ReportAgentCall` with the tool's name again,
+/// which can be read where the message cannot.
+pub const TOOL_KEY: &str = "x-oxytalon-tool";
 
 /// Request metadata key with the token that [`Unlock`] gave for the owner's
 /// passphrase (see [`oxytalon_core::lock`]).
@@ -363,8 +368,6 @@ fn is_remote(md: &tonic::metadata::MetadataMap) -> bool {
         .is_some_and(|ua| ua.starts_with(remote::REMOTE_USER_AGENT))
 }
 
-/// Checks every request before it reaches the service: a declared actor must
-/// be well formed, and the kill switch refuses every agent call.
 fn open_reply(engine: &Engine) -> pb::OpenReply {
     pb::OpenReply {
         open: engine
@@ -380,12 +383,34 @@ fn open_reply(engine: &Engine) -> pb::OpenReply {
     }
 }
 
+/// A call that an agent's MCP server tells of ([`TOOL_KEY`]) while agents are
+/// stopped: telling is refused like every other call, and kept here.
+fn report_refused(engine: &Engine, actor: &Origin, md: &tonic::metadata::MetadataMap, why: &Error) {
+    let Some(tool) = md.get(TOOL_KEY).and_then(|t| t.to_str().ok()) else {
+        return;
+    };
+    let call = AgentCall {
+        tool: tool.into(),
+        result: why.code.as_str().into(),
+        error: why.message.clone(),
+        ..Default::default()
+    };
+    if let Err(e) = engine.agent_called(actor, call) {
+        tracing::warn!(error = %e.message, "an agent's call is not in the Logger");
+    }
+}
+
+/// Checks every request before it reaches the service: a declared actor must
+/// be well formed, and the kill switch refuses every agent call.
 fn admission(
     engine: Arc<Engine>,
 ) -> impl FnMut(Request<()>) -> Result<Request<()>, Status> + Clone {
     move |req: Request<()>| {
-        if let Some(actor) = declared_actor(req.metadata()).map_err(to_status)? {
-            engine.admit(&actor).map_err(to_status)?;
+        if let Some(actor) = declared_actor(req.metadata()).map_err(to_status)?
+            && let Err(e) = engine.admit(&actor)
+        {
+            report_refused(&engine, &actor, req.metadata(), &e);
+            return Err(to_status(e));
         }
         Ok(req)
     }
@@ -1062,6 +1087,8 @@ impl OxyTalon for Service {
         &self,
         req: Request<pb::SubscribeRequest>,
     ) -> Result<Response<EventStream>, Status> {
+        // An agent's waiting for an approval is no watching.
+        let who = (!req.metadata().contains_key(ACTOR_KEY)).then(|| self.actor(&req));
         let filter = req
             .into_inner()
             .flow_query
@@ -1072,9 +1099,16 @@ impl OxyTalon for Service {
         let engine = self.engine.clone();
         let mut rx = self.engine.subscribe();
         let (tx, out) = tokio::sync::mpsc::channel(64);
+        if let Some(who) = &who {
+            tracing::info!(%who, "a client watches the project live");
+        }
         tokio::spawn(async move {
             loop {
-                let item = match rx.recv().await {
+                let next = tokio::select! {
+                    next = rx.recv() => next,
+                    _ = tx.closed() => break,
+                };
+                let item = match next {
                     Ok(e) => {
                         if let (EventKind::FlowRecorded { id, .. }, Some(q)) = (&e.kind, &filter) {
                             let (id, q) = (*id, q.clone());
@@ -1102,6 +1136,9 @@ impl OxyTalon for Service {
                 if tx.send(Ok(item)).await.is_err() {
                     break;
                 }
+            }
+            if let Some(who) = &who {
+                tracing::info!(%who, "a client stopped watching");
             }
         });
         Ok(Response::new(Box::pin(
@@ -4900,6 +4937,23 @@ impl OxyTalon for Service {
         }
     }
 
+    async fn report_agent_call(
+        &self,
+        req: Request<pb::ReportAgentCallRequest>,
+    ) -> Result<Response<pb::ReportAgentCallReply>, Status> {
+        let actor = self.actor(&req);
+        let r = req.into_inner();
+        let call = AgentCall {
+            tool: r.tool,
+            args: r.args_json,
+            result: r.result,
+            error: r.error,
+            duration_ms: r.duration_ms,
+        };
+        blocking(&self.engine, move |e| e.agent_called(&actor, call)).await?;
+        Ok(Response::new(pb::ReportAgentCallReply {}))
+    }
+
     async fn set_open(
         &self,
         req: Request<pb::SetOpenRequest>,
@@ -5735,6 +5789,7 @@ pub async fn serve_engine_with(
         };
         entrances.spawn(doors.run(engine.clone(), project.clone(), agents, people));
     }
+    engine.store_log();
     tracing::info!(endpoint = %transport::describe(&project), "daemon listening");
 
     let stop = {
@@ -5754,7 +5809,7 @@ pub async fn serve_engine_with(
             engine.shutting_down(&Origin::System);
         }
     };
-    tonic::transport::Server::builder()
+    let served = tonic::transport::Server::builder()
         .add_service(tonic::service::interceptor::InterceptedService::new(
             versions::Versioned {
                 engine: engine.clone(),
@@ -5764,7 +5819,10 @@ pub async fn serve_engine_with(
         ))
         .serve_with_incoming_shutdown(listener.incoming(), stop)
         .await
-        .map_err(|e| Error::internal(format!("server: {e}")))
+        .map_err(|e| Error::internal(format!("server: {e}")));
+    tracing::info!("daemon stopped");
+    let _ = engine.store_log_lines();
+    served
 }
 
 pub type Client = pb::oxy_talon_client::OxyTalonClient<Keyed>;

@@ -18,10 +18,11 @@ use super::{Output, clip, log_table, st};
 /// have leaves that kind out (`--identity` shows requests and jobs only).
 #[derive(Args, Clone, Default)]
 pub(crate) struct TimelineArgs {
-    /// Only these kinds: request, finding, callback, job, action.
+    /// Only these kinds: request, finding, callback, job, action, call
+    /// (every call of an agent, reads too), server (what the daemon logs).
     /// Repeatable; default all.
     #[arg(long = "kind", value_name = "KIND",
-          value_parser = ["request", "finding", "callback", "job", "action"])]
+          value_parser = ["request", "finding", "callback", "job", "action", "call", "server"])]
     kinds: Vec<String>,
     /// Who: proxy, system, user, agent (any of them), user:NAME or
     /// agent:NAME.

@@ -20,7 +20,7 @@ const AGENT: &str = "tester-bot";
 /// An MCP client speaking to `oxytalon mcp` over its stdio.
 pub(crate) struct Mcp {
     child: Child,
-    stdin: ChildStdin,
+    stdin: Option<ChildStdin>,
     lines: Receiver<Value>,
     next_id: i64,
     /// Notifications seen while waiting for responses.
@@ -40,7 +40,7 @@ impl Mcp {
             .stderr(std::fs::File::create(log).unwrap())
             .spawn()
             .expect("run oxytalon mcp");
-        let stdin = child.stdin.take().unwrap();
+        let stdin = child.stdin.take();
         let stdout = child.stdout.take().unwrap();
         let (tx, lines) = channel();
         std::thread::spawn(move || {
@@ -65,8 +65,9 @@ impl Mcp {
     fn send(&mut self, msg: &Value) {
         let mut line = serde_json::to_vec(msg).unwrap();
         line.push(b'\n');
-        self.stdin.write_all(&line).unwrap();
-        self.stdin.flush().unwrap();
+        let stdin = self.stdin.as_mut().unwrap();
+        stdin.write_all(&line).unwrap();
+        stdin.flush().unwrap();
     }
 
     fn request(&mut self, method: &str, params: Value) -> i64 {
@@ -2494,10 +2495,10 @@ async fn a_person_and_an_agent_organize_evidence() {
         let v = ok(&["organizer", "list"]);
         assert_eq!(v["data"].as_array().unwrap().len(), 1, "{v}");
 
-        // The Logger: the agent's audited Organizer work and both proxied
+        // The Logger: the agent's calls and audited Organizer work, both proxied
         // requests on one timeline, and a trace to the Organizer item.
         let v = m.ok("logger_timeline", json!({ "origin": format!("agent:{AGENT}") }));
-        assert!(v["entries"].as_array().unwrap().iter().all(|e| e["kind"] == "action"), "{v}");
+        assert!(v["entries"].as_array().unwrap().iter().all(|e| e["kind"] == "action" || e["kind"] == "call"), "{v}");
         assert!(v.to_string().contains("organizer.save"), "{v}");
         let v = m.ok("logger_timeline", json!({ "kinds": ["request"], "component": "proxy" }));
         assert_eq!(v["count"], 2, "{v}");
@@ -3204,6 +3205,66 @@ async fn an_agent_reads_what_js_miner_found() {
         assert!(err.to_string().contains("loads later"), "{err}");
         let bad = m.err("js_items_list", json!({ "kind": "nope" }));
         assert!(bad.to_string().contains("unknown item kind"), "{bad}");
+    })
+    .await;
+}
+
+/// People see every call of an agent in the Logger, what it only read and
+/// what went wrong too, and when it came and went.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn every_call_of_an_agent_is_in_the_logger() {
+    let dir = if cfg!(unix) {
+        tempfile::Builder::new().prefix("oxy").tempdir_in("/tmp")
+    } else {
+        tempfile::Builder::new().prefix("oxy").tempdir()
+    }
+    .unwrap();
+    let p = oxytalon_core::create_project(&dir.path().join("p")).unwrap();
+    let engine = Engine::open(
+        &p,
+        SystemScopeSource::Fixed(SystemScope::Absent),
+        oxytalon_net::Resolver::System,
+        "test",
+    )
+    .unwrap();
+    serve(engine.clone(), &p).await;
+    let d = dir.path().to_path_buf();
+
+    blocking(move || {
+        let calls = || -> Vec<(String, String)> {
+            let (code, v) = oxy(&p, &d, &["logger", "timeline", "--kind", "call"]);
+            assert_eq!(code, 0, "{v}");
+            let list = v["data"]["entries"].as_array().unwrap().iter().rev();
+            list.map(|e| {
+                assert_eq!(e["actor"], format!("agent:{AGENT}"), "{e}");
+                let s = |k: &str| e[k].as_str().unwrap_or_default().to_string();
+                (s("summary"), s("result"))
+            })
+            .collect()
+        };
+        let mut m = Mcp::start(&p, &d.join("mcp.log"));
+        m.call(
+            "initialize",
+            json!({ "protocolVersion": "2025-11-25", "capabilities": {}, "clientInfo": { "name": "strata", "version": "1" } }),
+        );
+        m.send(&json!({ "jsonrpc": "2.0", "method": "notifications/initialized" }));
+        m.ok("flows_query", json!({ "query": "host=a.test" }));
+        m.err("flow_get", json!({ "id": 404 }));
+        m.call("tools/call", json!({ "name": "no_such_tool", "arguments": {} }));
+        let seen = calls();
+        assert_eq!(seen.len(), 4, "{seen:?}");
+        assert!(seen[0].0.starts_with("connect ") && seen[0].0.contains("strata"), "{seen:?}");
+        assert!(seen[1].0.starts_with("flows_query ") && seen[1].0.contains("a.test"));
+        assert_eq!(seen[1].1, "ok");
+        assert!(seen[2].0.starts_with("flow_get ") && seen[2].0.contains("404"));
+        assert_eq!(seen[2].1, "not_found");
+        assert!(seen[3].0.starts_with("no_such_tool "));
+        assert_eq!(seen[3].1, "not_found");
+
+        // The client closes the server's input and is gone.
+        drop(m.stdin.take());
+        m.child.wait().unwrap();
+        assert_eq!(calls().last().unwrap().0, "disconnect");
     })
     .await;
 }
