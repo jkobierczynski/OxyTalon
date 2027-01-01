@@ -12,7 +12,10 @@ use std::time::Duration;
 
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
-use oxytalon_core::secrets::SecretMatch;
+use oxytalon_core::encrypt::encrypt_project;
+use oxytalon_core::keys::KeyPlace;
+use oxytalon_core::lock::Owner;
+use oxytalon_core::secrets::{Exposure, SecretKind, SecretMatch, StoredSecret};
 use oxytalon_core::{Engine, SystemScopeSource};
 use oxytalon_model::Origin;
 use oxytalon_model::scope::SystemScope;
@@ -386,6 +389,79 @@ fn projects_of_every_release_open_with_everything_in_them() {
         // another database than new ones.
         assert_eq!(now, built, "{v}");
     }
+}
+
+/// A copy from before projects were encrypted, such as an old backup, is
+/// treated with `oxytalon encrypt`, by people who may never have opened it
+/// with a version that encrypts stored secrets.
+#[test]
+fn an_old_copy_of_every_release_is_encrypted_with_nothing_left_to_read() {
+    let secrets = [
+        TOKEN,
+        PROXY_PASSWORD,
+        "PRIVATE KEY",
+        "compat-cookie",
+        "abc123",
+        "Compat note",
+        "compat comment",
+    ];
+    let mut seen = 0;
+    for made in &projects() {
+        let v = &made.version;
+        let dir = tempfile::tempdir().unwrap();
+        let (project, key) = unpack(made, dir.path());
+        seen += found(&project, &secrets).len();
+
+        let owner = Owner::show(&me(), None, None).unwrap();
+        let place = KeyPlace::File(key.clone());
+        let done = encrypt_project(&project, &owner, &Default::default(), place, &|_, _| {})
+            .unwrap_or_else(|e| panic!("{v}: {e}"));
+        assert_eq!(found(&project, &secrets), Vec::<String>::new(), "{v}");
+        assert_eq!(done.readable, Vec::<String>::new(), "{v}");
+
+        let e = Engine::open_with(
+            &project,
+            SystemScopeSource::Fixed(SystemScope::Absent),
+            Default::default(),
+            "test",
+            KeyPlace::File(key),
+        )
+        .unwrap();
+        check(made, &e);
+        // Other copies may be around, and have what was stored readable.
+        let stored = |s: &StoredSecret| s.old_copies.iter().any(|c| c.how == Exposure::Stored);
+        let list = e.stored_secrets().unwrap();
+        assert!(!list.is_empty(), "{v}");
+        for s in &list {
+            let sealed = made.key.is_some();
+            assert_eq!(stored(s), !sealed, "{v}: {s:?}");
+        }
+        // One that is changed is in none of them.
+        e.regenerate_ca(&me()).unwrap();
+        let list = e.stored_secrets().unwrap();
+        let ca = list.iter().filter(|s| s.secret.kind == SecretKind::Ca);
+        assert!(ca.clone().count() == 2 && !ca.clone().any(stored), "{v}");
+    }
+    assert!(seen > 30, "{seen}: the texts are not in the old projects");
+}
+
+/// The files below `dir` that have one of `texts` in them.
+fn found(dir: &Path, texts: &[&str]) -> Vec<String> {
+    let mut list = Vec::new();
+    for f in std::fs::read_dir(dir).unwrap() {
+        let f = f.unwrap().path();
+        if f.is_dir() {
+            list.extend(found(&f, texts));
+            continue;
+        }
+        let bytes = std::fs::read(&f).unwrap();
+        for t in texts {
+            if bytes.windows(t.len()).any(|w| w == t.as_bytes()) {
+                list.push(format!("{}: {t}", f.display()));
+            }
+        }
+    }
+    list
 }
 
 /// `compat/user/` has the files that releases keep for an account, outside

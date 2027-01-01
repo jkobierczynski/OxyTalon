@@ -5,7 +5,7 @@ use eframe::egui::{self, RichText};
 use serde_json::{Value, json};
 
 use super::extensions::{Pending, answer};
-use super::{App, RED};
+use super::{AMBER, App, RED};
 use crate::state;
 
 #[derive(Default)]
@@ -42,6 +42,8 @@ struct Row {
     set: String,
     used: String,
     expires: String,
+    /// The older copies of the project that may give it away.
+    old: Vec<String>,
     /// Why it cannot be forgotten.
     keep: Option<String>,
 }
@@ -66,6 +68,18 @@ fn rows(v: &Value) -> Vec<Row> {
             set: time(s, "set_ms"),
             used: time(s, "used_ms"),
             expires: time(s, "expires_ms"),
+            old: s["old_copies"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .map(|c| {
+                    let how = match c["how"].as_str() {
+                        Some("traffic") => "It may be in the recorded traffic of",
+                        _ => "It can be read in",
+                    };
+                    format!("{how} copies made before {}", time(c, "before_ms"))
+                })
+                .collect(),
             keep: s["keep"].as_str().map(str::to_string),
         })
         .collect()
@@ -370,7 +384,7 @@ impl App {
             Some(list) => {
                 egui::Grid::new("stored-secrets")
                     .striped(true)
-                    .num_columns(7)
+                    .num_columns(8)
                     .spacing([16.0, 4.0])
                     .show(ui, |ui| {
                         for h in [
@@ -380,6 +394,7 @@ impl App {
                             "Set (UTC)",
                             "Last used (UTC)",
                             "Expires (UTC)",
+                            "Older copies",
                             "",
                         ] {
                             ui.label(RichText::new(h).strong());
@@ -392,6 +407,16 @@ impl App {
                             ui.label(&r.set);
                             ui.label(&r.used);
                             ui.label(&r.expires);
+                            if r.old.is_empty() {
+                                ui.label("");
+                            } else {
+                                ui.label(RichText::new("may show it").color(AMBER))
+                                    .on_hover_text(format!(
+                                        "{}. That includes backups. Change it where it is valid, \
+                                         then here.",
+                                        r.old.join(".\n")
+                                    ));
+                            }
                             match &r.keep {
                                 Some(why) => {
                                     ui.label(RichText::new("kept").weak()).on_hover_text(why);
@@ -450,7 +475,8 @@ mod tests {
         let v = json!({ "secrets": [
             { "id": "session-profile/3/@access_token", "kind": "session-profile", "owner": "3",
               "owner_name": "alice", "name": "@access_token", "what": "issued access token",
-              "set_ms": 1_798_417_517_000_i64 },
+              "set_ms": 1_798_417_517_000_i64,
+              "old_copies": [{ "before_ms": 1_798_417_517_000_i64, "how": "traffic" }] },
             { "id": "ca/project/ca_key", "kind": "ca", "owner": "project", "name": "ca_key",
               "what": "private key", "keep": "make a new one" },
         ]});
@@ -460,6 +486,8 @@ mod tests {
         assert!(
             r[0].keep.is_none() && r[0].expires.is_empty() && r[0].set.starts_with("2026-12-28 ")
         );
+        assert!(r[0].old[0].starts_with("It may be in the recorded traffic of copies"));
+        assert!(r[1].old.is_empty());
         assert_eq!(r[1].owner, "project");
         assert_eq!(r[1].keep.as_deref(), Some("make a new one"));
 

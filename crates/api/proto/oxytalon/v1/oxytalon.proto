@@ -541,8 +541,10 @@ service OxyTalon {
 
   // Every secret the project stores, by name and never with its value:
   // {"secrets": [{id, kind, owner, name, owner_name, what, set_ms,
-  // used_ms, expires_ms, keep}], "key": {state, holder, place, problem}}.
-  // `keep` says why one cannot be forgotten; `key` is as in KeyStatus.
+  // used_ms, expires_ms, old_copies: [{before_ms, how: stored|traffic}]?,
+  // keep}], "key": {state, holder, place, problem}}.
+  // `old_copies`: somebody with a copy of the project from before then, such
+  // as a backup, may have it. `keep` says why one cannot be forgotten; `key` is as in KeyStatus.
   rpc ListSecrets(SecretsJsonRequest) returns (OrganizerJsonReply);
   // Forget {"ids": [...]}, every one of a {"kind"}, or {"all": true};
   // {"dry_run": true} changes nothing. Person-only, audited by name. Replies

@@ -135,6 +135,13 @@ fn a_project_that_exists_is_encrypted() {
     let lab = Lab::new();
     lab.ok(&["init"]);
     lab.ok(&["notes", "add", "a planted title"]);
+    lab.ok(&["session", "new", "alice"]);
+    let bearer = ["session", "credential", "bearer", "alice"];
+    lab.ok(&bearer);
+    let set = ["session", "secret", "set", "alice", "token", "--stdin"];
+    assert_eq!(lab.run_with(&set, "planted-token").0, 0);
+    let old = ["secrets", "list", "--old-copies"];
+    assert_eq!(lab.ok(&old)["secrets"], serde_json::json!([]));
     let db = lab.project().join("project.db");
     let (code, text) = lab.run(&["encrypt"]);
     assert_ne!(code, 0);
@@ -148,6 +155,12 @@ fn a_project_that_exists_is_encrypted() {
     }
     let notes = lab.ok(&["notes", "list"]).to_string();
     assert!(notes.contains("a planted title"), "{notes}");
+    let list = lab.ok(&old)["secrets"].to_string();
+    assert!(
+        list.contains("/token") && list.contains("traffic"),
+        "{list}"
+    );
+    assert!(!list.contains("planted"), "{list}");
     lab.ok(&["stop"]);
     // Once is enough, and a new key is asked for by name.
     assert_ne!(lab.run(&["encrypt"]).0, 0);

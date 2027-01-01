@@ -14,6 +14,7 @@ use serde::Serialize;
 
 use crate::keys::{self, KeyPlace, KeyStatus, ProjectVault};
 use crate::lock::Owner;
+use crate::templates::PROJECT_CHECKS_DIR;
 use crate::{data_key, opening};
 
 #[derive(Default)]
@@ -40,6 +41,9 @@ pub struct Encrypted {
     pub damaged: Vec<String>,
     /// It had a recovery key, which does not open what there is now.
     pub recovery_key_ended: bool,
+    /// Files in its directory that are no part of it and can still be read,
+    /// by their paths in it.
+    pub readable: Vec<String>,
 }
 
 /// What a person has to be asked before [`encrypt_project`] can start.
@@ -74,6 +78,33 @@ pub fn needs(project: &Path, place: KeyPlace) -> Result<Needs, Error> {
         passphrase: keys.needs_passphrase,
         recovery_key: keys.recovery_key,
     })
+}
+
+/// What lies in the directory of an encrypted project and is not encrypted,
+/// but for what has to be (the stub, the lock) and a person's own templates.
+fn readable(project: &Path) -> Vec<String> {
+    fn walk(dir: &Path, under: &str, list: &mut Vec<String>) {
+        for f in std::fs::read_dir(dir).into_iter().flatten().flatten() {
+            let name = format!("{under}{}", f.file_name().to_string_lossy());
+            let ours = ["project.db", "data.db", "data.db-wal", "data.db-shm"];
+            if ours.contains(&&*name)
+                || matches!(&*name, "blobs" | PROJECT_CHECKS_DIR | "run/engine.lock")
+            {
+                continue;
+            }
+            match f.file_type() {
+                Ok(t) if t.is_dir() => walk(&f.path(), &format!("{name}/"), list),
+                // A socket has nothing in it.
+                Ok(t) if t.is_file() || t.is_symlink() => list.push(name),
+                Ok(_) => {}
+                Err(_) => list.push(name),
+            }
+        }
+    }
+    let mut list = Vec::new();
+    walk(project, "", &mut list);
+    list.sort();
+    list
 }
 
 /// Encrypt `project`, or encrypt it again with a new key.
@@ -153,5 +184,6 @@ pub fn encrypt_project(
         keys: now.status(),
         damaged,
         recovery_key_ended: before.recovery_key,
+        readable: readable(project),
     })
 }

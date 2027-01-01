@@ -19,7 +19,7 @@ use oxytalon_proxy::ca::{KEY_FILES, remove_file};
 use oxytalon_session::credential::{ACCESS_TOKEN_KEY, ROTATED_REFRESH_KEY};
 use oxytalon_store::extensions::SettingValue;
 use oxytalon_store::vault::{self, PROJECT, SecretId, SecretRow};
-use oxytalon_store::{PROFILE_DEFINITION, PROFILE_STATE};
+use oxytalon_store::{PROFILE_DEFINITION, PROFILE_STATE, Store};
 use serde::{Deserialize, Serialize};
 
 use crate::ca::{CA_KEY, LEAF_KEY};
@@ -188,14 +188,116 @@ pub struct StoredSecret {
     /// When it stops working, where that is known.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub expires_ms: Option<i64>,
+    /// The copies of the project, made earlier, that may give it away.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub old_copies: Vec<OldCopies>,
     /// Why it cannot be forgotten here, and what to do instead.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub keep: Option<String>,
 }
 
+/// Copies of the project from before a moment, such as backups, in which a
+/// secret that is still in use can be read by whoever has them. OxyTalon
+/// cannot reach them: only changing the secret where it is valid helps.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+pub struct OldCopies {
+    pub before_ms: i64,
+    pub how: Exposure,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Exposure {
+    /// It was stored as it is, before stored secrets were encrypted.
+    Stored,
+    /// It is encrypted in them, but the recorded traffic was not, and may
+    /// have it in the requests it was sent with.
+    Traffic,
+}
+
+/// When the audit log says that something stopped being readable.
+struct Encryptions {
+    /// By the name of the row it was stored in.
+    secrets: HashMap<String, i64>,
+    ca: Option<i64>,
+    project: Option<i64>,
+}
+
+impl Encryptions {
+    fn read(store: &Store) -> Result<Self, Error> {
+        let mut all = Self {
+            secrets: HashMap::new(),
+            ca: None,
+            project: None,
+        };
+        let mut always = false;
+        for a in store.audit_of(&[
+            "project.create",
+            "project.encrypt",
+            "project.restore",
+            "secrets.encrypt",
+            "ca.encrypt",
+            "ca.create",
+            "ca.import",
+            "ca.regenerate",
+        ])? {
+            match a.action.as_str() {
+                "project.create" => always = a.args["encrypted"].is_string(),
+                // A backup of a project that was not encrypted gives one
+                // that is.
+                "project.encrypt" | "project.restore" => {
+                    all.project = all.project.or((!always).then_some(a.ts_ms));
+                }
+                "secrets.encrypt" => {
+                    let names = a.args["secrets"].as_array().into_iter().flatten();
+                    for n in names.filter_map(|n| n.as_str()) {
+                        all.secrets.insert(n.to_string(), a.ts_ms);
+                    }
+                }
+                "ca.encrypt" => all.ca = Some(a.ts_ms),
+                _ if a.result == "ok" => all.ca = None,
+                _ => {}
+            }
+        }
+        Ok(all)
+    }
+
+    /// The copies that may have this one, which was not there before
+    /// `since`. Without that, nobody knows, and it may be older.
+    fn copies(&self, s: &SecretRef, since: Option<i64>) -> Vec<OldCopies> {
+        let row = match (s.kind, s.name.as_str()) {
+            (SecretKind::SessionProfile, REQUESTS) => PROFILE_DEFINITION,
+            (SecretKind::SessionProfile, n) if n == COOKIES || n.starts_with(VARIABLE) => {
+                PROFILE_STATE
+            }
+            (_, n) => n,
+        };
+        let stored = match s.kind {
+            SecretKind::Ca => self.ca.filter(|_| matches!(&*s.name, CA_KEY | LEAF_KEY)),
+            kind => self
+                .secrets
+                .get(&SecretRef::new(kind, &s.owner, row).to_string())
+                .copied()
+                .filter(|at| since.is_none_or(|s| s <= *at)),
+        };
+        // What OxyTalon sends to targets; the others go to a proxy or an
+        // OAST server, which is not recorded, or nowhere.
+        let sent = matches!(s.kind, SecretKind::SessionProfile | SecretKind::Extension);
+        let traffic = self
+            .project
+            .filter(|at| sent && since.is_none_or(|s| s <= *at));
+        [(stored, Exposure::Stored), (traffic, Exposure::Traffic)]
+            .into_iter()
+            .filter_map(|(at, how)| at.map(|before_ms| OldCopies { before_ms, how }))
+            .collect()
+    }
+}
+
 /// A stored secret with its value. Not `Debug`, not `Serialize`.
 struct Held {
     entry: StoredSecret,
+    /// It is not older than this, where that is known.
+    since_ms: Option<i64>,
     value: Value,
 }
 
@@ -219,8 +321,10 @@ impl Held {
                 set_ms: None,
                 used_ms: None,
                 expires_ms: None,
+                old_copies: Vec::new(),
                 keep: None,
             },
+            since_ms: None,
             value,
         }
     }
@@ -470,6 +574,7 @@ impl Engine {
                 .flatten();
             let mut h = Held::new(SecretRef::new(kind, row.owner, &row.name), what, value);
             h.entry.set_ms = (row.set_ms > 0).then_some(row.set_ms);
+            h.since_ms = h.entry.set_ms;
             h.entry.used_ms = row.used_ms;
             if kind == K::Ca && readable {
                 h.entry.keep = Some(KEEP_CA.into());
@@ -487,6 +592,7 @@ impl Engine {
                 let mut h = Held::new(r, &what, Value::Many);
                 h.entry.owner_name = Some(p.name.clone());
                 h.entry.keep = keep;
+                h.since_ms = Some(p.created_ms);
                 list.push(h);
             };
             if !whole(PROFILE_STATE) {
@@ -587,7 +693,18 @@ impl Engine {
     /// Every stored secret by name, never with its value. A read, for
     /// agents too.
     pub fn stored_secrets(&self) -> Result<Vec<StoredSecret>, Error> {
-        Ok(self.held()?.into_iter().map(|h| h.entry).collect())
+        let (held, was) = (self.held()?, Encryptions::read(&self.store())?);
+        let now = oxytalon_store::now_ms();
+        Ok(held
+            .into_iter()
+            .map(|mut h| {
+                // One that has run out gives nothing away any more.
+                if h.entry.expires_ms.is_none_or(|t| t > now) {
+                    h.entry.old_copies = was.copies(&h.entry.secret, h.since_ms);
+                }
+                h.entry
+            })
+            .collect())
     }
 
     /// The stored secrets to look texts up in.

@@ -257,8 +257,9 @@ oxytalon encrypt passphrase                 <span class="c"># the same, with its
 oxytalon encrypt --again                    <span class="c"># an encrypted project, with a new key</span>
 oxytalon status                             <span class="c"># whether the project is encrypted, and where its key is</span></pre>
 <ul>
-<li><strong>If you lose the key, the project is gone.</strong> The project's key is encrypted with the one in your keychain or key file, so back that up. A recovery key does not exist yet, and a forgotten passphrase can't be replaced.</li>
+<li><strong>If you lose the key, the project is gone.</strong> The project's key is encrypted with the one in your keychain or key file, so back that up. A recovery key (<code>oxytalon secrets recovery-key</code>, shown once) is a second way in, and a forgotten passphrase can't be replaced without one.</li>
 <li><strong>Encrypting a project that exists</strong> writes all of it again, so it needs the daemon stopped and free space for a second copy. When it is interrupted, the project is the old one or the new one, never half of each. Backups and snapshots from before, and spare blocks of an SSD, can still hold the old files.</li>
+<li><strong>Old copies:</strong> run <code>oxytalon encrypt</code> in the ones you keep, whichever version made them. <code>oxytalon secrets list --old-copies</code> names the secrets that somebody with another copy may have: change those where they are valid, then here.</li>
 <li><strong>Under a passphrase</strong> the daemon waits after every start, records nothing and answers nobody, until a person runs <code>oxytalon secrets unlock</code>.</li>
 <li><strong>A new passphrase does not reach earlier copies</strong> of the project; <code>encrypt --again</code> makes them useless for everything stored from then on.</li>
 <li><strong>Without its key it does not open</strong>. Nothing is changed or made anew.</li>

@@ -119,6 +119,7 @@ pub(crate) async fn encrypt(args: EncryptArgs, project: &Path, out: &Output) -> 
         "key": done.keys,
         "damaged": done.damaged,
         "recovery_key_ended": done.recovery_key_ended,
+        "readable": done.readable,
     });
     let slow = Cipher::ALL
         .into_iter()
@@ -134,8 +135,14 @@ pub(crate) async fn encrypt(args: EncryptArgs, project: &Path, out: &Output) -> 
         for name in &done.damaged {
             text += &format!("\nleft out, since it was damaged: {name}");
         }
+        for name in &done.readable {
+            text += &format!("\nnot encrypted, since it is no part of the project: {name}");
+        }
         text += "\nCopies made before are as they were: backups and snapshots, and blocks of a \
-                 disk that were not written over yet, can still hold the old files.";
+                 disk that were not written over yet, can still hold the old files. Delete the \
+                 ones you can, or encrypt them in the same way (`oxytalon encrypt` in a copy). \
+                 `oxytalon secrets list --old-copies` names the secrets that somebody with such \
+                 a copy may have: change those.";
         text
     });
     Ok(())

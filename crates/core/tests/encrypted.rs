@@ -13,7 +13,7 @@ use oxytalon_core::lock::{self, Owner};
 use oxytalon_core::modules::ModuleChoice;
 use oxytalon_core::notes::{NoteWrite, SaveNote};
 use oxytalon_core::replay::ReplaySource;
-use oxytalon_core::secrets::ForgetReq;
+use oxytalon_core::secrets::{Exposure, ForgetReq};
 use oxytalon_core::session::SessionChange;
 use oxytalon_core::{Cipher, Engine, Locked, Opening, SystemScopeSource};
 use oxytalon_model::scope::SystemScope;
@@ -468,6 +468,67 @@ fn a_project_that_exists_is_encrypted_and_nothing_of_it_stays_readable() {
         closed(e);
         lab.shows_nothing();
     }
+}
+
+/// By name, the secrets that older copies of the project may give away.
+fn in_old_copies(e: &Engine) -> Vec<(String, i64)> {
+    let list = e.stored_secrets().unwrap();
+    assert!(!list.is_empty());
+    let old = list.iter().flat_map(|s| {
+        s.old_copies.iter().map(|c| {
+            assert_eq!(c.how, Exposure::Traffic, "it was never stored readable");
+            (s.secret.to_string(), c.before_ms)
+        })
+    });
+    old.collect()
+}
+
+fn set_token(e: &Engine, value: &str) {
+    let set = SessionChange::SetSecret {
+        name: "token".into(),
+        value: Some(value.into()),
+    };
+    e.change_session(&me(), "alice", set).unwrap();
+}
+
+#[test]
+fn the_secrets_that_old_copies_may_show_are_named_until_they_are_changed() {
+    const NAME: &str = "session-profile/1/token";
+    let lab = Lab::plain();
+    let e = lab.opened();
+    e.regenerate_ca(&me()).unwrap();
+    assert_eq!(in_old_copies(&e), [], "it is as readable itself");
+    closed(e);
+    std::fs::write(lab.project().join("export.csv"), TOKEN).unwrap();
+    let done = lab.encrypt(&EncryptReq::default()).unwrap();
+    assert_eq!(done.readable, ["export.csv"]);
+
+    let e = lab.opened();
+    let old = in_old_copies(&e);
+    assert!(old.iter().any(|o| o.0 == NAME), "{old:?}");
+    assert!(!old.iter().any(|o| o.0.starts_with("ca/")), "{old:?}");
+    closed(e);
+    // A new key is not when the traffic stopped being readable.
+    let again = EncryptReq {
+        again: true,
+        ..Default::default()
+    };
+    lab.encrypt(&again).unwrap();
+    let e = lab.opened();
+    assert_eq!(in_old_copies(&e), old);
+    set_token(&e, "another-token");
+    assert!(!in_old_copies(&e).iter().any(|o| o.0 == NAME));
+    closed(e);
+
+    // No copy of one that was always encrypted shows anything.
+    let lab = Lab::new();
+    let e = lab.opened();
+    fill(&e);
+    closed(e);
+    lab.encrypt(&again).unwrap();
+    let e = lab.opened();
+    assert_eq!(in_old_copies(&e), []);
+    closed(e);
 }
 
 #[test]

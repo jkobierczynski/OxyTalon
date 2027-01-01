@@ -258,6 +258,13 @@ impl Store {
     /// Copy the database as it is at this moment to `dir`, encrypted with
     /// what `access` has. Others may go on writing to it.
     pub fn copy_database(&self, dir: &Path, access: Access) -> Result<Store, Error> {
+        let store = self.copy_rows(dir, access)?;
+        // It has nothing in it that was deleted from the old one.
+        store.forget_rebuild()?;
+        Ok(store)
+    }
+
+    fn copy_rows(&self, dir: &Path, access: Access) -> Result<Store, Error> {
         rusqlite::copy_encrypted(
             &self.conn,
             &dir.join(DATA_FILE),
@@ -275,8 +282,6 @@ impl Store {
                 "the copy of the database is damaged: {check}"
             )));
         }
-        // It has nothing in it that was deleted from the old one.
-        store.forget_rebuild()?;
         Ok(store)
     }
 
@@ -343,12 +348,13 @@ impl Moved {
             .map_err(|e| io("make", &work, &e))?;
         (how.progress)(0, total);
 
-        let store = from.copy_database(&work, access)?;
+        let store = from.copy_rows(&work, access)?;
         if contents(&from.conn)? != contents(&store.conn)? {
             return Err(Error::internal(
                 "the copy of the database is not the same as the original",
             ));
         }
+        store.forget_rebuild()?;
         (how.progress)(database, total);
 
         let (old, new) = (from.blobs(), store.blobs());

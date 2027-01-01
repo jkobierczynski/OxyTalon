@@ -18,6 +18,11 @@ pub(crate) enum SecretsCmd {
         /// session-profile, oast, extension or ca.
         #[arg(long)]
         kind: Option<String>,
+        /// Only those that somebody with an older copy of this project, such
+        /// as a backup, may be able to read: change them where they are
+        /// valid, and here.
+        #[arg(long)]
+        old_copies: bool,
     },
     /// Forget stored secrets: `secrets forget ID...` as the list names them,
     /// `--kind K`, or `--all --yes`. What uses one (a proxy, a session
@@ -169,6 +174,14 @@ fn human_list(list: &[Value]) -> String {
         if let Some(ms) = s["expires_ms"].as_i64() {
             line += &format!(", expires {}", when(ms));
         }
+        for c in s["old_copies"].as_array().into_iter().flatten() {
+            let how = match c["how"].as_str() {
+                Some("traffic") => "may be in the recorded traffic of",
+                _ => "can be read in",
+            };
+            let before = when(c["before_ms"].as_i64().unwrap_or_default());
+            line += &format!("\n    {how} copies made before {before}");
+        }
         if let Some(why) = s["keep"].as_str() {
             line += &format!("\n    cannot be forgotten: {why}");
         }
@@ -216,7 +229,7 @@ async fn lock_first(c: &mut Client) -> Result<(), Error> {
 
 pub(crate) async fn secrets(cmd: SecretsCmd, c: &mut Client, out: &Output) -> Result<(), Error> {
     match cmd {
-        SecretsCmd::List { kind } => {
+        SecretsCmd::List { kind, old_copies } => {
             if let Some(k) = &kind {
                 k.parse::<oxytalon_core::secrets::SecretKind>()?;
             }
@@ -227,6 +240,9 @@ pub(crate) async fn secrets(cmd: SecretsCmd, c: &mut Client, out: &Output) -> Re
             let mut v = parse(&r.into_inner().json)?;
             if let (Some(k), Some(list)) = (kind, v["secrets"].as_array_mut()) {
                 list.retain(|s| s["kind"] == k.as_str());
+            }
+            if let (true, Some(list)) = (old_copies, v["secrets"].as_array_mut()) {
+                list.retain(|s| s["old_copies"].is_array());
             }
             out.ok(&v, || {
                 let list = human_list(v["secrets"].as_array().map_or(&[], Vec::as_slice));

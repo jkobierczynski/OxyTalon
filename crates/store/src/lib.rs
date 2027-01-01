@@ -609,15 +609,38 @@ impl Store {
 
     /// The newest `limit` entries, oldest first.
     pub fn audit_entries(&self, limit: u32) -> Result<Vec<AuditEntry>, Error> {
+        self.audit_where("1", [limit])
+    }
+
+    /// Every entry of the actions named, oldest first.
+    pub fn audit_of(&self, actions: &[&str]) -> Result<Vec<AuditEntry>, Error> {
+        let any = vec!["?"; actions.len()].join(", ");
+        self.audit_where(
+            &format!("action IN ({any})"),
+            rusqlite::params_from_iter(
+                actions
+                    .iter()
+                    .map(|a| rusqlite::types::Value::from((*a).to_string()))
+                    .chain([i64::MAX.into()]),
+            ),
+        )
+    }
+
+    /// The last parameter is how many.
+    fn audit_where(
+        &self,
+        condition: &str,
+        params: impl rusqlite::Params,
+    ) -> Result<Vec<AuditEntry>, Error> {
         let mut stmt = self
             .conn
-            .prepare(
+            .prepare(&format!(
                 "SELECT id, ts_ms, actor, action, args_json, result, hash FROM
-                 (SELECT * FROM audit_log ORDER BY id DESC LIMIT ?1) ORDER BY id",
-            )
+                 (SELECT * FROM audit_log WHERE {condition} ORDER BY id DESC LIMIT ?) ORDER BY id"
+            ))
             .map_err(db_err)?;
         let rows = stmt
-            .query_map([limit], |r| {
+            .query_map(params, |r| {
                 let args: String = r.get(4)?;
                 Ok(AuditEntry {
                     id: r.get(0)?,
