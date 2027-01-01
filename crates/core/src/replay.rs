@@ -98,7 +98,7 @@ pub struct ReplaySendResult {
 }
 
 /// Where the project's replay defaults are kept (the `settings` table).
-const DEFAULTS_KEY: &str = "replay.defaults";
+pub(crate) const DEFAULTS_KEY: &str = "replay.defaults";
 
 /// Which message of two flows to compare.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
