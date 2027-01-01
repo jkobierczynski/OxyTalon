@@ -102,6 +102,7 @@ oxytalon dom cancel 12</pre>
 <tr><td><code>--rate</code></td><td>10/s</td><td>browser requests per second</td></tr>
 <tr><td><code>--nav-timeout</code>, <code>--quiet</code></td><td>15000, 500 ms</td><td>longest page load; how long the network must be quiet before the page counts as loaded</td></tr>
 <tr><td><code>--max-duration</code></td><td>none</td><td>stop after this long (ms)</td></tr>
+<tr><td><code>--session-profile</code></td><td>none</td><td>scan pages behind a login: the browser's requests carry the profile's session (<a href="access.html">chapter 20</a>)</td></tr>
 </table>
 <p>Every request the browser made is a flow (component <code>dom</code>); findings have source <code>dom</code> and point at the page's document flow, with the source, the sink, the value that arrived and the script's stack.</p>
 

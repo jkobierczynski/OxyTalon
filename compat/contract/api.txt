@@ -1,4 +1,4 @@
-# OxyTalon 1.0.0
+# OxyTalon 1.1.0
 has	AccessComparison	1 int64 flow_id
 has	AccessComparison	2 string profile
 has	AccessComparison	3 string verdict
@@ -465,6 +465,7 @@ has	Event	70 oxytalon.v1.FlowSourcesKnown flow_sources_known in kind
 has	Event	71 oxytalon.v1.DomLeadsChanged dom_leads_changed in kind
 has	Event	72 oxytalon.v1.Saved saved in kind
 has	Event	73 oxytalon.v1.OpenChanged open_changed in kind
+has	Event	74 oxytalon.v1.ServerActivity server_activity in kind
 has	Event	message
 has	Evidence	1 optional int64 flow_id
 has	Evidence	2 string location
@@ -1833,6 +1834,7 @@ has	OxyTalon	RemoveVulnFeed (.oxytalon.v1.VulnJsonRequest) returns (.oxytalon.v1
 has	OxyTalon	RenderExtensionView (.oxytalon.v1.RenderExtensionViewRequest) returns (.oxytalon.v1.RenderExtensionViewReply)
 has	OxyTalon	ReopenReplaySession (.oxytalon.v1.ReopenReplaySessionRequest) returns (.oxytalon.v1.ReplaySessionReply)
 has	OxyTalon	ReplayWebSocket (.oxytalon.v1.ReplayWebSocketRequest) returns (.oxytalon.v1.ReplayWebSocketReply)
+has	OxyTalon	ReportAgentCall (.oxytalon.v1.ReportAgentCallRequest) returns (.oxytalon.v1.ReportAgentCallReply)
 has	OxyTalon	ReportDomLeads (.oxytalon.v1.ReportDomLeadsRequest) returns (.oxytalon.v1.ReportDomLeadsReply)
 has	OxyTalon	ReportRequestSources (.oxytalon.v1.ReportRequestSourcesRequest) returns (.oxytalon.v1.ReportRequestSourcesReply)
 has	OxyTalon	RescanPassive (.oxytalon.v1.RescanPassiveRequest) returns (.oxytalon.v1.RescanPassiveReply)
@@ -2211,6 +2213,13 @@ has	ReplayWebSocketRequest	4 optional string session_profile
 has	ReplayWebSocketRequest	5 uint32 settle_ms
 has	ReplayWebSocketRequest	6 uint32 timeout_ms
 has	ReplayWebSocketRequest	message
+has	ReportAgentCallReply	message
+has	ReportAgentCallRequest	1 string tool
+has	ReportAgentCallRequest	2 string args_json
+has	ReportAgentCallRequest	3 string result
+has	ReportAgentCallRequest	4 string error
+has	ReportAgentCallRequest	5 uint64 duration_ms
+has	ReportAgentCallRequest	message
 has	ReportDomLeadsReply	1 uint32 new
 has	ReportDomLeadsReply	message
 has	ReportDomLeadsRequest	1 repeated oxytalon.v1.DomLead leads
@@ -2382,6 +2391,13 @@ has	SendReplayRequest	5 optional string session_profile
 has	SendReplayRequest	6 optional oxytalon.v1.ReplaySettings settings
 has	SendReplayRequest	7 bool transform
 has	SendReplayRequest	message
+has	ServerActivity	1 string kind
+has	ServerActivity	2 int64 id
+has	ServerActivity	3 int64 at_ms
+has	ServerActivity	4 string name
+has	ServerActivity	5 string detail
+has	ServerActivity	6 string result
+has	ServerActivity	message
 has	SessionChanged	1 string name
 has	SessionChanged	message
 has	SessionCheck	1 oxytalon.v1.SessionMacroStep step
@@ -2667,6 +2683,7 @@ has	StartDiscoveryRequest	8 optional uint32 max_depth
 has	StartDiscoveryRequest	9 uint64 max_requests
 has	StartDiscoveryRequest	message
 has	StartDomScanRequest	1 repeated string urls
+has	StartDomScanRequest	10 optional string session_profile
 has	StartDomScanRequest	2 uint64 max_pages
 has	StartDomScanRequest	3 uint64 per_page
 has	StartDomScanRequest	4 uint64 max_requests
@@ -2821,6 +2838,7 @@ has	StartTemplateScanRequest	4 oxytalon.v1.TemplateScanLimits limits
 has	StartTemplateScanRequest	5 bool dry_run
 has	StartTemplateScanRequest	6 string verification
 has	StartTemplateScanRequest	7 string pool
+has	StartTemplateScanRequest	8 optional string session_profile
 has	StartTemplateScanRequest	message
 has	StartUploadScanRequest	1 oxytalon.v1.FlowIds flows in targets
 has	StartUploadScanRequest	10 uint64 timeout_ms
