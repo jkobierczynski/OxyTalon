@@ -2046,7 +2046,8 @@ impl OxyTalon for Service {
         let project = self.engine.status().map_err(to_status)?.project;
         let doors = self.doors.clone();
         let p = blocking(&self.engine, move |e| {
-            let a = e.change_account_hosts(&actor, &r.account, &r.add, &r.remove)?;
+            let limits = r.limits.into_iter().collect();
+            let a = e.change_hosts_and_limits(&actor, &r.account, &r.add, &r.remove, &limits)?;
             Ok(doors.to_pb(&project, &a))
         })
         .await?;

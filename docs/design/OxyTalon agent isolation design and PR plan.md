@@ -41,7 +41,7 @@ The GitHub checks create a second account on Linux, macOS and Windows and run an
 
 ## What it does not stop
 
-- The agent can put what it learns through MCP into requests to an allowed host, the model’s API included.
+- The agent can put what it learns through MCP into requests to an allowed host, the model’s API included. Since 2027-01-01 the daemon ends TLS that asks for another name than the listed host, counts what is sent and can limit it per host and day.
 - DNS lookups can leave through the system’s own resolver, which runs as another account.
 - Services of the operating system that act for a program, such as Windows file shares.
 - A flaw in the operating system’s account separation. Use a virtual machine when that matters.

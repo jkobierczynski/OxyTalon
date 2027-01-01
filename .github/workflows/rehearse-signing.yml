@@ -98,6 +98,45 @@ jobs:
       - name: Signatures and smoke test
         run: scripts/release/smoke.sh "$VERSION" windows-x86_64 "signed/oxytalon-$VERSION-windows-x86_64.zip" signed
 
+  # What the maintainer does at home, with a certificate in the place where
+  # SimplySign Desktop shows its own, and what release.yml does with the result.
+  windows-pc:
+    runs-on: windows-latest
+    permissions:
+      contents: read
+      attestations: read
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Make a certificate that Windows does not trust
+        shell: powershell
+        run: |
+          $c = New-SelfSignedCertificate -Type CodeSigningCert -Subject "CN=$env:SIGNER" -CertStoreLocation Cert:\CurrentUser\My
+          Export-Certificate -Cert $c -FilePath "$env:RUNNER_TEMP\pc.cer"
+          "THUMBPRINT=$($c.Thumbprint)" | Out-File -Append -Encoding ascii $env:GITHUB_ENV
+      - name: The script refuses it
+        run: |
+          if powershell -NoProfile -ExecutionPolicy Bypass -File scripts/release/sign-on-pc.ps1 -Try -Thumbprint "$THUMBPRINT"; then
+            echo "::error::an untrusted signature passed"; exit 1
+          fi
+      - name: Trust it on this machine
+        shell: powershell
+        run: Import-Certificate -FilePath "$env:RUNNER_TEMP\pc.cer" -CertStoreLocation Cert:\LocalMachine\Root
+      - name: Try it on the latest release, as the maintainer does first
+        run: powershell -NoProfile -ExecutionPolicy Bypass -File scripts/release/sign-on-pc.ps1 -Try -Thumbprint "$THUMBPRINT"
+      - name: Sign, take the programs back, and check
+        run: |
+          tag=$(gh api "repos/$GITHUB_REPOSITORY/releases/latest" --jq .tag_name)
+          archive="oxytalon-${tag#v}-windows-x86_64.zip"
+          gh release download "$tag" --repo "$GITHUB_REPOSITORY" --dir built --pattern "$archive"
+          powershell -NoProfile -ExecutionPolicy Bypass -File scripts/release/sign-on-pc.ps1 \
+            -Archive "built/$archive" -Out windows-signed-on-pc.zip
+          scripts/release/take-signed.sh "${tag#v}" "built/$archive" windows-signed-on-pc.zip signed
+          scripts/release/smoke.sh "${tag#v}" windows-x86_64 "signed/$archive" signed
+
   macos:
     runs-on: macos-15
     env:

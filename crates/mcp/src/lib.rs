@@ -134,10 +134,14 @@ struct Report {
     args: String,
     started: Instant,
     told: bool,
+    /// The daemon records this call itself (a state-changing action, logged in
+    /// `Engine::perform` whatever the transport), so the client does not
+    /// self-report it: that would double the activity line.
+    silent: bool,
 }
 
 impl Report {
-    fn new(client: &Client, agent: &str, tool: &str, args: Option<&Value>) -> Self {
+    fn new(client: &Client, agent: &str, tool: &str, args: Option<&Value>, silent: bool) -> Self {
         let mut text = match args {
             None | Some(Value::Null) => String::new(),
             Some(v) => v.to_string(),
@@ -150,11 +154,13 @@ impl Report {
             args: text,
             started: Instant::now(),
             told: false,
+            silent,
         }
     }
 
     fn send(&mut self, result: &str, error: &str) -> impl Future<Output = ()> + Send + 'static {
         self.told = true;
+        let silent = self.silent;
         let mut r = tonic::Request::new(pb::ReportAgentCallRequest {
             tool: self.tool.clone(),
             args_json: std::mem::take(&mut self.args),
@@ -170,6 +176,10 @@ impl Report {
         }
         let mut client = self.client.clone();
         async move {
+            // The daemon logs this call itself; self-reporting would double it.
+            if silent {
+                return;
+            }
             // A daemon from before this, or none: the call itself counts.
             let _ = tokio::time::timeout(REPORT_WAIT, client.report_agent_call(r)).await;
         }
@@ -183,6 +193,7 @@ impl Report {
 impl Drop for Report {
     fn drop(&mut self) {
         if !self.told
+            && !self.silent
             && let Ok(rt) = tokio::runtime::Handle::try_current()
         {
             rt.spawn(self.send("cancelled", ""));
@@ -299,7 +310,7 @@ impl Server {
             .lock()
             .is_ok_and(|mut seen| seen.insert(agent.to_string()));
         if new {
-            tokio::spawn(Report::new(&self.client, agent, "connect", info).done("ok", ""));
+            tokio::spawn(Report::new(&self.client, agent, "connect", info, false).done("ok", ""));
         }
     }
 
@@ -307,7 +318,7 @@ impl Server {
     async fn farewell(&self) {
         let seen = self.seen.lock().map(|mut s| std::mem::take(&mut *s));
         for agent in seen.unwrap_or_default() {
-            Report::new(&self.client, &agent, "disconnect", None)
+            Report::new(&self.client, &agent, "disconnect", None, false)
                 .done("ok", "")
                 .await;
         }
@@ -417,7 +428,19 @@ impl Server {
                         None,
                     );
                 };
-                let report = Report::new(&self.client, &agent, name, params.get("arguments"));
+                // A state-changing (write) tool is logged by the daemon in `perform`;
+                // the client skips self-reporting it. Reads, connect,
+                // disconnect and extension tools are still self-reported.
+                let daemon_logs = tools::tools()
+                    .iter()
+                    .any(|t| t.name == name && !t.read_only);
+                let report = Report::new(
+                    &self.client,
+                    &agent,
+                    name,
+                    params.get("arguments"),
+                    daemon_logs,
+                );
                 if !tools::tools().iter().any(|t| t.name == name)
                     && !name.starts_with(tools::EXT_TOOL_PREFIX)
                 {

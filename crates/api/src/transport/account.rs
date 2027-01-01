@@ -282,6 +282,7 @@ mod tests {
             role: Default::default(),
             name: "x".into(),
             hosts: Vec::new(),
+            limits: Default::default(),
             person: None,
         };
         let dir = tempfile::tempdir().unwrap();
@@ -308,6 +309,7 @@ mod tests {
             role: Default::default(),
             name: "x".into(),
             hosts: Vec::new(),
+            limits: Default::default(),
             person: None,
         };
         let other = (own ^ 0x4000_0000).to_string();
