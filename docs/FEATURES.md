@@ -774,7 +774,7 @@ oxytalon secrets rotate-key         # a new key for this project; everything is 
 
 - **A copy of a project no longer gives these secrets away**, unless the key file goes with it.
 - **Back up what opens them.** Keep a copy of the key file apart from your projects. A key in the keychain is no file that you can copy: put a project under a passphrase before you back it up or set this computer up anew.
-- **To take a project with its secrets to another computer**, run `oxytalon secrets key passphrase`, stop the daemon (`oxytalon stop`) and copy the project's directory (an encrypted project can't be put under a passphrase yet: take its key file along, by another way than the project). There, run `oxytalon secrets unlock`, then `oxytalon secrets key keychain` or `key-file` to go on without the passphrase.
+- **To take a project with its secrets to another computer**, run `oxytalon secrets key passphrase`, stop the daemon (`oxytalon stop`) and copy the project's directory. There, run `oxytalon secrets unlock`, then `oxytalon secrets key keychain` or `key-file` to go on without the passphrase.
 - **A project under a passphrase starts locked.** Each time its daemon starts, somebody has to unlock it before anything that needs a secret works. The passphrase is asked for in the terminal or the desktop app, never taken from an argument or an environment variable; a script gives it on standard input with `--passphrase-stdin`. When the passphrase lock is on as well, that one's passphrase is the first line. **Nobody can bring back a forgotten passphrase.**
 - **Every change of place, and `secrets rotate-key`, makes a new key** and encrypts every secret again, so the old key no longer opens this project. Copies made before still open with what opened them then, so change the passwords and tokens themselves when somebody may have both.
 - **Without its key a project's secrets can't be read by anyone, you included.** The project still opens (an [encrypted project](#encrypted-projects) does not) and the rest works, but what needs a secret is refused with the reason, and no new secret can be stored. OxyTalon never makes a new key for a project that has secrets, never stores one unencrypted instead, and never changes to the other place by itself. When the key is there again it works again; if it is gone for good, `oxytalon secrets forget --all --yes` removes the unreadable secrets and you can fill them in again.
@@ -791,14 +791,23 @@ oxytalon secrets rotate-key         # a new key for this project; everything is 
 ```
 oxytalon init --encrypt                      # encrypt everything the new project stores
 oxytalon init --encrypt --cipher aegis-256   # with AEGIS-256 instead of ChaCha20-Poly1305
+oxytalon encrypt                             # encrypt a project that exists (stop its daemon first)
+oxytalon encrypt passphrase                  # the same, and its key under a passphrase
+oxytalon encrypt --again                     # encrypt an encrypted project again, with a new key
 oxytalon status                              # says whether the project is encrypted, and where its key is
 ```
 
 An encrypted project has its traffic, notes, pictures, Replay sessions, findings, settings and audit log encrypted on disk, the search index included. A copy of it, in a backup or on a lost disk, gives nothing away without its key. In use it is the same as any other project: search, queries, a team, agents and exports work as before.
 
-The choice is made when the project is made, and is off unless you ask for it. Moving an existing project, a recovery key and a backup command are still to come, so **if you lose the key, the project is gone**.
+It is off unless you ask for it, when you make a project or later. A recovery key and a backup command are still to come, so **if you lose the key, or forget the passphrase, the project is gone**.
 
-**The key** is the project's own and is itself encrypted with the key of your account: the one in the keychain, or the key file where there is none (see the table above). Back that up as described there. `oxytalon secrets key keychain` and `key-file` move it; a passphrase and a new key (`secrets rotate-key`) are not there yet for an encrypted project.
+**A project that exists** is encrypted with `oxytalon encrypt`, on the computer that holds it. Its daemon has to be stopped (`oxytalon stop`), since every file is written again: the copy is read back and compared before it takes the place of the old files, which are then written over and removed. That needs free space for a second copy of the project. When it is stopped halfway, by you or by a power cut, the project is the old one or the new one the next time it is opened, never half of each. A recorded body that is damaged stops it, unless you leave those out with `--skip-damaged`; the result names them. While the passphrase lock (`oxytalon lock`) is on, it asks for that passphrase first. Agents can't do it.
+
+**What it can't reach:** backups and snapshots made before, and copies somebody else has, stay as they were. An SSD, and a file system that keeps old versions, can hold the old files in places that no program can write over. Where that matters, encrypt the whole disk too, and remove the old backups.
+
+**The key** is the project's own and is itself encrypted with the key of your account: the one in the keychain, or the key file where there is none (see the table above). Back that up as described there. `oxytalon secrets key keychain`, `key-file` and `passphrase` move it, and change the passphrase, at once and while the daemon runs. The data stays encrypted with the same key then. `oxytalon encrypt --again` gives it a new one, for when somebody may have had the old one.
+
+**Under a passphrase** the daemon starts without the project: it says that it waits, and answers nothing else until a person runs `oxytalon secrets unlock`. No traffic is recorded and no agent gets in before that. The same happens when the keychain wants to ask you something first. The passphrase is stored nowhere, so this comes back after every stop of the daemon. A program that was connected goes on by itself once the project is open.
 
 **The cipher** is for the database. Both are authenticated, so a changed file is noticed and not read.
 
@@ -811,11 +820,11 @@ Request and response bodies, in files of their own, are encrypted with AES-256-G
 
 What to know:
 
-- **Without its key an encrypted project does not open**, for you neither. OxyTalon says so, changes nothing, and never makes a new key in its place. The same goes when the keychain is locked: unlock it in the system first, since `oxytalon secrets unlock` needs an open project.
+- **Without its key an encrypted project does not open**, for you neither. OxyTalon says so, changes nothing, and never makes a new key in its place.
 - **`project.db` is only the door.** It says that the project is encrypted and holds its encrypted key. The data is in `data.db` and `blobs/`. Copy the whole directory, with the daemon stopped; when one of the two files is missing, or belongs to another project, OxyTalon refuses to go on.
 - **Older versions refuse it.** 1.1.0 and older say that the project is from a newer OxyTalon.
 - **What still shows:** the size of the database, how many bodies there are and how large each is, and the dates of the files. The daemon's log, `run/daemon.log`, is not encrypted: it has no traffic, but it does name hosts and files. An external tool that asks for a file gets one in `run/` while it runs.
-- **Moving the key does not reach earlier copies.** Somebody with an old copy of the project and what opened it then can still read that copy.
+- **Moving the key, or changing the passphrase, does not reach earlier copies.** Somebody with an old copy of `project.db` and what opened it then has the key of the data as it is now too. After `oxytalon encrypt --again` they can read only what they copied.
 - **Exports, reports and screenshots are ordinary files**, encrypted only if you do that.
 - **Not protected against programs of your own account** while you can open the project, as above.
 

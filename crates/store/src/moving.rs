@@ -306,6 +306,7 @@ impl Moved {
         total: u64,
     ) -> Result<(), Error> {
         let work = self.work();
+        #[cfg_attr(not(unix), allow(unused_mut))]
         let mut make = std::fs::DirBuilder::new();
         #[cfg(unix)]
         std::os::unix::fs::DirBuilderExt::mode(&mut make, 0o700);
@@ -617,8 +618,8 @@ mod tests {
         let (dir, s, hash) = plain();
         assert!(!with_text(dir.path(), PLANTED).is_empty());
         move_to(s, access(7)).unwrap();
-        assert_eq!(with_text(dir.path(), PLANTED), [PathBuf::new(); 0]);
-        assert_eq!(with_text(dir.path(), DELETED), [PathBuf::new(); 0]);
+        assert_eq!(with_text(dir.path(), PLANTED), Vec::<PathBuf>::new());
+        assert_eq!(with_text(dir.path(), DELETED), Vec::<PathBuf>::new());
         assert!(!dir.path().join(WORK).exists());
         let s = Store::open_encrypted(dir.path(), access(7)).unwrap();
         holds(&s, &hash);
@@ -652,7 +653,7 @@ mod tests {
                 } else {
                     assert_eq!(
                         with_text(dir.path(), PLANTED),
-                        [PathBuf::new(); 0],
+                        Vec::<PathBuf>::new(),
                         "{first} {second}"
                     );
                     Store::open_encrypted(dir.path(), access(7)).unwrap()

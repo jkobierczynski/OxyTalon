@@ -266,9 +266,7 @@ pub(crate) async fn secrets(cmd: SecretsCmd, c: &mut Client, out: &Output) -> Re
             let s = c.status(pb::StatusRequest {}).await.map_err(st)?;
             let passphrase = if s.into_inner().keys.is_some_and(|k| k.needs_passphrase) {
                 lock_first(c).await?;
-                Some(crate::lock::given(
-                    "Passphrase of this project's secrets: ",
-                )?)
+                Some(crate::lock::given("Passphrase of this project: ")?)
             } else {
                 None
             };

@@ -833,6 +833,14 @@ fn tighten_project(project: &Path) {
     }
 }
 
+/// Whether an engine holds the project, a daemon that is still ending too.
+pub fn is_in_use(project: &Path) -> bool {
+    std::fs::File::options()
+        .write(true)
+        .open(lock_path(project))
+        .is_ok_and(|f| matches!(f.try_lock(), Err(std::fs::TryLockError::WouldBlock)))
+}
+
 /// Take the project's engine lock, or fail if another engine holds it.
 fn lock_project(project: &Path) -> Result<std::fs::File, Error> {
     let path = lock_path(project);

@@ -147,7 +147,7 @@
 <tr><td><code>run/daemon.log</code></td><td>The daemon's log. Read it when something fails to start.</td></tr>
 <tr><td><code>run/engine.lock</code></td><td>Ensures only one engine (a daemon or a <code>--oneshot</code> command) owns the project at a time.</td></tr>
 </table>
-<p>Back up a project by stopping the daemon and copying the directory. Treat it as sensitive: it holds every captured request and response, including credentials and session cookies. A project made with <code>init --encrypt</code> can't be read without its key, which is not in the directory: back that up too, somewhere else.</p>
+<p>Back up a project by stopping the daemon and copying the directory. Treat it as sensitive: it holds every captured request and response, including credentials and session cookies. An <a href="settings.html#encrypted">encrypted project</a> can't be read without its key, which is not in the directory: back that up too, somewhere else.</p>
 
 <h3 id="scope">2.3 Scope — three layers</h3>
 <p>A target must pass <em>every</em> layer that is present:</p>

@@ -8,12 +8,13 @@
 
 use std::path::Path;
 
-use oxytalon_model::{Error, ErrorCode, Origin};
+use oxytalon_model::{Error, ErrorCode};
 use oxytalon_store::{Cipher, moving};
 use serde::Serialize;
 
 use crate::keys::{self, KeyPlace, KeyStatus, ProjectVault};
-use crate::{agent, data_key, opening};
+use crate::lock::Owner;
+use crate::{data_key, opening};
 
 #[derive(Default)]
 pub struct EncryptReq {
@@ -69,16 +70,16 @@ pub fn needs(project: &Path, place: KeyPlace) -> Result<Needs, Error> {
     })
 }
 
-/// Encrypt `project`, or encrypt it again with a new key (person-only).
+/// Encrypt `project`, or encrypt it again with a new key.
 /// `progress` is told how many of how many bytes are done.
 pub fn encrypt_project(
     project: &Path,
-    actor: &Origin,
+    owner: &Owner,
     req: &EncryptReq,
     place: KeyPlace,
     progress: &(dyn Fn(u64, u64) + Sync),
 ) -> Result<Encrypted, Error> {
-    agent::human_only(actor, "encrypt a project")?;
+    let actor = owner.origin();
     if let Some(holder) = &req.holder {
         keys::check_holder(holder, req.passphrase.as_deref())?;
     } else if req.passphrase.is_some() {

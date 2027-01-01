@@ -9,6 +9,7 @@ use std::sync::{Arc, Mutex};
 use oxytalon_core::encrypt::{EncryptReq, Encrypted, encrypt_project, needs};
 use oxytalon_core::keychain::{Keychain, Refused};
 use oxytalon_core::keys::{KEY_FILE, KEYCHAIN, KeyPlace, KeyState, MoveKeyReq, PASSPHRASE};
+use oxytalon_core::lock::{self, Owner};
 use oxytalon_core::modules::ModuleChoice;
 use oxytalon_core::notes::{NoteWrite, SaveNote};
 use oxytalon_core::replay::ReplaySource;
@@ -393,7 +394,8 @@ impl Lab {
     }
 
     fn encrypt_as(&self, who: &Origin, req: &EncryptReq) -> Result<Encrypted, Error> {
-        encrypt_project(&self.project(), who, req, self.in_chain(), &|_, _| {})
+        let owner = Owner::show(who, None, None)?;
+        encrypt_project(&self.project(), &owner, req, self.in_chain(), &|_, _| {})
     }
 
     fn start(&self) -> Opening {
@@ -594,6 +596,31 @@ fn encrypting_takes_and_gives_passphrases() {
     all_there(&e);
     assert!(e.rotate_secret_key(&me()).is_err(), "not while it runs");
     closed(e);
+}
+
+#[test]
+fn with_the_owners_lock_on_only_the_owner_encrypts() {
+    let rt = tokio::runtime::Runtime::new().unwrap();
+    let lab = Lab::plain();
+    let file = lab.dir.path().join("lock.json");
+    let show = |p: Option<&str>| Owner::show(&me(), Some(&file), p).map(|_| ());
+    assert!(!lock::is_on(Some(&file)));
+    show(None).unwrap();
+    let e = lab.opened();
+    e.use_lock_file(&file, 1000).unwrap();
+    rt.block_on(e.set_lock(&me(), None, PASS.into())).unwrap();
+    closed(e);
+    assert!(lock::is_on(Some(&file)));
+    assert_eq!(show(None).unwrap_err().code, ErrorCode::Locked);
+    let wrong = show(Some(OTHER)).unwrap_err();
+    assert_eq!(wrong.code, ErrorCode::PermissionDenied);
+    show(Some(PASS)).unwrap();
+    let bot = Origin::Agent("bot".into());
+    assert!(Owner::show(&bot, Some(&file), Some(PASS)).is_err());
+    // A file that says nothing lets nobody in.
+    std::fs::write(&file, "{").unwrap();
+    assert!(lock::is_on(Some(&file)));
+    assert!(show(Some(PASS)).is_err());
 }
 
 #[test]

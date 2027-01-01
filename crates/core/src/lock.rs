@@ -410,6 +410,55 @@ fn not_an_agent(actor: &Origin) -> Result<(), Error> {
     }
 }
 
+/// Where the lock of the user who runs this is.
+pub fn file() -> Option<PathBuf> {
+    default_file()
+}
+
+/// Whether the lock in `file` is on, for who works without a daemon. One
+/// that cannot be read counts as on.
+pub fn is_on(file: Option<&Path>) -> bool {
+    Keeper::new(file.map(Path::to_path_buf)).state().is_on()
+}
+
+/// The owner, shown to be that where no daemon runs that could ask: the lock
+/// is off, or the passphrase was given. A program of the owner's account can
+/// change the files of a project without asking anybody; this is for what
+/// goes through OxyTalon.
+pub struct Owner(Origin);
+
+impl Owner {
+    pub fn show(
+        actor: &Origin,
+        file: Option<&Path>,
+        passphrase: Option<&str>,
+    ) -> Result<Self, Error> {
+        crate::agent::human_only(actor, "do this")?;
+        let keeper = Keeper::new(file.map(Path::to_path_buf));
+        let s = keeper.state();
+        match (&s.held, passphrase) {
+            _ if !s.is_on() => {}
+            (Some(l), Some(p)) if p.len() <= MAX_PASSPHRASE && l.open(p).is_some() => {}
+            (Some(_), Some(_)) => return Err(Error::permission_denied("wrong passphrase")),
+            (Some(_), None) => return Err(needed("do this")),
+            (None, _) => {
+                return Err(Error::new(
+                    ErrorCode::Locked,
+                    format!(
+                        "the lock file cannot be read ({}): repair or delete it",
+                        s.broken.as_deref().unwrap_or_default()
+                    ),
+                ));
+            }
+        }
+        Ok(Self(actor.clone()))
+    }
+
+    pub fn origin(&self) -> &Origin {
+        &self.0
+    }
+}
+
 impl Engine {
     /// Whether a call is the owner's: the lock is off, or `token` was given
     /// for the passphrase.
