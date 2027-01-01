@@ -2080,8 +2080,15 @@ async fn run(cli: Cli, out: &Output) -> Result<ExitCode, Error> {
         Command::AgentNetwork { how, account } => {
             #[cfg(windows)]
             {
-                oxytalon_accounts::network::set_filters(how == "close", &account)?;
-                return Ok(ExitCode::SUCCESS);
+                // Setup's script reads what went wrong from here.
+                let done = oxytalon_accounts::network::set_filters(how == "close", &account);
+                return Ok(done.map_or_else(
+                    |e| {
+                        println!("{}", e.message);
+                        ExitCode::FAILURE
+                    },
+                    |()| ExitCode::SUCCESS,
+                ));
             }
             #[cfg(unix)]
             return Err(Error::invalid(format!(

@@ -427,8 +427,8 @@ pub(crate) fn close(os: Os, name: &str, n: &Network) -> Result<Vec<Step>, Error>
         return Ok(vec![Step::powershell(
             format!("Close the network to {name}, this machine's own ports included"),
             format!(
-                "& {3} agent-network close {0}\n\
-                 if ($LASTEXITCODE -ne 0) {{ throw 'the filters of the network could not be set' }}\n\
+                "$said = & {3} agent-network close {0}\n\
+                 if ($LASTEXITCODE -ne 0) {{ throw \"the network could not be closed: $said\" }}\n\
                  $sid = (New-Object Security.Principal.NTAccount {0}).Translate(\
                  [Security.Principal.SecurityIdentifier]).Value\n\
                  Remove-NetFirewallRule -Name {1} -ErrorAction SilentlyContinue\n\
@@ -503,8 +503,8 @@ pub(crate) fn lift(os: Os, name: &str, n: &Network) -> Step {
             // an older version closed has none.
             format!(
                 "if (Test-Path -LiteralPath {2}) {{\n\
-                 & {1} agent-network open {3}\n\
-                 if ($LASTEXITCODE -ne 0) {{ throw 'the filters of the network are still there' }}\n\
+                 $said = & {1} agent-network open {3}\n\
+                 if ($LASTEXITCODE -ne 0) {{ throw \"the network is still closed: $said\" }}\n\
                  }}\n\
                  Remove-NetFirewallRule -Name {0} -ErrorAction SilentlyContinue",
                 ps(&rule_name(name)),

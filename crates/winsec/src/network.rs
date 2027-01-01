@@ -37,8 +37,9 @@ use crate::win::{SecurityDescriptor, check_status, wide};
 const SUBLAYER: GUID = GUID::from_u128(0x6f787974_616c_6f6e_8a67_656e746e6574);
 
 /// Everybody may see that a filter is there: the account itself asks, before
-/// it starts an agent. Only administrators change it.
-const FILTER_ACCESS: &str = "O:SYG:SYD:(A;;GA;;;SY)(A;;GA;;;BA)(A;;GR;;;AU)";
+/// it starts an agent. Only administrators change it, and they own it: an
+/// administrator may not give an object to the system.
+const FILTER_ACCESS: &str = "O:BAG:BAD:(A;;GA;;;SY)(A;;GA;;;BA)(A;;GR;;;AU)";
 
 const TCP: u8 = 6;
 const LOOPBACK: u32 = 0x7f00_0001;
@@ -152,7 +153,8 @@ pub fn close_network(sid: &str, ports: &RangeInclusive<u16>) -> io::Result<()> {
             port.map(|p| (p, ports)),
             &who,
             &access,
-        )?;
+        )
+        .map_err(|e| io::Error::new(e.kind(), format!("filter {n}: {e}")))?;
     }
     e.commit()
 }
@@ -298,4 +300,34 @@ fn add_filter(
     // conditions, the descriptor and the range) outlive the call, as does
     // `access`; the out pointer for the id is optional.
     check_status(unsafe { FwpmFilterAdd0(e.handle, &filter, access.as_ptr(), ptr::null_mut()) })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_accounts_network_is_closed_and_opened_again() {
+        // Nobody has this number.
+        let sid = "S-1-5-21-1-2-3-1001";
+        let ports = 17100..=17115;
+        match close_network(sid, &ports) {
+            // Only an administrator can, as on GitHub's runners.
+            Err(e)
+                if e.kind() == io::ErrorKind::PermissionDenied
+                    && std::env::var_os("CI").is_none() =>
+            {
+                eprintln!("skipped: {e}");
+                return;
+            }
+            r => r.unwrap(),
+        }
+        let closed = network_is_closed(sid);
+        let again = close_network(sid, &ports);
+        open_network(sid).unwrap();
+        assert!(closed.unwrap());
+        again.unwrap();
+        assert!(!network_is_closed(sid).unwrap());
+        open_network(sid).unwrap();
+    }
 }
