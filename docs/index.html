@@ -224,6 +224,7 @@ oxytalon --project ~/labs/msf init
 export OXYTALON_PROJECT=~/labs/msf     <span class="c"># or pass --project (-p) to every command, or cd into it</span>
 oxytalon status                        <span class="c"># the daemon starts on the first command that needs it</span></pre>
 <p>Only one daemon runs on a computer at a time. While it runs, another project is refused with an error that names the running one: stop that first (<code>oxytalon --project DIR stop</code>). A command that names no project, outside a project's directory, reaches the daemon that runs. A computer for several projects at once needs <code>OXYTALON_SEVERAL_SERVERS=1</code> in the environment of its daemons and their clients.</p>
+<p>A new version opens the projects of every earlier one, and versions that start with the same number work together. After an update, <code>oxytalon stop</code> once, so that the next command starts the new daemon. Keep a copy of the project directory first if you may want to go back to 1.0.0 or older, which refuse a project that a newer version changed. <a href="https://github.com/jkobierczynski/OxyTalon/blob/main/docs/RELEASES.md#compatibility">What you can count on</a>.</p>
 <p>The daemon keeps running after the CLI exits: the CLI is just a client. Useful commands for its life cycle:</p>
 <table>
 <tr><th>Command</th><th>What it does</th></tr>

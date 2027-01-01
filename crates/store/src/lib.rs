@@ -142,6 +142,9 @@ pub use workflows::StoredWorkflow;
 pub const DB_FILE: &str = "project.db";
 
 /// Schema migrations, applied in order. `PRAGMA user_version` records how many ran.
+///
+/// Someone who tried a newer OxyTalon must be able to go back, so a migration
+/// only adds, and one that cannot raises [`OLDEST_READER`].
 const MIGRATIONS: &[&str] = &[
     r#"
 CREATE TABLE engagements (
@@ -240,6 +243,23 @@ BEGIN SELECT RAISE(ABORT, 'the audit log is append-only'); END;
     people::MIGRATION,
     versions::MIGRATION,
 ];
+
+/// How many of [`MIGRATIONS`] a build has to know to work on a project that has
+/// them all. Every project carries this number, and an older build that knows
+/// at least as many opens it.
+///
+/// It stays as it is when the migrations after it only add things an older
+/// build can leave alone: tables, indexes, columns that may be left out
+/// (`newer_migrations_only_add` checks that much). Set it to
+/// `MIGRATIONS.len()` when an older build would misread or spoil the project:
+/// a changed or dropped column, a new trigger or unique index on an older
+/// table, another meaning of a stored value, a new field in stored JSON whose
+/// reader refuses unknown fields, or a rule (scope, audit, secrets) that an
+/// older build would not hold to.
+const OLDEST_READER: usize = 58;
+
+/// The settings row that carries [`OLDEST_READER`].
+const OLDEST_READER_KEY: &str = "schema.oldest_reader";
 
 const GENESIS: &str = "0000000000000000000000000000000000000000000000000000000000000000";
 
@@ -348,29 +368,67 @@ impl Store {
     }
 
     fn migrate(&mut self) -> Result<(), Error> {
-        let version: usize = self
+        self.migrate_with(MIGRATIONS, OLDEST_READER)
+    }
+
+    fn migrate_with(&mut self, migrations: &[&str], oldest_reader: usize) -> Result<(), Error> {
+        let mut version: usize = self
             .conn
             .query_row("PRAGMA user_version", [], |r| r.get::<_, i64>(0))
             .map_err(db_err)? as usize;
-        if version > MIGRATIONS.len() {
-            return Err(Error::internal(format!(
-                "project schema version {version} is newer than this build supports ({}); upgrade OxyTalon",
-                MIGRATIONS.len()
-            )));
+        if version > migrations.len() {
+            return self.check_newer(version, migrations.len());
         }
-        if version == MIGRATIONS.len() {
+        if version == migrations.len() {
             return Ok(());
         }
         // One transaction for all of them: each commit waits for the disk
         // (seconds in all for a new project on a slow one), and an upgrade
         // that fails leaves the project as the older build knew it.
         let tx = self.conn.transaction().map_err(db_err)?;
-        for sql in &MIGRATIONS[version..] {
+        // Version 0.2.0 had `imports` as its 16th migration; the WebSocket
+        // rules were put before it afterwards.
+        if version == 16 && tx.table_exists(None, "imports").map_err(db_err)? {
+            tx.execute_batch(ws::MIGRATION_RULES).map_err(db_err)?;
+            version = 17;
+        }
+        for sql in &migrations[version..] {
             tx.execute_batch(sql).map_err(db_err)?;
         }
-        tx.pragma_update(None, "user_version", MIGRATIONS.len() as i64)
+        tx.execute(
+            "INSERT INTO settings (key, value) VALUES (?1, ?2)
+             ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+            params![OLDEST_READER_KEY, oldest_reader.to_string()],
+        )
+        .map_err(db_err)?;
+        tx.pragma_update(None, "user_version", migrations.len() as i64)
             .map_err(db_err)?;
         tx.commit().map_err(db_err)
+    }
+
+    /// Whether this build, which knows `known` migrations, may work on a
+    /// project that a newer one brought to `version`. Its schema is left as
+    /// it is.
+    fn check_newer(&self, version: usize, known: usize) -> Result<(), Error> {
+        let needs = self
+            .setting(OLDEST_READER_KEY)
+            .ok()
+            .flatten()
+            .and_then(|v| v.as_u64());
+        if needs.is_some_and(|n| n <= known as u64) {
+            tracing::info!(
+                "{} was last used by a newer OxyTalon (schema {version}, this one knows {known}); what the newer one added is kept and not shown",
+                self.dir.display()
+            );
+            return Ok(());
+        }
+        Err(Error::new(
+            ErrorCode::Conflict,
+            format!(
+                "{} was last used by a newer OxyTalon, and this version cannot work with it (schema {version}, this one knows {known}): use the newer OxyTalon, or a copy of the project from before the upgrade",
+                self.dir.display()
+            ),
+        ))
     }
 
     /// Limits for decoding bodies when flows are stored or reindexed.
@@ -611,6 +669,9 @@ fn append_audit_tx(
     .map_err(db_err)?;
     Ok(())
 }
+
+#[cfg(test)]
+mod compat;
 
 #[cfg(test)]
 mod tests {

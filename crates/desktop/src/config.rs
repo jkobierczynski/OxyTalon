@@ -165,6 +165,9 @@ pub struct Config {
     /// an action's id and its key, empty for none (`crate::keymap`).
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub shortcuts: BTreeMap<String, String>,
+    /// Settings of a newer version, kept as they are for when it runs again.
+    #[serde(flatten)]
+    pub newer: BTreeMap<String, serde_json::Value>,
 }
 
 /// How a flow's request and response share the detail pane.
@@ -235,12 +238,24 @@ impl Config {
         self.last_was_remote = true;
     }
 
-    /// Read the file; a missing or unreadable file is an empty config.
+    /// Read the file; a missing one is an empty config. Of a file that this
+    /// version cannot read whole, a newer one's say, the settings that it
+    /// can read count, and a copy is kept beside it before it is replaced.
     pub fn load(path: &Path) -> Config {
-        std::fs::read(path)
-            .ok()
-            .and_then(|b| serde_json::from_slice(&b).ok())
-            .unwrap_or_default()
+        let Ok(bytes) = std::fs::read(path) else {
+            return Config::default();
+        };
+        if let Ok(c) = serde_json::from_slice(&bytes) {
+            return c;
+        }
+        let _ = std::fs::write(path.with_extension("json.unreadable"), &bytes);
+        let all: serde_json::Map<String, serde_json::Value> =
+            serde_json::from_slice(&bytes).unwrap_or_default();
+        let fits = |k: &String, v: &serde_json::Value| {
+            serde_json::from_value::<Config>(serde_json::json!({ k.as_str(): v })).is_ok()
+        };
+        let readable = all.into_iter().filter(|(k, v)| fits(k, v)).collect();
+        serde_json::from_value(serde_json::Value::Object(readable)).unwrap_or_default()
     }
 
     pub fn save(&self, path: &Path) -> std::io::Result<()> {
@@ -345,6 +360,46 @@ mod tests {
         assert_eq!(Config::load(&path), c);
         std::fs::write(&path, b"not json").unwrap();
         assert_eq!(Config::load(&path), Config::default());
+        let kept = std::fs::read(path.with_extension("json.unreadable")).unwrap();
+        assert_eq!(kept, b"not json");
+    }
+
+    /// `compat/desktop/` has the settings files of releases, each with
+    /// everything set that the release could set.
+    #[test]
+    fn settings_of_every_release_are_kept() {
+        let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../compat/desktop");
+        for f in std::fs::read_dir(dir).unwrap() {
+            let f = f.unwrap().path();
+            let text = std::fs::read_to_string(&f).unwrap();
+            let was: serde_json::Value = serde_json::from_str(&text).unwrap();
+            let c: Config =
+                serde_json::from_str(&text).unwrap_or_else(|e| panic!("{}: {e}", f.display()));
+            assert!(c.newer.is_empty(), "{}: {:?}", f.display(), c.newer);
+            let now = serde_json::to_value(&c).unwrap();
+            for (k, v) in was.as_object().unwrap() {
+                assert_eq!(&now[k], v, "{}: {k}", f.display());
+            }
+        }
+    }
+
+    #[test]
+    fn settings_of_a_newer_version_survive() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("desktop.json");
+        std::fs::write(
+            &path,
+            r#"{"theme": "nord", "message_layout": "sideways", "later": {"a": 1}}"#,
+        )
+        .unwrap();
+        let c = Config::load(&path);
+        assert_eq!(c.theme, "nord");
+        assert_eq!(c.message_layout, MessageLayout::default());
+        c.save(&path).unwrap();
+        let text = std::fs::read_to_string(&path).unwrap();
+        assert!(text.contains("later"), "{text}");
+        let kept = std::fs::read_to_string(path.with_extension("json.unreadable")).unwrap();
+        assert!(kept.contains("sideways"));
     }
 
     #[test]

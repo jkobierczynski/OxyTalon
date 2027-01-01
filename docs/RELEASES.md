@@ -3,6 +3,7 @@
 - [Check a download](#check-a-download)
 - [Reproduce a build](#reproduce-a-build)
 - [What watches the dependencies](#what-watches-the-dependencies)
+- [Compatibility](#compatibility)
 - [Make a release](#make-a-release) (maintainer)
 - [Switch on code signing](#switch-on-code-signing) (maintainer)
 
@@ -64,9 +65,32 @@ To run the check yourself: `cargo install cargo-deny --locked`, then `cargo deny
 
 An advisory that does not affect OxyTalon goes in `ignore` in `deny.toml`, with the reason.
 
+## Compatibility
+
+What you can count on from 1.0.0 on, for as long as the version starts with the same number:
+
+- **Your projects open.** Every later version opens the projects of every earlier one, those from before 1.0.0 too, with everything in them. So do the desktop app's settings, the defaults for new projects, the passphrase lock and installed extensions.
+- **Your scripts and agents keep working.** No command, option, API call, MCP tool, query field, workflow step or extension interface goes away, and nothing that was optional becomes required. Something that is replaced stays beside what replaces it until the next major version.
+- **Versions work together.** The desktop app, the command line and the MCP server work with a running server of another version. What the older of the two does not have yet is refused with a message that says so. To get the newest everywhere, stop the server after an update (`oxytalon stop`): the next command starts the new one.
+- **You can go back, mostly.** From the first release after 1.0.0 on, an older version opens a project that a newer one used when the newer one only added to it, and keeps what it does not know. When that would do harm, it refuses and changes nothing. 1.0.0 and older refuse every project that a newer version changed. So keep a copy of a project directory before you open it with a new version if you may want to go back.
+
+Not promised: the exact text meant for people, that JSON output gets no new fields, names and files inside the project directory, what the scanners find, and the crates of this repository as libraries.
+
+How it is kept, for who works on OxyTalon:
+
+| What | Checked by |
+| --- | --- |
+| Projects | `crates/core/tests/compat.rs` opens the projects in `compat/projects/`, one made by each release with its own command line |
+| Going back | `crates/store/src/compat.rs`, and `OLDEST_READER` in `crates/store/src/lib.rs`, which a migration raises when an older version would misread the project |
+| Settings files | `compat/desktop/` (the app), `compat/user/` (lock and defaults) |
+| API, commands, MCP tools, names, extension interface | `crates/oxytalon/src/contract.rs` against the lists in `compat/contract/`. A break that must be goes in `compat/allowed-breaks.txt` with its reason |
+| Mixed versions | `scripts/compat/released.sh` in CI: released programs with today's server, and the other way round |
+
+Two things no test sees, so a review has to: a field that disappears from a **JSON reply**, and a **default** that changes.
+
 ## Make a release
 
-1. Set the version in `Cargo.toml` (`[workspace.package]`), run `cargo update --workspace`, and merge.
+1. Set the version in `Cargo.toml` (`[workspace.package]`) and run `cargo update --workspace`. Then run `scripts/compat/release.sh` and commit what it writes in `compat/`: later versions are held to it. Merge.
 2. Push a tag `vVERSION` on `main`. It must equal `v` plus the version, or the workflow stops.
 3. `.github/workflows/release.yml` builds and smoke-tests every platform, signs where that is switched on, writes the SBOMs, `BUILDINFO.json` and `SHA256SUMS`, attests all of them, verifies that, and creates a **draft** release.
 4. Review the draft and publish it. The verification of the published release then starts by itself.

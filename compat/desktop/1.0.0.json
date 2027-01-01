@@ -1,0 +1,222 @@
+{
+  "recent_projects": [
+    "/home/me/one"
+  ],
+  "recent_remotes": [
+    {
+      "url": "ssh://me@host/srv/p",
+      "remote_bin": "/opt/oxytalon"
+    }
+  ],
+  "last_was_remote": true,
+  "hide_out_of_scope": true,
+  "line_numbers": true,
+  "theme": "custom:mine",
+  "font_scale_pct": 110,
+  "text_weight": "bold",
+  "syntax": "monokai",
+  "pane_zoom": {
+    "history/detail": 120
+  },
+  "theme_colors": {
+    "nord": {
+      "background": "#202020",
+      "editor_text": "#f0f0f0"
+    }
+  },
+  "custom_themes": [
+    {
+      "id": "mine",
+      "name": "Mine",
+      "base": "nord",
+      "colors": {
+        "accent": "#33aaff"
+      }
+    }
+  ],
+  "history_columns": [
+    "id"
+  ],
+  "history_header_columns": [
+    "resp:server"
+  ],
+  "history_ext_columns": [
+    "ext:csp-auditor/grade"
+  ],
+  "history_marked_only": true,
+  "history_filters_recent": [
+    "status:200"
+  ],
+  "view_opens": {
+    "history": 3
+  },
+  "tab_order": [
+    "history",
+    "replay"
+  ],
+  "diff_opens": "comparer",
+  "message_layout": "rows",
+  "replay_columns": true,
+  "replay_reflections_off": true,
+  "inspector_hidden": true,
+  "findings_hide_refuted": true,
+  "sitemap_in_scope_only": true,
+  "history_rows": "dense",
+  "sitemap_rows": "compact",
+  "menu_placement": "top",
+  "toolbar_top": [
+    "intercept"
+  ],
+  "toolbar_side": [
+    "tabs"
+  ],
+  "menu_icons": true,
+  "browser_isolated": true,
+  "render_scripts": true,
+  "render_resources": true,
+  "palette_recent": [
+    "view.history"
+  ],
+  "shortcuts": {
+    "palette.open": "Ctrl+P"
+  },
+  "history_filter": {
+    "with_response_only": true,
+    "parameterized_only": true,
+    "mime": [
+      true,
+      false,
+      true,
+      false,
+      true,
+      false,
+      true,
+      false
+    ],
+    "status": [
+      true,
+      true,
+      false,
+      true
+    ],
+    "methods": [
+      false,
+      true,
+      true,
+      true,
+      true,
+      true,
+      true,
+      true
+    ],
+    "search": "token",
+    "regex": true,
+    "case_sensitive": true,
+    "negative": true,
+    "show_only_ext_on": true,
+    "show_only_ext": "php",
+    "hide_ext_on": true,
+    "hide_ext": "png",
+    "notes_only": true,
+    "highlighted_only": true,
+    "proxy_only": true,
+    "ports": "443"
+  },
+  "sitemap_filter": {
+    "with_response_only": true,
+    "parameterized_only": false,
+    "mime": [
+      true,
+      false,
+      true,
+      false,
+      true,
+      false,
+      true,
+      false
+    ],
+    "status": [
+      true,
+      true,
+      false,
+      true
+    ],
+    "methods": [
+      false,
+      true,
+      true,
+      true,
+      true,
+      true,
+      true,
+      true
+    ],
+    "search": "token",
+    "regex": false,
+    "case_sensitive": true,
+    "negative": true,
+    "show_only_ext_on": true,
+    "show_only_ext": "php",
+    "hide_ext_on": true,
+    "hide_ext": "png",
+    "notes_only": true,
+    "highlighted_only": true,
+    "proxy_only": false,
+    "ports": "443"
+  },
+  "fonts": {
+    "body": {
+      "font": "sans",
+      "size": 14.0
+    },
+    "button": {
+      "font": "default",
+      "size": 12.0
+    },
+    "heading": {
+      "font": "mono",
+      "size": 18.0
+    },
+    "small": {
+      "font": "default",
+      "size": 10.0
+    },
+    "code": {
+      "font": "mono",
+      "size": 12.5
+    },
+    "editor": {
+      "font": {
+        "file": {
+          "path": "/usr/share/fonts/a.ttf",
+          "index": 1,
+          "name": "A"
+        }
+      },
+      "size": 13.0
+    }
+  },
+  "menu": {
+    "places": {
+      "history": "both",
+      "replay": "top",
+      "notes": "nowhere",
+      "search": "side"
+    },
+    "others_on_top": true,
+    "side": {
+      "order": [
+        "history"
+      ],
+      "size": 120,
+      "style": "icon_text"
+    },
+    "top": {
+      "order": [
+        "replay"
+      ],
+      "size": 90,
+      "style": "icons"
+    }
+  }
+}

@@ -89,7 +89,7 @@ impl Section {
 }
 
 /// The file. Sections are kept as JSON so that one bad section is skipped
-/// on its own; keys this version does not know are ignored.
+/// on its own; keys this version does not know are kept and not used.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct DefaultsFile {
     #[serde(default)]
@@ -112,6 +112,9 @@ pub struct DefaultsFile {
     pub connection: Option<serde_json::Value>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub suppress: Option<serde_json::Value>,
+    /// What a newer version saved.
+    #[serde(flatten)]
+    pub newer: std::collections::BTreeMap<String, serde_json::Value>,
 }
 
 impl DefaultsFile {
@@ -598,7 +601,7 @@ mod tests {
     }
 
     #[test]
-    fn the_file_round_trips_and_ignores_unknown_keys() {
+    fn the_file_round_trips_and_keeps_unknown_keys() {
         let dir = tempfile::tempdir().unwrap();
         let f = dir.path().join("sub").join(FILE_NAME);
         assert!(read(&f).unwrap().is_none());
@@ -615,6 +618,11 @@ mod tests {
             read(&f).unwrap().unwrap().sections(),
             vec![Section::Listeners]
         );
+        // A newer version's section is not lost by a save of this one.
+        let newer = read(&f).unwrap().unwrap();
+        write(&f, &newer).unwrap();
+        let text = std::fs::read_to_string(&f).unwrap();
+        assert!(text.contains("later"), "{text}");
         std::fs::write(&f, "not json").unwrap();
         assert!(read(&f).is_err());
         #[cfg(unix)]

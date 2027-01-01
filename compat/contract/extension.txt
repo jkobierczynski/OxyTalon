@@ -1,0 +1,62 @@
+# OxyTalon 1.0.0
+has	interface active-rule	declared
+has	interface active-rule	enum confidence { low, medium, high }
+has	interface active-rule	record point { label: string, value: string, }
+has	interface active-rule	record report { probe: u32, param: option<string>, payload: string, evidence: string, detail: string, confidence: confidence, }
+has	interface active-rule	record target { rule: string, base-request: list<u8>, base-status: u16, base-body: list<u8>, point: option<point>, strength: string, }
+has	interface active-rule	scan: func(target: target) -> list<report>;
+has	interface command	declared
+has	interface command	run: func(name: string, params: string) -> result<string, string>;
+has	interface http-send	declared
+has	interface http-send	record http-response { status: u16, head: list<u8>, body: list<u8>, flow-id: s64, }
+has	interface http-send	send: func(url: string, raw: list<u8>) -> result<http-response, string>;
+has	interface log	declared
+has	interface log	enum level { debug, info, warn, error }
+has	interface log	log: func(level: level, message: string);
+has	interface passive-check	check: func(ex: exchange) -> list<issue>;
+has	interface passive-check	declared
+has	interface passive-check	use types.{exchange, issue}
+has	interface payload-generator	declared
+has	interface payload-generator	generate: func(params: string) -> result<list<list<u8>>, string>;
+has	interface probe	declared
+has	interface probe	inject: func(payload: string) -> result<list<u8>, string>;
+has	interface probe	record probe-response { id: u32, status: u16, head: list<u8>, body: list<u8>, }
+has	interface probe	send: func(raw: list<u8>) -> result<probe-response, string>;
+has	interface probe	stopped: func() -> bool;
+has	interface settings	declared
+has	interface settings	get: func(name: string) -> option<string>;
+has	interface storage	declared
+has	interface storage	delete: func(key: string);
+has	interface storage	get: func(key: string) -> option<list<u8>>;
+has	interface storage	set: func(key: string, value: list<u8>) -> result<_, string>;
+has	interface traffic-hook	declared
+has	interface traffic-hook	enum direction { request, response }
+has	interface traffic-hook	on-message: func(msg: message) -> verdict;
+has	interface traffic-hook	record message { direction: direction, method: string, url: string, status: u16, head: list<u8>, body: option<list<u8>>, }
+has	interface traffic-hook	record replacement { head: list<u8>, body: option<list<u8>>, }
+has	interface traffic-hook	variant verdict { pass, replace(replacement), drop(string), }
+has	interface types	declared
+has	interface types	enum severity { info, low, medium, high, critical }
+has	interface types	record exchange { method: string, url: string, status: u16, request-head: list<u8>, request-body: list<u8>, response-head: list<u8>, response-body: list<u8>, }
+has	interface types	record issue { title: string, severity: severity, detail: string, evidence: string, param: option<string>, }
+has	interface ui	declared
+has	interface ui	render: func(view: string, context: string) -> result<string, string>;
+has	package	package oxytalon:extension@0.1.0
+has	world extension	declared
+has	world extension	export active-rule;
+has	world extension	export command;
+has	world extension	export passive-check;
+has	world extension	export payload-generator;
+has	world extension	export traffic-hook;
+has	world extension	export ui;
+has	world extension	import http-send;
+has	world extension	import log;
+has	world extension	import probe;
+has	world extension	import settings;
+has	world extension	import storage;
+needs	interface active-rule	scan: func(target: target) -> list<report>;
+needs	interface command	run: func(name: string, params: string) -> result<string, string>;
+needs	interface passive-check	check: func(ex: exchange) -> list<issue>;
+needs	interface payload-generator	generate: func(params: string) -> result<list<list<u8>>, string>;
+needs	interface traffic-hook	on-message: func(msg: message) -> verdict;
+needs	interface ui	render: func(view: string, context: string) -> result<string, string>;

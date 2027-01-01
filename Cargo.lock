@@ -3845,6 +3845,8 @@ dependencies = [
  "oxytalon-proxy",
  "oxytalon-sequencer",
  "oxytalon-winsec",
+ "prost-types",
+ "protox",
  "rustls",
  "serde",
  "serde_json",

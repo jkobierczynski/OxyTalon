@@ -33,6 +33,7 @@ const INTERNAL: &[&str] = &[
     "lock.notice",
     "secrets.rebuild",
     "ca",
+    "schema.oldest_reader",
 ];
 
 /// The last change of a thing.

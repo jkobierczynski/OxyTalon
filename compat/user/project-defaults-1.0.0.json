@@ -1,0 +1,135 @@
+{
+  "version": 1,
+  "saved_ms": 1798768074313,
+  "interception": {
+    "fix_newlines": true,
+    "on_start": "off",
+    "request": [
+      {
+        "condition": "^(gif|jpe?g|png|bmp|ico|svg|webp|avif|css|js|map|woff2?|ttf|otf|eot|mp3|mp4|webm)$",
+        "enabled": true,
+        "field": "file_extension",
+        "join": "and",
+        "negate": true
+      },
+      {
+        "condition": "",
+        "enabled": false,
+        "field": "has_params",
+        "join": "or",
+        "negate": false
+      },
+      {
+        "condition": "^get$",
+        "enabled": false,
+        "field": "method",
+        "join": "or",
+        "negate": true
+      }
+    ],
+    "response": [
+      {
+        "condition": "",
+        "enabled": true,
+        "field": "was_intercepted",
+        "join": "and",
+        "negate": false
+      },
+      {
+        "condition": "^304$",
+        "enabled": true,
+        "field": "status",
+        "join": "and",
+        "negate": true
+      },
+      {
+        "condition": "text",
+        "enabled": false,
+        "field": "content_type",
+        "join": "or",
+        "negate": false
+      },
+      {
+        "condition": "",
+        "enabled": false,
+        "field": "was_modified",
+        "join": "or",
+        "negate": false
+      }
+    ],
+    "update_content_length": true
+  },
+  "match_replace": [],
+  "ws_match_replace": [],
+  "listeners": [],
+  "logging": {
+    "capture_limit": 10485760,
+    "hide_refused": false,
+    "paused": false,
+    "record_refused": true,
+    "static_assets": "record",
+    "static_extensions": [
+      "gif",
+      "jpg",
+      "jpeg",
+      "png",
+      "bmp",
+      "ico",
+      "svg",
+      "webp",
+      "avif",
+      "css",
+      "woff",
+      "woff2",
+      "ttf",
+      "otf",
+      "eot",
+      "mp3",
+      "mp4",
+      "webm"
+    ]
+  },
+  "response_mods": {
+    "mods": [
+      {
+        "enabled": false,
+        "id": "unhide-hidden"
+      },
+      {
+        "enabled": false,
+        "id": "enable-disabled"
+      },
+      {
+        "enabled": false,
+        "id": "remove-maxlength"
+      },
+      {
+        "enabled": false,
+        "id": "remove-validation"
+      },
+      {
+        "enabled": false,
+        "id": "remove-css"
+      },
+      {
+        "enabled": false,
+        "id": "remove-objects"
+      },
+      {
+        "enabled": false,
+        "id": "remove-js"
+      },
+      {
+        "enabled": false,
+        "id": "remove-secure"
+      }
+    ]
+  },
+  "connection": {
+    "close_requests": false,
+    "close_responses": false,
+    "http10_requests": false,
+    "http10_responses": false
+  },
+  "suppress": []
+}

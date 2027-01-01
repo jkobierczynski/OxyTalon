@@ -39,6 +39,9 @@ oxytalon-winsec.workspace = true
 oxytalon-auth.workspace = true
 oxytalon-http.workspace = true
 oxytalon-net.workspace = true
+# The API's schema, read by the contract test (src/contract.rs).
+prost-types.workspace = true
+protox.workspace = true
 # A local HTTPS origin for the managed-browser test (browser.rs).
 oxytalon-proxy.workspace = true
 rustls.workspace = true

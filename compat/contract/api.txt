@@ -1,0 +1,3097 @@
+# OxyTalon 1.0.0
+has	AccessComparison	1 int64 flow_id
+has	AccessComparison	2 string profile
+has	AccessComparison	3 string verdict
+has	AccessComparison	4 double similarity
+has	AccessComparison	5 uint32 baseline_status
+has	AccessComparison	6 uint32 test_status
+has	AccessComparison	7 optional int64 test_flow_id
+has	AccessComparison	message
+has	AccessScanReply	1 repeated oxytalon.v1.AccessComparison comparisons
+has	AccessScanReply	2 uint64 findings
+has	AccessScanReply	message
+has	Account	1 string account
+has	Account	2 string id
+has	Account	3 string role
+has	Account	4 string name
+has	Account	5 string address
+has	Account	6 uint32 connections
+has	Account	7 string problem
+has	Account	8 repeated string hosts
+has	Account	9 string person
+has	Account	message
+has	Accounts	1 repeated oxytalon.v1.Account accounts
+has	Accounts	message
+has	ActiveCategorySetting	1 string category
+has	ActiveCategorySetting	2 bool enabled
+has	ActiveCategorySetting	message
+has	ActivePoints	1 optional bool query
+has	ActivePoints	10 bool default_headers
+has	ActivePoints	11 optional bool graphql
+has	ActivePoints	12 optional bool protobuf
+has	ActivePoints	2 optional bool form
+has	ActivePoints	3 optional bool json
+has	ActivePoints	4 optional bool multipart
+has	ActivePoints	5 optional bool xml
+has	ActivePoints	6 optional bool path
+has	ActivePoints	7 optional bool cookies
+has	ActivePoints	8 optional bool names
+has	ActivePoints	9 repeated string headers
+has	ActivePoints	message
+has	ActivePolicy	1 bool enabled
+has	ActivePolicy	2 string strength
+has	ActivePolicy	3 string threshold
+has	ActivePolicy	4 bool include_intrusive
+has	ActivePolicy	5 repeated oxytalon.v1.ActiveCategorySetting categories
+has	ActivePolicy	6 repeated oxytalon.v1.ActivePolicy.RulesEntry rules
+has	ActivePolicy	message
+has	ActivePolicy.RulesEntry	1 string key
+has	ActivePolicy.RulesEntry	2 oxytalon.v1.ActiveRuleSetting value
+has	ActivePolicy.RulesEntry	message
+has	ActiveRuleInfo	1 string id
+has	ActiveRuleInfo	10 repeated string alerts
+has	ActiveRuleInfo	2 string name
+has	ActiveRuleInfo	3 uint32 zap_plugin_id
+has	ActiveRuleInfo	4 uint32 cwe
+has	ActiveRuleInfo	5 uint32 wasc
+has	ActiveRuleInfo	6 string category
+has	ActiveRuleInfo	7 bool intrusive
+has	ActiveRuleInfo	8 string scope
+has	ActiveRuleInfo	9 bool enabled
+has	ActiveRuleInfo	message
+has	ActiveRuleSetting	1 optional bool enabled
+has	ActiveRuleSetting	2 optional string strength
+has	ActiveRuleSetting	3 optional string threshold
+has	ActiveRuleSetting	message
+has	AddClientCertificateRequest	1 string host
+has	AddClientCertificateRequest	2 string cert_pem
+has	AddClientCertificateRequest	3 string key_pem
+has	AddClientCertificateRequest	message
+has	AddSessionMacro	1 string name
+has	AddSessionMacro	2 string trigger
+has	AddSessionMacro	3 repeated oxytalon.v1.JobSource steps
+has	AddSessionMacro	4 repeated oxytalon.v1.SessionRule extract
+has	AddSessionMacro	message
+has	AddressDecision	1 string ip
+has	AddressDecision	2 bool allowed
+has	AddressDecision	3 string layer
+has	AddressDecision	4 string reason
+has	AddressDecision	message
+has	AgentPolicy	1 string mode
+has	AgentPolicy	2 uint32 max_requests_per_hour
+has	AgentPolicy	3 bool stopped
+has	AgentPolicy	4 optional string stopped_by
+has	AgentPolicy	5 optional int64 stopped_ms
+has	AgentPolicy	6 optional string stop_reason
+has	AgentPolicy	7 repeated oxytalon.v1.AgentUsage usage
+has	AgentPolicy	8 optional string import_dir
+has	AgentPolicy	message
+has	AgentPolicyChanged	1 string mode
+has	AgentPolicyChanged	2 uint32 max_requests_per_hour
+has	AgentPolicyChanged	3 bool stopped
+has	AgentPolicyChanged	message
+has	AgentUsage	1 string agent
+has	AgentUsage	2 uint32 requests_last_hour
+has	AgentUsage	message
+has	AllowAccountRequest	1 string account
+has	AllowAccountRequest	2 string role
+has	AllowAccountRequest	3 string name
+has	AllowAccountRequest	4 string person
+has	AllowAccountRequest	message
+has	AnalyzeTokensReply	1 string analysis_json
+has	AnalyzeTokensReply	2 uint64 samples
+has	AnalyzeTokensReply	3 uint32 effective_bits
+has	AnalyzeTokensReply	4 string rating
+has	AnalyzeTokensReply	5 string summary
+has	AnalyzeTokensReply	message
+has	AnalyzeTokensRequest	1 repeated string tokens
+has	AnalyzeTokensRequest	2 optional int64 job_id
+has	AnalyzeTokensRequest	message
+has	AnswerBrowserReply	message
+has	AnswerBrowserRequest	1 uint64 id
+has	AnswerBrowserRequest	2 string json
+has	AnswerBrowserRequest	message
+has	ApiJsonRequest	1 string json
+has	ApiJsonRequest	message
+has	ApiTarget	1 int64 api
+has	ApiTarget	2 repeated string operations
+has	ApiTarget	3 repeated string tags
+has	ApiTarget	4 string path
+has	ApiTarget	5 bool include_unsafe
+has	ApiTarget	message
+has	Approval	1 uint64 id
+has	Approval	10 string state
+has	Approval	11 int64 created_ms
+has	Approval	12 optional int64 decided_ms
+has	Approval	13 optional string decided_by
+has	Approval	14 optional string reason
+has	Approval	15 optional oxytalon.v1.ApprovalOutcome outcome
+has	Approval	16 uint64 cost
+has	Approval	17 repeated oxytalon.v1.ApprovalRequest extra_requests
+has	Approval	18 optional string budget_warning
+has	Approval	19 optional string trigger
+has	Approval	2 string actor
+has	Approval	20 optional string not_yours
+has	Approval	3 string action
+has	Approval	4 string class
+has	Approval	5 string summary
+has	Approval	6 string args_json
+has	Approval	7 optional string target
+has	Approval	8 bytes request
+has	Approval	9 uint64 request_len
+has	Approval	message
+has	ApprovalDecided	1 uint64 id
+has	ApprovalDecided	2 string state
+has	ApprovalDecided	3 optional string reason
+has	ApprovalDecided	message
+has	ApprovalOutcome	1 bool ok
+has	ApprovalOutcome	2 optional string code
+has	ApprovalOutcome	3 string message
+has	ApprovalOutcome	4 optional int64 flow_id
+has	ApprovalOutcome	5 string result_json
+has	ApprovalOutcome	message
+has	ApprovalRequest	1 string label
+has	ApprovalRequest	2 string target
+has	ApprovalRequest	3 bytes request
+has	ApprovalRequest	4 uint64 request_len
+has	ApprovalRequest	message
+has	ApprovalRequested	1 uint64 id
+has	ApprovalRequested	2 string action
+has	ApprovalRequested	3 string summary
+has	ApprovalRequested	message
+has	ApproveRequest	1 uint64 id
+has	ApproveRequest	message
+has	AttachBrowserRequest	1 string name
+has	AttachBrowserRequest	message
+has	AuditEntry	1 int64 id
+has	AuditEntry	2 int64 ts_ms
+has	AuditEntry	3 string actor
+has	AuditEntry	4 string action
+has	AuditEntry	5 string args_json
+has	AuditEntry	6 string result
+has	AuditEntry	7 string hash
+has	AuditEntry	message
+has	AuditReply	1 repeated oxytalon.v1.AuditEntry entries
+has	AuditReply	2 optional uint64 verified
+has	AuditReply	message
+has	AuditRequest	1 uint32 limit
+has	AuditRequest	2 bool verify
+has	AuditRequest	message
+has	AuthJsonRequest	1 string json
+has	AuthJsonRequest	message
+has	BinaryDiff	1 bool identical
+has	BinaryDiff	2 uint64 a_len
+has	BinaryDiff	3 uint64 b_len
+has	BinaryDiff	4 uint64 common_prefix
+has	BinaryDiff	5 uint64 common_suffix
+has	BinaryDiff	message
+has	BodyDiff	1 oxytalon.v1.TextDiff text in kind
+has	BodyDiff	2 oxytalon.v1.BinaryDiff binary in kind
+has	BodyDiff	3 bool dechunked
+has	BodyDiff	4 repeated string undone
+has	BodyDiff	5 repeated string decode_notes
+has	BodyDiff	6 bool raw
+has	BodyDiff	message
+has	BodyMatch	1 int64 flow_id
+has	BodyMatch	10 bytes after
+has	BodyMatch	11 optional bytes group
+has	BodyMatch	2 string part
+has	BodyMatch	3 uint64 offset
+has	BodyMatch	4 uint64 length
+has	BodyMatch	5 uint64 line
+has	BodyMatch	6 uint64 column
+has	BodyMatch	7 bytes matched
+has	BodyMatch	8 bool matched_truncated
+has	BodyMatch	9 bytes before
+has	BodyMatch	message
+has	BrowserAsk	1 uint64 id
+has	BrowserAsk	2 string json
+has	BrowserAsk	message
+has	BrowserCrawlSettings	1 repeated string do_not_click
+has	BrowserCrawlSettings	2 repeated string default_do_not_click
+has	BrowserCrawlSettings	message
+has	BruteForce	1 bytes charset
+has	BruteForce	2 uint32 min_len
+has	BruteForce	3 uint32 max_len
+has	BruteForce	message
+has	CaCertificateReply	1 string pem
+has	CaCertificateReply	2 bytes leaf_spki_sha256
+has	CaCertificateReply	message
+has	CaCertificateRequest	message
+has	CaChanged	message
+has	CaInfo	1 string subject
+has	CaInfo	2 bytes sha256
+has	CaInfo	3 string not_before
+has	CaInfo	4 string not_after
+has	CaInfo	5 bool imported
+has	CaInfo	6 bytes leaf_spki_sha256
+has	CaInfo	message
+has	ChangeAccountHostsRequest	1 string account
+has	ChangeAccountHostsRequest	2 repeated string add
+has	ChangeAccountHostsRequest	3 repeated string remove
+has	ChangeAccountHostsRequest	message
+has	CheckChanged	1 string id
+has	CheckChanged	2 bool enabled
+has	CheckChanged	message
+has	CheckInfo	1 string id
+has	CheckInfo	10 bool enabled
+has	CheckInfo	11 repeated uint32 zap_ids
+has	CheckInfo	12 optional uint32 cwe
+has	CheckInfo	13 optional uint32 wasc
+has	CheckInfo	14 repeated string references
+has	CheckInfo	2 string name
+has	CheckInfo	3 string severity
+has	CheckInfo	4 string confidence
+has	CheckInfo	5 string dedup
+has	CheckInfo	6 string description
+has	CheckInfo	7 string remediation
+has	CheckInfo	8 string docs
+has	CheckInfo	9 string source
+has	CheckInfo	message
+has	CheckScopeReply	1 bool allowed
+has	CheckScopeReply	2 repeated oxytalon.v1.AddressDecision addresses
+has	CheckScopeReply	3 bool overridden
+has	CheckScopeReply	4 string upstream
+has	CheckScopeReply	5 string not_looked_up
+has	CheckScopeReply	message
+has	CheckScopeRequest	1 string host
+has	CheckScopeRequest	2 uint32 port
+has	CheckScopeRequest	3 optional string path
+has	CheckScopeRequest	message
+has	CheckTemplatesReply	1 uint64 files
+has	CheckTemplatesReply	2 uint64 loaded
+has	CheckTemplatesReply	3 repeated oxytalon.v1.ReasonCount skipped
+has	CheckTemplatesReply	4 repeated oxytalon.v1.TemplateLoadError errors
+has	CheckTemplatesReply	5 uint64 error_count
+has	CheckTemplatesReply	6 bool truncated
+has	CheckTemplatesReply	message
+has	CheckTemplatesRequest	1 repeated string paths
+has	CheckTemplatesRequest	message
+has	ClearMinerQueueReply	1 uint64 removed
+has	ClearMinerQueueReply	message
+has	ClearMinerQueueRequest	message
+has	ClientCertificateInfo	1 string host
+has	ClientCertificateInfo	2 string sha256
+has	ClientCertificateInfo	3 uint32 chain_len
+has	ClientCertificateInfo	message
+has	ClusterJobResultsReply	1 string clusters_json
+has	ClusterJobResultsReply	2 uint32 analyzed
+has	ClusterJobResultsReply	3 uint32 clusters
+has	ClusterJobResultsReply	4 uint32 slow
+has	ClusterJobResultsReply	message
+has	ClusterJobResultsRequest	1 int64 job_id
+has	ClusterJobResultsRequest	2 double similarity
+has	ClusterJobResultsRequest	3 optional uint64 reference
+has	ClusterJobResultsRequest	4 oxytalon.v1.CompareOptions options
+has	ClusterJobResultsRequest	message
+has	CollabEverywhere	1 oxytalon.v1.CollabEverywhereSettings settings
+has	CollabEverywhere	2 bool is_default
+has	CollabEverywhere	3 repeated string default_headers
+has	CollabEverywhere	message
+has	CollabEverywhereSettings	1 repeated string headers
+has	CollabEverywhereSettings	2 repeated string hosts
+has	CollabEverywhereSettings	message
+has	CompareFlowsRequest	1 repeated int64 flows
+has	CompareFlowsRequest	2 oxytalon.v1.CompareOptions options
+has	CompareFlowsRequest	message
+has	CompareIdentitiesRequest	1 oxytalon.v1.JobSource source
+has	CompareIdentitiesRequest	2 repeated string identities
+has	CompareIdentitiesRequest	3 optional string baseline_profile
+has	CompareIdentitiesRequest	4 uint32 repeat
+has	CompareIdentitiesRequest	5 oxytalon.v1.CompareOptions options
+has	CompareIdentitiesRequest	message
+has	CompareOptions	1 bool strict
+has	CompareOptions	2 repeated string ignore_patterns
+has	CompareOptions	3 repeated string ignore_keys
+has	CompareOptions	4 repeated string ignore_headers
+has	CompareOptions	5 uint64 timing_ms
+has	CompareOptions	message
+has	CompareReply	1 string report_json
+has	CompareReply	2 string target
+has	CompareReply	3 repeated oxytalon.v1.CompareRow rows
+has	CompareReply	message
+has	CompareRow	1 string label
+has	CompareRow	2 repeated int64 flow_ids
+has	CompareRow	3 optional uint32 status
+has	CompareRow	4 string verdict
+has	CompareRow	5 repeated string differs
+has	CompareRow	6 double similarity
+has	CompareRow	7 string summary
+has	CompareRow	8 optional int64 median_ms
+has	CompareRow	9 optional string error
+has	CompareRow	message
+has	ConfigureOastRequest	1 string provider
+has	ConfigureOastRequest	10 repeated string dns_answer
+has	ConfigureOastRequest	2 repeated string servers
+has	ConfigureOastRequest	3 optional string token
+has	ConfigureOastRequest	4 string public_url
+has	ConfigureOastRequest	5 string listen
+has	ConfigureOastRequest	6 bool wildcard
+has	ConfigureOastRequest	7 bool allow_remote
+has	ConfigureOastRequest	8 string dns_domain
+has	ConfigureOastRequest	9 string dns_listen
+has	ConfigureOastRequest	message
+has	ConsoleJsonRequest	1 string json
+has	ConsoleJsonRequest	message
+has	ContinueFuzzRequest	1 int64 id
+has	ContinueFuzzRequest	message
+has	ControlJobRequest	1 int64 id
+has	ControlJobRequest	2 string op
+has	ControlJobRequest	message
+has	CrawlFormValue	1 string name
+has	CrawlFormValue	2 string value
+has	CrawlFormValue	message
+has	CreateReplaySessionRequest	1 string name
+has	CreateReplaySessionRequest	2 int64 flow_id in source
+has	CreateReplaySessionRequest	3 oxytalon.v1.RawReplaySource raw in source
+has	CreateReplaySessionRequest	4 string collection
+has	CreateReplaySessionRequest	5 string text in source
+has	CreateReplaySessionRequest	message
+has	CreateSessionProfileRequest	1 string name
+has	CreateSessionProfileRequest	message
+has	DateRange	1 string from
+has	DateRange	2 string to
+has	DateRange	3 uint32 step
+has	DateRange	4 string unit
+has	DateRange	5 string format
+has	DateRange	message
+has	Decoding	1 repeated string undone
+has	Decoding	2 repeated string remaining
+has	Decoding	3 bool complete
+has	Decoding	4 bool limited
+has	Decoding	5 repeated string notes
+has	Decoding	message
+has	DeleteJobsReply	1 repeated int64 deleted
+has	DeleteJobsReply	2 repeated int64 skipped_live
+has	DeleteJobsReply	message
+has	DeleteJobsRequest	1 repeated int64 ids
+has	DeleteJobsRequest	2 bool all
+has	DeleteJobsRequest	message
+has	DeleteMatchReplaceRuleReply	message
+has	DeleteMatchReplaceRuleRequest	1 int64 id
+has	DeleteMatchReplaceRuleRequest	message
+has	DeleteReplaySessionRequest	1 string session
+has	DeleteReplaySessionRequest	message
+has	DeleteSessionProfileRequest	1 string profile
+has	DeleteSessionProfileRequest	message
+has	DeleteWsMatchReplaceRuleReply	message
+has	DeleteWsMatchReplaceRuleRequest	1 int64 id
+has	DeleteWsMatchReplaceRuleRequest	message
+has	DiffFlowsReply	1 int64 a
+has	DiffFlowsReply	2 int64 b
+has	DiffFlowsReply	3 string side
+has	DiffFlowsReply	4 bool identical
+has	DiffFlowsReply	5 oxytalon.v1.TextDiff head
+has	DiffFlowsReply	6 oxytalon.v1.BodyDiff body
+has	DiffFlowsReply	message
+has	DiffFlowsRequest	1 int64 a
+has	DiffFlowsRequest	2 int64 b
+has	DiffFlowsRequest	3 bool request
+has	DiffFlowsRequest	4 bool raw
+has	DiffFlowsRequest	message
+has	DiffHunk	1 uint64 a_start
+has	DiffHunk	2 uint64 a_len
+has	DiffHunk	3 uint64 b_start
+has	DiffHunk	4 uint64 b_len
+has	DiffHunk	5 repeated oxytalon.v1.DiffLine lines
+has	DiffHunk	message
+has	DiffLine	1 string op
+has	DiffLine	2 string text
+has	DiffLine	message
+has	DismissLockNoticeReply	message
+has	DismissLockNoticeRequest	message
+has	DomJsonRequest	1 string json
+has	DomJsonRequest	message
+has	DomLead	1 string page
+has	DomLead	2 uint32 tab
+has	DomLead	3 string source
+has	DomLead	4 string name
+has	DomLead	5 string sink
+has	DomLead	6 string value
+has	DomLead	7 repeated oxytalon.v1.SourceFrame stack
+has	DomLead	message
+has	DomLeadsChanged	1 uint64 new
+has	DomLeadsChanged	message
+has	DropInterceptedRequest	1 uint64 id
+has	DropInterceptedRequest	message
+has	Engagement	1 int64 id
+has	Engagement	2 string name
+has	Engagement	3 int64 created_ms
+has	Engagement	4 string created_by
+has	Engagement	message
+has	EngagementOpened	1 int64 id
+has	EngagementOpened	2 string name
+has	EngagementOpened	message
+has	Event	1 uint64 seq
+has	Event	10 oxytalon.v1.EngagementOpened engagement_opened in kind
+has	Event	11 oxytalon.v1.WorkingScopeChanged working_scope_changed in kind
+has	Event	12 oxytalon.v1.ShuttingDown shutting_down in kind
+has	Event	13 oxytalon.v1.Lagged lagged in kind
+has	Event	14 oxytalon.v1.SystemScopeChanged system_scope_changed in kind
+has	Event	15 oxytalon.v1.FlowRecorded flow_recorded in kind
+has	Event	2 int64 ts_ms
+has	Event	20 oxytalon.v1.ProxyStarted proxy_started in kind
+has	Event	21 oxytalon.v1.ProxyStopped proxy_stopped in kind
+has	Event	3 string actor
+has	Event	30 oxytalon.v1.InterceptHeld intercept_held in kind
+has	Event	31 oxytalon.v1.InterceptReleased intercept_released in kind
+has	Event	32 oxytalon.v1.InterceptChanged intercept_changed in kind
+has	Event	33 oxytalon.v1.MatchReplaceChanged match_replace_changed in kind
+has	Event	34 oxytalon.v1.WsMatchReplaceChanged ws_match_replace_changed in kind
+has	Event	40 oxytalon.v1.ApprovalRequested approval_requested in kind
+has	Event	41 oxytalon.v1.ApprovalDecided approval_decided in kind
+has	Event	42 oxytalon.v1.AgentPolicyChanged agent_policy_changed in kind
+has	Event	50 oxytalon.v1.FindingRaised finding_raised in kind
+has	Event	51 oxytalon.v1.FindingChanged finding_changed in kind
+has	Event	52 oxytalon.v1.CheckChanged check_changed in kind
+has	Event	53 oxytalon.v1.JobUpdated job_updated in kind
+has	Event	54 oxytalon.v1.SessionChanged session_changed in kind
+has	Event	55 oxytalon.v1.OastInteractionEvent oast_interaction in kind
+has	Event	56 oxytalon.v1.OrganizerChanged organizer_changed in kind
+has	Event	57 oxytalon.v1.ModulesChanged modules_changed in kind
+has	Event	58 oxytalon.v1.HighlightRulesChanged highlight_rules_changed in kind
+has	Event	59 oxytalon.v1.InterceptRulesChanged intercept_rules_changed in kind
+has	Event	60 oxytalon.v1.CaChanged ca_changed in kind
+has	Event	61 oxytalon.v1.ProxyListenersChanged proxy_listeners_changed in kind
+has	Event	62 oxytalon.v1.ProxyLoggingChanged proxy_logging_changed in kind
+has	Event	63 oxytalon.v1.ResponseModsChanged response_mods_changed in kind
+has	Event	64 oxytalon.v1.ProxyConnectionChanged proxy_connection_changed in kind
+has	Event	65 oxytalon.v1.SuppressRulesChanged suppress_rules_changed in kind
+has	Event	66 oxytalon.v1.ResourcePoolsChanged resource_pools_changed in kind
+has	Event	67 oxytalon.v1.SavedSearchesChanged saved_searches_changed in kind
+has	Event	68 oxytalon.v1.SearchAlert search_alert in kind
+has	Event	69 oxytalon.v1.NotesChanged notes_changed in kind
+has	Event	70 oxytalon.v1.FlowSourcesKnown flow_sources_known in kind
+has	Event	71 oxytalon.v1.DomLeadsChanged dom_leads_changed in kind
+has	Event	72 oxytalon.v1.Saved saved in kind
+has	Event	73 oxytalon.v1.OpenChanged open_changed in kind
+has	Event	message
+has	Evidence	1 optional int64 flow_id
+has	Evidence	2 string location
+has	Evidence	3 optional uint64 start
+has	Evidence	4 optional uint64 end
+has	Evidence	5 string excerpt
+has	Evidence	message
+has	ExpandTransformReply	1 bytes output
+has	ExpandTransformReply	2 uint32 tags
+has	ExpandTransformReply	3 repeated oxytalon.v1.ExpandTransformReply.VarsEntry vars
+has	ExpandTransformReply	4 repeated string notes
+has	ExpandTransformReply	5 optional string error
+has	ExpandTransformReply	6 optional uint64 error_position
+has	ExpandTransformReply	7 optional string error_tag
+has	ExpandTransformReply	message
+has	ExpandTransformReply.VarsEntry	1 string key
+has	ExpandTransformReply.VarsEntry	2 bytes value
+has	ExpandTransformReply.VarsEntry	message
+has	ExpandTransformRequest	1 bytes input
+has	ExpandTransformRequest	2 bool request
+has	ExpandTransformRequest	3 bool check_only
+has	ExpandTransformRequest	4 repeated oxytalon.v1.ExpandTransformRequest.VarsEntry vars
+has	ExpandTransformRequest	5 optional uint64 seed
+has	ExpandTransformRequest	6 optional int64 now_ms
+has	ExpandTransformRequest	message
+has	ExpandTransformRequest.VarsEntry	1 string key
+has	ExpandTransformRequest.VarsEntry	2 bytes value
+has	ExpandTransformRequest.VarsEntry	message
+has	ExportCaKeyReply	1 string cert_pem
+has	ExportCaKeyReply	2 string key_pem
+has	ExportCaKeyReply	message
+has	ExportCaKeyRequest	1 bool confirm
+has	ExportCaKeyRequest	message
+has	ExtensionActionInfo	1 string name
+has	ExtensionActionInfo	2 string action_id
+has	ExtensionActionInfo	3 string title
+has	ExtensionActionInfo	4 string description
+has	ExtensionActionInfo	5 string command
+has	ExtensionActionInfo	6 string target
+has	ExtensionActionInfo	message
+has	ExtensionColumnInfo	1 string name
+has	ExtensionColumnInfo	2 string column_id
+has	ExtensionColumnInfo	3 string title
+has	ExtensionColumnInfo	4 string description
+has	ExtensionColumnInfo	5 string command
+has	ExtensionColumnInfo	message
+has	ExtensionCommandInfo	1 string name
+has	ExtensionCommandInfo	2 string description
+has	ExtensionCommandInfo	3 string risk
+has	ExtensionCommandInfo	4 uint32 max_sends
+has	ExtensionCommandInfo	5 string params_schema
+has	ExtensionCommandInfo	message
+has	ExtensionCommandReply	1 string extension
+has	ExtensionCommandReply	2 string command
+has	ExtensionCommandReply	3 string risk
+has	ExtensionCommandReply	4 string output
+has	ExtensionCommandReply	5 string error
+has	ExtensionCommandReply	6 uint32 sends
+has	ExtensionCommandReply	7 repeated int64 flow_ids
+has	ExtensionCommandReply	message
+has	ExtensionGenerateReply	1 repeated bytes payloads
+has	ExtensionGenerateReply	message
+has	ExtensionGenerateRequest	1 string id
+has	ExtensionGenerateRequest	2 string params
+has	ExtensionGenerateRequest	message
+has	ExtensionHookInfo	1 repeated string directions
+has	ExtensionHookInfo	2 bool body
+has	ExtensionHookInfo	3 string when
+has	ExtensionHookInfo	4 string suspended
+has	ExtensionHookInfo	message
+has	ExtensionInfo	1 string id
+has	ExtensionInfo	10 repeated string provides
+has	ExtensionInfo	11 bool enabled
+has	ExtensionInfo	12 bool loaded
+has	ExtensionInfo	13 string fault
+has	ExtensionInfo	14 int64 installed_ms
+has	ExtensionInfo	15 int64 updated_ms
+has	ExtensionInfo	16 repeated oxytalon.v1.ExtensionCommandInfo commands
+has	ExtensionInfo	17 oxytalon.v1.ExtensionHookInfo hook
+has	ExtensionInfo	18 repeated oxytalon.v1.ExtensionRuleInfo rules
+has	ExtensionInfo	19 repeated oxytalon.v1.ExtensionViewInfo views
+has	ExtensionInfo	2 string name
+has	ExtensionInfo	20 repeated oxytalon.v1.ExtensionActionInfo actions
+has	ExtensionInfo	21 repeated oxytalon.v1.ExtensionTransformInfo transforms
+has	ExtensionInfo	22 repeated oxytalon.v1.ExtensionColumnInfo columns
+has	ExtensionInfo	23 repeated oxytalon.v1.ExtensionStatusInfo statuses
+has	ExtensionInfo	24 oxytalon.v1.ExtensionSignatureInfo signature
+has	ExtensionInfo	25 string blocked
+has	ExtensionInfo	26 bool pinned
+has	ExtensionInfo	27 string previous_version
+has	ExtensionInfo	28 string source
+has	ExtensionInfo	29 oxytalon.v1.ExtensionRequires requires
+has	ExtensionInfo	3 string version
+has	ExtensionInfo	30 repeated string settings
+has	ExtensionInfo	31 repeated string settings_needed
+has	ExtensionInfo	32 repeated oxytalon.v1.ExtensionPayloadInfo payloads
+has	ExtensionInfo	4 string description
+has	ExtensionInfo	5 string sha256
+has	ExtensionInfo	6 int64 size
+has	ExtensionInfo	7 repeated string requested
+has	ExtensionInfo	8 repeated string granted
+has	ExtensionInfo	9 repeated string missing_grants
+has	ExtensionInfo	message
+has	ExtensionLogLine	1 int64 id
+has	ExtensionLogLine	2 int64 ts_ms
+has	ExtensionLogLine	3 string level
+has	ExtensionLogLine	4 string message
+has	ExtensionLogLine	message
+has	ExtensionLogReply	1 repeated oxytalon.v1.ExtensionLogLine lines
+has	ExtensionLogReply	message
+has	ExtensionLogRequest	1 string id
+has	ExtensionLogRequest	2 uint32 limit
+has	ExtensionLogRequest	message
+has	ExtensionPayloadInfo	1 string name
+has	ExtensionPayloadInfo	2 string group_id
+has	ExtensionPayloadInfo	3 string title
+has	ExtensionPayloadInfo	4 string description
+has	ExtensionPayloadInfo	5 string params
+has	ExtensionPayloadInfo	message
+has	ExtensionPublisher	1 string name
+has	ExtensionPublisher	2 string key
+has	ExtensionPublisher	3 string fingerprint
+has	ExtensionPublisher	4 int64 added_ms
+has	ExtensionPublisher	5 repeated string extensions
+has	ExtensionPublisher	message
+has	ExtensionRequires	1 string oxytalon
+has	ExtensionRequires	2 repeated string modules
+has	ExtensionRequires	3 repeated oxytalon.v1.ExtensionRequires.ExtensionsEntry extensions
+has	ExtensionRequires	message
+has	ExtensionRequires.ExtensionsEntry	1 string key
+has	ExtensionRequires.ExtensionsEntry	2 string value
+has	ExtensionRequires.ExtensionsEntry	message
+has	ExtensionRuleInfo	1 string name
+has	ExtensionRuleInfo	2 string rule_id
+has	ExtensionRuleInfo	3 string title
+has	ExtensionRuleInfo	4 string severity
+has	ExtensionRuleInfo	5 string category
+has	ExtensionRuleInfo	6 string scope
+has	ExtensionRuleInfo	7 bool intrusive
+has	ExtensionRuleInfo	8 uint32 max_requests
+has	ExtensionRuleInfo	9 uint32 cwe
+has	ExtensionRuleInfo	message
+has	ExtensionSignatureInfo	1 string publisher
+has	ExtensionSignatureInfo	2 bool trusted
+has	ExtensionSignatureInfo	3 string key
+has	ExtensionSignatureInfo	4 string fingerprint
+has	ExtensionSignatureInfo	message
+has	ExtensionStatusInfo	1 string name
+has	ExtensionStatusInfo	2 string status_id
+has	ExtensionStatusInfo	3 string title
+has	ExtensionStatusInfo	4 string description
+has	ExtensionStatusInfo	5 string command
+has	ExtensionStatusInfo	message
+has	ExtensionTransformInfo	1 string name
+has	ExtensionTransformInfo	2 string transform_id
+has	ExtensionTransformInfo	3 string title
+has	ExtensionTransformInfo	4 string description
+has	ExtensionTransformInfo	5 string command
+has	ExtensionTransformInfo	message
+has	ExtensionViewInfo	1 string name
+has	ExtensionViewInfo	2 string title
+has	ExtensionViewInfo	3 string kind
+has	ExtensionViewInfo	4 string description
+has	ExtensionViewInfo	5 string when
+has	ExtensionViewInfo	6 string view_id
+has	ExtensionViewInfo	message
+has	ExtensionViewsForFindingReply	1 repeated oxytalon.v1.FlowExtensionView views
+has	ExtensionViewsForFindingReply	message
+has	ExtensionViewsForFindingRequest	1 int64 finding_id
+has	ExtensionViewsForFindingRequest	message
+has	ExtensionViewsForFlowReply	1 repeated oxytalon.v1.FlowExtensionView views
+has	ExtensionViewsForFlowReply	message
+has	ExtensionViewsForFlowRequest	1 int64 flow_id
+has	ExtensionViewsForFlowRequest	message
+has	ExtractHit	1 string rule
+has	ExtractHit	2 string part
+has	ExtractHit	3 string value
+has	ExtractHit	message
+has	ExtractValue	1 string rule
+has	ExtractValue	2 string value
+has	ExtractValue	3 string part
+has	ExtractValue	4 int64 flows
+has	ExtractValue	5 repeated string hosts
+has	ExtractValue	6 int64 first_flow
+has	ExtractValue	7 int64 last_flow
+has	ExtractValue	message
+has	FillExtensionCellReply	1 string text
+has	FillExtensionCellReply	message
+has	FillExtensionCellRequest	1 string id
+has	FillExtensionCellRequest	2 string name
+has	FillExtensionCellRequest	3 int64 flow_id
+has	FillExtensionCellRequest	message
+has	Finding	1 int64 id
+has	Finding	10 optional string param
+has	Finding	11 string url
+has	Finding	12 string dedup
+has	Finding	13 string description
+has	Finding	14 string remediation
+has	Finding	15 oxytalon.v1.Evidence evidence
+has	Finding	16 string status
+has	Finding	17 optional string status_by
+has	Finding	18 optional int64 status_ms
+has	Finding	19 optional string status_note
+has	Finding	2 string check_id
+has	Finding	20 string raised_by
+has	Finding	21 uint64 occurrences
+has	Finding	22 optional int64 first_flow_id
+has	Finding	23 optional int64 last_flow_id
+has	Finding	24 int64 created_ms
+has	Finding	25 int64 updated_ms
+has	Finding	26 optional string zap_alert
+has	Finding	27 optional uint32 cwe
+has	Finding	28 optional uint32 wasc
+has	Finding	29 repeated string references
+has	Finding	3 string title
+has	Finding	30 string source
+has	Finding	31 optional string template_json
+has	Finding	32 optional string payload
+has	Finding	33 string tier
+has	Finding	34 optional string tier_note
+has	Finding	35 optional string suppressed_by
+has	Finding	36 oxytalon.v1.FindingRetest last_retest
+has	Finding	4 string severity
+has	Finding	5 string confidence
+has	Finding	6 string scheme
+has	Finding	7 string host
+has	Finding	8 uint32 port
+has	Finding	9 string path
+has	Finding	message
+has	FindingChanged	1 int64 id
+has	FindingChanged	2 string status
+has	FindingChanged	message
+has	FindingCounts	1 uint64 total
+has	FindingCounts	10 uint64 tentative
+has	FindingCounts	11 uint64 refuted
+has	FindingCounts	2 uint64 open
+has	FindingCounts	3 uint64 info
+has	FindingCounts	4 uint64 low
+has	FindingCounts	5 uint64 medium
+has	FindingCounts	6 uint64 high
+has	FindingCounts	7 uint64 critical
+has	FindingCounts	8 uint64 confirmed
+has	FindingCounts	9 uint64 likely
+has	FindingCounts	message
+has	FindingFilter	1 repeated string severities
+has	FindingFilter	2 optional string min_severity
+has	FindingFilter	3 repeated string statuses
+has	FindingFilter	4 optional string host
+has	FindingFilter	5 optional string check_id
+has	FindingFilter	6 optional string source
+has	FindingFilter	7 repeated string tiers
+has	FindingFilter	8 optional int64 job_id
+has	FindingFilter	message
+has	FindingRaised	1 int64 id
+has	FindingRaised	2 string check_id
+has	FindingRaised	3 string title
+has	FindingRaised	4 string severity
+has	FindingRaised	5 string host
+has	FindingRaised	6 int64 flow_id
+has	FindingRaised	7 bool reopened
+has	FindingRaised	message
+has	FindingRetest	1 string outcome
+has	FindingRetest	2 string verdict
+has	FindingRetest	3 int64 ts_ms
+has	FindingRetest	4 int64 job_id
+has	FindingRetest	message
+has	FindingVerification	1 int64 id
+has	FindingVerification	10 repeated int64 flows
+has	FindingVerification	11 optional string note
+has	FindingVerification	2 int64 ts_ms
+has	FindingVerification	3 string actor
+has	FindingVerification	4 optional int64 job_id
+has	FindingVerification	5 string trigger
+has	FindingVerification	6 string verifier
+has	FindingVerification	7 string outcome
+has	FindingVerification	8 string tier_before
+has	FindingVerification	9 string tier_after
+has	FindingVerification	message
+has	FindingsDiffReply	1 int64 was_job_id
+has	FindingsDiffReply	10 repeated oxytalon.v1.Finding reopened
+has	FindingsDiffReply	2 int64 now_job_id
+has	FindingsDiffReply	3 int64 was_from_ms
+has	FindingsDiffReply	4 int64 was_to_ms
+has	FindingsDiffReply	5 int64 now_from_ms
+has	FindingsDiffReply	6 int64 now_to_ms
+has	FindingsDiffReply	7 repeated oxytalon.v1.Finding still_present
+has	FindingsDiffReply	8 repeated oxytalon.v1.Finding new
+has	FindingsDiffReply	9 repeated oxytalon.v1.Finding not_seen
+has	FindingsDiffReply	message
+has	FindingsDiffRequest	1 int64 was_job_id
+has	FindingsDiffRequest	2 int64 now_job_id
+has	FindingsDiffRequest	3 oxytalon.v1.FindingFilter filter
+has	FindingsDiffRequest	message
+has	FindingsJsonRequest	1 string json
+has	FindingsJsonRequest	message
+has	Flow	1 int64 id
+has	Flow	10 string path
+has	Flow	11 optional uint32 status
+has	Flow	12 int64 started_ms
+has	Flow	13 optional int64 ttfb_ms
+has	Flow	14 optional int64 duration_ms
+has	Flow	15 optional oxytalon.v1.TlsInfo tls
+has	Flow	16 optional string error
+has	Flow	17 oxytalon.v1.FlowMessage request
+has	Flow	18 optional oxytalon.v1.FlowMessage response
+has	Flow	19 optional oxytalon.v1.FlowMessage original_request
+has	Flow	2 string origin
+has	Flow	20 optional oxytalon.v1.FlowMessage original_response
+has	Flow	21 repeated oxytalon.v1.HookEvent hooks
+has	Flow	22 optional oxytalon.v1.RequestSource source
+has	Flow	3 string scheme
+has	Flow	4 string host
+has	Flow	5 uint32 port
+has	Flow	6 optional string ip
+has	Flow	7 string http_version
+has	Flow	8 string method
+has	Flow	9 string target
+has	Flow	message
+has	FlowBodyHits	1 int64 flow_id
+has	FlowBodyHits	2 string method
+has	FlowBodyHits	3 string url
+has	FlowBodyHits	4 optional uint32 status
+has	FlowBodyHits	5 uint64 hits
+has	FlowBodyHits	6 repeated string notes
+has	FlowBodyHits	message
+has	FlowExtensionView	1 string extension
+has	FlowExtensionView	2 string view
+has	FlowExtensionView	3 string title
+has	FlowExtensionView	4 string description
+has	FlowExtensionView	message
+has	FlowIds	1 repeated int64 ids
+has	FlowIds	message
+has	FlowMessage	1 oxytalon.v1.Part head
+has	FlowMessage	2 oxytalon.v1.Part body
+has	FlowMessage	3 optional string content_type
+has	FlowMessage	4 optional string body_hash
+has	FlowMessage	5 bool body_capture_truncated
+has	FlowMessage	6 optional oxytalon.v1.Part decoded_body
+has	FlowMessage	7 optional oxytalon.v1.Decoding decoding
+has	FlowMessage	8 bytes trailers
+has	FlowMessage	message
+has	FlowRecorded	1 int64 id
+has	FlowRecorded	2 string method
+has	FlowRecorded	3 string host
+has	FlowRecorded	4 string path
+has	FlowRecorded	5 optional uint32 status
+has	FlowRecorded	6 string origin
+has	FlowRecorded	message
+has	FlowSourceKnown	1 int64 id
+has	FlowSourceKnown	2 string sent_by
+has	FlowSourceKnown	3 string page
+has	FlowSourceKnown	4 uint32 tab
+has	FlowSourceKnown	message
+has	FlowSourcesKnown	1 repeated oxytalon.v1.FlowSourceKnown flows
+has	FlowSourcesKnown	message
+has	FlowSummary	1 int64 id
+has	FlowSummary	10 int64 started_ms
+has	FlowSummary	11 optional int64 duration_ms
+has	FlowSummary	12 optional string content_type
+has	FlowSummary	13 optional uint64 response_body_len
+has	FlowSummary	14 optional string error
+has	FlowSummary	15 bool truncated
+has	FlowSummary	16 string http_version
+has	FlowSummary	17 optional string ip
+has	FlowSummary	18 bool tls
+has	FlowSummary	19 optional string request_content_type
+has	FlowSummary	2 string origin
+has	FlowSummary	20 uint64 request_body_len
+has	FlowSummary	21 optional int64 ttfb_ms
+has	FlowSummary	22 optional string component
+has	FlowSummary	23 optional int64 job_id
+has	FlowSummary	24 optional string identity
+has	FlowSummary	25 optional string test
+has	FlowSummary	26 optional string title
+has	FlowSummary	27 optional string server
+has	FlowSummary	28 optional string location
+has	FlowSummary	29 optional string set_cookies
+has	FlowSummary	3 string scheme
+has	FlowSummary	30 optional string highlight
+has	FlowSummary	31 optional string comment
+has	FlowSummary	32 repeated oxytalon.v1.FlowSummary.HeadersEntry headers
+has	FlowSummary	33 optional string auto_highlight
+has	FlowSummary	34 repeated string extracts
+has	FlowSummary	35 optional string sent_by
+has	FlowSummary	36 optional string page
+has	FlowSummary	37 optional uint32 tab
+has	FlowSummary	38 optional string sort_key
+has	FlowSummary	39 optional string person
+has	FlowSummary	4 string host
+has	FlowSummary	5 uint32 port
+has	FlowSummary	6 string method
+has	FlowSummary	7 string path
+has	FlowSummary	8 string target
+has	FlowSummary	9 optional uint32 status
+has	FlowSummary	message
+has	FlowSummary.HeadersEntry	1 string key
+has	FlowSummary.HeadersEntry	2 string value
+has	FlowSummary.HeadersEntry	message
+has	ForgetClosedReplaySessionsReply	1 uint32 forgotten
+has	ForgetClosedReplaySessionsReply	message
+has	ForgetClosedReplaySessionsRequest	1 int64 id
+has	ForgetClosedReplaySessionsRequest	2 bool all
+has	ForgetClosedReplaySessionsRequest	message
+has	ForwardInterceptedRequest	1 uint64 id
+has	ForwardInterceptedRequest	2 optional bytes raw
+has	ForwardInterceptedRequest	3 bool update_content_length
+has	ForwardInterceptedRequest	4 bool decoded
+has	ForwardInterceptedRequest	5 bool hold_response
+has	ForwardInterceptedRequest	message
+has	GenerateReportReply	1 string format
+has	GenerateReportReply	2 string media_type
+has	GenerateReportReply	3 uint32 findings
+has	GenerateReportReply	4 string content
+has	GenerateReportReply	5 uint32 below_min_tier
+has	GenerateReportReply	6 uint32 components
+has	GenerateReportReply	message
+has	GenerateReportRequest	1 string format
+has	GenerateReportRequest	2 oxytalon.v1.FindingFilter filter
+has	GenerateReportRequest	3 string min_tier
+has	GenerateReportRequest	message
+has	GetActivePolicyRequest	message
+has	GetAgentPolicyRequest	message
+has	GetApprovalRequest	1 uint64 id
+has	GetApprovalRequest	message
+has	GetBrowserCrawlSettingsRequest	message
+has	GetCaInfoRequest	message
+has	GetCollabEverywhereRequest	message
+has	GetFindingReply	1 oxytalon.v1.Finding finding
+has	GetFindingReply	2 repeated oxytalon.v1.Occurrence occurrences
+has	GetFindingReply	3 repeated oxytalon.v1.FindingVerification verifications
+has	GetFindingReply	message
+has	GetFindingRequest	1 int64 id
+has	GetFindingRequest	message
+has	GetFlowReply	1 oxytalon.v1.Flow flow
+has	GetFlowReply	2 optional oxytalon.v1.HiddenCredentials hidden
+has	GetFlowReply	message
+has	GetFlowRequest	1 int64 id
+has	GetFlowRequest	2 uint32 max_bytes
+has	GetFlowRequest	3 uint64 offset
+has	GetFlowRequest	4 bool decoded
+has	GetFlowRequest	5 bool hide_credentials
+has	GetFlowRequest	message
+has	GetHighlightRulesRequest	message
+has	GetImportReply	1 oxytalon.v1.ImportSummary import
+has	GetImportReply	2 repeated oxytalon.v1.ImportOperation operations
+has	GetImportReply	3 repeated oxytalon.v1.ImportSkipped skipped
+has	GetImportReply	message
+has	GetImportRequest	1 int64 id
+has	GetImportRequest	message
+has	GetInterceptRequest	1 optional string person
+has	GetInterceptRequest	message
+has	GetInterceptRulesRequest	message
+has	GetInterceptedRequest	1 uint64 id
+has	GetInterceptedRequest	2 bool decoded
+has	GetInterceptedRequest	message
+has	GetJobRequest	1 int64 id
+has	GetJobRequest	message
+has	GetMinerAutoRequest	message
+has	GetModuleLoadableRequest	message
+has	GetModulesReply	1 repeated oxytalon.v1.ModuleInfo modules
+has	GetModulesReply	message
+has	GetModulesRequest	message
+has	GetNetworkSettingsRequest	message
+has	GetPayloadGroupRequest	1 string id
+has	GetPayloadGroupRequest	2 uint32 limit
+has	GetPayloadGroupRequest	message
+has	GetProjectDefaultsRequest	message
+has	GetProxyConnectionRequest	message
+has	GetProxyListenersRequest	message
+has	GetProxyLoggingRequest	message
+has	GetPwnFoxRequest	message
+has	GetReplayDefaultsRequest	message
+has	GetReplaySessionReply	1 oxytalon.v1.ReplaySession session
+has	GetReplaySessionReply	2 repeated oxytalon.v1.ReplaySend sends
+has	GetReplaySessionReply	message
+has	GetReplaySessionRequest	1 string session
+has	GetReplaySessionRequest	message
+has	GetResourcePoolsRequest	message
+has	GetResponseModsRequest	message
+has	GetSessionProfileRequest	1 string profile
+has	GetSessionProfileRequest	message
+has	GetTemplateSettingsRequest	message
+has	GetWordlistSettingsRequest	message
+has	GrantExtensionRequest	1 string id
+has	GrantExtensionRequest	2 repeated string granted
+has	GrantExtensionRequest	message
+has	GrepRule	1 string pattern
+has	GrepRule	2 bool regex
+has	GrepRule	message
+has	HiddenCredentials	1 uint64 credentials
+has	HiddenCredentials	2 repeated string notes
+has	HiddenCredentials	message
+has	HighlightRule	1 string id
+has	HighlightRule	10 bool enabled
+has	HighlightRule	2 string name
+has	HighlightRule	3 string group
+has	HighlightRule	4 string part
+has	HighlightRule	5 string regex
+has	HighlightRule	6 uint32 capture
+has	HighlightRule	7 optional string color
+has	HighlightRule	8 optional string when
+has	HighlightRule	9 bool finding
+has	HighlightRule	message
+has	HighlightRulesChanged	message
+has	HighlightRulesReply	1 repeated oxytalon.v1.HighlightRule rules
+has	HighlightRulesReply	2 bool defaults
+has	HighlightRulesReply	3 repeated oxytalon.v1.HighlightRule default_rules
+has	HighlightRulesReply	message
+has	HookEvent	1 string stage
+has	HookEvent	2 string action
+has	HookEvent	3 string direction
+has	HookEvent	4 optional string actor
+has	HookEvent	5 optional string detail
+has	HookEvent	message
+has	HorizontalComparison	1 int64 flow_id
+has	HorizontalComparison	10 optional int64 test_flow_id
+has	HorizontalComparison	2 string profile
+has	HorizontalComparison	3 string slot
+has	HorizontalComparison	4 string was
+has	HorizontalComparison	5 string with
+has	HorizontalComparison	6 string verdict
+has	HorizontalComparison	7 double similarity
+has	HorizontalComparison	8 uint32 baseline_status
+has	HorizontalComparison	9 uint32 test_status
+has	HorizontalComparison	message
+has	HorizontalScanReply	1 repeated oxytalon.v1.HorizontalComparison comparisons
+has	HorizontalScanReply	2 uint64 findings
+has	HorizontalScanReply	message
+has	HostOverride	1 string host
+has	HostOverride	2 repeated string addresses
+has	HostOverride	message
+has	IdSwap	1 string profile
+has	IdSwap	2 repeated int64 source_flows
+has	IdSwap	message
+has	ImportApiReply	1 optional oxytalon.v1.ImportSummary import
+has	ImportApiReply	10 repeated oxytalon.v1.ImportSkipped api_skipped
+has	ImportApiReply	2 string kind
+has	ImportApiReply	3 optional string title
+has	ImportApiReply	4 repeated oxytalon.v1.ImportOperation operations
+has	ImportApiReply	5 repeated oxytalon.v1.ImportSkipped skipped
+has	ImportApiReply	6 repeated oxytalon.v1.ImportHost out_of_scope
+has	ImportApiReply	7 optional int64 api_id
+has	ImportApiReply	8 uint64 api_operations
+has	ImportApiReply	9 optional string api_note
+has	ImportApiReply	message
+has	ImportApiRequest	1 bytes data
+has	ImportApiRequest	2 string name
+has	ImportApiRequest	3 optional string base_url
+has	ImportApiRequest	4 bool include_unsafe
+has	ImportApiRequest	5 bool dry_run
+has	ImportApiRequest	6 bytes env
+has	ImportApiRequest	7 repeated string files
+has	ImportApiRequest	message
+has	ImportCaRequest	1 string cert_pem
+has	ImportCaRequest	2 string key_pem
+has	ImportCaRequest	message
+has	ImportHost	1 string host
+has	ImportHost	2 uint64 requests
+has	ImportHost	3 string reason
+has	ImportHost	message
+has	ImportOperation	1 string operation
+has	ImportOperation	2 string method
+has	ImportOperation	3 string url
+has	ImportOperation	4 optional int64 flow_id
+has	ImportOperation	5 optional uint32 status
+has	ImportOperation	message
+has	ImportSkipped	1 string label
+has	ImportSkipped	2 string reason
+has	ImportSkipped	message
+has	ImportSummary	1 int64 id
+has	ImportSummary	2 int64 created_ms
+has	ImportSummary	3 string created_by
+has	ImportSummary	4 string kind
+has	ImportSummary	5 string name
+has	ImportSummary	6 optional string title
+has	ImportSummary	7 uint64 operations
+has	ImportSummary	8 uint64 skipped
+has	ImportSummary	message
+has	InstallExtensionRequest	1 string manifest
+has	InstallExtensionRequest	2 bytes component
+has	InstallExtensionRequest	3 bool grant
+has	InstallExtensionRequest	4 string signature
+has	InstallExtensionRequest	5 bool accept_publisher_change
+has	InstallExtensionRequest	6 bool allow_downgrade
+has	InstallExtensionRequest	message
+has	InterceptChanged	1 bool enabled
+has	InterceptChanged	2 optional string filter
+has	InterceptChanged	3 bool responses
+has	InterceptChanged	4 bool websockets
+has	InterceptChanged	5 optional string person
+has	InterceptChanged	message
+has	InterceptHeld	1 uint64 id
+has	InterceptHeld	2 string direction
+has	InterceptHeld	3 string method
+has	InterceptHeld	4 string host
+has	InterceptHeld	5 uint32 port
+has	InterceptHeld	6 string target
+has	InterceptHeld	7 string http_version
+has	InterceptHeld	8 optional string person
+has	InterceptHeld	message
+has	InterceptReleased	1 uint64 id
+has	InterceptReleased	2 string action
+has	InterceptReleased	3 optional string person
+has	InterceptReleased	message
+has	InterceptRule	1 bool enabled
+has	InterceptRule	2 string join
+has	InterceptRule	3 string field
+has	InterceptRule	4 bool negate
+has	InterceptRule	5 string condition
+has	InterceptRule	message
+has	InterceptRules	1 repeated oxytalon.v1.InterceptRule request
+has	InterceptRules	2 repeated oxytalon.v1.InterceptRule response
+has	InterceptRules	3 string on_start
+has	InterceptRules	4 optional bool update_content_length
+has	InterceptRules	5 optional bool fix_newlines
+has	InterceptRules	message
+has	InterceptRulesChanged	message
+has	InterceptRulesReply	1 oxytalon.v1.InterceptRules rules
+has	InterceptRulesReply	2 bool defaults
+has	InterceptRulesReply	3 oxytalon.v1.InterceptRules default_rules
+has	InterceptRulesReply	message
+has	InterceptSettings	1 bool enabled
+has	InterceptSettings	2 optional string filter
+has	InterceptSettings	3 bool responses
+has	InterceptSettings	4 bool websockets
+has	InterceptSettings	5 optional string person
+has	InterceptSettings	message
+has	InterceptedItem	1 uint64 id
+has	InterceptedItem	10 int64 held_ms
+has	InterceptedItem	11 bytes raw
+has	InterceptedItem	12 uint64 raw_len
+has	InterceptedItem	13 bytes decoded_raw
+has	InterceptedItem	14 optional oxytalon.v1.Decoding decoding
+has	InterceptedItem	15 bool websocket
+has	InterceptedItem	16 string file_extension
+has	InterceptedItem	17 optional string person
+has	InterceptedItem	2 string direction
+has	InterceptedItem	3 string scheme
+has	InterceptedItem	4 string host
+has	InterceptedItem	5 uint32 port
+has	InterceptedItem	6 string method
+has	InterceptedItem	7 string target
+has	InterceptedItem	8 string http_version
+has	InterceptedItem	9 optional uint32 status
+has	InterceptedItem	message
+has	Job	1 int64 id
+has	Job	10 uint64 sent
+has	Job	11 uint64 refused
+has	Job	12 uint64 errors
+has	Job	13 int64 created_ms
+has	Job	14 optional int64 started_ms
+has	Job	15 optional int64 finished_ms
+has	Job	16 optional string message
+has	Job	17 optional string summary_json
+has	Job	2 string kind
+has	Job	3 string actor
+has	Job	4 string state
+has	Job	5 string target
+has	Job	6 bytes request
+has	Job	7 uint64 request_len
+has	Job	8 string config_json
+has	Job	9 uint64 total
+has	Job	message
+has	JobLimits	1 uint32 concurrency
+has	JobLimits	10 optional bool adaptive
+has	JobLimits	11 optional uint64 stop_throttled
+has	JobLimits	2 double rate_per_s
+has	JobLimits	3 uint64 max_requests
+has	JobLimits	4 uint32 timeout_ms
+has	JobLimits	5 repeated uint32 stop_on_status
+has	JobLimits	6 optional double stop_error_rate
+has	JobLimits	7 optional uint64 stop_time_ms
+has	JobLimits	8 optional uint32 max_retries
+has	JobLimits	9 optional double endpoint_rate
+has	JobLimits	message
+has	JobResult	1 uint64 seq
+has	JobResult	10 repeated string anomalies
+has	JobResult	11 optional string error
+has	JobResult	12 bool refused
+has	JobResult	13 optional string extra_json
+has	JobResult	14 string outcome
+has	JobResult	2 optional int64 flow_id
+has	JobResult	3 repeated oxytalon.v1.OptionalText payloads
+has	JobResult	4 optional uint32 status
+has	JobResult	5 optional uint64 length
+has	JobResult	6 optional int64 time_ms
+has	JobResult	7 optional uint64 words
+has	JobResult	8 optional uint64 lines
+has	JobResult	9 repeated oxytalon.v1.OptionalText matches
+has	JobResult	message
+has	JobSource	1 int64 flow_id in source
+has	JobSource	2 string session in source
+has	JobSource	3 oxytalon.v1.RawReplaySource raw in source
+has	JobSource	message
+has	JobUpdated	1 int64 id
+has	JobUpdated	2 string kind
+has	JobUpdated	3 string state
+has	JobUpdated	4 uint64 total
+has	JobUpdated	5 uint64 sent
+has	JobUpdated	6 uint64 refused
+has	JobUpdated	7 uint64 errors
+has	JobUpdated	8 optional string message
+has	JobUpdated	message
+has	JsJsonRequest	1 string json
+has	JsJsonRequest	message
+has	KeyStatus	1 string state
+has	KeyStatus	2 string holder
+has	KeyStatus	3 string place
+has	KeyStatus	4 string problem
+has	KeyStatus	5 bool can_ask
+has	KeyStatus	6 bool needs_passphrase
+has	KeyStatus	message
+has	Lagged	1 uint64 missed
+has	Lagged	message
+has	LibraryPayloads	1 string group
+has	LibraryPayloads	2 string params
+has	LibraryPayloads	message
+has	ListAccountsRequest	message
+has	ListActiveRulesReply	1 repeated oxytalon.v1.ActiveRuleInfo rules
+has	ListActiveRulesReply	message
+has	ListActiveRulesRequest	message
+has	ListApprovalsReply	1 repeated oxytalon.v1.Approval approvals
+has	ListApprovalsReply	message
+has	ListApprovalsRequest	1 bool pending_only
+has	ListApprovalsRequest	message
+has	ListChecksReply	1 repeated oxytalon.v1.CheckInfo checks
+has	ListChecksReply	message
+has	ListChecksRequest	message
+has	ListExtensionPublishersReply	1 repeated oxytalon.v1.ExtensionPublisher publishers
+has	ListExtensionPublishersReply	message
+has	ListExtensionPublishersRequest	message
+has	ListExtensionsReply	1 repeated oxytalon.v1.ExtensionInfo extensions
+has	ListExtensionsReply	message
+has	ListExtensionsRequest	message
+has	ListExtractsReply	1 repeated oxytalon.v1.ExtractValue values
+has	ListExtractsReply	message
+has	ListExtractsRequest	1 optional int64 flow_id
+has	ListExtractsRequest	2 repeated string rules
+has	ListExtractsRequest	3 optional string group
+has	ListExtractsRequest	4 optional string host
+has	ListExtractsRequest	5 optional string contains
+has	ListExtractsRequest	6 uint32 limit
+has	ListExtractsRequest	message
+has	ListFindingsReply	1 repeated oxytalon.v1.Finding findings
+has	ListFindingsReply	2 oxytalon.v1.FindingCounts counts
+has	ListFindingsReply	message
+has	ListFindingsRequest	1 oxytalon.v1.FindingFilter filter
+has	ListFindingsRequest	2 uint32 limit
+has	ListFindingsRequest	3 uint32 offset
+has	ListFindingsRequest	message
+has	ListImportsReply	1 repeated oxytalon.v1.ImportSummary imports
+has	ListImportsReply	message
+has	ListImportsRequest	message
+has	ListInterceptedReply	1 repeated oxytalon.v1.InterceptedItem items
+has	ListInterceptedReply	message
+has	ListInterceptedRequest	1 optional string person
+has	ListInterceptedRequest	message
+has	ListJobResultsReply	1 repeated oxytalon.v1.JobResult results
+has	ListJobResultsReply	2 optional uint64 total_matching
+has	ListJobResultsReply	message
+has	ListJobResultsRequest	1 int64 job_id
+has	ListJobResultsRequest	2 string filter
+has	ListJobResultsRequest	3 string sort
+has	ListJobResultsRequest	4 bool descending
+has	ListJobResultsRequest	5 uint64 offset
+has	ListJobResultsRequest	6 uint32 limit
+has	ListJobResultsRequest	7 bool anomalies_only
+has	ListJobResultsRequest	8 bool matched_only
+has	ListJobResultsRequest	9 repeated string outcomes
+has	ListJobResultsRequest	message
+has	ListJobsReply	1 repeated oxytalon.v1.Job jobs
+has	ListJobsReply	message
+has	ListJobsRequest	1 uint32 limit
+has	ListJobsRequest	2 optional int64 before_id
+has	ListJobsRequest	message
+has	ListMatchReplacePresetsRequest	message
+has	ListMatchReplaceRulesRequest	message
+has	ListMinerInputsReply	1 repeated oxytalon.v1.MinerInput inputs
+has	ListMinerInputsReply	message
+has	ListMinerInputsRequest	1 string host
+has	ListMinerInputsRequest	2 string path
+has	ListMinerInputsRequest	3 string location
+has	ListMinerInputsRequest	4 int64 job_id
+has	ListMinerInputsRequest	5 uint32 limit
+has	ListMinerInputsRequest	message
+has	ListMinerQueueReply	1 repeated oxytalon.v1.MinerEndpoint endpoints
+has	ListMinerQueueReply	message
+has	ListMinerQueueRequest	1 string state
+has	ListMinerQueueRequest	2 uint32 limit
+has	ListMinerQueueRequest	message
+has	ListMinerWordsReply	1 repeated oxytalon.v1.MinerWord words
+has	ListMinerWordsReply	message
+has	ListMinerWordsRequest	1 string kind
+has	ListMinerWordsRequest	2 repeated string hosts
+has	ListMinerWordsRequest	3 uint32 limit
+has	ListMinerWordsRequest	message
+has	ListOpenRequest	message
+has	ListPayloadGroupsRequest	message
+has	ListPlaybooksRequest	message
+has	ListReplaySessionsReply	1 repeated oxytalon.v1.ReplaySession sessions
+has	ListReplaySessionsReply	message
+has	ListReplaySessionsRequest	message
+has	ListSessionFlowsReply	1 repeated oxytalon.v1.SessionFlowLink links
+has	ListSessionFlowsReply	message
+has	ListSessionFlowsRequest	1 int64 flow_id
+has	ListSessionFlowsRequest	message
+has	ListSessionProfilesReply	1 repeated oxytalon.v1.SessionProfile profiles
+has	ListSessionProfilesReply	message
+has	ListSessionProfilesRequest	message
+has	ListSmuggleTechniquesReply	1 repeated oxytalon.v1.SmuggleTechniqueInfo techniques
+has	ListSmuggleTechniquesReply	message
+has	ListSmuggleTechniquesRequest	message
+has	ListTemplatesReply	1 repeated string dirs
+has	ListTemplatesReply	2 repeated oxytalon.v1.TemplateInfo templates
+has	ListTemplatesReply	3 uint64 total
+has	ListTemplatesReply	4 uint64 loaded
+has	ListTemplatesReply	5 repeated oxytalon.v1.ReasonCount filtered
+has	ListTemplatesReply	6 repeated oxytalon.v1.ReasonCount skipped
+has	ListTemplatesReply	7 uint64 errors
+has	ListTemplatesReply	message
+has	ListTemplatesRequest	1 repeated string dirs
+has	ListTemplatesRequest	2 oxytalon.v1.TemplateFilter filter
+has	ListTemplatesRequest	3 uint32 limit
+has	ListTemplatesRequest	message
+has	ListTransformTagsReply	1 repeated oxytalon.v1.TransformTagInfo tags
+has	ListTransformTagsReply	message
+has	ListTransformTagsRequest	1 string category
+has	ListTransformTagsRequest	message
+has	ListUploadTechniquesReply	1 repeated oxytalon.v1.UploadTechniqueInfo techniques
+has	ListUploadTechniquesReply	message
+has	ListUploadTechniquesRequest	message
+has	ListWsConnectionsReply	1 repeated oxytalon.v1.WsConnection connections
+has	ListWsConnectionsReply	message
+has	ListWsConnectionsRequest	1 uint32 limit
+has	ListWsConnectionsRequest	2 uint32 offset
+has	ListWsConnectionsRequest	message
+has	ListWsMatchReplaceRulesRequest	message
+has	ListWsMessagesReply	1 repeated oxytalon.v1.WsMessage messages
+has	ListWsMessagesReply	message
+has	ListWsMessagesRequest	1 int64 flow_id
+has	ListWsMessagesRequest	2 string direction
+has	ListWsMessagesRequest	3 string opcode
+has	ListWsMessagesRequest	4 bytes contains
+has	ListWsMessagesRequest	5 optional int64 after_seq
+has	ListWsMessagesRequest	6 uint32 limit
+has	ListWsMessagesRequest	message
+has	LockAgainReply	message
+has	LockAgainRequest	message
+has	LockState	1 bool on
+has	LockState	2 bool unlocked
+has	LockState	3 string file
+has	LockState	4 string problem
+has	LockState	5 string notice
+has	LockState	6 int64 notice_ms
+has	LockState	message
+has	LockStatusRequest	1 bool require
+has	LockStatusRequest	message
+has	LoggerJsonRequest	1 string json
+has	LoggerJsonRequest	message
+has	LoggerTimelineRequest	1 string filter_json
+has	LoggerTimelineRequest	message
+has	LoggerTraceRequest	1 int64 flow_id
+has	LoggerTraceRequest	2 int64 finding_id
+has	LoggerTraceRequest	message
+has	MarkFlowsReply	1 uint64 marked
+has	MarkFlowsReply	message
+has	MarkFlowsRequest	1 repeated int64 ids
+has	MarkFlowsRequest	2 optional string highlight
+has	MarkFlowsRequest	3 optional string comment
+has	MarkFlowsRequest	message
+has	MarketJsonRequest	1 string json
+has	MarketJsonRequest	message
+has	MatchReplaceChanged	message
+has	MatchReplacePreset	1 string id
+has	MatchReplacePreset	2 string title
+has	MatchReplacePreset	3 string description
+has	MatchReplacePreset	4 oxytalon.v1.MatchReplaceRuleSpec rule
+has	MatchReplacePreset	message
+has	MatchReplacePresets	1 repeated oxytalon.v1.MatchReplacePreset presets
+has	MatchReplacePresets	message
+has	MatchReplaceRule	1 int64 id
+has	MatchReplaceRule	2 uint32 position
+has	MatchReplaceRule	3 oxytalon.v1.MatchReplaceRuleSpec spec
+has	MatchReplaceRule	message
+has	MatchReplaceRuleSpec	1 bool enabled
+has	MatchReplaceRuleSpec	10 bool update_content_length
+has	MatchReplaceRuleSpec	11 optional oxytalon.v1.RuleTransform transform
+has	MatchReplaceRuleSpec	2 string name
+has	MatchReplaceRuleSpec	3 string direction
+has	MatchReplaceRuleSpec	4 string part
+has	MatchReplaceRuleSpec	5 optional string header_name
+has	MatchReplaceRuleSpec	6 bool regex
+has	MatchReplaceRuleSpec	7 string pattern
+has	MatchReplaceRuleSpec	8 string replacement
+has	MatchReplaceRuleSpec	9 optional string filter
+has	MatchReplaceRuleSpec	message
+has	MatchReplaceRules	1 repeated oxytalon.v1.MatchReplaceRule rules
+has	MatchReplaceRules	message
+has	MinerAutoSettings	1 bool enabled
+has	MinerAutoSettings	2 double rate_per_s
+has	MinerAutoSettings	3 uint64 per_endpoint
+has	MinerAutoSettings	4 uint64 daily_cap
+has	MinerAutoSettings	5 uint32 remine_days
+has	MinerAutoSettings	6 repeated string methods
+has	MinerAutoSettings	7 repeated string locations
+has	MinerAutoSettings	8 string seclists
+has	MinerAutoSettings	message
+has	MinerAutoStatus	1 oxytalon.v1.MinerAutoSettings settings
+has	MinerAutoStatus	2 int64 queued
+has	MinerAutoStatus	3 uint64 used_today
+has	MinerAutoStatus	4 optional int64 job_id
+has	MinerAutoStatus	5 string idle
+has	MinerAutoStatus	message
+has	MinerEndpoint	1 string host
+has	MinerEndpoint	2 uint32 port
+has	MinerEndpoint	3 string method
+has	MinerEndpoint	4 string route
+has	MinerEndpoint	5 int64 flow_id
+has	MinerEndpoint	6 string state
+has	MinerEndpoint	7 int64 queued_ms
+has	MinerEndpoint	8 optional int64 mined_ms
+has	MinerEndpoint	9 optional int64 job_id
+has	MinerEndpoint	message
+has	MinerInput	1 int64 id
+has	MinerInput	10 string signal
+has	MinerInput	11 string reason
+has	MinerInput	12 optional int64 flow_id
+has	MinerInput	13 optional int64 job_id
+has	MinerInput	14 int64 seen
+has	MinerInput	15 int64 first_ms
+has	MinerInput	16 int64 last_ms
+has	MinerInput	2 string scheme
+has	MinerInput	3 string host
+has	MinerInput	4 uint32 port
+has	MinerInput	5 string method
+has	MinerInput	6 string path
+has	MinerInput	7 string location
+has	MinerInput	8 string name
+has	MinerInput	9 string value
+has	MinerInput	message
+has	MinerWord	1 string kind
+has	MinerWord	2 string name
+has	MinerWord	3 string host
+has	MinerWord	4 int64 seen
+has	MinerWord	5 int64 first_ms
+has	MinerWord	6 int64 last_ms
+has	MinerWord	message
+has	ModuleAction	1 string id
+has	ModuleAction	2 string title
+has	ModuleAction	3 string target
+has	ModuleAction	4 string view
+has	ModuleAction	5 string command
+has	ModuleAction	message
+has	ModuleInfo	1 string id
+has	ModuleInfo	10 repeated string requires
+has	ModuleInfo	2 string name
+has	ModuleInfo	3 string version
+has	ModuleInfo	4 string kind
+has	ModuleInfo	5 string description
+has	ModuleInfo	6 bool enabled
+has	ModuleInfo	7 repeated oxytalon.v1.ModuleView views
+has	ModuleInfo	8 repeated oxytalon.v1.ModuleAction actions
+has	ModuleInfo	9 bool loadable
+has	ModuleInfo	message
+has	ModuleLoadable	1 repeated string denied
+has	ModuleLoadable	2 bool allow_unsigned
+has	ModuleLoadable	message
+has	ModuleView	1 string id
+has	ModuleView	2 string title
+has	ModuleView	3 string hint
+has	ModuleView	4 uint32 order
+has	ModuleView	message
+has	ModulesChanged	message
+has	MoveMatchReplaceRuleRequest	1 int64 id
+has	MoveMatchReplaceRuleRequest	2 uint32 position
+has	MoveMatchReplaceRuleRequest	message
+has	MoveWsMatchReplaceRuleRequest	1 int64 id
+has	MoveWsMatchReplaceRuleRequest	2 uint32 position
+has	MoveWsMatchReplaceRuleRequest	message
+has	NetworkSettings	1 repeated oxytalon.v1.HostOverride hosts
+has	NetworkSettings	2 repeated oxytalon.v1.UpstreamRule upstream
+has	NetworkSettings	3 repeated string passthrough
+has	NetworkSettings	4 repeated oxytalon.v1.ClientCertificateInfo client_certs
+has	NetworkSettings	message
+has	NewEngagementReply	1 oxytalon.v1.Engagement engagement
+has	NewEngagementReply	message
+has	NewEngagementRequest	1 string name
+has	NewEngagementRequest	2 oxytalon.v1.Scope scope
+has	NewEngagementRequest	message
+has	NotesChanged	1 int64 id
+has	NotesChanged	message
+has	NotesJsonRequest	1 string json
+has	NotesJsonRequest	message
+has	NullPayloads	1 uint64 count
+has	NullPayloads	2 bytes value
+has	NullPayloads	message
+has	NumberRange	1 int64 from
+has	NumberRange	2 int64 to
+has	NumberRange	3 uint64 step
+has	NumberRange	4 uint32 width
+has	NumberRange	5 bool hex
+has	NumberRange	message
+has	OastDnsStatus	1 string zone
+has	OastDnsStatus	10 uint64 malformed
+has	OastDnsStatus	11 optional int64 last_query_ms
+has	OastDnsStatus	2 string udp
+has	OastDnsStatus	3 string tcp
+has	OastDnsStatus	4 repeated string answers
+has	OastDnsStatus	5 uint64 queries
+has	OastDnsStatus	6 uint64 matched
+has	OastDnsStatus	7 uint64 unmatched
+has	OastDnsStatus	8 uint64 refused
+has	OastDnsStatus	9 uint64 rate_limited
+has	OastDnsStatus	message
+has	OastGetPayloadRequest	1 string id
+has	OastGetPayloadRequest	message
+has	OastInteraction	1 string kind
+has	OastInteraction	2 string remote_addr
+has	OastInteraction	3 int64 at_ms
+has	OastInteraction	4 string raw
+has	OastInteraction	message
+has	OastInteractionEvent	1 int64 id
+has	OastInteractionEvent	2 string payload_id
+has	OastInteractionEvent	3 string kind
+has	OastInteractionEvent	4 string remote_addr
+has	OastInteractionEvent	5 optional string label
+has	OastInteractionEvent	6 optional int64 job_id
+has	OastInteractionEvent	7 bool late
+has	OastInteractionEvent	message
+has	OastListInteractionsReply	1 string interactions_json
+has	OastListInteractionsReply	message
+has	OastListInteractionsRequest	1 optional string payload_id
+has	OastListInteractionsRequest	2 optional int64 job_id
+has	OastListInteractionsRequest	3 optional int64 finding_id
+has	OastListInteractionsRequest	4 optional string kind
+has	OastListInteractionsRequest	5 optional int64 after_id
+has	OastListInteractionsRequest	6 uint32 limit
+has	OastListInteractionsRequest	message
+has	OastListPayloadsReply	1 string payloads_json
+has	OastListPayloadsReply	message
+has	OastListPayloadsRequest	1 optional int64 job_id
+has	OastListPayloadsRequest	2 optional int64 flow_id
+has	OastListPayloadsRequest	3 optional int64 finding_id
+has	OastListPayloadsRequest	4 optional string source
+has	OastListPayloadsRequest	5 bool hit
+has	OastListPayloadsRequest	6 uint32 limit
+has	OastListPayloadsRequest	message
+has	OastNewPayloadRequest	1 optional string label
+has	OastNewPayloadRequest	2 optional string note
+has	OastNewPayloadRequest	3 optional int64 flow_id
+has	OastNewPayloadRequest	4 optional int64 job_id
+has	OastNewPayloadRequest	5 optional int64 finding_id
+has	OastNewPayloadRequest	message
+has	OastPayloadReply	1 string payload_json
+has	OastPayloadReply	message
+has	OastPollReply	1 repeated oxytalon.v1.OastInteraction interactions
+has	OastPollReply	message
+has	OastPollRequest	1 string id
+has	OastPollRequest	message
+has	OastProbe	1 string id
+has	OastProbe	2 string url
+has	OastProbe	3 string host
+has	OastProbe	4 bool host_carries_id
+has	OastProbe	message
+has	OastRegisterRequest	message
+has	OastSettings	1 string provider
+has	OastSettings	10 string dns_listen
+has	OastSettings	11 repeated string dns_answer
+has	OastSettings	2 repeated string servers
+has	OastSettings	3 bool token_set
+has	OastSettings	4 string public_url
+has	OastSettings	5 string listen
+has	OastSettings	6 bool wildcard
+has	OastSettings	7 bool allow_remote
+has	OastSettings	8 optional string note
+has	OastSettings	9 string dns_domain
+has	OastSettings	message
+has	OastStatusReply	1 oxytalon.v1.OastSettings settings
+has	OastStatusReply	2 bool running
+has	OastStatusReply	3 optional string backend
+has	OastStatusReply	4 optional string server
+has	OastStatusReply	5 optional string listening
+has	OastStatusReply	6 oxytalon.v1.OastProbe sample
+has	OastStatusReply	7 optional string error
+has	OastStatusReply	8 oxytalon.v1.OastDnsStatus dns
+has	OastStatusReply	9 repeated string protocols
+has	OastStatusReply	message
+has	OastStatusRequest	1 bool sample
+has	OastStatusRequest	message
+has	Occurrence	1 int64 flow_id
+has	Occurrence	2 int64 seen_ms
+has	Occurrence	3 optional oxytalon.v1.Evidence evidence
+has	Occurrence	message
+has	Open	1 string person
+has	Open	2 string client
+has	Open	3 repeated string things
+has	Open	4 int64 since_ms
+has	Open	message
+has	OpenChanged	message
+has	OpenReply	1 repeated oxytalon.v1.Open open
+has	OpenReply	message
+has	OptionalText	1 optional string value
+has	OptionalText	message
+has	OrganizerChanged	1 optional int64 item
+has	OrganizerChanged	2 optional string collection
+has	OrganizerChanged	message
+has	OrganizerCollectionRequest	1 string change_json
+has	OrganizerCollectionRequest	message
+has	OrganizerCompareRequest	1 repeated int64 items
+has	OrganizerCompareRequest	2 oxytalon.v1.CompareOptions options
+has	OrganizerCompareRequest	message
+has	OrganizerDeleteRequest	1 optional int64 id
+has	OrganizerDeleteRequest	2 optional string collection
+has	OrganizerDeleteRequest	message
+has	OrganizerExportReply	1 string content
+has	OrganizerExportReply	2 uint64 items
+has	OrganizerExportReply	3 optional oxytalon.v1.HiddenCredentials hidden
+has	OrganizerExportReply	message
+has	OrganizerExportRequest	1 string spec_json
+has	OrganizerExportRequest	message
+has	OrganizerGetRequest	1 int64 id
+has	OrganizerGetRequest	message
+has	OrganizerJsonReply	1 string json
+has	OrganizerJsonReply	message
+has	OrganizerListRequest	1 string filter_json
+has	OrganizerListRequest	message
+has	OrganizerOverviewRequest	message
+has	OrganizerSaveRequest	1 string item_json
+has	OrganizerSaveRequest	message
+has	OrganizerUpdateRequest	1 int64 id
+has	OrganizerUpdateRequest	2 string change_json
+has	OrganizerUpdateRequest	message
+has	OxyTalon	AddClientCertificate (.oxytalon.v1.AddClientCertificateRequest) returns (.oxytalon.v1.NetworkSettings)
+has	OxyTalon	AddExtensionRegistry (.oxytalon.v1.MarketJsonRequest) returns (.oxytalon.v1.OrganizerJsonReply)
+has	OxyTalon	AddMatchReplaceRule (.oxytalon.v1.MatchReplaceRuleSpec) returns (.oxytalon.v1.MatchReplaceRule)
+has	OxyTalon	AddNotePicture (.oxytalon.v1.NotesJsonRequest) returns (.oxytalon.v1.OrganizerJsonReply)
+has	OxyTalon	AddVulnFeed (.oxytalon.v1.VulnJsonRequest) returns (.oxytalon.v1.OrganizerJsonReply)
+has	OxyTalon	AddWsMatchReplaceRule (.oxytalon.v1.WsMatchReplaceRuleSpec) returns (.oxytalon.v1.WsMatchReplaceRule)
+has	OxyTalon	AllowAccount (.oxytalon.v1.AllowAccountRequest) returns (.oxytalon.v1.Account)
+has	OxyTalon	AllowWithdrawnExtension (.oxytalon.v1.MarketJsonRequest) returns (.oxytalon.v1.OrganizerJsonReply)
+has	OxyTalon	AnalyzeJs (.oxytalon.v1.JsJsonRequest) returns (.oxytalon.v1.OrganizerJsonReply)
+has	OxyTalon	AnalyzeTokens (.oxytalon.v1.AnalyzeTokensRequest) returns (.oxytalon.v1.AnalyzeTokensReply)
+has	OxyTalon	AnswerBrowser (.oxytalon.v1.AnswerBrowserRequest) returns (.oxytalon.v1.AnswerBrowserReply)
+has	OxyTalon	ApiAuthzMatrix (.oxytalon.v1.ApiJsonRequest) returns (.oxytalon.v1.OrganizerJsonReply)
+has	OxyTalon	ApiCoverage (.oxytalon.v1.ApiJsonRequest) returns (.oxytalon.v1.OrganizerJsonReply)
+has	OxyTalon	ApiFlow (.oxytalon.v1.ApiJsonRequest) returns (.oxytalon.v1.OrganizerJsonReply)
+has	OxyTalon	ApiRematch (.oxytalon.v1.ApiJsonRequest) returns (.oxytalon.v1.OrganizerJsonReply)
+has	OxyTalon	ApiUnmatched (.oxytalon.v1.ApiJsonRequest) returns (.oxytalon.v1.OrganizerJsonReply)
+has	OxyTalon	Approve (.oxytalon.v1.ApproveRequest) returns (.oxytalon.v1.Approval)
+has	OxyTalon	AttachBrowser (.oxytalon.v1.AttachBrowserRequest) returns (stream .oxytalon.v1.BrowserAsk)
+has	OxyTalon	Audit (.oxytalon.v1.AuditRequest) returns (.oxytalon.v1.AuditReply)
+has	OxyTalon	AuthAnalyzeOAuth (.oxytalon.v1.AuthJsonRequest) returns (.oxytalon.v1.OrganizerJsonReply)
+has	OxyTalon	AuthCheckPkce (.oxytalon.v1.AuthJsonRequest) returns (.oxytalon.v1.OrganizerJsonReply)
+has	OxyTalon	AuthInspectSaml (.oxytalon.v1.AuthJsonRequest) returns (.oxytalon.v1.OrganizerJsonReply)
+has	OxyTalon	AuthInspectToken (.oxytalon.v1.AuthJsonRequest) returns (.oxytalon.v1.OrganizerJsonReply)
+has	OxyTalon	AuthMintToken (.oxytalon.v1.AuthJsonRequest) returns (.oxytalon.v1.OrganizerJsonReply)
+has	OxyTalon	AuthRedirectMutations (.oxytalon.v1.AuthJsonRequest) returns (.oxytalon.v1.OrganizerJsonReply)
+has	OxyTalon	AuthSamlReplay (.oxytalon.v1.AuthJsonRequest) returns (.oxytalon.v1.OrganizerJsonReply)
+has	OxyTalon	AuthVerifySaml (.oxytalon.v1.AuthJsonRequest) returns (.oxytalon.v1.OrganizerJsonReply)
+has	OxyTalon	BeautifyJs (.oxytalon.v1.JsJsonRequest) returns (.oxytalon.v1.OrganizerJsonReply)
+has	OxyTalon	CaCertificate (.oxytalon.v1.CaCertificateRequest) returns (.oxytalon.v1.CaCertificateReply)
+has	OxyTalon	ChangeAccountHosts (.oxytalon.v1.ChangeAccountHostsRequest) returns (.oxytalon.v1.Account)
+has	OxyTalon	CheckScope (.oxytalon.v1.CheckScopeRequest) returns (.oxytalon.v1.CheckScopeReply)
+has	OxyTalon	CheckTemplates (.oxytalon.v1.CheckTemplatesRequest) returns (.oxytalon.v1.CheckTemplatesReply)
+has	OxyTalon	ClearDomLeads (.oxytalon.v1.DomJsonRequest) returns (.oxytalon.v1.OrganizerJsonReply)
+has	OxyTalon	ClearMinerQueue (.oxytalon.v1.ClearMinerQueueRequest) returns (.oxytalon.v1.ClearMinerQueueReply)
+has	OxyTalon	ClearProjectDefaults (.oxytalon.v1.ProjectDefaultsSections) returns (.oxytalon.v1.ProjectDefaults)
+has	OxyTalon	ClearSearchHistory (.oxytalon.v1.SearchJsonRequest) returns (.oxytalon.v1.OrganizerJsonReply)
+has	OxyTalon	ClusterJobResults (.oxytalon.v1.ClusterJobResultsRequest) returns (.oxytalon.v1.ClusterJobResultsReply)
+has	OxyTalon	CompareFlows (.oxytalon.v1.CompareFlowsRequest) returns (.oxytalon.v1.CompareReply)
+has	OxyTalon	CompareIdentities (.oxytalon.v1.CompareIdentitiesRequest) returns (.oxytalon.v1.CompareReply)
+has	OxyTalon	ConfigureOast (.oxytalon.v1.ConfigureOastRequest) returns (.oxytalon.v1.OastSettings)
+has	OxyTalon	ConsoleGet (.oxytalon.v1.ConsoleJsonRequest) returns (.oxytalon.v1.OrganizerJsonReply)
+has	OxyTalon	ConsoleList (.oxytalon.v1.ConsoleJsonRequest) returns (.oxytalon.v1.OrganizerJsonReply)
+has	OxyTalon	ConsoleShellSet (.oxytalon.v1.ConsoleJsonRequest) returns (.oxytalon.v1.OrganizerJsonReply)
+has	OxyTalon	ConsoleStart (.oxytalon.v1.ConsoleJsonRequest) returns (.oxytalon.v1.OrganizerJsonReply)
+has	OxyTalon	ConsoleStop (.oxytalon.v1.ConsoleJsonRequest) returns (.oxytalon.v1.OrganizerJsonReply)
+has	OxyTalon	ContinueFuzz (.oxytalon.v1.ContinueFuzzRequest) returns (.oxytalon.v1.Job)
+has	OxyTalon	ControlJob (.oxytalon.v1.ControlJobRequest) returns (.oxytalon.v1.Job)
+has	OxyTalon	CreateReplaySession (.oxytalon.v1.CreateReplaySessionRequest) returns (.oxytalon.v1.ReplaySessionReply)
+has	OxyTalon	CreateSessionProfile (.oxytalon.v1.CreateSessionProfileRequest) returns (.oxytalon.v1.SessionProfile)
+has	OxyTalon	DeleteApi (.oxytalon.v1.ApiJsonRequest) returns (.oxytalon.v1.OrganizerJsonReply)
+has	OxyTalon	DeleteJobs (.oxytalon.v1.DeleteJobsRequest) returns (.oxytalon.v1.DeleteJobsReply)
+has	OxyTalon	DeleteMatchReplaceRule (.oxytalon.v1.DeleteMatchReplaceRuleRequest) returns (.oxytalon.v1.DeleteMatchReplaceRuleReply)
+has	OxyTalon	DeleteNote (.oxytalon.v1.NotesJsonRequest) returns (.oxytalon.v1.OrganizerJsonReply)
+has	OxyTalon	DeleteReplaySession (.oxytalon.v1.DeleteReplaySessionRequest) returns (.oxytalon.v1.ReplaySessionReply)
+has	OxyTalon	DeleteSavedSearch (.oxytalon.v1.SearchJsonRequest) returns (.oxytalon.v1.OrganizerJsonReply)
+has	OxyTalon	DeleteSessionProfile (.oxytalon.v1.DeleteSessionProfileRequest) returns (.oxytalon.v1.SessionProfile)
+has	OxyTalon	DeleteWsMatchReplaceRule (.oxytalon.v1.DeleteWsMatchReplaceRuleRequest) returns (.oxytalon.v1.DeleteWsMatchReplaceRuleReply)
+has	OxyTalon	DiffFlows (.oxytalon.v1.DiffFlowsRequest) returns (.oxytalon.v1.DiffFlowsReply)
+has	OxyTalon	DismissLockNotice (.oxytalon.v1.DismissLockNoticeRequest) returns (.oxytalon.v1.DismissLockNoticeReply)
+has	OxyTalon	DomShapes (.oxytalon.v1.DomJsonRequest) returns (.oxytalon.v1.OrganizerJsonReply)
+has	OxyTalon	DomSnapshot (.oxytalon.v1.DomJsonRequest) returns (.oxytalon.v1.OrganizerJsonReply)
+has	OxyTalon	DomSnapshots (.oxytalon.v1.DomJsonRequest) returns (.oxytalon.v1.OrganizerJsonReply)
+has	OxyTalon	DropIntercepted (.oxytalon.v1.DropInterceptedRequest) returns (.oxytalon.v1.InterceptedItem)
+has	OxyTalon	EditFinding (.oxytalon.v1.FindingsJsonRequest) returns (.oxytalon.v1.Finding)
+has	OxyTalon	ExpandTransform (.oxytalon.v1.ExpandTransformRequest) returns (.oxytalon.v1.ExpandTransformReply)
+has	OxyTalon	ExportCaKey (.oxytalon.v1.ExportCaKeyRequest) returns (.oxytalon.v1.ExportCaKeyReply)
+has	OxyTalon	ExportNotes (.oxytalon.v1.NotesJsonRequest) returns (.oxytalon.v1.OrganizerJsonReply)
+has	OxyTalon	ExportSearch (.oxytalon.v1.SearchJsonRequest) returns (.oxytalon.v1.OrganizerJsonReply)
+has	OxyTalon	ExtensionGenerate (.oxytalon.v1.ExtensionGenerateRequest) returns (.oxytalon.v1.ExtensionGenerateReply)
+has	OxyTalon	ExtensionLog (.oxytalon.v1.ExtensionLogRequest) returns (.oxytalon.v1.ExtensionLogReply)
+has	OxyTalon	ExtensionViewsForFinding (.oxytalon.v1.ExtensionViewsForFindingRequest) returns (.oxytalon.v1.ExtensionViewsForFindingReply)
+has	OxyTalon	ExtensionViewsForFlow (.oxytalon.v1.ExtensionViewsForFlowRequest) returns (.oxytalon.v1.ExtensionViewsForFlowReply)
+has	OxyTalon	FetchSessionToken (.oxytalon.v1.GetSessionProfileRequest) returns (.oxytalon.v1.SessionProfile)
+has	OxyTalon	FillExtensionCell (.oxytalon.v1.FillExtensionCellRequest) returns (.oxytalon.v1.FillExtensionCellReply)
+has	OxyTalon	FindingsDiff (.oxytalon.v1.FindingsDiffRequest) returns (.oxytalon.v1.FindingsDiffReply)
+has	OxyTalon	FlowReflections (.oxytalon.v1.SearchJsonRequest) returns (.oxytalon.v1.OrganizerJsonReply)
+has	OxyTalon	ForgetClosedReplaySessions (.oxytalon.v1.ForgetClosedReplaySessionsRequest) returns (.oxytalon.v1.ForgetClosedReplaySessionsReply)
+has	OxyTalon	ForgetSecrets (.oxytalon.v1.SecretsJsonRequest) returns (.oxytalon.v1.OrganizerJsonReply)
+has	OxyTalon	ForwardIntercepted (.oxytalon.v1.ForwardInterceptedRequest) returns (.oxytalon.v1.InterceptedItem)
+has	OxyTalon	GenerateReport (.oxytalon.v1.GenerateReportRequest) returns (.oxytalon.v1.GenerateReportReply)
+has	OxyTalon	GetActivePolicy (.oxytalon.v1.GetActivePolicyRequest) returns (.oxytalon.v1.ActivePolicy)
+has	OxyTalon	GetAgentPolicy (.oxytalon.v1.GetAgentPolicyRequest) returns (.oxytalon.v1.AgentPolicy)
+has	OxyTalon	GetApi (.oxytalon.v1.ApiJsonRequest) returns (.oxytalon.v1.OrganizerJsonReply)
+has	OxyTalon	GetApiAuthzPolicy (.oxytalon.v1.ApiJsonRequest) returns (.oxytalon.v1.OrganizerJsonReply)
+has	OxyTalon	GetApproval (.oxytalon.v1.GetApprovalRequest) returns (.oxytalon.v1.Approval)
+has	OxyTalon	GetBrowserCrawlSettings (.oxytalon.v1.GetBrowserCrawlSettingsRequest) returns (.oxytalon.v1.BrowserCrawlSettings)
+has	OxyTalon	GetCaInfo (.oxytalon.v1.GetCaInfoRequest) returns (.oxytalon.v1.CaInfo)
+has	OxyTalon	GetCollabEverywhere (.oxytalon.v1.GetCollabEverywhereRequest) returns (.oxytalon.v1.CollabEverywhere)
+has	OxyTalon	GetComponent (.oxytalon.v1.VulnJsonRequest) returns (.oxytalon.v1.OrganizerJsonReply)
+has	OxyTalon	GetExtensionSettings (.oxytalon.v1.MarketJsonRequest) returns (.oxytalon.v1.OrganizerJsonReply)
+has	OxyTalon	GetExtensionUpdates (.oxytalon.v1.MarketJsonRequest) returns (.oxytalon.v1.OrganizerJsonReply)
+has	OxyTalon	GetFinding (.oxytalon.v1.GetFindingRequest) returns (.oxytalon.v1.GetFindingReply)
+has	OxyTalon	GetFindingAttachment (.oxytalon.v1.FindingsJsonRequest) returns (.oxytalon.v1.OrganizerJsonReply)
+has	OxyTalon	GetFindingProof (.oxytalon.v1.FindingsJsonRequest) returns (.oxytalon.v1.OrganizerJsonReply)
+has	OxyTalon	GetFlow (.oxytalon.v1.GetFlowRequest) returns (.oxytalon.v1.GetFlowReply)
+has	OxyTalon	GetHighlightRules (.oxytalon.v1.GetHighlightRulesRequest) returns (.oxytalon.v1.HighlightRulesReply)
+has	OxyTalon	GetImport (.oxytalon.v1.GetImportRequest) returns (.oxytalon.v1.GetImportReply)
+has	OxyTalon	GetIntercept (.oxytalon.v1.GetInterceptRequest) returns (.oxytalon.v1.InterceptSettings)
+has	OxyTalon	GetInterceptRules (.oxytalon.v1.GetInterceptRulesRequest) returns (.oxytalon.v1.InterceptRulesReply)
+has	OxyTalon	GetIntercepted (.oxytalon.v1.GetInterceptedRequest) returns (.oxytalon.v1.InterceptedItem)
+has	OxyTalon	GetJob (.oxytalon.v1.GetJobRequest) returns (.oxytalon.v1.Job)
+has	OxyTalon	GetJsAsset (.oxytalon.v1.JsJsonRequest) returns (.oxytalon.v1.OrganizerJsonReply)
+has	OxyTalon	GetLoggerViews (.oxytalon.v1.LoggerJsonRequest) returns (.oxytalon.v1.OrganizerJsonReply)
+has	OxyTalon	GetMarketplaceExtension (.oxytalon.v1.MarketJsonRequest) returns (.oxytalon.v1.OrganizerJsonReply)
+has	OxyTalon	GetMessagePanes (.oxytalon.v1.PanesJsonRequest) returns (.oxytalon.v1.OrganizerJsonReply)
+has	OxyTalon	GetMinerAuto (.oxytalon.v1.GetMinerAutoRequest) returns (.oxytalon.v1.MinerAutoStatus)
+has	OxyTalon	GetModuleLoadable (.oxytalon.v1.GetModuleLoadableRequest) returns (.oxytalon.v1.ModuleLoadable)
+has	OxyTalon	GetModules (.oxytalon.v1.GetModulesRequest) returns (.oxytalon.v1.GetModulesReply)
+has	OxyTalon	GetNetworkSettings (.oxytalon.v1.GetNetworkSettingsRequest) returns (.oxytalon.v1.NetworkSettings)
+has	OxyTalon	GetNote (.oxytalon.v1.NotesJsonRequest) returns (.oxytalon.v1.OrganizerJsonReply)
+has	OxyTalon	GetNotePicture (.oxytalon.v1.NotesJsonRequest) returns (.oxytalon.v1.OrganizerJsonReply)
+has	OxyTalon	GetPageState (.oxytalon.v1.DomJsonRequest) returns (.oxytalon.v1.OrganizerJsonReply)
+has	OxyTalon	GetPageValue (.oxytalon.v1.DomJsonRequest) returns (.oxytalon.v1.OrganizerJsonReply)
+has	OxyTalon	GetPausedValues (.oxytalon.v1.DomJsonRequest) returns (.oxytalon.v1.OrganizerJsonReply)
+has	OxyTalon	GetPayloadGroup (.oxytalon.v1.GetPayloadGroupRequest) returns (.oxytalon.v1.OrganizerJsonReply)
+has	OxyTalon	GetPipes (.oxytalon.v1.PipesJsonRequest) returns (.oxytalon.v1.OrganizerJsonReply)
+has	OxyTalon	GetProjectDefaults (.oxytalon.v1.GetProjectDefaultsRequest) returns (.oxytalon.v1.ProjectDefaults)
+has	OxyTalon	GetProxyConnection (.oxytalon.v1.GetProxyConnectionRequest) returns (.oxytalon.v1.ProxyConnection)
+has	OxyTalon	GetProxyListeners (.oxytalon.v1.GetProxyListenersRequest) returns (.oxytalon.v1.ProxyListeners)
+has	OxyTalon	GetProxyLogging (.oxytalon.v1.GetProxyLoggingRequest) returns (.oxytalon.v1.ProxyLogging)
+has	OxyTalon	GetPwnFox (.oxytalon.v1.GetPwnFoxRequest) returns (.oxytalon.v1.PwnFox)
+has	OxyTalon	GetReplayDefaults (.oxytalon.v1.GetReplayDefaultsRequest) returns (.oxytalon.v1.ReplayDefaultsReply)
+has	OxyTalon	GetReplaySession (.oxytalon.v1.GetReplaySessionRequest) returns (.oxytalon.v1.GetReplaySessionReply)
+has	OxyTalon	GetRequestCode (.oxytalon.v1.JsJsonRequest) returns (.oxytalon.v1.OrganizerJsonReply)
+has	OxyTalon	GetResourcePools (.oxytalon.v1.GetResourcePoolsRequest) returns (.oxytalon.v1.ResourcePools)
+has	OxyTalon	GetResponseMods (.oxytalon.v1.GetResponseModsRequest) returns (.oxytalon.v1.ResponseMods)
+has	OxyTalon	GetSessionProfile (.oxytalon.v1.GetSessionProfileRequest) returns (.oxytalon.v1.SessionProfile)
+has	OxyTalon	GetSuppressRules (.oxytalon.v1.FindingsJsonRequest) returns (.oxytalon.v1.OrganizerJsonReply)
+has	OxyTalon	GetTemplateSettings (.oxytalon.v1.GetTemplateSettingsRequest) returns (.oxytalon.v1.TemplateSettings)
+has	OxyTalon	GetVulnFeed (.oxytalon.v1.VulnJsonRequest) returns (.oxytalon.v1.OrganizerJsonReply)
+has	OxyTalon	GetWordlistSettings (.oxytalon.v1.GetWordlistSettingsRequest) returns (.oxytalon.v1.WordlistSettings)
+has	OxyTalon	GlobalSearch (.oxytalon.v1.SearchJsonRequest) returns (.oxytalon.v1.OrganizerJsonReply)
+has	OxyTalon	GrantExtension (.oxytalon.v1.GrantExtensionRequest) returns (.oxytalon.v1.ExtensionInfo)
+has	OxyTalon	GrpcDecode (.oxytalon.v1.ApiJsonRequest) returns (.oxytalon.v1.OrganizerJsonReply)
+has	OxyTalon	GrpcSchemas (.oxytalon.v1.ApiJsonRequest) returns (.oxytalon.v1.OrganizerJsonReply)
+has	OxyTalon	ImportApi (.oxytalon.v1.ImportApiRequest) returns (.oxytalon.v1.ImportApiReply)
+has	OxyTalon	ImportCa (.oxytalon.v1.ImportCaRequest) returns (.oxytalon.v1.CaInfo)
+has	OxyTalon	InferApi (.oxytalon.v1.ApiJsonRequest) returns (.oxytalon.v1.OrganizerJsonReply)
+has	OxyTalon	InstallExtension (.oxytalon.v1.InstallExtensionRequest) returns (.oxytalon.v1.ExtensionInfo)
+has	OxyTalon	ListAccounts (.oxytalon.v1.ListAccountsRequest) returns (.oxytalon.v1.Accounts)
+has	OxyTalon	ListActiveRules (.oxytalon.v1.ListActiveRulesRequest) returns (.oxytalon.v1.ListActiveRulesReply)
+has	OxyTalon	ListApis (.oxytalon.v1.ApiJsonRequest) returns (.oxytalon.v1.OrganizerJsonReply)
+has	OxyTalon	ListApprovals (.oxytalon.v1.ListApprovalsRequest) returns (.oxytalon.v1.ListApprovalsReply)
+has	OxyTalon	ListChecks (.oxytalon.v1.ListChecksRequest) returns (.oxytalon.v1.ListChecksReply)
+has	OxyTalon	ListClosedReplaySessions (.oxytalon.v1.ListReplaySessionsRequest) returns (.oxytalon.v1.ListReplaySessionsReply)
+has	OxyTalon	ListComponents (.oxytalon.v1.VulnJsonRequest) returns (.oxytalon.v1.OrganizerJsonReply)
+has	OxyTalon	ListDomLeads (.oxytalon.v1.DomJsonRequest) returns (.oxytalon.v1.OrganizerJsonReply)
+has	OxyTalon	ListExtensionPublishers (.oxytalon.v1.ListExtensionPublishersRequest) returns (.oxytalon.v1.ListExtensionPublishersReply)
+has	OxyTalon	ListExtensionRegistries (.oxytalon.v1.MarketJsonRequest) returns (.oxytalon.v1.OrganizerJsonReply)
+has	OxyTalon	ListExtensions (.oxytalon.v1.ListExtensionsRequest) returns (.oxytalon.v1.ListExtensionsReply)
+has	OxyTalon	ListExtracts (.oxytalon.v1.ListExtractsRequest) returns (.oxytalon.v1.ListExtractsReply)
+has	OxyTalon	ListFindingAttachments (.oxytalon.v1.FindingsJsonRequest) returns (.oxytalon.v1.OrganizerJsonReply)
+has	OxyTalon	ListFindings (.oxytalon.v1.ListFindingsRequest) returns (.oxytalon.v1.ListFindingsReply)
+has	OxyTalon	ListImports (.oxytalon.v1.ListImportsRequest) returns (.oxytalon.v1.ListImportsReply)
+has	OxyTalon	ListIntercepted (.oxytalon.v1.ListInterceptedRequest) returns (.oxytalon.v1.ListInterceptedReply)
+has	OxyTalon	ListJobResults (.oxytalon.v1.ListJobResultsRequest) returns (.oxytalon.v1.ListJobResultsReply)
+has	OxyTalon	ListJobs (.oxytalon.v1.ListJobsRequest) returns (.oxytalon.v1.ListJobsReply)
+has	OxyTalon	ListJsAssets (.oxytalon.v1.JsJsonRequest) returns (.oxytalon.v1.OrganizerJsonReply)
+has	OxyTalon	ListJsItems (.oxytalon.v1.JsJsonRequest) returns (.oxytalon.v1.OrganizerJsonReply)
+has	OxyTalon	ListMatchReplacePresets (.oxytalon.v1.ListMatchReplacePresetsRequest) returns (.oxytalon.v1.MatchReplacePresets)
+has	OxyTalon	ListMatchReplaceRules (.oxytalon.v1.ListMatchReplaceRulesRequest) returns (.oxytalon.v1.MatchReplaceRules)
+has	OxyTalon	ListMinerInputs (.oxytalon.v1.ListMinerInputsRequest) returns (.oxytalon.v1.ListMinerInputsReply)
+has	OxyTalon	ListMinerQueue (.oxytalon.v1.ListMinerQueueRequest) returns (.oxytalon.v1.ListMinerQueueReply)
+has	OxyTalon	ListMinerWords (.oxytalon.v1.ListMinerWordsRequest) returns (.oxytalon.v1.ListMinerWordsReply)
+has	OxyTalon	ListNotes (.oxytalon.v1.NotesJsonRequest) returns (.oxytalon.v1.OrganizerJsonReply)
+has	OxyTalon	ListOpen (.oxytalon.v1.ListOpenRequest) returns (.oxytalon.v1.OpenReply)
+has	OxyTalon	ListPagePauses (.oxytalon.v1.DomJsonRequest) returns (.oxytalon.v1.OrganizerJsonReply)
+has	OxyTalon	ListPayloadGroups (.oxytalon.v1.ListPayloadGroupsRequest) returns (.oxytalon.v1.OrganizerJsonReply)
+has	OxyTalon	ListPlaybooks (.oxytalon.v1.ListPlaybooksRequest) returns (.oxytalon.v1.OrganizerJsonReply)
+has	OxyTalon	ListReplaySessions (.oxytalon.v1.ListReplaySessionsRequest) returns (.oxytalon.v1.ListReplaySessionsReply)
+has	OxyTalon	ListSavedSearches (.oxytalon.v1.SearchJsonRequest) returns (.oxytalon.v1.OrganizerJsonReply)
+has	OxyTalon	ListSearchAlerts (.oxytalon.v1.SearchJsonRequest) returns (.oxytalon.v1.OrganizerJsonReply)
+has	OxyTalon	ListSecrets (.oxytalon.v1.SecretsJsonRequest) returns (.oxytalon.v1.OrganizerJsonReply)
+has	OxyTalon	ListSends (.oxytalon.v1.LoggerJsonRequest) returns (.oxytalon.v1.OrganizerJsonReply)
+has	OxyTalon	ListSessionFlows (.oxytalon.v1.ListSessionFlowsRequest) returns (.oxytalon.v1.ListSessionFlowsReply)
+has	OxyTalon	ListSessionProfiles (.oxytalon.v1.ListSessionProfilesRequest) returns (.oxytalon.v1.ListSessionProfilesReply)
+has	OxyTalon	ListSmuggleTechniques (.oxytalon.v1.ListSmuggleTechniquesRequest) returns (.oxytalon.v1.ListSmuggleTechniquesReply)
+has	OxyTalon	ListTemplates (.oxytalon.v1.ListTemplatesRequest) returns (.oxytalon.v1.ListTemplatesReply)
+has	OxyTalon	ListTransformTags (.oxytalon.v1.ListTransformTagsRequest) returns (.oxytalon.v1.ListTransformTagsReply)
+has	OxyTalon	ListUploadTechniques (.oxytalon.v1.ListUploadTechniquesRequest) returns (.oxytalon.v1.ListUploadTechniquesReply)
+has	OxyTalon	ListWsConnections (.oxytalon.v1.ListWsConnectionsRequest) returns (.oxytalon.v1.ListWsConnectionsReply)
+has	OxyTalon	ListWsMatchReplaceRules (.oxytalon.v1.ListWsMatchReplaceRulesRequest) returns (.oxytalon.v1.WsMatchReplaceRules)
+has	OxyTalon	ListWsMessages (.oxytalon.v1.ListWsMessagesRequest) returns (.oxytalon.v1.ListWsMessagesReply)
+has	OxyTalon	LockAgain (.oxytalon.v1.LockAgainRequest) returns (.oxytalon.v1.LockAgainReply)
+has	OxyTalon	LockStatus (.oxytalon.v1.LockStatusRequest) returns (.oxytalon.v1.LockState)
+has	OxyTalon	LoggerExport (.oxytalon.v1.LoggerJsonRequest) returns (.oxytalon.v1.OrganizerJsonReply)
+has	OxyTalon	LoggerTable (.oxytalon.v1.LoggerJsonRequest) returns (.oxytalon.v1.OrganizerJsonReply)
+has	OxyTalon	LoggerTimeline (.oxytalon.v1.LoggerTimelineRequest) returns (.oxytalon.v1.OrganizerJsonReply)
+has	OxyTalon	LoggerTrace (.oxytalon.v1.LoggerTraceRequest) returns (.oxytalon.v1.OrganizerJsonReply)
+has	OxyTalon	LookupVulnerabilities (.oxytalon.v1.VulnJsonRequest) returns (.oxytalon.v1.OrganizerJsonReply)
+has	OxyTalon	MarkFlows (.oxytalon.v1.MarkFlowsRequest) returns (.oxytalon.v1.MarkFlowsReply)
+has	OxyTalon	MarketInstall (.oxytalon.v1.MarketJsonRequest) returns (.oxytalon.v1.OrganizerJsonReply)
+has	OxyTalon	MoveMatchReplaceRule (.oxytalon.v1.MoveMatchReplaceRuleRequest) returns (.oxytalon.v1.MatchReplaceRules)
+has	OxyTalon	MoveReplaySessions (.oxytalon.v1.NotesJsonRequest) returns (.oxytalon.v1.OrganizerJsonReply)
+has	OxyTalon	MoveSecretKey (.oxytalon.v1.SecretsJsonRequest) returns (.oxytalon.v1.OrganizerJsonReply)
+has	OxyTalon	MoveWsMatchReplaceRule (.oxytalon.v1.MoveWsMatchReplaceRuleRequest) returns (.oxytalon.v1.WsMatchReplaceRules)
+has	OxyTalon	NewEngagement (.oxytalon.v1.NewEngagementRequest) returns (.oxytalon.v1.NewEngagementReply)
+has	OxyTalon	OastGetPayload (.oxytalon.v1.OastGetPayloadRequest) returns (.oxytalon.v1.OastPayloadReply)
+has	OxyTalon	OastListInteractions (.oxytalon.v1.OastListInteractionsRequest) returns (.oxytalon.v1.OastListInteractionsReply)
+has	OxyTalon	OastListPayloads (.oxytalon.v1.OastListPayloadsRequest) returns (.oxytalon.v1.OastListPayloadsReply)
+has	OxyTalon	OastNewPayload (.oxytalon.v1.OastNewPayloadRequest) returns (.oxytalon.v1.OastPayloadReply)
+has	OxyTalon	OastPoll (.oxytalon.v1.OastPollRequest) returns (.oxytalon.v1.OastPollReply)
+has	OxyTalon	OastRegister (.oxytalon.v1.OastRegisterRequest) returns (.oxytalon.v1.OastProbe)
+has	OxyTalon	OastStatus (.oxytalon.v1.OastStatusRequest) returns (.oxytalon.v1.OastStatusReply)
+has	OxyTalon	OpenInBrowser (.oxytalon.v1.DomJsonRequest) returns (.oxytalon.v1.OrganizerJsonReply)
+has	OxyTalon	OpenSecretKey (.oxytalon.v1.SecretsJsonRequest) returns (.oxytalon.v1.OrganizerJsonReply)
+has	OxyTalon	OrganizerCollection (.oxytalon.v1.OrganizerCollectionRequest) returns (.oxytalon.v1.OrganizerJsonReply)
+has	OxyTalon	OrganizerCompare (.oxytalon.v1.OrganizerCompareRequest) returns (.oxytalon.v1.CompareReply)
+has	OxyTalon	OrganizerDelete (.oxytalon.v1.OrganizerDeleteRequest) returns (.oxytalon.v1.OrganizerJsonReply)
+has	OxyTalon	OrganizerExport (.oxytalon.v1.OrganizerExportRequest) returns (.oxytalon.v1.OrganizerExportReply)
+has	OxyTalon	OrganizerGet (.oxytalon.v1.OrganizerGetRequest) returns (.oxytalon.v1.OrganizerJsonReply)
+has	OxyTalon	OrganizerList (.oxytalon.v1.OrganizerListRequest) returns (.oxytalon.v1.OrganizerJsonReply)
+has	OxyTalon	OrganizerOverview (.oxytalon.v1.OrganizerOverviewRequest) returns (.oxytalon.v1.OrganizerJsonReply)
+has	OxyTalon	OrganizerSave (.oxytalon.v1.OrganizerSaveRequest) returns (.oxytalon.v1.OrganizerJsonReply)
+has	OxyTalon	OrganizerUpdate (.oxytalon.v1.OrganizerUpdateRequest) returns (.oxytalon.v1.OrganizerJsonReply)
+has	OxyTalon	PassiveScanStatus (.oxytalon.v1.PassiveScanStatusRequest) returns (.oxytalon.v1.PassiveScanStatusReply)
+has	OxyTalon	PinExtension (.oxytalon.v1.PinExtensionRequest) returns (.oxytalon.v1.ExtensionInfo)
+has	OxyTalon	ProxyStatus (.oxytalon.v1.ProxyStatusRequest) returns (.oxytalon.v1.ProxyStatusReply)
+has	OxyTalon	QueryFlows (.oxytalon.v1.QueryFlowsRequest) returns (.oxytalon.v1.QueryFlowsReply)
+has	OxyTalon	RecordBrowserLaunch (.oxytalon.v1.RecordBrowserLaunchRequest) returns (.oxytalon.v1.RecordBrowserLaunchReply)
+has	OxyTalon	RecordFinding (.oxytalon.v1.FindingsJsonRequest) returns (.oxytalon.v1.Finding)
+has	OxyTalon	RefreshExtensionRegistries (.oxytalon.v1.MarketJsonRequest) returns (.oxytalon.v1.OrganizerJsonReply)
+has	OxyTalon	RefreshVulnFeed (.oxytalon.v1.VulnJsonRequest) returns (.oxytalon.v1.OrganizerJsonReply)
+has	OxyTalon	RegenerateCa (.oxytalon.v1.RegenerateCaRequest) returns (.oxytalon.v1.CaInfo)
+has	OxyTalon	ReindexFlows (.oxytalon.v1.ReindexFlowsRequest) returns (.oxytalon.v1.ReindexFlowsReply)
+has	OxyTalon	Reject (.oxytalon.v1.RejectRequest) returns (.oxytalon.v1.Approval)
+has	OxyTalon	ReleaseIntercepted (.oxytalon.v1.ReleaseInterceptedRequest) returns (.oxytalon.v1.ReleaseInterceptedReply)
+has	OxyTalon	RemoveAccount (.oxytalon.v1.RemoveAccountRequest) returns (.oxytalon.v1.Account)
+has	OxyTalon	RemoveClientCertificate (.oxytalon.v1.RemoveClientCertificateRequest) returns (.oxytalon.v1.NetworkSettings)
+has	OxyTalon	RemoveExtensionPublisher (.oxytalon.v1.RemoveExtensionPublisherRequest) returns (.oxytalon.v1.ListExtensionPublishersReply)
+has	OxyTalon	RemoveExtensionRegistry (.oxytalon.v1.MarketJsonRequest) returns (.oxytalon.v1.OrganizerJsonReply)
+has	OxyTalon	RemoveLock (.oxytalon.v1.RemoveLockRequest) returns (.oxytalon.v1.RemoveLockReply)
+has	OxyTalon	RemoveVulnFeed (.oxytalon.v1.VulnJsonRequest) returns (.oxytalon.v1.OrganizerJsonReply)
+has	OxyTalon	RenderExtensionView (.oxytalon.v1.RenderExtensionViewRequest) returns (.oxytalon.v1.RenderExtensionViewReply)
+has	OxyTalon	ReopenReplaySession (.oxytalon.v1.ReopenReplaySessionRequest) returns (.oxytalon.v1.ReplaySessionReply)
+has	OxyTalon	ReplayWebSocket (.oxytalon.v1.ReplayWebSocketRequest) returns (.oxytalon.v1.ReplayWebSocketReply)
+has	OxyTalon	ReportDomLeads (.oxytalon.v1.ReportDomLeadsRequest) returns (.oxytalon.v1.ReportDomLeadsReply)
+has	OxyTalon	ReportRequestSources (.oxytalon.v1.ReportRequestSourcesRequest) returns (.oxytalon.v1.ReportRequestSourcesReply)
+has	OxyTalon	RescanPassive (.oxytalon.v1.RescanPassiveRequest) returns (.oxytalon.v1.RescanPassiveReply)
+has	OxyTalon	ResolveSearchAlerts (.oxytalon.v1.SearchJsonRequest) returns (.oxytalon.v1.OrganizerJsonReply)
+has	OxyTalon	ResumeAgents (.oxytalon.v1.ResumeAgentsRequest) returns (.oxytalon.v1.AgentPolicy)
+has	OxyTalon	ReviewExtension (.oxytalon.v1.InstallExtensionRequest) returns (.oxytalon.v1.OrganizerJsonReply)
+has	OxyTalon	ReviewMarketInstall (.oxytalon.v1.MarketJsonRequest) returns (.oxytalon.v1.OrganizerJsonReply)
+has	OxyTalon	RollBackExtension (.oxytalon.v1.RollBackExtensionRequest) returns (.oxytalon.v1.ExtensionInfo)
+has	OxyTalon	RotateSecretKey (.oxytalon.v1.SecretsJsonRequest) returns (.oxytalon.v1.OrganizerJsonReply)
+has	OxyTalon	RunAccessScan (.oxytalon.v1.RunAccessScanRequest) returns (.oxytalon.v1.AccessScanReply)
+has	OxyTalon	RunExtensionCommand (.oxytalon.v1.RunExtensionCommandRequest) returns (.oxytalon.v1.ExtensionCommandReply)
+has	OxyTalon	RunHorizontalScan (.oxytalon.v1.RunHorizontalScanRequest) returns (.oxytalon.v1.HorizontalScanReply)
+has	OxyTalon	RunMessagePanes (.oxytalon.v1.PanesJsonRequest) returns (.oxytalon.v1.OrganizerJsonReply)
+has	OxyTalon	RunPipe (.oxytalon.v1.PipesJsonRequest) returns (.oxytalon.v1.OrganizerJsonReply)
+has	OxyTalon	RunSessionCheck (.oxytalon.v1.RunSessionCheckRequest) returns (.oxytalon.v1.RunSessionCheckReply)
+has	OxyTalon	RunSessionMacro (.oxytalon.v1.RunSessionMacroRequest) returns (.oxytalon.v1.RunSessionMacroReply)
+has	OxyTalon	RunVerticalScan (.oxytalon.v1.RunVerticalScanRequest) returns (.oxytalon.v1.VerticalScanReply)
+has	OxyTalon	SaveNote (.oxytalon.v1.NotesJsonRequest) returns (.oxytalon.v1.OrganizerJsonReply)
+has	OxyTalon	SaveProjectDefaults (.oxytalon.v1.ProjectDefaultsSections) returns (.oxytalon.v1.ProjectDefaults)
+has	OxyTalon	SaveSearch (.oxytalon.v1.SearchJsonRequest) returns (.oxytalon.v1.OrganizerJsonReply)
+has	OxyTalon	SearchFlowBodies (.oxytalon.v1.SearchFlowBodiesRequest) returns (.oxytalon.v1.SearchFlowBodiesReply)
+has	OxyTalon	SearchHistory (.oxytalon.v1.SearchJsonRequest) returns (.oxytalon.v1.OrganizerJsonReply)
+has	OxyTalon	SearchMarketplace (.oxytalon.v1.MarketJsonRequest) returns (.oxytalon.v1.OrganizerJsonReply)
+has	OxyTalon	SendReplay (.oxytalon.v1.SendReplayRequest) returns (.oxytalon.v1.SendReplayReply)
+has	OxyTalon	SetActivePolicy (.oxytalon.v1.SetActivePolicyRequest) returns (.oxytalon.v1.ActivePolicy)
+has	OxyTalon	SetAgentPolicy (.oxytalon.v1.SetAgentPolicyRequest) returns (.oxytalon.v1.AgentPolicy)
+has	OxyTalon	SetApiAuthzPolicy (.oxytalon.v1.ApiJsonRequest) returns (.oxytalon.v1.OrganizerJsonReply)
+has	OxyTalon	SetBrowserCrawlSettings (.oxytalon.v1.SetBrowserCrawlSettingsRequest) returns (.oxytalon.v1.BrowserCrawlSettings)
+has	OxyTalon	SetCheckEnabled (.oxytalon.v1.SetCheckEnabledRequest) returns (.oxytalon.v1.CheckInfo)
+has	OxyTalon	SetCollabEverywhere (.oxytalon.v1.CollabEverywhereSettings) returns (.oxytalon.v1.CollabEverywhere)
+has	OxyTalon	SetExtensionEnabled (.oxytalon.v1.SetExtensionEnabledRequest) returns (.oxytalon.v1.ExtensionInfo)
+has	OxyTalon	SetExtensionSettings (.oxytalon.v1.MarketJsonRequest) returns (.oxytalon.v1.OrganizerJsonReply)
+has	OxyTalon	SetExtensionUpdateCheck (.oxytalon.v1.MarketJsonRequest) returns (.oxytalon.v1.OrganizerJsonReply)
+has	OxyTalon	SetFindingStatus (.oxytalon.v1.SetFindingStatusRequest) returns (.oxytalon.v1.Finding)
+has	OxyTalon	SetHighlightRules (.oxytalon.v1.SetHighlightRulesRequest) returns (.oxytalon.v1.HighlightRulesReply)
+has	OxyTalon	SetHostOverrides (.oxytalon.v1.SetHostOverridesRequest) returns (.oxytalon.v1.NetworkSettings)
+has	OxyTalon	SetIntercept (.oxytalon.v1.InterceptSettings) returns (.oxytalon.v1.InterceptSettings)
+has	OxyTalon	SetInterceptRules (.oxytalon.v1.InterceptRules) returns (.oxytalon.v1.InterceptRulesReply)
+has	OxyTalon	SetLock (.oxytalon.v1.SetLockRequest) returns (.oxytalon.v1.UnlockReply)
+has	OxyTalon	SetLoggerView (.oxytalon.v1.LoggerJsonRequest) returns (.oxytalon.v1.OrganizerJsonReply)
+has	OxyTalon	SetMessagePanes (.oxytalon.v1.PanesJsonRequest) returns (.oxytalon.v1.OrganizerJsonReply)
+has	OxyTalon	SetMinerAuto (.oxytalon.v1.MinerAutoSettings) returns (.oxytalon.v1.MinerAutoStatus)
+has	OxyTalon	SetModuleEnabled (.oxytalon.v1.SetModuleEnabledRequest) returns (.oxytalon.v1.ModuleInfo)
+has	OxyTalon	SetModuleLoadable (.oxytalon.v1.ModuleLoadable) returns (.oxytalon.v1.ModuleLoadable)
+has	OxyTalon	SetOpen (.oxytalon.v1.SetOpenRequest) returns (.oxytalon.v1.OpenReply)
+has	OxyTalon	SetPagePause (.oxytalon.v1.DomJsonRequest) returns (.oxytalon.v1.OrganizerJsonReply)
+has	OxyTalon	SetPipes (.oxytalon.v1.PipesJsonRequest) returns (.oxytalon.v1.OrganizerJsonReply)
+has	OxyTalon	SetProxyConnection (.oxytalon.v1.ProxyConnectionSettings) returns (.oxytalon.v1.ProxyConnection)
+has	OxyTalon	SetProxyListeners (.oxytalon.v1.SetProxyListenersRequest) returns (.oxytalon.v1.ProxyListeners)
+has	OxyTalon	SetProxyLogging (.oxytalon.v1.ProxyLoggingSettings) returns (.oxytalon.v1.ProxyLogging)
+has	OxyTalon	SetPwnFox (.oxytalon.v1.PwnFoxSettings) returns (.oxytalon.v1.PwnFox)
+has	OxyTalon	SetReplayDefaults (.oxytalon.v1.SetReplayDefaultsRequest) returns (.oxytalon.v1.ReplayDefaultsReply)
+has	OxyTalon	SetResourcePools (.oxytalon.v1.SetResourcePoolsRequest) returns (.oxytalon.v1.ResourcePools)
+has	OxyTalon	SetResponseMods (.oxytalon.v1.SetResponseModsRequest) returns (.oxytalon.v1.ResponseMods)
+has	OxyTalon	SetSuppressRules (.oxytalon.v1.FindingsJsonRequest) returns (.oxytalon.v1.OrganizerJsonReply)
+has	OxyTalon	SetTemplateSettings (.oxytalon.v1.SetTemplateSettingsRequest) returns (.oxytalon.v1.TemplateSettings)
+has	OxyTalon	SetTlsPassthrough (.oxytalon.v1.SetTlsPassthroughRequest) returns (.oxytalon.v1.NetworkSettings)
+has	OxyTalon	SetUpstreamProxies (.oxytalon.v1.SetUpstreamProxiesRequest) returns (.oxytalon.v1.NetworkSettings)
+has	OxyTalon	SetVulnFeedUpdates (.oxytalon.v1.VulnJsonRequest) returns (.oxytalon.v1.OrganizerJsonReply)
+has	OxyTalon	SetWordlistSettings (.oxytalon.v1.SetWordlistSettingsRequest) returns (.oxytalon.v1.WordlistSettings)
+has	OxyTalon	SetWorkingScope (.oxytalon.v1.SetWorkingScopeRequest) returns (.oxytalon.v1.SetWorkingScopeReply)
+has	OxyTalon	Shutdown (.oxytalon.v1.ShutdownRequest) returns (.oxytalon.v1.ShutdownReply)
+has	OxyTalon	SiteMap (.oxytalon.v1.SiteMapRequest) returns (.oxytalon.v1.SiteMapReply)
+has	OxyTalon	SkipIntercept (.oxytalon.v1.SkipInterceptRequest) returns (.oxytalon.v1.InterceptRulesReply)
+has	OxyTalon	StartActiveScan (.oxytalon.v1.StartActiveScanRequest) returns (.oxytalon.v1.Job)
+has	OxyTalon	StartApiAuthz (.oxytalon.v1.ApiJsonRequest) returns (.oxytalon.v1.OrganizerJsonReply)
+has	OxyTalon	StartApiUndocumented (.oxytalon.v1.ApiJsonRequest) returns (.oxytalon.v1.Job)
+has	OxyTalon	StartBrowserCrawl (.oxytalon.v1.StartBrowserCrawlRequest) returns (.oxytalon.v1.Job)
+has	OxyTalon	StartCrawl (.oxytalon.v1.StartCrawlRequest) returns (.oxytalon.v1.Job)
+has	OxyTalon	StartDiscovery (.oxytalon.v1.StartDiscoveryRequest) returns (.oxytalon.v1.Job)
+has	OxyTalon	StartDomScan (.oxytalon.v1.StartDomScanRequest) returns (.oxytalon.v1.Job)
+has	OxyTalon	StartFuzz (.oxytalon.v1.StartFuzzRequest) returns (.oxytalon.v1.Job)
+has	OxyTalon	StartGraphqlScan (.oxytalon.v1.ApiJsonRequest) returns (.oxytalon.v1.Job)
+has	OxyTalon	StartGrpcReflect (.oxytalon.v1.ApiJsonRequest) returns (.oxytalon.v1.Job)
+has	OxyTalon	StartJsChunkFetch (.oxytalon.v1.StartJsChunkFetchRequest) returns (.oxytalon.v1.Job)
+has	OxyTalon	StartJsMapFetch (.oxytalon.v1.StartJsMapFetchRequest) returns (.oxytalon.v1.Job)
+has	OxyTalon	StartMine (.oxytalon.v1.StartMineRequest) returns (.oxytalon.v1.Job)
+has	OxyTalon	StartOAuthRedirect (.oxytalon.v1.StartOAuthRedirectRequest) returns (.oxytalon.v1.Job)
+has	OxyTalon	StartPlaybook (.oxytalon.v1.PlaybookJsonRequest) returns (.oxytalon.v1.Job)
+has	OxyTalon	StartProxy (.oxytalon.v1.StartProxyRequest) returns (.oxytalon.v1.ProxyStatusReply)
+has	OxyTalon	StartProxyListener (.oxytalon.v1.ProxyListenerName) returns (.oxytalon.v1.ProxyListeners)
+has	OxyTalon	StartRace (.oxytalon.v1.StartRaceRequest) returns (.oxytalon.v1.Job)
+has	OxyTalon	StartRetest (.oxytalon.v1.StartRetestRequest) returns (.oxytalon.v1.Job)
+has	OxyTalon	StartScriptAttack (.oxytalon.v1.StartScriptAttackRequest) returns (.oxytalon.v1.Job)
+has	OxyTalon	StartSequencerCapture (.oxytalon.v1.StartSequencerCaptureRequest) returns (.oxytalon.v1.Job)
+has	OxyTalon	StartSmuggleScan (.oxytalon.v1.StartSmuggleScanRequest) returns (.oxytalon.v1.Job)
+has	OxyTalon	StartTemplateScan (.oxytalon.v1.StartTemplateScanRequest) returns (.oxytalon.v1.Job)
+has	OxyTalon	StartUploadScan (.oxytalon.v1.StartUploadScanRequest) returns (.oxytalon.v1.Job)
+has	OxyTalon	StartVersionProbe (.oxytalon.v1.VulnJsonRequest) returns (.oxytalon.v1.OrganizerJsonReply)
+has	OxyTalon	StartVulnConfirm (.oxytalon.v1.VulnJsonRequest) returns (.oxytalon.v1.OrganizerJsonReply)
+has	OxyTalon	Status (.oxytalon.v1.StatusRequest) returns (.oxytalon.v1.StatusReply)
+has	OxyTalon	StopAgents (.oxytalon.v1.StopAgentsRequest) returns (.oxytalon.v1.AgentPolicy)
+has	OxyTalon	StopProxy (.oxytalon.v1.StopProxyRequest) returns (.oxytalon.v1.ProxyStatusReply)
+has	OxyTalon	StopProxyListener (.oxytalon.v1.ProxyListenerName) returns (.oxytalon.v1.ProxyListeners)
+has	OxyTalon	Subscribe (.oxytalon.v1.SubscribeRequest) returns (stream .oxytalon.v1.Event)
+has	OxyTalon	SuggestSuppressRule (.oxytalon.v1.FindingsJsonRequest) returns (.oxytalon.v1.OrganizerJsonReply)
+has	OxyTalon	TestHighlightRules (.oxytalon.v1.TestHighlightRulesRequest) returns (.oxytalon.v1.TestHighlightRulesReply)
+has	OxyTalon	TestMatchReplaceRule (.oxytalon.v1.TestMatchReplaceRuleRequest) returns (.oxytalon.v1.TestMatchReplaceRuleReply)
+has	OxyTalon	TestSuppressRules (.oxytalon.v1.FindingsJsonRequest) returns (.oxytalon.v1.OrganizerJsonReply)
+has	OxyTalon	TrustExtensionPublisher (.oxytalon.v1.TrustExtensionPublisherRequest) returns (.oxytalon.v1.ListExtensionPublishersReply)
+has	OxyTalon	UninstallExtension (.oxytalon.v1.UninstallExtensionRequest) returns (.oxytalon.v1.ExtensionInfo)
+has	OxyTalon	Unlock (.oxytalon.v1.UnlockRequest) returns (.oxytalon.v1.UnlockReply)
+has	OxyTalon	UnpackJs (.oxytalon.v1.JsJsonRequest) returns (.oxytalon.v1.OrganizerJsonReply)
+has	OxyTalon	UpdateMatchReplaceRule (.oxytalon.v1.UpdateMatchReplaceRuleRequest) returns (.oxytalon.v1.MatchReplaceRule)
+has	OxyTalon	UpdateReplaySession (.oxytalon.v1.UpdateReplaySessionRequest) returns (.oxytalon.v1.ReplaySessionReply)
+has	OxyTalon	UpdateSessionProfile (.oxytalon.v1.UpdateSessionProfileRequest) returns (.oxytalon.v1.SessionProfile)
+has	OxyTalon	UpdateWsMatchReplaceRule (.oxytalon.v1.UpdateWsMatchReplaceRuleRequest) returns (.oxytalon.v1.WsMatchReplaceRule)
+has	OxyTalon	WorkflowBuiltins (.oxytalon.v1.WorkflowListRequest) returns (.oxytalon.v1.OrganizerJsonReply)
+has	OxyTalon	WorkflowCheck (.oxytalon.v1.WorkflowSaveRequest) returns (.oxytalon.v1.OrganizerJsonReply)
+has	OxyTalon	WorkflowCopyBuiltin (.oxytalon.v1.WorkflowCopyRequest) returns (.oxytalon.v1.OrganizerJsonReply)
+has	OxyTalon	WorkflowDebugControl (.oxytalon.v1.WorkflowDebugRequest) returns (.oxytalon.v1.OrganizerJsonReply)
+has	OxyTalon	WorkflowDebugStart (.oxytalon.v1.WorkflowDebugRequest) returns (.oxytalon.v1.OrganizerJsonReply)
+has	OxyTalon	WorkflowDebugState (.oxytalon.v1.WorkflowDebugRequest) returns (.oxytalon.v1.OrganizerJsonReply)
+has	OxyTalon	WorkflowDelete (.oxytalon.v1.WorkflowDeleteRequest) returns (.oxytalon.v1.OrganizerJsonReply)
+has	OxyTalon	WorkflowFromFlows (.oxytalon.v1.WorkflowDebugRequest) returns (.oxytalon.v1.OrganizerJsonReply)
+has	OxyTalon	WorkflowGet (.oxytalon.v1.WorkflowGetRequest) returns (.oxytalon.v1.OrganizerJsonReply)
+has	OxyTalon	WorkflowHooksGet (.oxytalon.v1.WorkflowListRequest) returns (.oxytalon.v1.OrganizerJsonReply)
+has	OxyTalon	WorkflowHooksSet (.oxytalon.v1.WorkflowHooksSetRequest) returns (.oxytalon.v1.OrganizerJsonReply)
+has	OxyTalon	WorkflowList (.oxytalon.v1.WorkflowListRequest) returns (.oxytalon.v1.OrganizerJsonReply)
+has	OxyTalon	WorkflowMenu (.oxytalon.v1.WorkflowMenuRequest) returns (.oxytalon.v1.OrganizerJsonReply)
+has	OxyTalon	WorkflowPorts (.oxytalon.v1.WorkflowListRequest) returns (.oxytalon.v1.OrganizerJsonReply)
+has	OxyTalon	WorkflowReading (.oxytalon.v1.WorkflowDebugRequest) returns (.oxytalon.v1.OrganizerJsonReply)
+has	OxyTalon	WorkflowRun (.oxytalon.v1.WorkflowRunRequest) returns (.oxytalon.v1.OrganizerJsonReply)
+has	OxyTalon	WorkflowSave (.oxytalon.v1.WorkflowSaveRequest) returns (.oxytalon.v1.OrganizerJsonReply)
+has	OxyTalon	WorkflowShellGet (.oxytalon.v1.WorkflowListRequest) returns (.oxytalon.v1.OrganizerJsonReply)
+has	OxyTalon	WorkflowShellSet (.oxytalon.v1.WorkflowDebugRequest) returns (.oxytalon.v1.OrganizerJsonReply)
+has	OxyTalon	WorkflowTriggersGet (.oxytalon.v1.WorkflowListRequest) returns (.oxytalon.v1.OrganizerJsonReply)
+has	OxyTalon	WorkflowTriggersSet (.oxytalon.v1.WorkflowTriggersSetRequest) returns (.oxytalon.v1.OrganizerJsonReply)
+has	PanesJsonRequest	1 string json
+has	PanesJsonRequest	message
+has	Part	1 bytes data
+has	Part	2 uint64 offset
+has	Part	3 uint64 total_len
+has	Part	4 bool truncated
+has	Part	message
+has	PassiveScanStatusReply	1 uint32 checks_enabled
+has	PassiveScanStatusReply	10 uint64 errors
+has	PassiveScanStatusReply	11 int64 rescan_cursor
+has	PassiveScanStatusReply	12 oxytalon.v1.FindingCounts findings
+has	PassiveScanStatusReply	2 uint32 checks_total
+has	PassiveScanStatusReply	3 uint32 queue_capacity
+has	PassiveScanStatusReply	4 uint64 queued
+has	PassiveScanStatusReply	5 uint64 scanned
+has	PassiveScanStatusReply	6 uint64 skipped
+has	PassiveScanStatusReply	7 uint64 dropped
+has	PassiveScanStatusReply	8 uint64 issues
+has	PassiveScanStatusReply	9 uint64 new_findings
+has	PassiveScanStatusReply	message
+has	PassiveScanStatusRequest	message
+has	PayloadList	1 repeated bytes items
+has	PayloadList	message
+has	PayloadSet	1 repeated oxytalon.v1.PayloadSource sources
+has	PayloadSet	2 repeated string processors
+has	PayloadSet	3 optional uint32 copy_point
+has	PayloadSet	message
+has	PayloadSource	1 oxytalon.v1.PayloadList list in source
+has	PayloadSource	2 oxytalon.v1.NumberRange numbers in source
+has	PayloadSource	3 oxytalon.v1.DateRange dates in source
+has	PayloadSource	4 oxytalon.v1.BruteForce brute_force in source
+has	PayloadSource	5 oxytalon.v1.NullPayloads null in source
+has	PayloadSource	6 oxytalon.v1.PayloadVariants variants in source
+has	PayloadSource	7 oxytalon.v1.LibraryPayloads library in source
+has	PayloadSource	message
+has	PayloadVariants	1 string kind
+has	PayloadVariants	2 repeated bytes base
+has	PayloadVariants	3 repeated oxytalon.v1.Substitution substitutions
+has	PayloadVariants	4 repeated string case_modes
+has	PayloadVariants	5 repeated uint32 bits
+has	PayloadVariants	message
+has	PersonListener	1 string person
+has	PersonListener	2 string listen
+has	PersonListener	message
+has	PinExtensionRequest	1 string id
+has	PinExtensionRequest	2 bool pinned
+has	PinExtensionRequest	message
+has	PipesJsonRequest	1 string json
+has	PipesJsonRequest	message
+has	PlaybookJsonRequest	1 string json
+has	PlaybookJsonRequest	message
+has	ProjectDefaults	1 string path
+has	ProjectDefaults	2 bool exists
+has	ProjectDefaults	3 repeated string sections
+has	ProjectDefaults	4 int64 saved_ms
+has	ProjectDefaults	5 string content_json
+has	ProjectDefaults	6 repeated string notes
+has	ProjectDefaults	message
+has	ProjectDefaultsSections	1 repeated string sections
+has	ProjectDefaultsSections	message
+has	ProxyConnection	1 oxytalon.v1.ProxyConnectionSettings settings
+has	ProxyConnection	2 bool is_default
+has	ProxyConnection	message
+has	ProxyConnectionChanged	message
+has	ProxyConnectionSettings	1 bool http10_requests
+has	ProxyConnectionSettings	2 bool http10_responses
+has	ProxyConnectionSettings	3 bool close_requests
+has	ProxyConnectionSettings	4 bool close_responses
+has	ProxyConnectionSettings	message
+has	ProxyListener	1 string name
+has	ProxyListener	2 string listen
+has	ProxyListener	3 bool allow_remote
+has	ProxyListener	4 bool start_with_daemon
+has	ProxyListener	5 bool http1_only
+has	ProxyListener	6 string running
+has	ProxyListener	7 optional bool ca_page
+has	ProxyListener	8 string person
+has	ProxyListener	message
+has	ProxyListenerName	1 string name
+has	ProxyListenerName	message
+has	ProxyListeners	1 repeated oxytalon.v1.ProxyListener listeners
+has	ProxyListeners	2 string adhoc_listen
+has	ProxyListeners	3 repeated oxytalon.v1.PersonListener people
+has	ProxyListeners	message
+has	ProxyListenersChanged	message
+has	ProxyLogging	1 oxytalon.v1.ProxyLoggingSettings settings
+has	ProxyLogging	2 bool is_default
+has	ProxyLogging	3 oxytalon.v1.ProxyLoggingSettings defaults
+has	ProxyLogging	4 uint64 not_recorded_paused
+has	ProxyLogging	5 uint64 not_recorded_refused
+has	ProxyLogging	6 uint64 not_recorded_static
+has	ProxyLogging	message
+has	ProxyLoggingChanged	message
+has	ProxyLoggingSettings	1 bool record_refused
+has	ProxyLoggingSettings	2 bool hide_refused
+has	ProxyLoggingSettings	3 string static_assets
+has	ProxyLoggingSettings	4 repeated string static_extensions
+has	ProxyLoggingSettings	5 optional uint64 capture_limit
+has	ProxyLoggingSettings	6 bool paused
+has	ProxyLoggingSettings	message
+has	ProxyStarted	1 string listen
+has	ProxyStarted	message
+has	ProxyStatusReply	1 bool running
+has	ProxyStatusReply	2 string listen
+has	ProxyStatusReply	3 repeated string listening
+has	ProxyStatusReply	4 string page_label
+has	ProxyStatusReply	5 string person
+has	ProxyStatusReply	message
+has	ProxyStatusRequest	message
+has	ProxyStopped	message
+has	PwnFox	1 oxytalon.v1.PwnFoxSettings settings
+has	PwnFox	2 bool is_default
+has	PwnFox	message
+has	PwnFoxSettings	1 optional bool enabled
+has	PwnFoxSettings	message
+has	QueryFlowsReply	1 repeated oxytalon.v1.FlowSummary flows
+has	QueryFlowsReply	2 optional int64 next_after_id
+has	QueryFlowsReply	3 optional oxytalon.v1.HiddenCredentials hidden
+has	QueryFlowsReply	message
+has	QueryFlowsRequest	1 string query
+has	QueryFlowsRequest	2 uint32 limit
+has	QueryFlowsRequest	3 optional int64 after_id
+has	QueryFlowsRequest	4 bool oldest_first
+has	QueryFlowsRequest	5 repeated string headers
+has	QueryFlowsRequest	6 string sort
+has	QueryFlowsRequest	7 bool by_id
+has	QueryFlowsRequest	8 bool hide_credentials
+has	QueryFlowsRequest	message
+has	RawReplaySource	1 string url
+has	RawReplaySource	2 bytes request
+has	RawReplaySource	3 optional string sni
+has	RawReplaySource	4 optional string http_version
+has	RawReplaySource	message
+has	RawTarget	1 string url
+has	RawTarget	2 bytes request
+has	RawTarget	3 optional string sni
+has	RawTarget	4 string http_version
+has	RawTarget	message
+has	ReasonCount	1 string reason
+has	ReasonCount	2 uint64 count
+has	ReasonCount	message
+has	RecordBrowserLaunchReply	message
+has	RecordBrowserLaunchRequest	1 string browser
+has	RecordBrowserLaunchRequest	2 string proxy
+has	RecordBrowserLaunchRequest	3 string profile_dir
+has	RecordBrowserLaunchRequest	4 string url
+has	RecordBrowserLaunchRequest	5 uint32 pid
+has	RecordBrowserLaunchRequest	6 bool linked
+has	RecordBrowserLaunchRequest	7 string isolation
+has	RecordBrowserLaunchRequest	message
+has	RegenerateCaRequest	message
+has	ReindexFlowsReply	1 uint64 processed
+has	ReindexFlowsReply	2 uint64 reindexed
+has	ReindexFlowsReply	3 uint64 remaining
+has	ReindexFlowsReply	message
+has	ReindexFlowsRequest	1 uint32 max_flows
+has	ReindexFlowsRequest	message
+has	RejectRequest	1 uint64 id
+has	RejectRequest	2 string reason
+has	RejectRequest	message
+has	ReleaseInterceptedReply	1 repeated uint64 released
+has	ReleaseInterceptedReply	2 repeated uint64 gone
+has	ReleaseInterceptedReply	message
+has	ReleaseInterceptedRequest	1 repeated uint64 ids
+has	ReleaseInterceptedRequest	2 bool all
+has	ReleaseInterceptedRequest	3 bool drop
+has	ReleaseInterceptedRequest	4 optional string person
+has	ReleaseInterceptedRequest	message
+has	RemoveAccountRequest	1 string account
+has	RemoveAccountRequest	message
+has	RemoveClientCertificateRequest	1 string host
+has	RemoveClientCertificateRequest	message
+has	RemoveExtensionPublisherRequest	1 string publisher
+has	RemoveExtensionPublisherRequest	message
+has	RemoveLockReply	message
+has	RemoveLockRequest	1 string current
+has	RemoveLockRequest	message
+has	RenderExtensionViewReply	1 string extension
+has	RenderExtensionViewReply	2 string view
+has	RenderExtensionViewReply	3 string title
+has	RenderExtensionViewReply	4 string kind
+has	RenderExtensionViewReply	5 string tree_json
+has	RenderExtensionViewReply	6 string text
+has	RenderExtensionViewReply	7 string form_json
+has	RenderExtensionViewReply	message
+has	RenderExtensionViewRequest	1 string id
+has	RenderExtensionViewRequest	2 string view
+has	RenderExtensionViewRequest	3 int64 flow_id
+has	RenderExtensionViewRequest	4 string form_json
+has	RenderExtensionViewRequest	5 string result_json
+has	RenderExtensionViewRequest	6 int64 finding_id
+has	RenderExtensionViewRequest	message
+has	ReopenReplaySessionRequest	1 string session
+has	ReopenReplaySessionRequest	message
+has	ReplayDefaultsReply	1 oxytalon.v1.ReplaySettings settings
+has	ReplayDefaultsReply	message
+has	ReplaySend	1 int64 flow_id
+has	ReplaySend	2 int64 sent_ms
+has	ReplaySend	3 optional uint32 status
+has	ReplaySend	4 optional int64 duration_ms
+has	ReplaySend	5 optional string error
+has	ReplaySend	message
+has	ReplaySession	1 int64 id
+has	ReplaySession	10 optional oxytalon.v1.ReplaySettings settings
+has	ReplaySession	11 string collection
+has	ReplaySession	12 string note
+has	ReplaySession	13 optional int64 closed_ms
+has	ReplaySession	2 string name
+has	ReplaySession	3 oxytalon.v1.ReplayTarget target
+has	ReplaySession	4 bytes request
+has	ReplaySession	5 uint64 request_len
+has	ReplaySession	6 optional int64 source_flow_id
+has	ReplaySession	7 int64 created_ms
+has	ReplaySession	8 int64 updated_ms
+has	ReplaySession	9 uint64 send_count
+has	ReplaySession	message
+has	ReplaySessionReply	1 oxytalon.v1.ReplaySession session
+has	ReplaySessionReply	2 repeated string notes
+has	ReplaySessionReply	message
+has	ReplaySettings	1 bool update_content_length
+has	ReplaySettings	10 bool http2_alpn_override
+has	ReplaySettings	11 uint32 stream_timeout_ms
+has	ReplaySettings	2 bool unpack_compressed
+has	ReplaySettings	3 string follow_redirects
+has	ReplaySettings	4 bool redirect_cookies
+has	ReplaySettings	5 bool enforce_protocol
+has	ReplaySettings	6 bool normalize_line_endings
+has	ReplaySettings	7 bool http1_reuse
+has	ReplaySettings	8 bool http2_reuse
+has	ReplaySettings	9 bool strip_http2_connection
+has	ReplaySettings	message
+has	ReplayTarget	1 string scheme
+has	ReplayTarget	2 string host
+has	ReplayTarget	3 uint32 port
+has	ReplayTarget	4 optional string sni
+has	ReplayTarget	5 string http_version
+has	ReplayTarget	message
+has	ReplayWebSocketReply	1 int64 flow_id
+has	ReplayWebSocketReply	2 optional uint32 status
+has	ReplayWebSocketReply	3 optional string error
+has	ReplayWebSocketReply	4 repeated oxytalon.v1.WsMessage messages
+has	ReplayWebSocketReply	5 repeated int64 session_flows
+has	ReplayWebSocketReply	message
+has	ReplayWebSocketRequest	1 int64 flow_id
+has	ReplayWebSocketRequest	2 optional bytes handshake
+has	ReplayWebSocketRequest	3 repeated oxytalon.v1.WsStep messages
+has	ReplayWebSocketRequest	4 optional string session_profile
+has	ReplayWebSocketRequest	5 uint32 settle_ms
+has	ReplayWebSocketRequest	6 uint32 timeout_ms
+has	ReplayWebSocketRequest	message
+has	ReportDomLeadsReply	1 uint32 new
+has	ReportDomLeadsReply	message
+has	ReportDomLeadsRequest	1 repeated oxytalon.v1.DomLead leads
+has	ReportDomLeadsRequest	message
+has	ReportRequestSourcesReply	1 uint32 stored
+has	ReportRequestSourcesReply	message
+has	ReportRequestSourcesRequest	1 repeated oxytalon.v1.SourceReport reports
+has	ReportRequestSourcesRequest	message
+has	RequestSource	1 string kind
+has	RequestSource	2 string url
+has	RequestSource	3 uint32 line
+has	RequestSource	4 string page
+has	RequestSource	5 uint32 tab
+has	RequestSource	6 bool redirected
+has	RequestSource	7 repeated oxytalon.v1.SourceFrame stack
+has	RequestSource	message
+has	RescanPassiveReply	1 uint64 processed
+has	RescanPassiveReply	2 uint64 scanned
+has	RescanPassiveReply	3 uint64 issues
+has	RescanPassiveReply	4 uint64 new_findings
+has	RescanPassiveReply	5 uint64 remaining
+has	RescanPassiveReply	6 int64 cursor
+has	RescanPassiveReply	message
+has	RescanPassiveRequest	1 uint32 batch
+has	RescanPassiveRequest	2 bool restart
+has	RescanPassiveRequest	message
+has	ResourcePool	1 string name
+has	ResourcePool	2 uint32 max_concurrency
+has	ResourcePool	3 double rate_per_s
+has	ResourcePool	4 string description
+has	ResourcePool	5 bool default_pool
+has	ResourcePool	message
+has	ResourcePoolView	1 oxytalon.v1.ResourcePool pool
+has	ResourcePoolView	2 uint32 in_flight
+has	ResourcePoolView	3 uint32 concurrency
+has	ResourcePoolView	4 double rate_per_s
+has	ResourcePoolView	5 uint32 jobs
+has	ResourcePoolView	message
+has	ResourcePools	1 repeated oxytalon.v1.ResourcePoolView pools
+has	ResourcePools	message
+has	ResourcePoolsChanged	message
+has	ResponseMod	1 string id
+has	ResponseMod	2 bool enabled
+has	ResponseMod	3 string filter
+has	ResponseMod	message
+has	ResponseModInfo	1 string id
+has	ResponseModInfo	2 string title
+has	ResponseModInfo	3 string description
+has	ResponseModInfo	4 bool risky
+has	ResponseModInfo	message
+has	ResponseMods	1 repeated oxytalon.v1.ResponseMod mods
+has	ResponseMods	2 repeated oxytalon.v1.ResponseModInfo catalogue
+has	ResponseMods	3 bool is_default
+has	ResponseMods	message
+has	ResponseModsChanged	message
+has	ResumeAgentsRequest	message
+has	RollBackExtensionRequest	1 string id
+has	RollBackExtensionRequest	2 string version
+has	RollBackExtensionRequest	3 bool accept_publisher_change
+has	RollBackExtensionRequest	message
+has	Rule	1 optional string host
+has	Rule	2 optional string cidr
+has	Rule	3 repeated string ports
+has	Rule	4 optional string path
+has	Rule	message
+has	RuleTransform	1 repeated string steps
+has	RuleTransform	2 uint32 group
+has	RuleTransform	3 bool restore
+has	RuleTransform	4 repeated string back
+has	RuleTransform	message
+has	RunAccessScanRequest	1 repeated int64 flows
+has	RunAccessScanRequest	2 repeated string profiles
+has	RunAccessScanRequest	3 optional string baseline_profile
+has	RunAccessScanRequest	4 double similarity
+has	RunAccessScanRequest	5 bool expect_denied
+has	RunAccessScanRequest	message
+has	RunExtensionCommandRequest	1 string id
+has	RunExtensionCommandRequest	2 string command
+has	RunExtensionCommandRequest	3 string params
+has	RunExtensionCommandRequest	message
+has	RunHorizontalScanRequest	1 int64 flow
+has	RunHorizontalScanRequest	2 repeated oxytalon.v1.IdSwap swaps
+has	RunHorizontalScanRequest	3 double similarity
+has	RunHorizontalScanRequest	message
+has	RunSessionCheckReply	1 optional bool logged_in
+has	RunSessionCheckReply	2 optional uint32 status
+has	RunSessionCheckReply	3 optional int64 flow_id
+has	RunSessionCheckReply	4 optional string error
+has	RunSessionCheckReply	5 bool relogged_in
+has	RunSessionCheckReply	6 optional bool logged_in_after
+has	RunSessionCheckReply	7 repeated oxytalon.v1.SessionStepRun steps
+has	RunSessionCheckReply	8 repeated oxytalon.v1.SessionExtracted extracted
+has	RunSessionCheckReply	9 oxytalon.v1.SessionProfile profile
+has	RunSessionCheckReply	message
+has	RunSessionCheckRequest	1 string profile
+has	RunSessionCheckRequest	2 bool relogin
+has	RunSessionCheckRequest	message
+has	RunSessionMacroReply	1 repeated oxytalon.v1.SessionStepRun steps
+has	RunSessionMacroReply	2 repeated oxytalon.v1.SessionExtracted extracted
+has	RunSessionMacroReply	3 oxytalon.v1.SessionProfile profile
+has	RunSessionMacroReply	message
+has	RunSessionMacroRequest	1 string profile
+has	RunSessionMacroRequest	2 string macro
+has	RunSessionMacroRequest	message
+has	RunVerticalScanRequest	1 int64 flow
+has	RunVerticalScanRequest	2 repeated string profiles
+has	RunVerticalScanRequest	3 repeated string methods
+has	RunVerticalScanRequest	4 double similarity
+has	RunVerticalScanRequest	5 bool expect_denied
+has	RunVerticalScanRequest	message
+has	Saved	1 string thing
+has	Saved	2 uint64 change
+has	Saved	message
+has	SavedSearchesChanged	message
+has	Scope	1 repeated oxytalon.v1.Rule allow
+has	Scope	2 repeated oxytalon.v1.Rule deny
+has	Scope	message
+has	Scopes	1 string system_state
+has	Scopes	2 optional oxytalon.v1.Scope system
+has	Scopes	3 string system_error
+has	Scopes	4 optional oxytalon.v1.Scope engagement
+has	Scopes	5 optional oxytalon.v1.Scope working
+has	Scopes	message
+has	SearchAlert	1 int64 search_id
+has	SearchAlert	2 string name
+has	SearchAlert	3 uint64 new
+has	SearchAlert	message
+has	SearchFlowBodiesReply	1 repeated oxytalon.v1.BodyMatch matches
+has	SearchFlowBodiesReply	2 uint64 total_hits
+has	SearchFlowBodiesReply	3 bool total_capped
+has	SearchFlowBodiesReply	4 optional uint64 next_skip
+has	SearchFlowBodiesReply	5 repeated oxytalon.v1.FlowBodyHits flows
+has	SearchFlowBodiesReply	6 bool flows_limited
+has	SearchFlowBodiesReply	7 optional oxytalon.v1.HiddenCredentials hidden
+has	SearchFlowBodiesReply	message
+has	SearchFlowBodiesRequest	1 repeated int64 ids
+has	SearchFlowBodiesRequest	10 uint32 context_lines
+has	SearchFlowBodiesRequest	11 uint32 max_matches
+has	SearchFlowBodiesRequest	12 uint32 skip
+has	SearchFlowBodiesRequest	13 uint32 max_match_bytes
+has	SearchFlowBodiesRequest	14 uint32 group
+has	SearchFlowBodiesRequest	15 bool hide_credentials
+has	SearchFlowBodiesRequest	2 string filter
+has	SearchFlowBodiesRequest	3 uint32 max_flows
+has	SearchFlowBodiesRequest	4 string pattern
+has	SearchFlowBodiesRequest	5 bool regex
+has	SearchFlowBodiesRequest	6 bool case_sensitive
+has	SearchFlowBodiesRequest	7 repeated string parts
+has	SearchFlowBodiesRequest	8 bool raw
+has	SearchFlowBodiesRequest	9 uint32 context_bytes
+has	SearchFlowBodiesRequest	message
+has	SearchJsonRequest	1 string json
+has	SearchJsonRequest	message
+has	SecretsJsonRequest	1 string json
+has	SecretsJsonRequest	message
+has	SendReplayReply	1 int64 session_id
+has	SendReplayReply	2 oxytalon.v1.FlowSummary flow
+has	SendReplayReply	3 optional oxytalon.v1.FlowMessage response
+has	SendReplayReply	4 repeated int64 session_flows
+has	SendReplayReply	5 repeated int64 redirect_flows
+has	SendReplayReply	6 optional string redirect_note
+has	SendReplayReply	7 oxytalon.v1.ReplaySettings settings
+has	SendReplayReply	message
+has	SendReplayRequest	1 string session
+has	SendReplayRequest	2 bool update_content_length
+has	SendReplayRequest	3 uint32 timeout_ms
+has	SendReplayRequest	4 uint32 max_bytes
+has	SendReplayRequest	5 optional string session_profile
+has	SendReplayRequest	6 optional oxytalon.v1.ReplaySettings settings
+has	SendReplayRequest	7 bool transform
+has	SendReplayRequest	message
+has	SessionChanged	1 string name
+has	SessionChanged	message
+has	SessionCheck	1 oxytalon.v1.SessionMacroStep step
+has	SessionCheck	2 string expect
+has	SessionCheck	3 repeated uint32 statuses
+has	SessionCheck	4 optional string pattern
+has	SessionCheck	5 uint32 every
+has	SessionCheck	6 string login
+has	SessionCheck	7 string text
+has	SessionCheck	message
+has	SessionCookie	1 string name
+has	SessionCookie	2 string value
+has	SessionCookie	3 string domain
+has	SessionCookie	4 bool host_only
+has	SessionCookie	5 string path
+has	SessionCookie	6 bool secure
+has	SessionCookie	7 bool http_only
+has	SessionCookie	8 optional int64 expires_ms
+has	SessionCookie	9 int64 created_ms
+has	SessionCookie	message
+has	SessionExtracted	1 string variable
+has	SessionExtracted	2 string value
+has	SessionExtracted	3 string rule
+has	SessionExtracted	4 optional int64 flow_id
+has	SessionExtracted	message
+has	SessionFlowLink	1 int64 flow_id
+has	SessionFlowLink	2 optional int64 main_flow_id
+has	SessionFlowLink	3 string profile
+has	SessionFlowLink	4 optional string macro
+has	SessionFlowLink	5 optional uint32 step
+has	SessionFlowLink	6 string role
+has	SessionFlowLink	message
+has	SessionHosts	1 repeated string hosts
+has	SessionHosts	message
+has	SessionMacro	1 string name
+has	SessionMacro	2 string trigger
+has	SessionMacro	3 repeated oxytalon.v1.SessionMacroStep steps
+has	SessionMacro	4 repeated oxytalon.v1.SessionRule extract
+has	SessionMacro	message
+has	SessionMacroStep	1 string target
+has	SessionMacroStep	2 optional string sni
+has	SessionMacroStep	3 string http_version
+has	SessionMacroStep	4 bytes request
+has	SessionMacroStep	5 string request_line
+has	SessionMacroStep	message
+has	SessionProfile	1 int64 id
+has	SessionProfile	10 int64 created_ms
+has	SessionProfile	11 int64 updated_ms
+has	SessionProfile	12 string credential_json
+has	SessionProfile	13 repeated string secrets
+has	SessionProfile	14 bool has_token
+has	SessionProfile	15 string token_json
+has	SessionProfile	16 string signer_json
+has	SessionProfile	17 repeated string resign_hosts
+has	SessionProfile	18 oxytalon.v1.SessionCheck check
+has	SessionProfile	19 repeated oxytalon.v1.SessionSent sent
+has	SessionProfile	2 string name
+has	SessionProfile	20 string locked
+has	SessionProfile	3 repeated oxytalon.v1.SessionRule rules
+has	SessionProfile	4 repeated oxytalon.v1.SessionMacro macros
+has	SessionProfile	5 repeated string track_hosts
+has	SessionProfile	6 bool use_jar
+has	SessionProfile	7 repeated oxytalon.v1.SessionCookie cookies
+has	SessionProfile	8 repeated oxytalon.v1.SessionVariable variables
+has	SessionProfile	9 uint64 requests
+has	SessionProfile	message
+has	SessionRule	1 uint32 id
+has	SessionRule	2 string kind
+has	SessionRule	3 string variable
+has	SessionRule	4 string location
+has	SessionRule	5 string name
+has	SessionRule	6 uint32 group
+has	SessionRule	7 bool raw
+has	SessionRule	8 bool enabled
+has	SessionRule	9 string text
+has	SessionRule	message
+has	SessionSent	1 string what
+has	SessionSent	2 string to
+has	SessionSent	3 string by
+has	SessionSent	4 int64 at_ms
+has	SessionSent	message
+has	SessionStepRun	1 string macro
+has	SessionStepRun	2 uint32 step
+has	SessionStepRun	3 string url
+has	SessionStepRun	4 string request_line
+has	SessionStepRun	5 optional int64 flow_id
+has	SessionStepRun	6 optional uint32 status
+has	SessionStepRun	7 optional string error
+has	SessionStepRun	8 bool refused
+has	SessionStepRun	message
+has	SessionVariable	1 string name
+has	SessionVariable	2 string value
+has	SessionVariable	3 int64 updated_ms
+has	SessionVariable	4 string source
+has	SessionVariable	message
+has	SetActivePolicyRequest	1 oxytalon.v1.ActivePolicy policy
+has	SetActivePolicyRequest	message
+has	SetAgentPolicyRequest	1 optional string mode
+has	SetAgentPolicyRequest	2 optional uint32 max_requests_per_hour
+has	SetAgentPolicyRequest	3 optional string import_dir
+has	SetAgentPolicyRequest	message
+has	SetBrowserCrawlSettingsRequest	1 repeated string do_not_click
+has	SetBrowserCrawlSettingsRequest	2 bool reset
+has	SetBrowserCrawlSettingsRequest	message
+has	SetCheckEnabledRequest	1 string id
+has	SetCheckEnabledRequest	2 bool enabled
+has	SetCheckEnabledRequest	message
+has	SetExtensionEnabledRequest	1 string id
+has	SetExtensionEnabledRequest	2 bool enabled
+has	SetExtensionEnabledRequest	message
+has	SetFindingStatusRequest	1 int64 id
+has	SetFindingStatusRequest	2 string status
+has	SetFindingStatusRequest	3 optional string note
+has	SetFindingStatusRequest	message
+has	SetHighlightRulesRequest	1 repeated oxytalon.v1.HighlightRule rules
+has	SetHighlightRulesRequest	message
+has	SetHostOverridesRequest	1 repeated oxytalon.v1.HostOverride hosts
+has	SetHostOverridesRequest	message
+has	SetLockRequest	1 optional string current
+has	SetLockRequest	2 string passphrase
+has	SetLockRequest	message
+has	SetModuleEnabledRequest	1 string id
+has	SetModuleEnabledRequest	2 bool enabled
+has	SetModuleEnabledRequest	message
+has	SetOpenRequest	1 string client
+has	SetOpenRequest	2 repeated string things
+has	SetOpenRequest	message
+has	SetProxyListenersRequest	1 repeated oxytalon.v1.ProxyListener listeners
+has	SetProxyListenersRequest	message
+has	SetReplayDefaultsRequest	1 oxytalon.v1.ReplaySettings settings
+has	SetReplayDefaultsRequest	message
+has	SetResourcePoolsRequest	1 repeated oxytalon.v1.ResourcePool pools
+has	SetResourcePoolsRequest	message
+has	SetResponseModsRequest	1 repeated oxytalon.v1.ResponseMod mods
+has	SetResponseModsRequest	2 bool confirm_risky
+has	SetResponseModsRequest	message
+has	SetSessionCheck	1 oxytalon.v1.JobSource step
+has	SetSessionCheck	2 string expect
+has	SetSessionCheck	3 repeated uint32 statuses
+has	SetSessionCheck	4 optional string pattern
+has	SetSessionCheck	5 uint32 every
+has	SetSessionCheck	6 string login
+has	SetSessionCheck	message
+has	SetSessionCredential	1 string json
+has	SetSessionCredential	message
+has	SetSessionSecret	1 string name
+has	SetSessionSecret	2 optional string value
+has	SetSessionSecret	message
+has	SetSessionSigner	1 string json
+has	SetSessionSigner	message
+has	SetSessionVariable	1 string name
+has	SetSessionVariable	2 optional string value
+has	SetSessionVariable	message
+has	SetTemplateSettingsRequest	1 repeated string dirs
+has	SetTemplateSettingsRequest	message
+has	SetTlsPassthroughRequest	1 repeated string rules
+has	SetTlsPassthroughRequest	message
+has	SetUpstreamProxiesRequest	1 repeated oxytalon.v1.UpstreamRule rules
+has	SetUpstreamProxiesRequest	message
+has	SetWordlistSettingsRequest	1 repeated string dirs
+has	SetWordlistSettingsRequest	message
+has	SetWorkingScopeReply	message
+has	SetWorkingScopeRequest	1 optional oxytalon.v1.Scope scope
+has	SetWorkingScopeRequest	message
+has	ShutdownReply	message
+has	ShutdownRequest	message
+has	ShuttingDown	message
+has	SiteMapReply	1 repeated oxytalon.v1.SiteNode nodes
+has	SiteMapReply	2 optional string next_after
+has	SiteMapReply	3 bool truncated
+has	SiteMapReply	4 bool window_limited
+has	SiteMapReply	message
+has	SiteMapRequest	1 string filter
+has	SiteMapRequest	2 string host
+has	SiteMapRequest	3 string under
+has	SiteMapRequest	4 uint32 depth
+has	SiteMapRequest	5 uint32 limit
+has	SiteMapRequest	6 optional string after
+has	SiteMapRequest	7 uint32 max_flows
+has	SiteMapRequest	message
+has	SiteNode	1 string host
+has	SiteNode	10 uint64 status_4xx
+has	SiteNode	11 uint64 status_5xx
+has	SiteNode	12 uint64 no_response
+has	SiteNode	13 uint64 refused
+has	SiteNode	14 uint64 errors
+has	SiteNode	15 repeated uint32 ports
+has	SiteNode	16 repeated string schemes
+has	SiteNode	17 bool has_children
+has	SiteNode	18 int64 last_id
+has	SiteNode	19 string query
+has	SiteNode	2 string path
+has	SiteNode	3 string name
+has	SiteNode	4 uint32 level
+has	SiteNode	5 uint64 flows
+has	SiteNode	6 repeated string methods
+has	SiteNode	7 uint64 status_1xx
+has	SiteNode	8 uint64 status_2xx
+has	SiteNode	9 uint64 status_3xx
+has	SiteNode	message
+has	SkipInterceptRequest	1 string host in what
+has	SkipInterceptRequest	2 string file_extension in what
+has	SkipInterceptRequest	message
+has	SmuggleTechniqueInfo	1 string id
+has	SmuggleTechniqueInfo	2 string label
+has	SmuggleTechniqueInfo	3 string description
+has	SmuggleTechniqueInfo	4 uint32 cwe
+has	SmuggleTechniqueInfo	message
+has	SourceFrame	1 string function
+has	SourceFrame	2 string url
+has	SourceFrame	3 uint32 line
+has	SourceFrame	4 uint32 column
+has	SourceFrame	5 optional string after
+has	SourceFrame	message
+has	SourceReport	1 string label in request
+has	SourceReport	2 string websocket_key in request
+has	SourceReport	3 oxytalon.v1.RequestSource source
+has	SourceReport	message
+has	StartActiveScanRequest	1 oxytalon.v1.FlowIds flows in targets
+has	StartActiveScanRequest	10 optional string session_profile
+has	StartActiveScanRequest	11 bool dry_run
+has	StartActiveScanRequest	12 bool found_inputs
+has	StartActiveScanRequest	13 optional bool scan_forms
+has	StartActiveScanRequest	14 oxytalon.v1.ApiTarget api in targets
+has	StartActiveScanRequest	15 string verification
+has	StartActiveScanRequest	16 string pool
+has	StartActiveScanRequest	2 oxytalon.v1.SubtreeTarget subtree in targets
+has	StartActiveScanRequest	3 oxytalon.v1.RawTarget raw in targets
+has	StartActiveScanRequest	4 oxytalon.v1.ActivePolicy policy
+has	StartActiveScanRequest	5 oxytalon.v1.ActivePoints points
+has	StartActiveScanRequest	6 oxytalon.v1.JobLimits limits
+has	StartActiveScanRequest	7 uint64 per_host
+has	StartActiveScanRequest	8 uint64 max_duration_ms
+has	StartActiveScanRequest	9 bool record_all
+has	StartActiveScanRequest	message
+has	StartBrowserCrawlRequest	1 repeated string seeds
+has	StartBrowserCrawlRequest	10 uint64 max_requests
+has	StartBrowserCrawlRequest	11 double rate_per_s
+has	StartBrowserCrawlRequest	12 uint64 action_timeout_ms
+has	StartBrowserCrawlRequest	13 uint64 quiet_ms
+has	StartBrowserCrawlRequest	14 uint64 max_duration_ms
+has	StartBrowserCrawlRequest	15 optional string session_profile
+has	StartBrowserCrawlRequest	16 bool dry_run
+has	StartBrowserCrawlRequest	17 bool js_seeds
+has	StartBrowserCrawlRequest	18 bool load_assets
+has	StartBrowserCrawlRequest	2 uint64 max_states
+has	StartBrowserCrawlRequest	3 uint32 max_depth
+has	StartBrowserCrawlRequest	4 uint64 max_actions_per_state
+has	StartBrowserCrawlRequest	5 bool same_host
+has	StartBrowserCrawlRequest	6 repeated string extra_hosts
+has	StartBrowserCrawlRequest	7 bool fill_forms
+has	StartBrowserCrawlRequest	8 bool submit_posts
+has	StartBrowserCrawlRequest	9 repeated oxytalon.v1.CrawlFormValue form_values
+has	StartBrowserCrawlRequest	message
+has	StartCrawlRequest	1 repeated string seeds
+has	StartCrawlRequest	10 double rate_per_s
+has	StartCrawlRequest	11 uint64 max_duration_ms
+has	StartCrawlRequest	12 optional string session_profile
+has	StartCrawlRequest	13 bool dry_run
+has	StartCrawlRequest	2 uint32 max_depth
+has	StartCrawlRequest	3 uint64 max_pages
+has	StartCrawlRequest	4 uint64 per_host
+has	StartCrawlRequest	5 bool same_host
+has	StartCrawlRequest	6 repeated string extra_hosts
+has	StartCrawlRequest	7 bool include_forms
+has	StartCrawlRequest	8 bool submit_forms
+has	StartCrawlRequest	9 bool follow_robots
+has	StartCrawlRequest	message
+has	StartDiscoveryRequest	1 repeated string urls
+has	StartDiscoveryRequest	10 double rate_per_s
+has	StartDiscoveryRequest	11 uint64 max_duration_ms
+has	StartDiscoveryRequest	12 repeated string exclude
+has	StartDiscoveryRequest	13 optional string session_profile
+has	StartDiscoveryRequest	14 bool dry_run
+has	StartDiscoveryRequest	15 string seclists
+has	StartDiscoveryRequest	2 repeated string lists
+has	StartDiscoveryRequest	3 repeated string words
+has	StartDiscoveryRequest	4 repeated string extensions
+has	StartDiscoveryRequest	5 optional bool observed
+has	StartDiscoveryRequest	6 optional bool params
+has	StartDiscoveryRequest	7 optional bool routes
+has	StartDiscoveryRequest	8 optional uint32 max_depth
+has	StartDiscoveryRequest	9 uint64 max_requests
+has	StartDiscoveryRequest	message
+has	StartDomScanRequest	1 repeated string urls
+has	StartDomScanRequest	2 uint64 max_pages
+has	StartDomScanRequest	3 uint64 per_page
+has	StartDomScanRequest	4 uint64 max_requests
+has	StartDomScanRequest	5 double rate_per_s
+has	StartDomScanRequest	6 uint64 nav_timeout_ms
+has	StartDomScanRequest	7 uint64 quiet_ms
+has	StartDomScanRequest	8 uint64 max_duration_ms
+has	StartDomScanRequest	9 bool dry_run
+has	StartDomScanRequest	message
+has	StartFuzzRequest	1 oxytalon.v1.JobSource source
+has	StartFuzzRequest	10 bool update_content_length
+has	StartFuzzRequest	11 bool baseline
+has	StartFuzzRequest	12 bool dry_run
+has	StartFuzzRequest	13 optional string session_profile
+has	StartFuzzRequest	14 optional oxytalon.v1.WsFuzz ws
+has	StartFuzzRequest	15 string payload_workflow
+has	StartFuzzRequest	16 bool transform
+has	StartFuzzRequest	17 bool flag_reflected
+has	StartFuzzRequest	18 string follow_redirects
+has	StartFuzzRequest	19 bool redirect_cookies
+has	StartFuzzRequest	2 bytes marker_start
+has	StartFuzzRequest	20 optional oxytalon.v1.GrepRule recursive_grep
+has	StartFuzzRequest	21 bytes recursive_seed
+has	StartFuzzRequest	22 string pool
+has	StartFuzzRequest	3 bytes marker_end
+has	StartFuzzRequest	4 bool auto_points
+has	StartFuzzRequest	5 repeated string auto_kinds
+has	StartFuzzRequest	6 string attack
+has	StartFuzzRequest	7 repeated oxytalon.v1.PayloadSet sets
+has	StartFuzzRequest	8 oxytalon.v1.JobLimits limits
+has	StartFuzzRequest	9 repeated oxytalon.v1.GrepRule grep
+has	StartFuzzRequest	message
+has	StartJsChunkFetchRequest	1 repeated string assets
+has	StartJsChunkFetchRequest	10 bool dry_run
+has	StartJsChunkFetchRequest	2 optional string host
+has	StartJsChunkFetchRequest	3 bool retry
+has	StartJsChunkFetchRequest	4 optional bool follow
+has	StartJsChunkFetchRequest	5 double rate_per_s
+has	StartJsChunkFetchRequest	6 uint64 max_requests
+has	StartJsChunkFetchRequest	7 uint64 timeout_ms
+has	StartJsChunkFetchRequest	8 uint64 max_duration_ms
+has	StartJsChunkFetchRequest	9 optional string session_profile
+has	StartJsChunkFetchRequest	message
+has	StartJsMapFetchRequest	1 repeated string assets
+has	StartJsMapFetchRequest	2 optional string host
+has	StartJsMapFetchRequest	3 bool guess
+has	StartJsMapFetchRequest	4 double rate_per_s
+has	StartJsMapFetchRequest	5 uint64 max_requests
+has	StartJsMapFetchRequest	6 uint64 timeout_ms
+has	StartJsMapFetchRequest	7 uint64 max_duration_ms
+has	StartJsMapFetchRequest	8 optional string session_profile
+has	StartJsMapFetchRequest	9 bool dry_run
+has	StartJsMapFetchRequest	message
+has	StartMineRequest	1 oxytalon.v1.FlowIds flows in targets
+has	StartMineRequest	10 string seclists
+has	StartMineRequest	11 repeated string values
+has	StartMineRequest	12 uint64 per_endpoint
+has	StartMineRequest	13 uint64 max_requests
+has	StartMineRequest	14 double rate_per_s
+has	StartMineRequest	15 uint64 max_duration_ms
+has	StartMineRequest	16 optional string session_profile
+has	StartMineRequest	17 bool dry_run
+has	StartMineRequest	18 bool cache
+has	StartMineRequest	19 oxytalon.v1.ApiTarget api in targets
+has	StartMineRequest	2 oxytalon.v1.SubtreeTarget subtree in targets
+has	StartMineRequest	20 string verification
+has	StartMineRequest	21 string pool
+has	StartMineRequest	3 oxytalon.v1.RawTarget raw in targets
+has	StartMineRequest	4 repeated string locations
+has	StartMineRequest	5 repeated string params
+has	StartMineRequest	6 repeated string headers
+has	StartMineRequest	7 repeated string cookies
+has	StartMineRequest	8 optional bool builtin
+has	StartMineRequest	9 optional bool learned
+has	StartMineRequest	message
+has	StartOAuthRedirectRequest	1 string authorize_url
+has	StartOAuthRedirectRequest	2 optional string redirect_uri
+has	StartOAuthRedirectRequest	3 string attacker_host
+has	StartOAuthRedirectRequest	4 double rate_per_s
+has	StartOAuthRedirectRequest	5 uint64 max_requests
+has	StartOAuthRedirectRequest	6 uint64 timeout_ms
+has	StartOAuthRedirectRequest	7 uint64 max_duration_ms
+has	StartOAuthRedirectRequest	8 optional string session_profile
+has	StartOAuthRedirectRequest	9 bool dry_run
+has	StartOAuthRedirectRequest	message
+has	StartProxyRequest	1 string listen
+has	StartProxyRequest	2 bool allow_remote
+has	StartProxyRequest	message
+has	StartRaceRequest	1 oxytalon.v1.JobSource source
+has	StartRaceRequest	10 bool transform
+has	StartRaceRequest	2 uint32 count
+has	StartRaceRequest	3 bytes marker_start
+has	StartRaceRequest	4 bytes marker_end
+has	StartRaceRequest	5 optional oxytalon.v1.PayloadSet variants
+has	StartRaceRequest	6 bool update_content_length
+has	StartRaceRequest	7 uint32 timeout_ms
+has	StartRaceRequest	8 bool dry_run
+has	StartRaceRequest	9 optional string session_profile
+has	StartRaceRequest	message
+has	StartRetestRequest	1 repeated int64 finding_ids
+has	StartRetestRequest	10 optional string session_profile
+has	StartRetestRequest	11 bool dry_run
+has	StartRetestRequest	2 oxytalon.v1.FindingFilter filter
+has	StartRetestRequest	3 string level
+has	StartRetestRequest	4 bool mark_fixed
+has	StartRetestRequest	5 bool allow_unsafe
+has	StartRetestRequest	6 double rate_per_s
+has	StartRetestRequest	7 uint64 max_requests
+has	StartRetestRequest	8 uint64 timeout_ms
+has	StartRetestRequest	9 uint64 max_duration_ms
+has	StartRetestRequest	message
+has	StartScriptAttackRequest	1 oxytalon.v1.JobSource source
+has	StartScriptAttackRequest	2 string code
+has	StartScriptAttackRequest	3 optional string pool
+has	StartScriptAttackRequest	4 optional string session_profile
+has	StartScriptAttackRequest	5 uint32 timeout_ms
+has	StartScriptAttackRequest	6 uint64 max_duration_ms
+has	StartScriptAttackRequest	7 bool dry_run
+has	StartScriptAttackRequest	message
+has	StartSequencerCaptureRequest	1 oxytalon.v1.JobSource source
+has	StartSequencerCaptureRequest	10 uint64 max_duration_ms
+has	StartSequencerCaptureRequest	11 optional string session_profile
+has	StartSequencerCaptureRequest	12 bool dry_run
+has	StartSequencerCaptureRequest	2 string location
+has	StartSequencerCaptureRequest	3 string name
+has	StartSequencerCaptureRequest	4 optional string regex
+has	StartSequencerCaptureRequest	5 uint32 samples
+has	StartSequencerCaptureRequest	6 double rate_per_s
+has	StartSequencerCaptureRequest	7 uint32 concurrency
+has	StartSequencerCaptureRequest	8 bool keep_cookies
+has	StartSequencerCaptureRequest	9 bool record_all
+has	StartSequencerCaptureRequest	message
+has	StartSmuggleScanRequest	1 oxytalon.v1.FlowIds flows in targets
+has	StartSmuggleScanRequest	10 uint64 verify_rounds
+has	StartSmuggleScanRequest	11 uint64 max_duration_ms
+has	StartSmuggleScanRequest	12 bool dry_run
+has	StartSmuggleScanRequest	13 oxytalon.v1.ApiTarget api in targets
+has	StartSmuggleScanRequest	14 string pool
+has	StartSmuggleScanRequest	2 oxytalon.v1.SubtreeTarget subtree in targets
+has	StartSmuggleScanRequest	3 oxytalon.v1.RawTarget raw in targets
+has	StartSmuggleScanRequest	4 repeated string techniques
+has	StartSmuggleScanRequest	5 double rate_per_s
+has	StartSmuggleScanRequest	6 uint64 max_requests
+has	StartSmuggleScanRequest	7 uint64 per_endpoint
+has	StartSmuggleScanRequest	8 uint64 timing_timeout_ms
+has	StartSmuggleScanRequest	9 uint64 diff_timeout_ms
+has	StartSmuggleScanRequest	message
+has	StartTemplateScanRequest	1 repeated string dirs
+has	StartTemplateScanRequest	2 oxytalon.v1.TemplateFilter filter
+has	StartTemplateScanRequest	3 oxytalon.v1.TemplateTargets targets
+has	StartTemplateScanRequest	4 oxytalon.v1.TemplateScanLimits limits
+has	StartTemplateScanRequest	5 bool dry_run
+has	StartTemplateScanRequest	6 string verification
+has	StartTemplateScanRequest	7 string pool
+has	StartTemplateScanRequest	message
+has	StartUploadScanRequest	1 oxytalon.v1.FlowIds flows in targets
+has	StartUploadScanRequest	10 uint64 timeout_ms
+has	StartUploadScanRequest	11 uint64 max_duration_ms
+has	StartUploadScanRequest	12 optional string session_profile
+has	StartUploadScanRequest	13 bool dry_run
+has	StartUploadScanRequest	2 oxytalon.v1.SubtreeTarget subtree in targets
+has	StartUploadScanRequest	3 oxytalon.v1.RawTarget raw in targets
+has	StartUploadScanRequest	4 oxytalon.v1.ApiTarget api in targets
+has	StartUploadScanRequest	5 string field
+has	StartUploadScanRequest	6 repeated string techniques
+has	StartUploadScanRequest	7 string strength
+has	StartUploadScanRequest	8 double rate_per_s
+has	StartUploadScanRequest	9 uint64 max_requests
+has	StartUploadScanRequest	message
+has	StatusReply	1 string version
+has	StatusReply	10 string caller
+has	StatusReply	2 string project
+has	StatusReply	3 uint32 pid
+has	StatusReply	4 int64 started_ms
+has	StatusReply	5 oxytalon.v1.Scopes scope
+has	StatusReply	6 optional oxytalon.v1.Engagement engagement
+has	StatusReply	7 optional string proxy_listen
+has	StatusReply	8 oxytalon.v1.LockState lock
+has	StatusReply	9 oxytalon.v1.KeyStatus keys
+has	StatusReply	message
+has	StatusRequest	message
+has	StopAgentsRequest	1 string reason
+has	StopAgentsRequest	message
+has	StopProxyRequest	1 optional string person
+has	StopProxyRequest	message
+has	SubscribeRequest	1 optional string flow_query
+has	SubscribeRequest	message
+has	Substitution	1 bytes from
+has	Substitution	2 bytes to
+has	Substitution	message
+has	SubtreeTarget	1 string host
+has	SubtreeTarget	2 string path
+has	SubtreeTarget	message
+has	SuppressRulesChanged	message
+has	SystemScopeChanged	1 string state
+has	SystemScopeChanged	message
+has	TemplateFilter	1 repeated string ids
+has	TemplateFilter	2 repeated string tags
+has	TemplateFilter	3 repeated string exclude_tags
+has	TemplateFilter	4 repeated string include_tags
+has	TemplateFilter	5 repeated string severities
+has	TemplateFilter	6 repeated string authors
+has	TemplateFilter	message
+has	TemplateInfo	1 string id
+has	TemplateInfo	10 optional double cvss_score
+has	TemplateInfo	11 optional string cvss_metrics
+has	TemplateInfo	12 string file
+has	TemplateInfo	13 uint64 requests
+has	TemplateInfo	14 repeated string methods
+has	TemplateInfo	2 string name
+has	TemplateInfo	3 string severity
+has	TemplateInfo	4 repeated string authors
+has	TemplateInfo	5 repeated string tags
+has	TemplateInfo	6 string description
+has	TemplateInfo	7 repeated string references
+has	TemplateInfo	8 repeated string cve_ids
+has	TemplateInfo	9 repeated uint32 cwe_ids
+has	TemplateInfo	message
+has	TemplateLoadError	1 string file
+has	TemplateLoadError	2 optional uint64 line
+has	TemplateLoadError	3 optional string id
+has	TemplateLoadError	4 string message
+has	TemplateLoadError	message
+has	TemplateScanLimits	1 uint32 concurrency
+has	TemplateScanLimits	2 double rate_per_s
+has	TemplateScanLimits	3 uint32 per_host
+has	TemplateScanLimits	4 uint64 max_requests
+has	TemplateScanLimits	5 uint32 timeout_ms
+has	TemplateScanLimits	message
+has	TemplateSettings	1 repeated string dirs
+has	TemplateSettings	2 string project_dir
+has	TemplateSettings	3 bool project_dir_exists
+has	TemplateSettings	message
+has	TemplateTargets	1 repeated string urls
+has	TemplateTargets	2 bool from_sitemap
+has	TemplateTargets	3 repeated string hosts
+has	TemplateTargets	4 optional int64 api
+has	TemplateTargets	message
+has	TestHighlightRulesReply	1 optional string color
+has	TestHighlightRulesReply	2 repeated string rules
+has	TestHighlightRulesReply	3 repeated oxytalon.v1.ExtractHit hits
+has	TestHighlightRulesReply	4 uint64 dropped
+has	TestHighlightRulesReply	message
+has	TestHighlightRulesRequest	1 repeated oxytalon.v1.HighlightRule rules
+has	TestHighlightRulesRequest	2 int64 flow_id
+has	TestHighlightRulesRequest	message
+has	TestMatchReplaceRuleReply	1 bool changed
+has	TestMatchReplaceRuleReply	2 uint32 decoded
+has	TestMatchReplaceRuleReply	3 optional bool encodes_the_same
+has	TestMatchReplaceRuleReply	4 bytes head
+has	TestMatchReplaceRuleReply	5 bytes body
+has	TestMatchReplaceRuleReply	6 repeated string notes
+has	TestMatchReplaceRuleReply	message
+has	TestMatchReplaceRuleRequest	1 oxytalon.v1.MatchReplaceRuleSpec spec
+has	TestMatchReplaceRuleRequest	2 int64 flow_id
+has	TestMatchReplaceRuleRequest	message
+has	TextDiff	1 bool identical
+has	TextDiff	2 uint64 added
+has	TextDiff	3 uint64 removed
+has	TextDiff	4 repeated oxytalon.v1.DiffHunk hunks
+has	TextDiff	5 bool truncated
+has	TextDiff	message
+has	TlsInfo	1 optional string sni
+has	TlsInfo	2 optional string version
+has	TlsInfo	3 optional string cipher
+has	TlsInfo	4 optional string alpn
+has	TlsInfo	message
+has	TransformTagArg	1 string name
+has	TransformTagArg	2 bool required
+has	TransformTagArg	3 string default_value
+has	TransformTagArg	message
+has	TransformTagInfo	1 string name
+has	TransformTagInfo	2 string category
+has	TransformTagInfo	3 string form
+has	TransformTagInfo	4 repeated oxytalon.v1.TransformTagArg args
+has	TransformTagInfo	5 string summary
+has	TransformTagInfo	6 string example
+has	TransformTagInfo	7 string example_output
+has	TransformTagInfo	message
+has	TrustExtensionPublisherRequest	1 string name
+has	TrustExtensionPublisherRequest	2 string key
+has	TrustExtensionPublisherRequest	message
+has	UninstallExtensionRequest	1 string id
+has	UninstallExtensionRequest	2 bool purge
+has	UninstallExtensionRequest	message
+has	UnlockReply	1 string token
+has	UnlockReply	message
+has	UnlockRequest	1 string passphrase
+has	UnlockRequest	message
+has	UpdateMatchReplaceRuleRequest	1 int64 id
+has	UpdateMatchReplaceRuleRequest	2 oxytalon.v1.MatchReplaceRuleSpec spec
+has	UpdateMatchReplaceRuleRequest	message
+has	UpdateReplaySessionRequest	1 string session
+has	UpdateReplaySessionRequest	10 optional string note
+has	UpdateReplaySessionRequest	2 optional string name
+has	UpdateReplaySessionRequest	3 optional bytes request
+has	UpdateReplaySessionRequest	4 optional string url
+has	UpdateReplaySessionRequest	5 optional string sni
+has	UpdateReplaySessionRequest	6 optional string http_version
+has	UpdateReplaySessionRequest	7 optional oxytalon.v1.ReplaySettings settings
+has	UpdateReplaySessionRequest	8 bool reset_settings
+has	UpdateReplaySessionRequest	9 optional string collection
+has	UpdateReplaySessionRequest	message
+has	UpdateSessionProfileRequest	1 string profile
+has	UpdateSessionProfileRequest	10 bool use_jar in change
+has	UpdateSessionProfileRequest	11 oxytalon.v1.SetSessionCredential set_credential in change
+has	UpdateSessionProfileRequest	12 oxytalon.v1.SetSessionSecret set_secret in change
+has	UpdateSessionProfileRequest	13 bool clear_token in change
+has	UpdateSessionProfileRequest	14 oxytalon.v1.SetSessionSigner set_signer in change
+has	UpdateSessionProfileRequest	15 oxytalon.v1.SessionHosts set_resign_hosts in change
+has	UpdateSessionProfileRequest	16 oxytalon.v1.SetSessionCheck set_check in change
+has	UpdateSessionProfileRequest	17 bool remove_check in change
+has	UpdateSessionProfileRequest	18 bool forget_sent in change
+has	UpdateSessionProfileRequest	2 oxytalon.v1.SessionRule add_rule in change
+has	UpdateSessionProfileRequest	3 uint32 remove_rule in change
+has	UpdateSessionProfileRequest	4 oxytalon.v1.AddSessionMacro add_macro in change
+has	UpdateSessionProfileRequest	5 string remove_macro in change
+has	UpdateSessionProfileRequest	6 bool clear_jar in change
+has	UpdateSessionProfileRequest	7 int64 seed_jar_from_flow in change
+has	UpdateSessionProfileRequest	8 oxytalon.v1.SetSessionVariable set_variable in change
+has	UpdateSessionProfileRequest	9 oxytalon.v1.SessionHosts set_track_hosts in change
+has	UpdateSessionProfileRequest	message
+has	UpdateWsMatchReplaceRuleRequest	1 int64 id
+has	UpdateWsMatchReplaceRuleRequest	2 oxytalon.v1.WsMatchReplaceRuleSpec spec
+has	UpdateWsMatchReplaceRuleRequest	message
+has	UploadTechniqueInfo	1 string id
+has	UploadTechniqueInfo	2 string title
+has	UploadTechniqueInfo	3 string description
+has	UploadTechniqueInfo	4 bool needs_oast
+has	UploadTechniqueInfo	message
+has	UpstreamRule	1 string host
+has	UpstreamRule	2 string proxy
+has	UpstreamRule	3 bool has_password
+has	UpstreamRule	4 bool keep_password
+has	UpstreamRule	message
+has	VerticalComparison	1 int64 flow_id
+has	VerticalComparison	2 string profile
+has	VerticalComparison	3 string method
+has	VerticalComparison	4 string verdict
+has	VerticalComparison	5 double similarity
+has	VerticalComparison	6 uint32 baseline_status
+has	VerticalComparison	7 uint32 test_status
+has	VerticalComparison	8 optional int64 test_flow_id
+has	VerticalComparison	message
+has	VerticalScanReply	1 repeated oxytalon.v1.VerticalComparison comparisons
+has	VerticalScanReply	2 uint64 findings
+has	VerticalScanReply	message
+has	VulnJsonRequest	1 string json
+has	VulnJsonRequest	message
+has	WordlistInfo	1 string kind
+has	WordlistInfo	2 string size
+has	WordlistInfo	3 repeated string files
+has	WordlistInfo	4 bool complete
+has	WordlistInfo	message
+has	WordlistSettings	1 repeated string dirs
+has	WordlistSettings	2 string env
+has	WordlistSettings	3 repeated string searched
+has	WordlistSettings	4 string root
+has	WordlistSettings	5 repeated oxytalon.v1.WordlistInfo lists
+has	WordlistSettings	message
+has	WorkflowCopyRequest	1 string name
+has	WorkflowCopyRequest	2 string save_as
+has	WorkflowCopyRequest	message
+has	WorkflowDebugRequest	1 string json
+has	WorkflowDebugRequest	message
+has	WorkflowDeleteRequest	1 string name
+has	WorkflowDeleteRequest	message
+has	WorkflowGetRequest	1 string name
+has	WorkflowGetRequest	message
+has	WorkflowHooksSetRequest	1 string hooks_json
+has	WorkflowHooksSetRequest	message
+has	WorkflowListRequest	message
+has	WorkflowMenuRequest	1 string on
+has	WorkflowMenuRequest	message
+has	WorkflowRunRequest	1 string spec_json
+has	WorkflowRunRequest	message
+has	WorkflowSaveRequest	1 string definition_json
+has	WorkflowSaveRequest	message
+has	WorkflowTriggersSetRequest	1 string triggers_json
+has	WorkflowTriggersSetRequest	message
+has	WorkingScopeChanged	message
+has	WsConnection	1 int64 flow_id
+has	WsConnection	10 optional int64 last_ms
+has	WsConnection	11 string origin
+has	WsConnection	2 string scheme
+has	WsConnection	3 string host
+has	WsConnection	4 uint32 port
+has	WsConnection	5 string path
+has	WsConnection	6 int64 started_ms
+has	WsConnection	7 uint64 messages
+has	WsConnection	8 uint64 to_server
+has	WsConnection	9 uint64 to_client
+has	WsConnection	message
+has	WsFuzz	1 uint32 settle_ms
+has	WsFuzz	2 bytes message
+has	WsFuzz	message
+has	WsMatchReplaceChanged	message
+has	WsMatchReplaceRule	1 int64 id
+has	WsMatchReplaceRule	2 uint32 position
+has	WsMatchReplaceRule	3 oxytalon.v1.WsMatchReplaceRuleSpec spec
+has	WsMatchReplaceRule	message
+has	WsMatchReplaceRuleSpec	1 bool enabled
+has	WsMatchReplaceRuleSpec	2 string name
+has	WsMatchReplaceRuleSpec	3 string direction
+has	WsMatchReplaceRuleSpec	4 bool regex
+has	WsMatchReplaceRuleSpec	5 string pattern
+has	WsMatchReplaceRuleSpec	6 string replacement
+has	WsMatchReplaceRuleSpec	7 optional string filter
+has	WsMatchReplaceRuleSpec	message
+has	WsMatchReplaceRules	1 repeated oxytalon.v1.WsMatchReplaceRule rules
+has	WsMatchReplaceRules	message
+has	WsMessage	1 int64 id
+has	WsMessage	10 optional string decode_error
+has	WsMessage	11 int64 at_ms
+has	WsMessage	12 optional string hook
+has	WsMessage	13 optional bytes original
+has	WsMessage	2 int64 flow_id
+has	WsMessage	3 int64 seq
+has	WsMessage	4 string direction
+has	WsMessage	5 string opcode
+has	WsMessage	6 bytes payload
+has	WsMessage	7 uint64 length
+has	WsMessage	8 bool truncated
+has	WsMessage	9 bool compressed
+has	WsMessage	message
+has	WsStep	1 string opcode
+has	WsStep	2 bytes payload
+has	WsStep	message

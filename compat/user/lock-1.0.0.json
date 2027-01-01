@@ -1,0 +1,10 @@
+{
+  "version": 1,
+  "lock": {
+    "id": "bb8133bb0b4b2d84",
+    "salt": "89d59e5f9e8c1664dc6528d83a935866",
+    "rounds": 600000,
+    "hash": "89df7572fb26a20443a6b1ec47341114177d5f2f0af22fdb1fe7448a86c0eae1"
+  },
+  "past": []
+}
