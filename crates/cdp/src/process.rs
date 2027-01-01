@@ -206,6 +206,7 @@ mod tests {
         // These start programs on Unix only.
         const UNIX_ONLY: &[&str] = &[
             "accounts/src/lookup.rs",
+            "accounts/src/network.rs",
             // On the terminal of whoever runs it, which is what it is for.
             "oxytalon/src/agent_run.rs",
             "browser/src/holder.rs",
