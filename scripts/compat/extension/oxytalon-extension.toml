@@ -1,0 +1,8 @@
+id = "compat"
+name = "Compatibility sample"
+version = "0.1.0"
+api = "0.1"
+description = "Reports every answer with status 500"
+component = "compat.wat"
+capabilities = []
+provides = ["passive-check"]

@@ -1,0 +1,3 @@
+# Breaks within a major version that were decided on purpose, each with its
+# reason above it. A line is what the contract test prints (tabs between the
+# parts): the list, `gone` or `needed`, the owner and what it was.

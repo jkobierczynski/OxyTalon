@@ -64,7 +64,7 @@ Only one OxyTalon server (the daemon) runs on a computer at a time, whoever star
 - **The desktop app** opens the project whose server runs, and otherwise the one that was open last. The window's title and the status name the project. When another project's server runs, it offers to open that one, or to stop it and open yours.
 - A server that crashed or was killed blocks nothing. `--oneshot` commands are not servers and always work.
 - **Several servers on purpose**, for example a team's: set `OXYTALON_SEVERAL_SERVERS=1` in the environment of the servers and of the clients on that computer.
-- Servers of older versions are not noticed. Stop them once after an update, and let agents start the new version.
+- Servers of older versions are not noticed. Stop them once after an update, and let agents start the new version. Versions with the same first number work together meanwhile ([Compatibility](RELEASES.md#compatibility)).
 
 
 ### Scope

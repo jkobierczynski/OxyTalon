@@ -231,6 +231,14 @@ pub fn to_status(e: Error) -> Status {
 }
 
 pub fn from_status(s: &Status) -> Error {
+    // The gRPC library's answer to a call that the server does not have.
+    if s.code() == tonic::Code::Unimplemented {
+        return Error::new(
+            ErrorCode::Conflict,
+            "the running server is an older version of OxyTalon and does not have this yet: \
+             stop it with `oxytalon stop` and start it again with the newer version",
+        );
+    }
     let code = s
         .metadata()
         .get(ERROR_CODE_KEY)
@@ -6094,6 +6102,13 @@ mod tests {
     use oxytalon_model::scope::SystemScope;
     use oxytalon_model::{CapturedMessage, HttpVersion, NewFlow, Scheme};
     use tokio_stream::StreamExt;
+
+    #[test]
+    fn a_call_the_server_lacks_says_that_it_is_older() {
+        let e = from_status(&Status::unimplemented(""));
+        assert_eq!(e.code, ErrorCode::Conflict);
+        assert!(e.message.contains("older version"), "{}", e.message);
+    }
 
     fn flow(host: &str, status: u16, body: &[u8]) -> NewFlow {
         NewFlow {

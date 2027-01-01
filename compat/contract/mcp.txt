@@ -1,0 +1,4140 @@
+# OxyTalon 1.0.0
+has	access_horizontal	.flow
+has	access_horizontal	.flow: integer
+has	access_horizontal	.similarity
+has	access_horizontal	.similarity: number
+has	access_horizontal	.swaps
+has	access_horizontal	.swaps: array
+has	access_horizontal	.swaps[].profile
+has	access_horizontal	.swaps[].profile: string
+has	access_horizontal	.swaps[].source_flows
+has	access_horizontal	.swaps[].source_flows: array
+has	access_horizontal	.swaps[].source_flows[]: integer
+has	access_horizontal	.swaps[]: object
+has	access_horizontal	input: object
+has	access_horizontal	tool
+has	access_run	.baseline_profile
+has	access_run	.baseline_profile: string
+has	access_run	.expect_denied
+has	access_run	.expect_denied: boolean
+has	access_run	.flows
+has	access_run	.flows: array
+has	access_run	.flows[]: integer
+has	access_run	.profiles
+has	access_run	.profiles: array
+has	access_run	.profiles[]: string
+has	access_run	.similarity
+has	access_run	.similarity: number
+has	access_run	input: object
+has	access_run	tool
+has	access_vertical	.expect_denied
+has	access_vertical	.expect_denied: boolean
+has	access_vertical	.flow
+has	access_vertical	.flow: integer
+has	access_vertical	.methods
+has	access_vertical	.methods: array
+has	access_vertical	.methods[]: string
+has	access_vertical	.profiles
+has	access_vertical	.profiles: array
+has	access_vertical	.profiles[]: string
+has	access_vertical	.similarity
+has	access_vertical	.similarity: number
+has	access_vertical	input: object
+has	access_vertical	tool
+has	active_rules_list	input: object
+has	active_rules_list	reads only
+has	active_rules_list	tool
+has	active_scan_start	.api
+has	active_scan_start	.api.api
+has	active_scan_start	.api.api: integer
+has	active_scan_start	.api.include_unsafe
+has	active_scan_start	.api.include_unsafe: boolean
+has	active_scan_start	.api.operations
+has	active_scan_start	.api.operations: array
+has	active_scan_start	.api.operations[]: string
+has	active_scan_start	.api.path
+has	active_scan_start	.api.path: string
+has	active_scan_start	.api.tags
+has	active_scan_start	.api.tags: array
+has	active_scan_start	.api.tags[]: string
+has	active_scan_start	.api: object
+has	active_scan_start	.concurrency
+has	active_scan_start	.concurrency: integer
+has	active_scan_start	.dry_run
+has	active_scan_start	.dry_run: boolean
+has	active_scan_start	.found_inputs
+has	active_scan_start	.found_inputs: boolean
+has	active_scan_start	.from_flows
+has	active_scan_start	.from_flows: array
+has	active_scan_start	.from_flows[]: integer
+has	active_scan_start	.headers
+has	active_scan_start	.headers: array
+has	active_scan_start	.headers[]: string
+has	active_scan_start	.include_intrusive
+has	active_scan_start	.include_intrusive: boolean
+has	active_scan_start	.max_duration_s
+has	active_scan_start	.max_duration_s: number
+has	active_scan_start	.max_requests
+has	active_scan_start	.max_requests: integer
+has	active_scan_start	.only_rules
+has	active_scan_start	.only_rules: array
+has	active_scan_start	.only_rules[]: string
+has	active_scan_start	.per_host
+has	active_scan_start	.per_host: integer
+has	active_scan_start	.points
+has	active_scan_start	.points: array
+has	active_scan_start	.points[] = "cookies"
+has	active_scan_start	.points[] = "form"
+has	active_scan_start	.points[] = "graphql"
+has	active_scan_start	.points[] = "json"
+has	active_scan_start	.points[] = "multipart"
+has	active_scan_start	.points[] = "names"
+has	active_scan_start	.points[] = "path"
+has	active_scan_start	.points[] = "protobuf"
+has	active_scan_start	.points[] = "query"
+has	active_scan_start	.points[] = "xml"
+has	active_scan_start	.points[]: string
+has	active_scan_start	.pool
+has	active_scan_start	.pool: string
+has	active_scan_start	.rate_per_s
+has	active_scan_start	.rate_per_s: number
+has	active_scan_start	.raw
+has	active_scan_start	.raw.encoding
+has	active_scan_start	.raw.encoding = "escaped"
+has	active_scan_start	.raw.encoding = "utf8"
+has	active_scan_start	.raw.encoding: string
+has	active_scan_start	.raw.http_version
+has	active_scan_start	.raw.http_version = "1.0"
+has	active_scan_start	.raw.http_version = "1.1"
+has	active_scan_start	.raw.http_version = "2"
+has	active_scan_start	.raw.http_version: string
+has	active_scan_start	.raw.request
+has	active_scan_start	.raw.request: string
+has	active_scan_start	.raw.url
+has	active_scan_start	.raw.url: string
+has	active_scan_start	.raw: object
+has	active_scan_start	.record_all
+has	active_scan_start	.record_all: boolean
+has	active_scan_start	.rules
+has	active_scan_start	.rules: object
+has	active_scan_start	.scan_forms
+has	active_scan_start	.scan_forms: boolean
+has	active_scan_start	.session_profile
+has	active_scan_start	.session_profile: string
+has	active_scan_start	.strength
+has	active_scan_start	.strength = "high"
+has	active_scan_start	.strength = "insane"
+has	active_scan_start	.strength = "low"
+has	active_scan_start	.strength = "medium"
+has	active_scan_start	.strength: string
+has	active_scan_start	.subtree
+has	active_scan_start	.subtree.host
+has	active_scan_start	.subtree.host: string
+has	active_scan_start	.subtree.path
+has	active_scan_start	.subtree.path: string
+has	active_scan_start	.subtree: object
+has	active_scan_start	.threshold
+has	active_scan_start	.threshold = "high"
+has	active_scan_start	.threshold = "low"
+has	active_scan_start	.threshold = "medium"
+has	active_scan_start	.threshold: string
+has	active_scan_start	.timeout_s
+has	active_scan_start	.timeout_s: number
+has	active_scan_start	.verification
+has	active_scan_start	.verification = "off"
+has	active_scan_start	.verification = "standard"
+has	active_scan_start	.verification = "thorough"
+has	active_scan_start	.verification: string
+has	active_scan_start	.wait_s
+has	active_scan_start	.wait_s: integer
+has	active_scan_start	input: object
+has	active_scan_start	tool
+has	api_authz_matrix	.job
+has	api_authz_matrix	.job: integer
+has	api_authz_matrix	input: object
+has	api_authz_matrix	reads only
+has	api_authz_matrix	tool
+has	api_authz_policy	.api
+has	api_authz_policy	.api: integer
+has	api_authz_policy	input: object
+has	api_authz_policy	reads only
+has	api_authz_policy	tool
+has	api_authz_policy_set	.api
+has	api_authz_policy_set	.api: integer
+has	api_authz_policy_set	.policy
+has	api_authz_policy_set	.policy: null
+has	api_authz_policy_set	.policy: object
+has	api_authz_policy_set	.wait_s
+has	api_authz_policy_set	.wait_s: integer
+has	api_authz_policy_set	input: object
+has	api_authz_policy_set	tool
+has	api_authz_start	.api
+has	api_authz_start	.api: integer
+has	api_authz_start	.dry_run
+has	api_authz_start	.dry_run: boolean
+has	api_authz_start	.identities
+has	api_authz_start	.identities: array
+has	api_authz_start	.identities[]: string
+has	api_authz_start	.include_unsafe
+has	api_authz_start	.include_unsafe: boolean
+has	api_authz_start	.max_duration_s
+has	api_authz_start	.max_duration_s: number
+has	api_authz_start	.max_requests
+has	api_authz_start	.max_requests: integer
+has	api_authz_start	.operations
+has	api_authz_start	.operations: array
+has	api_authz_start	.operations[]: string
+has	api_authz_start	.path
+has	api_authz_start	.path: string
+has	api_authz_start	.rate_per_s
+has	api_authz_start	.rate_per_s: number
+has	api_authz_start	.similarity
+has	api_authz_start	.similarity: number
+has	api_authz_start	.tags
+has	api_authz_start	.tags: array
+has	api_authz_start	.tags[]: string
+has	api_authz_start	.timeout_ms
+has	api_authz_start	.timeout_ms: integer
+has	api_authz_start	.wait_s
+has	api_authz_start	.wait_s: integer
+has	api_authz_start	input: object
+has	api_authz_start	tool
+has	api_coverage	.id
+has	api_coverage	.id: integer
+has	api_coverage	.path
+has	api_coverage	.path: string
+has	api_coverage	.tags
+has	api_coverage	.tags: array
+has	api_coverage	.tags[]: string
+has	api_coverage	.untested_only
+has	api_coverage	.untested_only: boolean
+has	api_coverage	input: object
+has	api_coverage	reads only
+has	api_coverage	tool
+has	api_delete	.id
+has	api_delete	.id: integer
+has	api_delete	.wait_s
+has	api_delete	.wait_s: integer
+has	api_delete	input: object
+has	api_delete	tool
+has	api_flow	.flow
+has	api_flow	.flow: integer
+has	api_flow	input: object
+has	api_flow	reads only
+has	api_flow	tool
+has	api_get	.id
+has	api_get	.id: integer
+has	api_get	.model
+has	api_get	.model: boolean
+has	api_get	.operations
+has	api_get	.operations: array
+has	api_get	.operations[]: string
+has	api_get	.path
+has	api_get	.path: string
+has	api_get	.tags
+has	api_get	.tags: array
+has	api_get	.tags[]: string
+has	api_get	input: object
+has	api_get	reads only
+has	api_get	tool
+has	api_import	.base_url
+has	api_import	.base_url: string
+has	api_import	.content
+has	api_import	.content: string
+has	api_import	.dry_run
+has	api_import	.dry_run: boolean
+has	api_import	.env_path
+has	api_import	.env_path: string
+has	api_import	.include_unsafe
+has	api_import	.include_unsafe: boolean
+has	api_import	.name
+has	api_import	.name: string
+has	api_import	.path
+has	api_import	.path: string
+has	api_import	.wait_s
+has	api_import	.wait_s: integer
+has	api_import	input: object
+has	api_import	tool
+has	api_infer	.hosts
+has	api_infer	.hosts: array
+has	api_infer	.hosts[]: string
+has	api_infer	.limit
+has	api_infer	.limit: integer
+has	api_infer	.title
+has	api_infer	.title: string
+has	api_infer	.wait_s
+has	api_infer	.wait_s: integer
+has	api_infer	input: object
+has	api_infer	tool
+has	api_list	input: object
+has	api_list	reads only
+has	api_list	tool
+has	api_undocumented_start	.api
+has	api_undocumented_start	.api: integer
+has	api_undocumented_start	.dry_run
+has	api_undocumented_start	.dry_run: boolean
+has	api_undocumented_start	.include_unsafe
+has	api_undocumented_start	.include_unsafe: boolean
+has	api_undocumented_start	.kinds
+has	api_undocumented_start	.kinds: array
+has	api_undocumented_start	.kinds[] = "action"
+has	api_undocumented_start	.kinds[] = "description"
+has	api_undocumented_start	.kinds[] = "method"
+has	api_undocumented_start	.kinds[] = "suffix"
+has	api_undocumented_start	.kinds[] = "version"
+has	api_undocumented_start	.kinds[]: string
+has	api_undocumented_start	.max_duration_s
+has	api_undocumented_start	.max_duration_s: number
+has	api_undocumented_start	.max_requests
+has	api_undocumented_start	.max_requests: integer
+has	api_undocumented_start	.rate_per_s
+has	api_undocumented_start	.rate_per_s: number
+has	api_undocumented_start	.server
+has	api_undocumented_start	.server: string
+has	api_undocumented_start	.session_profile
+has	api_undocumented_start	.session_profile: string
+has	api_undocumented_start	.timeout_ms
+has	api_undocumented_start	.timeout_ms: integer
+has	api_undocumented_start	.wait_s
+has	api_undocumented_start	.wait_s: integer
+has	api_undocumented_start	input: object
+has	api_undocumented_start	tool
+has	api_unmatched	.all_sources
+has	api_unmatched	.all_sources: boolean
+has	api_unmatched	.id
+has	api_unmatched	.id: integer
+has	api_unmatched	.limit
+has	api_unmatched	.limit: integer
+has	api_unmatched	input: object
+has	api_unmatched	reads only
+has	api_unmatched	tool
+has	approval_status	.id
+has	approval_status	.id: integer
+has	approval_status	.wait_s
+has	approval_status	.wait_s: integer
+has	approval_status	input: object
+has	approval_status	reads only
+has	approval_status	tool
+has	audit_tail	.limit
+has	audit_tail	.limit: integer
+has	audit_tail	input: object
+has	audit_tail	reads only
+has	audit_tail	tool
+has	auth_analyze_oauth	.authorize_url
+has	auth_analyze_oauth	.authorize_url: string
+has	auth_analyze_oauth	.expected_nonce
+has	auth_analyze_oauth	.expected_nonce: string
+has	auth_analyze_oauth	.grant_type
+has	auth_analyze_oauth	.grant_type: string
+has	auth_analyze_oauth	.id_token
+has	auth_analyze_oauth	.id_token: string
+has	auth_analyze_oauth	.now
+has	auth_analyze_oauth	.now: integer
+has	auth_analyze_oauth	.redirect
+has	auth_analyze_oauth	.redirect: string
+has	auth_analyze_oauth	.token_request_body
+has	auth_analyze_oauth	.token_request_body: string
+has	auth_analyze_oauth	.token_response_json
+has	auth_analyze_oauth	.token_response_json: string
+has	auth_analyze_oauth	input: object
+has	auth_analyze_oauth	reads only
+has	auth_analyze_oauth	tool
+has	auth_check_pkce	.challenge
+has	auth_check_pkce	.challenge: string
+has	auth_check_pkce	.method
+has	auth_check_pkce	.method = "S256"
+has	auth_check_pkce	.method = "plain"
+has	auth_check_pkce	.method: string
+has	auth_check_pkce	.verifier
+has	auth_check_pkce	.verifier: string
+has	auth_check_pkce	input: object
+has	auth_check_pkce	reads only
+has	auth_check_pkce	tool
+has	auth_inspect_saml	.message
+has	auth_inspect_saml	.message: string
+has	auth_inspect_saml	input: object
+has	auth_inspect_saml	reads only
+has	auth_inspect_saml	tool
+has	auth_inspect_token	.now
+has	auth_inspect_token	.now: integer
+has	auth_inspect_token	.token
+has	auth_inspect_token	.token: string
+has	auth_inspect_token	.verify_key
+has	auth_inspect_token	.verify_key: string
+has	auth_inspect_token	input: object
+has	auth_inspect_token	reads only
+has	auth_inspect_token	tool
+has	auth_mint_token	.alg
+has	auth_mint_token	.alg: string
+has	auth_mint_token	.attack
+has	auth_mint_token	.attack = "alg-none"
+has	auth_mint_token	.attack = "confusion"
+has	auth_mint_token	.attack = "sign"
+has	auth_mint_token	.attack = "strip"
+has	auth_mint_token	.attack: string
+has	auth_mint_token	.claims
+has	auth_mint_token	.claims: object
+has	auth_mint_token	.claims_override
+has	auth_mint_token	.claims_override: object
+has	auth_mint_token	.header
+has	auth_mint_token	.header: object
+has	auth_mint_token	.key_pem
+has	auth_mint_token	.key_pem: string
+has	auth_mint_token	.none_case
+has	auth_mint_token	.none_case = "lower"
+has	auth_mint_token	.none_case = "mixed"
+has	auth_mint_token	.none_case = "title"
+has	auth_mint_token	.none_case = "upper"
+has	auth_mint_token	.none_case: string
+has	auth_mint_token	.secret
+has	auth_mint_token	.secret: string
+has	auth_mint_token	.token
+has	auth_mint_token	.token: string
+has	auth_mint_token	input: object
+has	auth_mint_token	reads only
+has	auth_mint_token	tool
+has	auth_redirect_mutations	.attacker_host
+has	auth_redirect_mutations	.attacker_host: string
+has	auth_redirect_mutations	.registered
+has	auth_redirect_mutations	.registered: string
+has	auth_redirect_mutations	input: object
+has	auth_redirect_mutations	reads only
+has	auth_redirect_mutations	tool
+has	auth_saml_replay	.message
+has	auth_saml_replay	.message: string
+has	auth_saml_replay	input: object
+has	auth_saml_replay	reads only
+has	auth_saml_replay	tool
+has	auth_verify_saml	.cert_pem
+has	auth_verify_saml	.cert_pem: string
+has	auth_verify_saml	.message
+has	auth_verify_saml	.message: string
+has	auth_verify_saml	input: object
+has	auth_verify_saml	reads only
+has	auth_verify_saml	tool
+has	browser_crawl_settings	input: object
+has	browser_crawl_settings	reads only
+has	browser_crawl_settings	tool
+has	browser_crawl_start	.action_timeout_ms
+has	browser_crawl_start	.action_timeout_ms: integer
+has	browser_crawl_start	.dry_run
+has	browser_crawl_start	.dry_run: boolean
+has	browser_crawl_start	.extra_hosts
+has	browser_crawl_start	.extra_hosts: array
+has	browser_crawl_start	.extra_hosts[]: string
+has	browser_crawl_start	.fill_forms
+has	browser_crawl_start	.fill_forms: boolean
+has	browser_crawl_start	.form_values
+has	browser_crawl_start	.form_values: object
+has	browser_crawl_start	.js_seeds
+has	browser_crawl_start	.js_seeds: boolean
+has	browser_crawl_start	.load_assets
+has	browser_crawl_start	.load_assets: boolean
+has	browser_crawl_start	.max_actions_per_state
+has	browser_crawl_start	.max_actions_per_state: integer
+has	browser_crawl_start	.max_depth
+has	browser_crawl_start	.max_depth: integer
+has	browser_crawl_start	.max_duration_s
+has	browser_crawl_start	.max_duration_s: number
+has	browser_crawl_start	.max_requests
+has	browser_crawl_start	.max_requests: integer
+has	browser_crawl_start	.max_states
+has	browser_crawl_start	.max_states: integer
+has	browser_crawl_start	.quiet_ms
+has	browser_crawl_start	.quiet_ms: integer
+has	browser_crawl_start	.rate_per_s
+has	browser_crawl_start	.rate_per_s: number
+has	browser_crawl_start	.same_host
+has	browser_crawl_start	.same_host: boolean
+has	browser_crawl_start	.seeds
+has	browser_crawl_start	.seeds: array
+has	browser_crawl_start	.seeds[]: string
+has	browser_crawl_start	.session_profile
+has	browser_crawl_start	.session_profile: string
+has	browser_crawl_start	.submit_posts
+has	browser_crawl_start	.submit_posts: boolean
+has	browser_crawl_start	.wait_s
+has	browser_crawl_start	.wait_s: integer
+has	browser_crawl_start	input: object
+has	browser_crawl_start	tool
+has	ca_info	input: object
+has	ca_info	reads only
+has	ca_info	tool
+has	collab_everywhere_show	input: object
+has	collab_everywhere_show	reads only
+has	collab_everywhere_show	tool
+has	compare_flows	.detail
+has	compare_flows	.detail: boolean
+has	compare_flows	.flows
+has	compare_flows	.flows: array
+has	compare_flows	.flows[]: integer
+has	compare_flows	.ignore_headers
+has	compare_flows	.ignore_headers: array
+has	compare_flows	.ignore_headers[]: string
+has	compare_flows	.ignore_keys
+has	compare_flows	.ignore_keys: array
+has	compare_flows	.ignore_keys[]: string
+has	compare_flows	.ignore_patterns
+has	compare_flows	.ignore_patterns: array
+has	compare_flows	.ignore_patterns[]: string
+has	compare_flows	.strict
+has	compare_flows	.strict: boolean
+has	compare_flows	.timing_ms
+has	compare_flows	.timing_ms: integer
+has	compare_flows	input: object
+has	compare_flows	reads only
+has	compare_flows	tool
+has	compare_identities	.baseline_profile
+has	compare_identities	.baseline_profile: string
+has	compare_identities	.detail
+has	compare_identities	.detail: boolean
+has	compare_identities	.encoding
+has	compare_identities	.encoding = "escaped"
+has	compare_identities	.encoding = "utf8"
+has	compare_identities	.encoding: string
+has	compare_identities	.from_flow
+has	compare_identities	.from_flow: integer
+has	compare_identities	.http_version
+has	compare_identities	.http_version = "1.0"
+has	compare_identities	.http_version = "1.1"
+has	compare_identities	.http_version = "2"
+has	compare_identities	.http_version: string
+has	compare_identities	.identities
+has	compare_identities	.identities: array
+has	compare_identities	.identities[]: string
+has	compare_identities	.ignore_headers
+has	compare_identities	.ignore_headers: array
+has	compare_identities	.ignore_headers[]: string
+has	compare_identities	.ignore_keys
+has	compare_identities	.ignore_keys: array
+has	compare_identities	.ignore_keys[]: string
+has	compare_identities	.ignore_patterns
+has	compare_identities	.ignore_patterns: array
+has	compare_identities	.ignore_patterns[]: string
+has	compare_identities	.normalize_crlf
+has	compare_identities	.normalize_crlf: boolean
+has	compare_identities	.repeat
+has	compare_identities	.repeat: integer
+has	compare_identities	.request
+has	compare_identities	.request: string
+has	compare_identities	.session
+has	compare_identities	.session: string
+has	compare_identities	.session_profile
+has	compare_identities	.session_profile: string
+has	compare_identities	.strict
+has	compare_identities	.strict: boolean
+has	compare_identities	.timing_ms
+has	compare_identities	.timing_ms: integer
+has	compare_identities	.url
+has	compare_identities	.url: string
+has	compare_identities	.wait_s
+has	compare_identities	.wait_s: integer
+has	compare_identities	input: object
+has	compare_identities	tool
+has	component_get	.id
+has	component_get	.id: integer
+has	component_get	input: object
+has	component_get	reads only
+has	component_get	tool
+has	components_list	.after
+has	components_list	.after: integer
+has	components_list	.contains
+has	components_list	.contains: string
+has	components_list	.host
+has	components_list	.host: string
+has	components_list	.limit
+has	components_list	.limit: integer
+has	components_list	.vulnerability
+has	components_list	.vulnerability: string
+has	components_list	.with_advisories
+has	components_list	.with_advisories: boolean
+has	components_list	input: object
+has	components_list	reads only
+has	components_list	tool
+has	discover_start	.dry_run
+has	discover_start	.dry_run: boolean
+has	discover_start	.exclude
+has	discover_start	.exclude: array
+has	discover_start	.exclude[]: string
+has	discover_start	.extensions
+has	discover_start	.extensions: array
+has	discover_start	.extensions[]: string
+has	discover_start	.lists
+has	discover_start	.lists: array
+has	discover_start	.lists[] = "api"
+has	discover_start	.lists[] = "backups"
+has	discover_start	.lists[] = "config"
+has	discover_start	.lists[] = "dirs"
+has	discover_start	.lists[] = "files"
+has	discover_start	.lists[]: string
+has	discover_start	.max_depth
+has	discover_start	.max_depth: integer
+has	discover_start	.max_duration_s
+has	discover_start	.max_duration_s: number
+has	discover_start	.max_requests
+has	discover_start	.max_requests: integer
+has	discover_start	.observed
+has	discover_start	.observed: boolean
+has	discover_start	.params
+has	discover_start	.params: boolean
+has	discover_start	.rate_per_s
+has	discover_start	.rate_per_s: number
+has	discover_start	.routes
+has	discover_start	.routes: boolean
+has	discover_start	.seclists
+has	discover_start	.seclists = "large"
+has	discover_start	.seclists = "medium"
+has	discover_start	.seclists = "small"
+has	discover_start	.seclists: string
+has	discover_start	.session_profile
+has	discover_start	.session_profile: string
+has	discover_start	.urls
+has	discover_start	.urls: array
+has	discover_start	.urls[]: string
+has	discover_start	.wait_s
+has	discover_start	.wait_s: integer
+has	discover_start	.words
+has	discover_start	.words: array
+has	discover_start	.words[]: string
+has	discover_start	input: object
+has	discover_start	tool
+has	dom_leads_list	.limit
+has	dom_leads_list	.limit: integer
+has	dom_leads_list	.offset
+has	dom_leads_list	.offset: integer
+has	dom_leads_list	.sink
+has	dom_leads_list	.sink: string
+has	dom_leads_list	.source
+has	dom_leads_list	.source = "fragment"
+has	dom_leads_list	.source = "message"
+has	dom_leads_list	.source = "query"
+has	dom_leads_list	.source = "referrer"
+has	dom_leads_list	.source = "storage"
+has	dom_leads_list	.source = "window_name"
+has	dom_leads_list	.source: string
+has	dom_leads_list	.tab
+has	dom_leads_list	.tab: integer
+has	dom_leads_list	.text
+has	dom_leads_list	.text: string
+has	dom_leads_list	input: object
+has	dom_leads_list	reads only
+has	dom_leads_list	tool
+has	dom_page_state	.all_console
+has	dom_page_state	.all_console: boolean
+has	dom_page_state	.browser
+has	dom_page_state	.browser: integer
+has	dom_page_state	.tab
+has	dom_page_state	.tab: integer
+has	dom_page_state	input: object
+has	dom_page_state	reads only
+has	dom_page_state	tool
+has	dom_pauses_list	input: object
+has	dom_pauses_list	reads only
+has	dom_pauses_list	tool
+has	dom_scan_start	.dry_run
+has	dom_scan_start	.dry_run: boolean
+has	dom_scan_start	.max_duration_s
+has	dom_scan_start	.max_duration_s: number
+has	dom_scan_start	.max_pages
+has	dom_scan_start	.max_pages: integer
+has	dom_scan_start	.max_requests
+has	dom_scan_start	.max_requests: integer
+has	dom_scan_start	.nav_timeout_ms
+has	dom_scan_start	.nav_timeout_ms: integer
+has	dom_scan_start	.per_page
+has	dom_scan_start	.per_page: integer
+has	dom_scan_start	.quiet_ms
+has	dom_scan_start	.quiet_ms: integer
+has	dom_scan_start	.rate_per_s
+has	dom_scan_start	.rate_per_s: number
+has	dom_scan_start	.urls
+has	dom_scan_start	.urls: array
+has	dom_scan_start	.urls[]: string
+has	dom_scan_start	.wait_s
+has	dom_scan_start	.wait_s: integer
+has	dom_scan_start	input: object
+has	dom_scan_start	tool
+has	dom_shapes_list	.job
+has	dom_shapes_list	.job: integer
+has	dom_shapes_list	input: object
+has	dom_shapes_list	reads only
+has	dom_shapes_list	tool
+has	dom_snapshot_get	.dom
+has	dom_snapshot_get	.dom: boolean
+has	dom_snapshot_get	.id
+has	dom_snapshot_get	.id: integer
+has	dom_snapshot_get	.max_dom
+has	dom_snapshot_get	.max_dom: integer
+has	dom_snapshot_get	input: object
+has	dom_snapshot_get	reads only
+has	dom_snapshot_get	tool
+has	dom_snapshots_list	.job
+has	dom_snapshots_list	.job: integer
+has	dom_snapshots_list	.limit
+has	dom_snapshots_list	.limit: integer
+has	dom_snapshots_list	.shape
+has	dom_snapshots_list	.shape: string
+has	dom_snapshots_list	input: object
+has	dom_snapshots_list	reads only
+has	dom_snapshots_list	tool
+has	extension_command	.command
+has	extension_command	.command: string
+has	extension_command	.id
+has	extension_command	.id: string
+has	extension_command	.params
+has	extension_command	.wait_s
+has	extension_command	.wait_s: integer
+has	extension_command	input: object
+has	extension_command	tool
+has	extension_generate	.id
+has	extension_generate	.id: string
+has	extension_generate	.params
+has	extension_generate	.params: string
+has	extension_generate	input: object
+has	extension_generate	tool
+has	extension_set	.enabled
+has	extension_set	.enabled: boolean
+has	extension_set	.id
+has	extension_set	.id: string
+has	extension_set	.wait_s
+has	extension_set	.wait_s: integer
+has	extension_set	input: object
+has	extension_set	tool
+has	extension_settings	.id
+has	extension_settings	.id: string
+has	extension_settings	input: object
+has	extension_settings	reads only
+has	extension_settings	tool
+has	extension_updates	input: object
+has	extension_updates	reads only
+has	extension_updates	tool
+has	extension_view	.finding
+has	extension_view	.finding: integer
+has	extension_view	.flow
+has	extension_view	.flow: integer
+has	extension_view	.form
+has	extension_view	.form: object
+has	extension_view	.id
+has	extension_view	.id: string
+has	extension_view	.result
+has	extension_view	.result: object
+has	extension_view	.view
+has	extension_view	.view: string
+has	extension_view	input: object
+has	extension_view	reads only
+has	extension_view	tool
+has	extensions_list	input: object
+has	extensions_list	reads only
+has	extensions_list	tool
+has	extracts_list	.contains
+has	extracts_list	.contains: string
+has	extracts_list	.flow_id
+has	extracts_list	.flow_id: integer
+has	extracts_list	.group
+has	extracts_list	.group: string
+has	extracts_list	.host
+has	extracts_list	.host: string
+has	extracts_list	.limit
+has	extracts_list	.limit: integer
+has	extracts_list	.rules
+has	extracts_list	.rules: array
+has	extracts_list	.rules[]: string
+has	extracts_list	input: object
+has	extracts_list	reads only
+has	extracts_list	tool
+has	finding_add	.cwe
+has	finding_add	.cwe: integer
+has	finding_add	.description
+has	finding_add	.description: string
+has	finding_add	.evidence
+has	finding_add	.evidence: string
+has	finding_add	.evidence_in
+has	finding_add	.evidence_in = "request_body"
+has	finding_add	.evidence_in = "request_head"
+has	finding_add	.evidence_in = "response_body"
+has	finding_add	.evidence_in = "response_head"
+has	finding_add	.evidence_in = "url"
+has	finding_add	.evidence_in: string
+has	finding_add	.flow
+has	finding_add	.flow: integer
+has	finding_add	.flows
+has	finding_add	.flows: array
+has	finding_add	.flows[]: integer
+has	finding_add	.param
+has	finding_add	.param: string
+has	finding_add	.references
+has	finding_add	.references: array
+has	finding_add	.references[]: string
+has	finding_add	.remediation
+has	finding_add	.remediation: string
+has	finding_add	.severity
+has	finding_add	.severity = "critical"
+has	finding_add	.severity = "high"
+has	finding_add	.severity = "info"
+has	finding_add	.severity = "low"
+has	finding_add	.severity = "medium"
+has	finding_add	.severity: string
+has	finding_add	.steps
+has	finding_add	.steps: array
+has	finding_add	.steps[]: string
+has	finding_add	.tier
+has	finding_add	.tier = "likely"
+has	finding_add	.tier = "tentative"
+has	finding_add	.tier: string
+has	finding_add	.title
+has	finding_add	.title: string
+has	finding_add	.wait_s
+has	finding_add	.wait_s: integer
+has	finding_add	input: object
+has	finding_add	tool
+has	finding_edit	.cwe
+has	finding_edit	.cwe: integer
+has	finding_edit	.description
+has	finding_edit	.description: string
+has	finding_edit	.evidence
+has	finding_edit	.evidence: string
+has	finding_edit	.evidence_in
+has	finding_edit	.evidence_in = "request_body"
+has	finding_edit	.evidence_in = "request_head"
+has	finding_edit	.evidence_in = "response_body"
+has	finding_edit	.evidence_in = "response_head"
+has	finding_edit	.evidence_in = "url"
+has	finding_edit	.evidence_in: string
+has	finding_edit	.flows
+has	finding_edit	.flows: array
+has	finding_edit	.flows[]: integer
+has	finding_edit	.id
+has	finding_edit	.id: integer
+has	finding_edit	.references
+has	finding_edit	.references: array
+has	finding_edit	.references[]: string
+has	finding_edit	.remediation
+has	finding_edit	.remediation: string
+has	finding_edit	.severity
+has	finding_edit	.severity = "critical"
+has	finding_edit	.severity = "high"
+has	finding_edit	.severity = "info"
+has	finding_edit	.severity = "low"
+has	finding_edit	.severity = "medium"
+has	finding_edit	.severity: string
+has	finding_edit	.steps
+has	finding_edit	.steps: array
+has	finding_edit	.steps[]: string
+has	finding_edit	.tier
+has	finding_edit	.tier = "likely"
+has	finding_edit	.tier = "tentative"
+has	finding_edit	.tier: string
+has	finding_edit	.title
+has	finding_edit	.title: string
+has	finding_edit	.wait_s
+has	finding_edit	.wait_s: integer
+has	finding_edit	input: object
+has	finding_edit	tool
+has	finding_get	.id
+has	finding_get	.id: integer
+has	finding_get	input: object
+has	finding_get	reads only
+has	finding_get	tool
+has	finding_proof	.finding_id
+has	finding_proof	.finding_id: integer
+has	finding_proof	.include_credentials
+has	finding_proof	.include_credentials: boolean
+has	finding_proof	input: object
+has	finding_proof	reads only
+has	finding_proof	tool
+has	finding_set_status	.id
+has	finding_set_status	.id: integer
+has	finding_set_status	.note
+has	finding_set_status	.note: string
+has	finding_set_status	.status
+has	finding_set_status	.status = "confirmed"
+has	finding_set_status	.status = "false_positive"
+has	finding_set_status	.status = "fixed"
+has	finding_set_status	.status = "open"
+has	finding_set_status	.status: string
+has	finding_set_status	.wait_s
+has	finding_set_status	.wait_s: integer
+has	finding_set_status	input: object
+has	finding_set_status	tool
+has	findings_diff	.min_severity
+has	findings_diff	.min_severity = "critical"
+has	findings_diff	.min_severity = "high"
+has	findings_diff	.min_severity = "info"
+has	findings_diff	.min_severity = "low"
+has	findings_diff	.min_severity = "medium"
+has	findings_diff	.min_severity: string
+has	findings_diff	.now_job_id
+has	findings_diff	.now_job_id: integer
+has	findings_diff	.was_job_id
+has	findings_diff	.was_job_id: integer
+has	findings_diff	input: object
+has	findings_diff	reads only
+has	findings_diff	tool
+has	findings_list	.check_id
+has	findings_list	.check_id: string
+has	findings_list	.hide_refuted
+has	findings_list	.hide_refuted: boolean
+has	findings_list	.host
+has	findings_list	.host: string
+has	findings_list	.job_id
+has	findings_list	.job_id: integer
+has	findings_list	.limit
+has	findings_list	.limit: integer
+has	findings_list	.min_severity
+has	findings_list	.min_severity = "critical"
+has	findings_list	.min_severity = "high"
+has	findings_list	.min_severity = "info"
+has	findings_list	.min_severity = "low"
+has	findings_list	.min_severity = "medium"
+has	findings_list	.min_severity: string
+has	findings_list	.offset
+has	findings_list	.offset: integer
+has	findings_list	.severities
+has	findings_list	.severities: array
+has	findings_list	.severities[] = "critical"
+has	findings_list	.severities[] = "high"
+has	findings_list	.severities[] = "info"
+has	findings_list	.severities[] = "low"
+has	findings_list	.severities[] = "medium"
+has	findings_list	.severities[]: string
+has	findings_list	.source
+has	findings_list	.source = "access"
+has	findings_list	.source = "active"
+has	findings_list	.source = "api"
+has	findings_list	.source = "auth"
+has	findings_list	.source = "dom"
+has	findings_list	.source = "everywhere"
+has	findings_list	.source = "extension"
+has	findings_list	.source = "highlight"
+has	findings_list	.source = "jsminer"
+has	findings_list	.source = "manual"
+has	findings_list	.source = "miner"
+has	findings_list	.source = "passive"
+has	findings_list	.source = "sequencer"
+has	findings_list	.source = "smuggle"
+has	findings_list	.source = "template"
+has	findings_list	.source = "upload"
+has	findings_list	.source = "vuln"
+has	findings_list	.source = "workflow"
+has	findings_list	.source: string
+has	findings_list	.statuses
+has	findings_list	.statuses: array
+has	findings_list	.statuses[] = "confirmed"
+has	findings_list	.statuses[] = "false_positive"
+has	findings_list	.statuses[] = "fixed"
+has	findings_list	.statuses[] = "open"
+has	findings_list	.statuses[]: string
+has	findings_list	.tiers
+has	findings_list	.tiers: array
+has	findings_list	.tiers[] = "all"
+has	findings_list	.tiers[] = "confirmed"
+has	findings_list	.tiers[] = "likely"
+has	findings_list	.tiers[] = "refuted"
+has	findings_list	.tiers[] = "tentative"
+has	findings_list	.tiers[]: string
+has	findings_list	input: object
+has	findings_list	reads only
+has	findings_list	tool
+has	flow_diff	.a
+has	flow_diff	.a: integer
+has	flow_diff	.b
+has	flow_diff	.b: integer
+has	flow_diff	.raw
+has	flow_diff	.raw: boolean
+has	flow_diff	.request
+has	flow_diff	.request: boolean
+has	flow_diff	input: object
+has	flow_diff	reads only
+has	flow_diff	tool
+has	flow_get	.decoded
+has	flow_get	.decoded: boolean
+has	flow_get	.id
+has	flow_get	.id: integer
+has	flow_get	.max_bytes
+has	flow_get	.max_bytes: integer
+has	flow_get	.offset
+has	flow_get	.offset: integer
+has	flow_get	.original
+has	flow_get	.original: boolean
+has	flow_get	.part
+has	flow_get	.part = "both"
+has	flow_get	.part = "request"
+has	flow_get	.part = "response"
+has	flow_get	.part: string
+has	flow_get	input: object
+has	flow_get	reads only
+has	flow_get	tool
+has	flow_reflections	.flow
+has	flow_reflections	.flow: integer
+has	flow_reflections	input: object
+has	flow_reflections	reads only
+has	flow_reflections	tool
+has	flow_source_code	.as_served
+has	flow_source_code	.as_served: boolean
+has	flow_source_code	.flow
+has	flow_source_code	.flow: integer
+has	flow_source_code	.frame
+has	flow_source_code	.frame: integer
+has	flow_source_code	.lead
+has	flow_source_code	.lead: integer
+has	flow_source_code	.lines
+has	flow_source_code	.lines: integer
+has	flow_source_code	input: object
+has	flow_source_code	reads only
+has	flow_source_code	tool
+has	flows_grep	.case_sensitive
+has	flows_grep	.case_sensitive: boolean
+has	flows_grep	.context_bytes
+has	flows_grep	.context_bytes: integer
+has	flows_grep	.context_lines
+has	flows_grep	.context_lines: integer
+has	flows_grep	.filter
+has	flows_grep	.filter: string
+has	flows_grep	.group
+has	flows_grep	.group: integer
+has	flows_grep	.ids
+has	flows_grep	.ids: array
+has	flows_grep	.ids[]: integer
+has	flows_grep	.max_flows
+has	flows_grep	.max_flows: integer
+has	flows_grep	.max_match_bytes
+has	flows_grep	.max_match_bytes: integer
+has	flows_grep	.max_matches
+has	flows_grep	.max_matches: integer
+has	flows_grep	.parts
+has	flows_grep	.parts: array
+has	flows_grep	.parts[] = "all"
+has	flows_grep	.parts[] = "bodies"
+has	flows_grep	.parts[] = "heads"
+has	flows_grep	.parts[] = "request"
+has	flows_grep	.parts[] = "request.body"
+has	flows_grep	.parts[] = "request.head"
+has	flows_grep	.parts[] = "response"
+has	flows_grep	.parts[] = "response.body"
+has	flows_grep	.parts[] = "response.head"
+has	flows_grep	.parts[]: string
+has	flows_grep	.pattern
+has	flows_grep	.pattern: string
+has	flows_grep	.raw
+has	flows_grep	.raw: boolean
+has	flows_grep	.regex
+has	flows_grep	.regex: boolean
+has	flows_grep	.skip
+has	flows_grep	.skip: integer
+has	flows_grep	input: object
+has	flows_grep	reads only
+has	flows_grep	tool
+has	flows_mark	.comment
+has	flows_mark	.comment: string
+has	flows_mark	.highlight
+has	flows_mark	.highlight: string
+has	flows_mark	.ids
+has	flows_mark	.ids: array
+has	flows_mark	.ids[]: integer
+has	flows_mark	input: object
+has	flows_mark	tool
+has	flows_query	.after_id
+has	flows_query	.after_id: integer
+has	flows_query	.headers
+has	flows_query	.headers: array
+has	flows_query	.headers[]: string
+has	flows_query	.limit
+has	flows_query	.limit: integer
+has	flows_query	.oldest_first
+has	flows_query	.oldest_first: boolean
+has	flows_query	.query
+has	flows_query	.query: string
+has	flows_query	.sort
+has	flows_query	.sort: string
+has	flows_query	input: object
+has	flows_query	reads only
+has	flows_query	tool
+has	fuzz_continue	.id
+has	fuzz_continue	.id: integer
+has	fuzz_continue	.wait_s
+has	fuzz_continue	.wait_s: integer
+has	fuzz_continue	input: object
+has	fuzz_continue	tool
+has	fuzz_start	.adaptive
+has	fuzz_start	.adaptive: boolean
+has	fuzz_start	.attack
+has	fuzz_start	.attack = "battering_ram"
+has	fuzz_start	.attack = "cluster_bomb"
+has	fuzz_start	.attack = "pitchfork"
+has	fuzz_start	.attack = "sniper"
+has	fuzz_start	.attack: string
+has	fuzz_start	.auto_points
+has	fuzz_start	.auto_points: array
+has	fuzz_start	.auto_points[] = "cookie"
+has	fuzz_start	.auto_points[] = "form"
+has	fuzz_start	.auto_points[] = "header"
+has	fuzz_start	.auto_points[] = "json"
+has	fuzz_start	.auto_points[] = "query"
+has	fuzz_start	.auto_points[]: string
+has	fuzz_start	.baseline
+has	fuzz_start	.baseline: boolean
+has	fuzz_start	.concurrency
+has	fuzz_start	.concurrency: integer
+has	fuzz_start	.dry_run
+has	fuzz_start	.dry_run: boolean
+has	fuzz_start	.encoding
+has	fuzz_start	.encoding = "escaped"
+has	fuzz_start	.encoding = "utf8"
+has	fuzz_start	.encoding: string
+has	fuzz_start	.endpoint_rate
+has	fuzz_start	.endpoint_rate: number
+has	fuzz_start	.follow_redirects
+has	fuzz_start	.follow_redirects = "in_scope"
+has	fuzz_start	.follow_redirects = "never"
+has	fuzz_start	.follow_redirects = "on_site"
+has	fuzz_start	.follow_redirects: string
+has	fuzz_start	.from_flow
+has	fuzz_start	.from_flow: integer
+has	fuzz_start	.grep
+has	fuzz_start	.grep: array
+has	fuzz_start	.grep[].pattern
+has	fuzz_start	.grep[].pattern: string
+has	fuzz_start	.grep[].regex
+has	fuzz_start	.grep[].regex: boolean
+has	fuzz_start	.grep[]: object
+has	fuzz_start	.grep_payloads
+has	fuzz_start	.grep_payloads: boolean
+has	fuzz_start	.http_version
+has	fuzz_start	.http_version = "1.0"
+has	fuzz_start	.http_version = "1.1"
+has	fuzz_start	.http_version = "2"
+has	fuzz_start	.http_version: string
+has	fuzz_start	.marker
+has	fuzz_start	.marker: string
+has	fuzz_start	.max_requests
+has	fuzz_start	.max_requests: integer
+has	fuzz_start	.max_retries
+has	fuzz_start	.max_retries: integer
+has	fuzz_start	.normalize_crlf
+has	fuzz_start	.normalize_crlf: boolean
+has	fuzz_start	.payload_sets
+has	fuzz_start	.payload_sets: array
+has	fuzz_start	.payload_sets[].brute_force
+has	fuzz_start	.payload_sets[].brute_force.charset
+has	fuzz_start	.payload_sets[].brute_force.charset: string
+has	fuzz_start	.payload_sets[].brute_force.max_len
+has	fuzz_start	.payload_sets[].brute_force.max_len: integer
+has	fuzz_start	.payload_sets[].brute_force.min_len
+has	fuzz_start	.payload_sets[].brute_force.min_len: integer
+has	fuzz_start	.payload_sets[].brute_force: object
+has	fuzz_start	.payload_sets[].copy_point
+has	fuzz_start	.payload_sets[].copy_point: integer
+has	fuzz_start	.payload_sets[].dates
+has	fuzz_start	.payload_sets[].dates.format
+has	fuzz_start	.payload_sets[].dates.format: string
+has	fuzz_start	.payload_sets[].dates.from
+has	fuzz_start	.payload_sets[].dates.from: string
+has	fuzz_start	.payload_sets[].dates.step
+has	fuzz_start	.payload_sets[].dates.step: integer
+has	fuzz_start	.payload_sets[].dates.to
+has	fuzz_start	.payload_sets[].dates.to: string
+has	fuzz_start	.payload_sets[].dates.unit
+has	fuzz_start	.payload_sets[].dates.unit = "day"
+has	fuzz_start	.payload_sets[].dates.unit = "month"
+has	fuzz_start	.payload_sets[].dates.unit = "week"
+has	fuzz_start	.payload_sets[].dates.unit = "year"
+has	fuzz_start	.payload_sets[].dates.unit: string
+has	fuzz_start	.payload_sets[].dates: object
+has	fuzz_start	.payload_sets[].items
+has	fuzz_start	.payload_sets[].items: array
+has	fuzz_start	.payload_sets[].items[]: string
+has	fuzz_start	.payload_sets[].library
+has	fuzz_start	.payload_sets[].library.group
+has	fuzz_start	.payload_sets[].library.group: string
+has	fuzz_start	.payload_sets[].library.params
+has	fuzz_start	.payload_sets[].library.params: string
+has	fuzz_start	.payload_sets[].library: object
+has	fuzz_start	.payload_sets[].null
+has	fuzz_start	.payload_sets[].null.count
+has	fuzz_start	.payload_sets[].null.count: integer
+has	fuzz_start	.payload_sets[].null.value
+has	fuzz_start	.payload_sets[].null.value: string
+has	fuzz_start	.payload_sets[].null: object
+has	fuzz_start	.payload_sets[].numbers
+has	fuzz_start	.payload_sets[].numbers.from
+has	fuzz_start	.payload_sets[].numbers.from: integer
+has	fuzz_start	.payload_sets[].numbers.hex
+has	fuzz_start	.payload_sets[].numbers.hex: boolean
+has	fuzz_start	.payload_sets[].numbers.step
+has	fuzz_start	.payload_sets[].numbers.step: integer
+has	fuzz_start	.payload_sets[].numbers.to
+has	fuzz_start	.payload_sets[].numbers.to: integer
+has	fuzz_start	.payload_sets[].numbers.width
+has	fuzz_start	.payload_sets[].numbers.width: integer
+has	fuzz_start	.payload_sets[].numbers: object
+has	fuzz_start	.payload_sets[].processors
+has	fuzz_start	.payload_sets[].processors: array
+has	fuzz_start	.payload_sets[].processors[]: string
+has	fuzz_start	.payload_sets[].variants
+has	fuzz_start	.payload_sets[].variants.base
+has	fuzz_start	.payload_sets[].variants.base: array
+has	fuzz_start	.payload_sets[].variants.base[]: string
+has	fuzz_start	.payload_sets[].variants.bits
+has	fuzz_start	.payload_sets[].variants.bits: array
+has	fuzz_start	.payload_sets[].variants.bits[]: integer
+has	fuzz_start	.payload_sets[].variants.case_modes
+has	fuzz_start	.payload_sets[].variants.case_modes: array
+has	fuzz_start	.payload_sets[].variants.case_modes[] = "as_is"
+has	fuzz_start	.payload_sets[].variants.case_modes[] = "capitalize"
+has	fuzz_start	.payload_sets[].variants.case_modes[] = "first_lower"
+has	fuzz_start	.payload_sets[].variants.case_modes[] = "first_upper"
+has	fuzz_start	.payload_sets[].variants.case_modes[] = "lower"
+has	fuzz_start	.payload_sets[].variants.case_modes[] = "swap"
+has	fuzz_start	.payload_sets[].variants.case_modes[] = "title"
+has	fuzz_start	.payload_sets[].variants.case_modes[] = "upper"
+has	fuzz_start	.payload_sets[].variants.case_modes[]: string
+has	fuzz_start	.payload_sets[].variants.kind
+has	fuzz_start	.payload_sets[].variants.kind = "bit_flip"
+has	fuzz_start	.payload_sets[].variants.kind = "case"
+has	fuzz_start	.payload_sets[].variants.kind = "char_substitution"
+has	fuzz_start	.payload_sets[].variants.kind = "usernames"
+has	fuzz_start	.payload_sets[].variants.kind: string
+has	fuzz_start	.payload_sets[].variants.substitutions
+has	fuzz_start	.payload_sets[].variants.substitutions: object
+has	fuzz_start	.payload_sets[].variants: object
+has	fuzz_start	.payload_sets[]: object
+has	fuzz_start	.payload_workflow
+has	fuzz_start	.payload_workflow: string
+has	fuzz_start	.pool
+has	fuzz_start	.pool: string
+has	fuzz_start	.rate_per_s
+has	fuzz_start	.rate_per_s: number
+has	fuzz_start	.recursive_grep
+has	fuzz_start	.recursive_grep.pattern
+has	fuzz_start	.recursive_grep.pattern: string
+has	fuzz_start	.recursive_grep.regex
+has	fuzz_start	.recursive_grep.regex: boolean
+has	fuzz_start	.recursive_grep: object
+has	fuzz_start	.recursive_seed
+has	fuzz_start	.recursive_seed: string
+has	fuzz_start	.redirect_cookies
+has	fuzz_start	.redirect_cookies: boolean
+has	fuzz_start	.request
+has	fuzz_start	.request: string
+has	fuzz_start	.session
+has	fuzz_start	.session: string
+has	fuzz_start	.session_profile
+has	fuzz_start	.session_profile: string
+has	fuzz_start	.stop_error_rate
+has	fuzz_start	.stop_error_rate: number
+has	fuzz_start	.stop_on_status
+has	fuzz_start	.stop_on_status: array
+has	fuzz_start	.stop_on_status[]: integer
+has	fuzz_start	.stop_throttled
+has	fuzz_start	.stop_throttled: integer
+has	fuzz_start	.stop_time_ms
+has	fuzz_start	.stop_time_ms: integer
+has	fuzz_start	.timeout_s
+has	fuzz_start	.timeout_s: number
+has	fuzz_start	.transform
+has	fuzz_start	.transform: boolean
+has	fuzz_start	.update_content_length
+has	fuzz_start	.update_content_length: boolean
+has	fuzz_start	.url
+has	fuzz_start	.url: string
+has	fuzz_start	.wait_s
+has	fuzz_start	.wait_s: integer
+has	fuzz_start	.ws
+has	fuzz_start	.ws.message
+has	fuzz_start	.ws.message: string
+has	fuzz_start	.ws.settle_ms
+has	fuzz_start	.ws.settle_ms: integer
+has	fuzz_start	.ws: object
+has	fuzz_start	input: object
+has	fuzz_start	tool
+has	graphql_scan_start	.api
+has	graphql_scan_start	.api: integer
+has	graphql_scan_start	.checks
+has	graphql_scan_start	.checks: array
+has	graphql_scan_start	.checks[] = "aliases"
+has	graphql_scan_start	.checks[] = "depth"
+has	graphql_scan_start	.checks[] = "directives"
+has	graphql_scan_start	.checks[] = "duplication"
+has	graphql_scan_start	.checks[] = "error_leak"
+has	graphql_scan_start	.checks[] = "introspection_get"
+has	graphql_scan_start	.checks[]: string
+has	graphql_scan_start	.dry_run
+has	graphql_scan_start	.dry_run: boolean
+has	graphql_scan_start	.endpoint
+has	graphql_scan_start	.endpoint: string
+has	graphql_scan_start	.identities
+has	graphql_scan_start	.identities: array
+has	graphql_scan_start	.identities[]: string
+has	graphql_scan_start	.max_duration_s
+has	graphql_scan_start	.max_duration_s: number
+has	graphql_scan_start	.max_mutations
+has	graphql_scan_start	.max_mutations: integer
+has	graphql_scan_start	.max_requests
+has	graphql_scan_start	.max_requests: integer
+has	graphql_scan_start	.mutation_authz
+has	graphql_scan_start	.mutation_authz: boolean
+has	graphql_scan_start	.rate_per_s
+has	graphql_scan_start	.rate_per_s: number
+has	graphql_scan_start	.recover
+has	graphql_scan_start	.recover: boolean
+has	graphql_scan_start	.recover_requests
+has	graphql_scan_start	.recover_requests: integer
+has	graphql_scan_start	.session_profile
+has	graphql_scan_start	.session_profile: string
+has	graphql_scan_start	.store_schema
+has	graphql_scan_start	.store_schema: boolean
+has	graphql_scan_start	.timeout_ms
+has	graphql_scan_start	.timeout_ms: integer
+has	graphql_scan_start	.wait_s
+has	graphql_scan_start	.wait_s: integer
+has	graphql_scan_start	.words
+has	graphql_scan_start	.words: array
+has	graphql_scan_start	.words[]: string
+has	graphql_scan_start	input: object
+has	graphql_scan_start	tool
+has	grpc_decode	.api
+has	grpc_decode	.api: integer
+has	grpc_decode	.body
+has	grpc_decode	.body: string
+has	grpc_decode	.content_type
+has	grpc_decode	.content_type: string
+has	grpc_decode	.emit_defaults
+has	grpc_decode	.emit_defaults: boolean
+has	grpc_decode	.encoding
+has	grpc_decode	.encoding: string
+has	grpc_decode	.flow
+has	grpc_decode	.flow: integer
+has	grpc_decode	.path
+has	grpc_decode	.path: string
+has	grpc_decode	.raw
+has	grpc_decode	.raw: boolean
+has	grpc_decode	.request
+has	grpc_decode	.request: boolean
+has	grpc_decode	.side
+has	grpc_decode	.side = "both"
+has	grpc_decode	.side = "request"
+has	grpc_decode	.side = "response"
+has	grpc_decode	.side: string
+has	grpc_decode	.type_name
+has	grpc_decode	.type_name: string
+has	grpc_decode	input: object
+has	grpc_decode	reads only
+has	grpc_decode	tool
+has	grpc_reflect_start	.dry_run
+has	grpc_reflect_start	.dry_run: boolean
+has	grpc_reflect_start	.host
+has	grpc_reflect_start	.host: string
+has	grpc_reflect_start	.max_duration_s
+has	grpc_reflect_start	.max_duration_s: number
+has	grpc_reflect_start	.max_requests
+has	grpc_reflect_start	.max_requests: integer
+has	grpc_reflect_start	.rate_per_s
+has	grpc_reflect_start	.rate_per_s: number
+has	grpc_reflect_start	.session_profile
+has	grpc_reflect_start	.session_profile: string
+has	grpc_reflect_start	.store
+has	grpc_reflect_start	.store: boolean
+has	grpc_reflect_start	.timeout_ms
+has	grpc_reflect_start	.timeout_ms: integer
+has	grpc_reflect_start	.title
+has	grpc_reflect_start	.title: string
+has	grpc_reflect_start	.url
+has	grpc_reflect_start	.url: string
+has	grpc_reflect_start	.wait_s
+has	grpc_reflect_start	.wait_s: integer
+has	grpc_reflect_start	input: object
+has	grpc_reflect_start	tool
+has	grpc_schemas	.api
+has	grpc_schemas	.api: integer
+has	grpc_schemas	.message
+has	grpc_schemas	.message: string
+has	grpc_schemas	input: object
+has	grpc_schemas	reads only
+has	grpc_schemas	tool
+has	highlight_rule_test	.flow_id
+has	highlight_rule_test	.flow_id: integer
+has	highlight_rule_test	.ids
+has	highlight_rule_test	.ids: array
+has	highlight_rule_test	.ids[]: string
+has	highlight_rule_test	.rules
+has	highlight_rule_test	.rules: array
+has	highlight_rule_test	.rules[].capture
+has	highlight_rule_test	.rules[].capture: integer
+has	highlight_rule_test	.rules[].color
+has	highlight_rule_test	.rules[].color = "blue"
+has	highlight_rule_test	.rules[].color = "cyan"
+has	highlight_rule_test	.rules[].color = "gray"
+has	highlight_rule_test	.rules[].color = "green"
+has	highlight_rule_test	.rules[].color = "magenta"
+has	highlight_rule_test	.rules[].color = "orange"
+has	highlight_rule_test	.rules[].color = "pink"
+has	highlight_rule_test	.rules[].color = "red"
+has	highlight_rule_test	.rules[].color = "yellow"
+has	highlight_rule_test	.rules[].color: string
+has	highlight_rule_test	.rules[].enabled
+has	highlight_rule_test	.rules[].enabled: boolean
+has	highlight_rule_test	.rules[].finding
+has	highlight_rule_test	.rules[].finding: boolean
+has	highlight_rule_test	.rules[].group
+has	highlight_rule_test	.rules[].group: string
+has	highlight_rule_test	.rules[].id
+has	highlight_rule_test	.rules[].id: string
+has	highlight_rule_test	.rules[].name
+has	highlight_rule_test	.rules[].name: string
+has	highlight_rule_test	.rules[].part
+has	highlight_rule_test	.rules[].part = "any"
+has	highlight_rule_test	.rules[].part = "body"
+has	highlight_rule_test	.rules[].part = "head"
+has	highlight_rule_test	.rules[].part = "request"
+has	highlight_rule_test	.rules[].part = "request.body"
+has	highlight_rule_test	.rules[].part = "request.head"
+has	highlight_rule_test	.rules[].part = "response"
+has	highlight_rule_test	.rules[].part = "response.body"
+has	highlight_rule_test	.rules[].part = "response.head"
+has	highlight_rule_test	.rules[].part: string
+has	highlight_rule_test	.rules[].regex
+has	highlight_rule_test	.rules[].regex: string
+has	highlight_rule_test	.rules[].when
+has	highlight_rule_test	.rules[].when: string
+has	highlight_rule_test	.rules[]: object
+has	highlight_rule_test	input: object
+has	highlight_rule_test	reads only
+has	highlight_rule_test	tool
+has	highlight_rules_list	input: object
+has	highlight_rules_list	reads only
+has	highlight_rules_list	tool
+has	highlight_rules_set	.rules
+has	highlight_rules_set	.rules: array
+has	highlight_rules_set	.rules[].capture
+has	highlight_rules_set	.rules[].capture: integer
+has	highlight_rules_set	.rules[].color
+has	highlight_rules_set	.rules[].color = "blue"
+has	highlight_rules_set	.rules[].color = "cyan"
+has	highlight_rules_set	.rules[].color = "gray"
+has	highlight_rules_set	.rules[].color = "green"
+has	highlight_rules_set	.rules[].color = "magenta"
+has	highlight_rules_set	.rules[].color = "orange"
+has	highlight_rules_set	.rules[].color = "pink"
+has	highlight_rules_set	.rules[].color = "red"
+has	highlight_rules_set	.rules[].color = "yellow"
+has	highlight_rules_set	.rules[].color: string
+has	highlight_rules_set	.rules[].enabled
+has	highlight_rules_set	.rules[].enabled: boolean
+has	highlight_rules_set	.rules[].finding
+has	highlight_rules_set	.rules[].finding: boolean
+has	highlight_rules_set	.rules[].group
+has	highlight_rules_set	.rules[].group: string
+has	highlight_rules_set	.rules[].id
+has	highlight_rules_set	.rules[].id: string
+has	highlight_rules_set	.rules[].name
+has	highlight_rules_set	.rules[].name: string
+has	highlight_rules_set	.rules[].part
+has	highlight_rules_set	.rules[].part = "any"
+has	highlight_rules_set	.rules[].part = "body"
+has	highlight_rules_set	.rules[].part = "head"
+has	highlight_rules_set	.rules[].part = "request"
+has	highlight_rules_set	.rules[].part = "request.body"
+has	highlight_rules_set	.rules[].part = "request.head"
+has	highlight_rules_set	.rules[].part = "response"
+has	highlight_rules_set	.rules[].part = "response.body"
+has	highlight_rules_set	.rules[].part = "response.head"
+has	highlight_rules_set	.rules[].part: string
+has	highlight_rules_set	.rules[].regex
+has	highlight_rules_set	.rules[].regex: string
+has	highlight_rules_set	.rules[].when
+has	highlight_rules_set	.rules[].when: string
+has	highlight_rules_set	.rules[]: object
+has	highlight_rules_set	.wait_s
+has	highlight_rules_set	.wait_s: integer
+has	highlight_rules_set	input: object
+has	highlight_rules_set	tool
+has	import_get	.id
+has	import_get	.id: integer
+has	import_get	input: object
+has	import_get	reads only
+has	import_get	tool
+has	imports_list	input: object
+has	imports_list	reads only
+has	imports_list	tool
+has	intercept_drop	.id
+has	intercept_drop	.id: integer
+has	intercept_drop	.wait_s
+has	intercept_drop	.wait_s: integer
+has	intercept_drop	input: object
+has	intercept_drop	tool
+has	intercept_forward	.decoded
+has	intercept_forward	.decoded: boolean
+has	intercept_forward	.encoding
+has	intercept_forward	.encoding = "escaped"
+has	intercept_forward	.encoding = "utf8"
+has	intercept_forward	.encoding: string
+has	intercept_forward	.hold_response
+has	intercept_forward	.hold_response: boolean
+has	intercept_forward	.id
+has	intercept_forward	.id: integer
+has	intercept_forward	.normalize_crlf
+has	intercept_forward	.normalize_crlf: boolean
+has	intercept_forward	.request
+has	intercept_forward	.request: string
+has	intercept_forward	.update_content_length
+has	intercept_forward	.update_content_length: boolean
+has	intercept_forward	.wait_s
+has	intercept_forward	.wait_s: integer
+has	intercept_forward	input: object
+has	intercept_forward	tool
+has	intercept_get	.decoded
+has	intercept_get	.decoded: boolean
+has	intercept_get	.id
+has	intercept_get	.id: integer
+has	intercept_get	.max_bytes
+has	intercept_get	.max_bytes: integer
+has	intercept_get	.offset
+has	intercept_get	.offset: integer
+has	intercept_get	input: object
+has	intercept_get	reads only
+has	intercept_get	tool
+has	intercept_list	.person
+has	intercept_list	.person: string
+has	intercept_list	input: object
+has	intercept_list	reads only
+has	intercept_list	tool
+has	intercept_release	.action
+has	intercept_release	.action = "drop"
+has	intercept_release	.action = "forward"
+has	intercept_release	.action: string
+has	intercept_release	.all
+has	intercept_release	.all: boolean
+has	intercept_release	.ids
+has	intercept_release	.ids: array
+has	intercept_release	.ids[]: integer
+has	intercept_release	.wait_s
+has	intercept_release	.wait_s: integer
+has	intercept_release	input: object
+has	intercept_release	tool
+has	intercept_rules_list	input: object
+has	intercept_rules_list	reads only
+has	intercept_rules_list	tool
+has	intercept_rules_set	.fix_newlines
+has	intercept_rules_set	.fix_newlines: boolean
+has	intercept_rules_set	.on_start
+has	intercept_rules_set	.on_start = "off"
+has	intercept_rules_set	.on_start = "restore"
+has	intercept_rules_set	.on_start: string
+has	intercept_rules_set	.request
+has	intercept_rules_set	.request: array
+has	intercept_rules_set	.request[].condition
+has	intercept_rules_set	.request[].condition: string
+has	intercept_rules_set	.request[].enabled
+has	intercept_rules_set	.request[].enabled: boolean
+has	intercept_rules_set	.request[].field
+has	intercept_rules_set	.request[].field = "body"
+has	intercept_rules_set	.request[].field = "content_type"
+has	intercept_rules_set	.request[].field = "cookie_name"
+has	intercept_rules_set	.request[].field = "cookie_value"
+has	intercept_rules_set	.request[].field = "domain"
+has	intercept_rules_set	.request[].field = "file_extension"
+has	intercept_rules_set	.request[].field = "has_params"
+has	intercept_rules_set	.request[].field = "header"
+has	intercept_rules_set	.request[].field = "ip"
+has	intercept_rules_set	.request[].field = "message"
+has	intercept_rules_set	.request[].field = "method"
+has	intercept_rules_set	.request[].field = "param_name"
+has	intercept_rules_set	.request[].field = "param_value"
+has	intercept_rules_set	.request[].field = "protocol"
+has	intercept_rules_set	.request[].field = "status"
+has	intercept_rules_set	.request[].field = "url"
+has	intercept_rules_set	.request[].field = "was_intercepted"
+has	intercept_rules_set	.request[].field = "was_modified"
+has	intercept_rules_set	.request[].field: string
+has	intercept_rules_set	.request[].join
+has	intercept_rules_set	.request[].join = "and"
+has	intercept_rules_set	.request[].join = "or"
+has	intercept_rules_set	.request[].join: string
+has	intercept_rules_set	.request[].negate
+has	intercept_rules_set	.request[].negate: boolean
+has	intercept_rules_set	.request[]: object
+has	intercept_rules_set	.response
+has	intercept_rules_set	.response: array
+has	intercept_rules_set	.response[].condition
+has	intercept_rules_set	.response[].condition: string
+has	intercept_rules_set	.response[].enabled
+has	intercept_rules_set	.response[].enabled: boolean
+has	intercept_rules_set	.response[].field
+has	intercept_rules_set	.response[].field = "body"
+has	intercept_rules_set	.response[].field = "content_type"
+has	intercept_rules_set	.response[].field = "cookie_name"
+has	intercept_rules_set	.response[].field = "cookie_value"
+has	intercept_rules_set	.response[].field = "domain"
+has	intercept_rules_set	.response[].field = "file_extension"
+has	intercept_rules_set	.response[].field = "has_params"
+has	intercept_rules_set	.response[].field = "header"
+has	intercept_rules_set	.response[].field = "ip"
+has	intercept_rules_set	.response[].field = "message"
+has	intercept_rules_set	.response[].field = "method"
+has	intercept_rules_set	.response[].field = "param_name"
+has	intercept_rules_set	.response[].field = "param_value"
+has	intercept_rules_set	.response[].field = "protocol"
+has	intercept_rules_set	.response[].field = "status"
+has	intercept_rules_set	.response[].field = "url"
+has	intercept_rules_set	.response[].field = "was_intercepted"
+has	intercept_rules_set	.response[].field = "was_modified"
+has	intercept_rules_set	.response[].field: string
+has	intercept_rules_set	.response[].join
+has	intercept_rules_set	.response[].join = "and"
+has	intercept_rules_set	.response[].join = "or"
+has	intercept_rules_set	.response[].join: string
+has	intercept_rules_set	.response[].negate
+has	intercept_rules_set	.response[].negate: boolean
+has	intercept_rules_set	.response[]: object
+has	intercept_rules_set	.update_content_length
+has	intercept_rules_set	.update_content_length: boolean
+has	intercept_rules_set	.wait_s
+has	intercept_rules_set	.wait_s: integer
+has	intercept_rules_set	input: object
+has	intercept_rules_set	tool
+has	intercept_skip	.file_extension
+has	intercept_skip	.file_extension: string
+has	intercept_skip	.host
+has	intercept_skip	.host: string
+has	intercept_skip	.wait_s
+has	intercept_skip	.wait_s: integer
+has	intercept_skip	input: object
+has	intercept_skip	tool
+has	job_cancel	.id
+has	job_cancel	.id: integer
+has	job_cancel	input: object
+has	job_cancel	tool
+has	job_clusters	.detail
+has	job_clusters	.detail: boolean
+has	job_clusters	.ignore_headers
+has	job_clusters	.ignore_headers: array
+has	job_clusters	.ignore_headers[]: string
+has	job_clusters	.ignore_keys
+has	job_clusters	.ignore_keys: array
+has	job_clusters	.ignore_keys[]: string
+has	job_clusters	.ignore_patterns
+has	job_clusters	.ignore_patterns: array
+has	job_clusters	.ignore_patterns[]: string
+has	job_clusters	.job_id
+has	job_clusters	.job_id: integer
+has	job_clusters	.reference
+has	job_clusters	.reference: integer
+has	job_clusters	.similarity
+has	job_clusters	.similarity: number
+has	job_clusters	.strict
+has	job_clusters	.strict: boolean
+has	job_clusters	.timing_ms
+has	job_clusters	.timing_ms: integer
+has	job_clusters	input: object
+has	job_clusters	reads only
+has	job_clusters	tool
+has	job_results	.anomalies_only
+has	job_results	.anomalies_only: boolean
+has	job_results	.descending
+has	job_results	.descending: boolean
+has	job_results	.filter
+has	job_results	.filter: string
+has	job_results	.id
+has	job_results	.id: integer
+has	job_results	.limit
+has	job_results	.limit: integer
+has	job_results	.matched_only
+has	job_results	.matched_only: boolean
+has	job_results	.offset
+has	job_results	.offset: integer
+has	job_results	.outcomes
+has	job_results	.outcomes: array
+has	job_results	.outcomes[] = "failed"
+has	job_results	.outcomes[] = "not_sent"
+has	job_results	.outcomes[] = "refused"
+has	job_results	.outcomes[] = "tested"
+has	job_results	.outcomes[] = "throttled"
+has	job_results	.outcomes[] = "unreachable"
+has	job_results	.outcomes[]: string
+has	job_results	.sort
+has	job_results	.sort = "length"
+has	job_results	.sort = "lines"
+has	job_results	.sort = "seq"
+has	job_results	.sort = "status"
+has	job_results	.sort = "time"
+has	job_results	.sort = "words"
+has	job_results	.sort: string
+has	job_results	.untested
+has	job_results	.untested: boolean
+has	job_results	input: object
+has	job_results	reads only
+has	job_results	tool
+has	job_status	.id
+has	job_status	.id: integer
+has	job_status	.wait_s
+has	job_status	.wait_s: integer
+has	job_status	input: object
+has	job_status	reads only
+has	job_status	tool
+has	jobs_delete	.all
+has	jobs_delete	.all: boolean
+has	jobs_delete	.ids
+has	jobs_delete	.ids: array
+has	jobs_delete	.ids[]: integer
+has	jobs_delete	input: object
+has	jobs_delete	tool
+has	jobs_list	.before_id
+has	jobs_list	.before_id: integer
+has	jobs_list	.limit
+has	jobs_list	.limit: integer
+has	jobs_list	input: object
+has	jobs_list	reads only
+has	jobs_list	tool
+has	js_analyze	.flow
+has	js_analyze	.flow: integer
+has	js_analyze	.kind
+has	js_analyze	.kind = "inline"
+has	js_analyze	.kind = "map"
+has	js_analyze	.kind = "script"
+has	js_analyze	.kind = "source"
+has	js_analyze	.kind: string
+has	js_analyze	.script
+has	js_analyze	.script: string
+has	js_analyze	.url
+has	js_analyze	.url: string
+has	js_analyze	input: object
+has	js_analyze	reads only
+has	js_analyze	tool
+has	js_asset_get	.flows
+has	js_asset_get	.flows: integer
+has	js_asset_get	.hash
+has	js_asset_get	.hash: string
+has	js_asset_get	input: object
+has	js_asset_get	reads only
+has	js_asset_get	tool
+has	js_assets_list	.contains
+has	js_assets_list	.contains: string
+has	js_assets_list	.host
+has	js_assets_list	.host: string
+has	js_assets_list	.kind
+has	js_assets_list	.kind = "inline"
+has	js_assets_list	.kind = "map"
+has	js_assets_list	.kind = "script"
+has	js_assets_list	.kind = "source"
+has	js_assets_list	.kind: string
+has	js_assets_list	.limit
+has	js_assets_list	.limit: integer
+has	js_assets_list	.map_state
+has	js_assets_list	.map_state = "captured"
+has	js_assets_list	.map_state = "fetched"
+has	js_assets_list	.map_state = "inline"
+has	js_assets_list	.map_state = "missing"
+has	js_assets_list	.map_state = "none"
+has	js_assets_list	.map_state = "referenced"
+has	js_assets_list	.map_state: string
+has	js_assets_list	.parent
+has	js_assets_list	.parent: string
+has	js_assets_list	input: object
+has	js_assets_list	reads only
+has	js_assets_list	tool
+has	js_beautify	.flow
+has	js_beautify	.flow: integer
+has	js_beautify	.from_line
+has	js_beautify	.from_line: integer
+has	js_beautify	.lines
+has	js_beautify	.lines: integer
+has	js_beautify	.original
+has	js_beautify	.original: boolean
+has	js_beautify	.script
+has	js_beautify	.script: string
+has	js_beautify	input: object
+has	js_beautify	reads only
+has	js_beautify	tool
+has	js_chunk_fetch_start	.assets
+has	js_chunk_fetch_start	.assets: array
+has	js_chunk_fetch_start	.assets[]: string
+has	js_chunk_fetch_start	.dry_run
+has	js_chunk_fetch_start	.dry_run: boolean
+has	js_chunk_fetch_start	.follow
+has	js_chunk_fetch_start	.follow: boolean
+has	js_chunk_fetch_start	.host
+has	js_chunk_fetch_start	.host: string
+has	js_chunk_fetch_start	.max_duration_s
+has	js_chunk_fetch_start	.max_duration_s: number
+has	js_chunk_fetch_start	.max_requests
+has	js_chunk_fetch_start	.max_requests: integer
+has	js_chunk_fetch_start	.rate_per_s
+has	js_chunk_fetch_start	.rate_per_s: number
+has	js_chunk_fetch_start	.retry
+has	js_chunk_fetch_start	.retry: boolean
+has	js_chunk_fetch_start	.session_profile
+has	js_chunk_fetch_start	.session_profile: string
+has	js_chunk_fetch_start	.timeout_ms
+has	js_chunk_fetch_start	.timeout_ms: integer
+has	js_chunk_fetch_start	.wait_s
+has	js_chunk_fetch_start	.wait_s: integer
+has	js_chunk_fetch_start	input: object
+has	js_chunk_fetch_start	tool
+has	js_items_list	.after
+has	js_items_list	.after: integer
+has	js_items_list	.asset
+has	js_items_list	.asset: string
+has	js_items_list	.contains
+has	js_items_list	.contains: string
+has	js_items_list	.host
+has	js_items_list	.host: string
+has	js_items_list	.kind
+has	js_items_list	.kind = "chunk"
+has	js_items_list	.kind = "endpoint"
+has	js_items_list	.kind = "graphql"
+has	js_items_list	.kind = "host"
+has	js_items_list	.kind = "param"
+has	js_items_list	.kind = "secret"
+has	js_items_list	.kind = "sourcemap"
+has	js_items_list	.kind = "weakness"
+has	js_items_list	.kind: string
+has	js_items_list	.limit
+has	js_items_list	.limit: integer
+has	js_items_list	input: object
+has	js_items_list	reads only
+has	js_items_list	tool
+has	js_map_fetch_start	.assets
+has	js_map_fetch_start	.assets: array
+has	js_map_fetch_start	.assets[]: string
+has	js_map_fetch_start	.dry_run
+has	js_map_fetch_start	.dry_run: boolean
+has	js_map_fetch_start	.guess
+has	js_map_fetch_start	.guess: boolean
+has	js_map_fetch_start	.host
+has	js_map_fetch_start	.host: string
+has	js_map_fetch_start	.max_duration_s
+has	js_map_fetch_start	.max_duration_s: number
+has	js_map_fetch_start	.max_requests
+has	js_map_fetch_start	.max_requests: integer
+has	js_map_fetch_start	.rate_per_s
+has	js_map_fetch_start	.rate_per_s: number
+has	js_map_fetch_start	.session_profile
+has	js_map_fetch_start	.session_profile: string
+has	js_map_fetch_start	.timeout_ms
+has	js_map_fetch_start	.timeout_ms: integer
+has	js_map_fetch_start	.wait_s
+has	js_map_fetch_start	.wait_s: integer
+has	js_map_fetch_start	input: object
+has	js_map_fetch_start	tool
+has	js_unpack	.contains
+has	js_unpack	.contains: string
+has	js_unpack	.flow
+has	js_unpack	.flow: integer
+has	js_unpack	.from_line
+has	js_unpack	.from_line: integer
+has	js_unpack	.lines
+has	js_unpack	.lines: integer
+has	js_unpack	.module
+has	js_unpack	.module: string
+has	js_unpack	.original
+has	js_unpack	.original: boolean
+has	js_unpack	.script
+has	js_unpack	.script: string
+has	js_unpack	.skip
+has	js_unpack	.skip: integer
+has	js_unpack	input: object
+has	js_unpack	reads only
+has	js_unpack	tool
+has	logger_sends	.before
+has	logger_sends	.before: integer
+has	logger_sends	.host
+has	logger_sends	.host: string
+has	logger_sends	.kinds
+has	logger_sends	.kinds: array
+has	logger_sends	.kinds[]: string
+has	logger_sends	.origin
+has	logger_sends	.origin: string
+has	logger_sends	.since_ms
+has	logger_sends	.since_ms: integer
+has	logger_sends	.until_ms
+has	logger_sends	.until_ms: integer
+has	logger_sends	input: object
+has	logger_sends	reads only
+has	logger_sends	tool
+has	logger_table	.after
+has	logger_table	.after: integer
+has	logger_table	.columns
+has	logger_table	.columns: array
+has	logger_table	.columns[].group
+has	logger_table	.columns[].group: integer
+has	logger_table	.columns[].part
+has	logger_table	.columns[].part = "request"
+has	logger_table	.columns[].part = "request.body"
+has	logger_table	.columns[].part = "request.head"
+has	logger_table	.columns[].part = "response"
+has	logger_table	.columns[].part = "response.body"
+has	logger_table	.columns[].part = "response.head"
+has	logger_table	.columns[].part: string
+has	logger_table	.columns[].regex
+has	logger_table	.columns[].regex: string
+has	logger_table	.columns[].title
+has	logger_table	.columns[].title: string
+has	logger_table	.columns[]: object
+has	logger_table	.columns[]: string
+has	logger_table	.limit
+has	logger_table	.limit: integer
+has	logger_table	.oldest_first
+has	logger_table	.oldest_first: boolean
+has	logger_table	.query
+has	logger_table	.query: string
+has	logger_table	.view
+has	logger_table	.view: string
+has	logger_table	input: object
+has	logger_table	reads only
+has	logger_table	tool
+has	logger_timeline	.component
+has	logger_timeline	.component: string
+has	logger_timeline	.cursor
+has	logger_timeline	.cursor: string
+has	logger_timeline	.endpoint
+has	logger_timeline	.endpoint: string
+has	logger_timeline	.identity
+has	logger_timeline	.identity: string
+has	logger_timeline	.job_id
+has	logger_timeline	.job_id: integer
+has	logger_timeline	.kinds
+has	logger_timeline	.kinds: array
+has	logger_timeline	.kinds[] = "action"
+has	logger_timeline	.kinds[] = "callback"
+has	logger_timeline	.kinds[] = "finding"
+has	logger_timeline	.kinds[] = "job"
+has	logger_timeline	.kinds[] = "request"
+has	logger_timeline	.kinds[]: string
+has	logger_timeline	.limit
+has	logger_timeline	.limit: integer
+has	logger_timeline	.newer
+has	logger_timeline	.newer: boolean
+has	logger_timeline	.origin
+has	logger_timeline	.origin: string
+has	logger_timeline	.result
+has	logger_timeline	.result: string
+has	logger_timeline	.since_ms
+has	logger_timeline	.since_ms: integer
+has	logger_timeline	.test
+has	logger_timeline	.test: string
+has	logger_timeline	.until_ms
+has	logger_timeline	.until_ms: integer
+has	logger_timeline	input: object
+has	logger_timeline	reads only
+has	logger_timeline	tool
+has	logger_trace	.finding_id
+has	logger_trace	.finding_id: integer
+has	logger_trace	.flow_id
+has	logger_trace	.flow_id: integer
+has	logger_trace	input: object
+has	logger_trace	reads only
+has	logger_trace	tool
+has	logger_views_list	input: object
+has	logger_views_list	reads only
+has	logger_views_list	tool
+has	marketplace_get	.id
+has	marketplace_get	.id: string
+has	marketplace_get	.registry
+has	marketplace_get	.registry: string
+has	marketplace_get	input: object
+has	marketplace_get	reads only
+has	marketplace_get	tool
+has	marketplace_search	.category
+has	marketplace_search	.category: string
+has	marketplace_search	.installed
+has	marketplace_search	.installed: boolean
+has	marketplace_search	.limit
+has	marketplace_search	.limit: integer
+has	marketplace_search	.offset
+has	marketplace_search	.offset: integer
+has	marketplace_search	.query
+has	marketplace_search	.query: string
+has	marketplace_search	.registry
+has	marketplace_search	.registry: string
+has	marketplace_search	input: object
+has	marketplace_search	reads only
+has	marketplace_search	tool
+has	message_panes_list	input: object
+has	message_panes_list	reads only
+has	message_panes_list	tool
+has	message_panes_run	.flow
+has	message_panes_run	.flow: integer
+has	message_panes_run	.include_empty
+has	message_panes_run	.include_empty: boolean
+has	message_panes_run	.location
+has	message_panes_run	.location = "fuzzer"
+has	message_panes_run	.location = "history"
+has	message_panes_run	.location = "intercept"
+has	message_panes_run	.location = "replay"
+has	message_panes_run	.location = "sitemap"
+has	message_panes_run	.location: string
+has	message_panes_run	.only
+has	message_panes_run	.only: array
+has	message_panes_run	.only[]: string
+has	message_panes_run	input: object
+has	message_panes_run	reads only
+has	message_panes_run	tool
+has	mine_start	.api
+has	mine_start	.api.api
+has	mine_start	.api.api: integer
+has	mine_start	.api.include_unsafe
+has	mine_start	.api.include_unsafe: boolean
+has	mine_start	.api.operations
+has	mine_start	.api.operations: array
+has	mine_start	.api.operations[]: string
+has	mine_start	.api.path
+has	mine_start	.api.path: string
+has	mine_start	.api.tags
+has	mine_start	.api.tags: array
+has	mine_start	.api.tags[]: string
+has	mine_start	.api: object
+has	mine_start	.builtin
+has	mine_start	.builtin: boolean
+has	mine_start	.cache
+has	mine_start	.cache: boolean
+has	mine_start	.cookies
+has	mine_start	.cookies: array
+has	mine_start	.cookies[]: string
+has	mine_start	.dry_run
+has	mine_start	.dry_run: boolean
+has	mine_start	.from_flows
+has	mine_start	.from_flows: array
+has	mine_start	.from_flows[]: integer
+has	mine_start	.headers
+has	mine_start	.headers: array
+has	mine_start	.headers[]: string
+has	mine_start	.learned
+has	mine_start	.learned: boolean
+has	mine_start	.locations
+has	mine_start	.locations: array
+has	mine_start	.locations[] = "cookie"
+has	mine_start	.locations[] = "form"
+has	mine_start	.locations[] = "header"
+has	mine_start	.locations[] = "json"
+has	mine_start	.locations[] = "query"
+has	mine_start	.locations[]: string
+has	mine_start	.max_duration_s
+has	mine_start	.max_duration_s: number
+has	mine_start	.max_requests
+has	mine_start	.max_requests: integer
+has	mine_start	.params
+has	mine_start	.params: array
+has	mine_start	.params[]: string
+has	mine_start	.per_endpoint
+has	mine_start	.per_endpoint: integer
+has	mine_start	.pool
+has	mine_start	.pool: string
+has	mine_start	.rate_per_s
+has	mine_start	.rate_per_s: number
+has	mine_start	.raw
+has	mine_start	.raw.encoding
+has	mine_start	.raw.encoding = "escaped"
+has	mine_start	.raw.encoding = "utf8"
+has	mine_start	.raw.encoding: string
+has	mine_start	.raw.http_version
+has	mine_start	.raw.http_version = "1.0"
+has	mine_start	.raw.http_version = "1.1"
+has	mine_start	.raw.http_version = "2"
+has	mine_start	.raw.http_version: string
+has	mine_start	.raw.request
+has	mine_start	.raw.request: string
+has	mine_start	.raw.url
+has	mine_start	.raw.url: string
+has	mine_start	.raw: object
+has	mine_start	.seclists
+has	mine_start	.seclists = "large"
+has	mine_start	.seclists = "medium"
+has	mine_start	.seclists = "small"
+has	mine_start	.seclists: string
+has	mine_start	.session_profile
+has	mine_start	.session_profile: string
+has	mine_start	.subtree
+has	mine_start	.subtree.host
+has	mine_start	.subtree.host: string
+has	mine_start	.subtree.path
+has	mine_start	.subtree.path: string
+has	mine_start	.subtree: object
+has	mine_start	.values
+has	mine_start	.values: array
+has	mine_start	.values[]: string
+has	mine_start	.verification
+has	mine_start	.verification = "off"
+has	mine_start	.verification = "standard"
+has	mine_start	.verification = "thorough"
+has	mine_start	.verification: string
+has	mine_start	.wait_s
+has	mine_start	.wait_s: integer
+has	mine_start	input: object
+has	mine_start	tool
+has	miner_auto_show	.limit
+has	miner_auto_show	.limit: integer
+has	miner_auto_show	.state
+has	miner_auto_show	.state = "cancelled"
+has	miner_auto_show	.state = "done"
+has	miner_auto_show	.state = "failed"
+has	miner_auto_show	.state = "interrupted"
+has	miner_auto_show	.state = "queued"
+has	miner_auto_show	.state = "running"
+has	miner_auto_show	.state: string
+has	miner_auto_show	input: object
+has	miner_auto_show	reads only
+has	miner_auto_show	tool
+has	miner_inputs_list	.host
+has	miner_inputs_list	.host: string
+has	miner_inputs_list	.job_id
+has	miner_inputs_list	.job_id: integer
+has	miner_inputs_list	.limit
+has	miner_inputs_list	.limit: integer
+has	miner_inputs_list	.location
+has	miner_inputs_list	.location = "cookie"
+has	miner_inputs_list	.location = "form"
+has	miner_inputs_list	.location = "header"
+has	miner_inputs_list	.location = "json"
+has	miner_inputs_list	.location = "query"
+has	miner_inputs_list	.location: string
+has	miner_inputs_list	.path
+has	miner_inputs_list	.path: string
+has	miner_inputs_list	input: object
+has	miner_inputs_list	reads only
+has	miner_inputs_list	tool
+has	miner_words_list	.hosts
+has	miner_words_list	.hosts: array
+has	miner_words_list	.hosts[]: string
+has	miner_words_list	.kind
+has	miner_words_list	.kind = "cookie"
+has	miner_words_list	.kind = "header"
+has	miner_words_list	.kind = "param"
+has	miner_words_list	.kind: string
+has	miner_words_list	.limit
+has	miner_words_list	.limit: integer
+has	miner_words_list	input: object
+has	miner_words_list	reads only
+has	miner_words_list	tool
+has	module_set	.enabled
+has	module_set	.enabled: boolean
+has	module_set	.id
+has	module_set	.id: string
+has	module_set	.wait_s
+has	module_set	.wait_s: integer
+has	module_set	input: object
+has	module_set	tool
+has	modules_list	input: object
+has	modules_list	reads only
+has	modules_list	tool
+has	network_settings	input: object
+has	network_settings	reads only
+has	network_settings	tool
+has	note_add	.folder
+has	note_add	.folder: string
+has	note_add	.id
+has	note_add	.id: integer
+has	note_add	.text
+has	note_add	.text: string
+has	note_add	.title
+has	note_add	.title: string
+has	note_add	input: object
+has	note_add	tool
+has	note_delete	.id
+has	note_delete	.id: integer
+has	note_delete	.wait_s
+has	note_delete	.wait_s: integer
+has	note_delete	input: object
+has	note_delete	tool
+has	note_edit	.folder
+has	note_edit	.folder: string
+has	note_edit	.id
+has	note_edit	.id: integer
+has	note_edit	.revision
+has	note_edit	.revision: integer
+has	note_edit	.text
+has	note_edit	.text: string
+has	note_edit	.title
+has	note_edit	.title: string
+has	note_edit	.wait_s
+has	note_edit	.wait_s: integer
+has	note_edit	input: object
+has	note_edit	tool
+has	note_get	.id
+has	note_get	.id: integer
+has	note_get	.max_bytes
+has	note_get	.max_bytes: integer
+has	note_get	.offset
+has	note_get	.offset: integer
+has	note_get	input: object
+has	note_get	reads only
+has	note_get	tool
+has	note_picture_get	.id
+has	note_picture_get	.id: integer
+has	note_picture_get	input: object
+has	note_picture_get	reads only
+has	note_picture_get	tool
+has	notes_list	.folder
+has	notes_list	.folder: string
+has	notes_list	.on
+has	notes_list	.on: string
+has	notes_list	.text
+has	notes_list	.text: string
+has	notes_list	input: object
+has	notes_list	reads only
+has	notes_list	tool
+has	oast_interactions	.after_id
+has	oast_interactions	.after_id: integer
+has	oast_interactions	.finding_id
+has	oast_interactions	.finding_id: integer
+has	oast_interactions	.full
+has	oast_interactions	.full: boolean
+has	oast_interactions	.job_id
+has	oast_interactions	.job_id: integer
+has	oast_interactions	.kind
+has	oast_interactions	.kind: string
+has	oast_interactions	.limit
+has	oast_interactions	.limit: integer
+has	oast_interactions	.payload_id
+has	oast_interactions	.payload_id: string
+has	oast_interactions	input: object
+has	oast_interactions	reads only
+has	oast_interactions	tool
+has	oast_new_payload	.finding_id
+has	oast_new_payload	.finding_id: integer
+has	oast_new_payload	.flow_id
+has	oast_new_payload	.flow_id: integer
+has	oast_new_payload	.job_id
+has	oast_new_payload	.job_id: integer
+has	oast_new_payload	.label
+has	oast_new_payload	.label: string
+has	oast_new_payload	.note
+has	oast_new_payload	.note: string
+has	oast_new_payload	input: object
+has	oast_new_payload	tool
+has	oast_payloads	.finding_id
+has	oast_payloads	.finding_id: integer
+has	oast_payloads	.flow_id
+has	oast_payloads	.flow_id: integer
+has	oast_payloads	.hit
+has	oast_payloads	.hit: boolean
+has	oast_payloads	.job_id
+has	oast_payloads	.job_id: integer
+has	oast_payloads	.limit
+has	oast_payloads	.limit: integer
+has	oast_payloads	.source
+has	oast_payloads	.source = "active"
+has	oast_payloads	.source = "manual"
+has	oast_payloads	.source: string
+has	oast_payloads	input: object
+has	oast_payloads	reads only
+has	oast_payloads	tool
+has	oauth_redirect_start	.attacker_host
+has	oauth_redirect_start	.attacker_host: string
+has	oauth_redirect_start	.authorize_url
+has	oauth_redirect_start	.authorize_url: string
+has	oauth_redirect_start	.dry_run
+has	oauth_redirect_start	.dry_run: boolean
+has	oauth_redirect_start	.max_duration_s
+has	oauth_redirect_start	.max_duration_s: number
+has	oauth_redirect_start	.max_requests
+has	oauth_redirect_start	.max_requests: integer
+has	oauth_redirect_start	.rate_per_s
+has	oauth_redirect_start	.rate_per_s: number
+has	oauth_redirect_start	.redirect_uri
+has	oauth_redirect_start	.redirect_uri: string
+has	oauth_redirect_start	.session_profile
+has	oauth_redirect_start	.session_profile: string
+has	oauth_redirect_start	.timeout_ms
+has	oauth_redirect_start	.timeout_ms: integer
+has	oauth_redirect_start	.wait_s
+has	oauth_redirect_start	.wait_s: integer
+has	oauth_redirect_start	input: object
+has	oauth_redirect_start	tool
+has	organizer_collection	.description
+has	organizer_collection	.description: string
+has	organizer_collection	.items
+has	organizer_collection	.items: array
+has	organizer_collection	.items[]: integer
+has	organizer_collection	.name
+has	organizer_collection	.name: string
+has	organizer_collection	.new_name
+has	organizer_collection	.new_name: string
+has	organizer_collection	.op
+has	organizer_collection	.op = "add"
+has	organizer_collection	.op = "create"
+has	organizer_collection	.op = "remove"
+has	organizer_collection	.op = "update"
+has	organizer_collection	.op: string
+has	organizer_collection	input: object
+has	organizer_collection	tool
+has	organizer_compare	.detail
+has	organizer_compare	.detail: boolean
+has	organizer_compare	.items
+has	organizer_compare	.items: array
+has	organizer_compare	.items[]: integer
+has	organizer_compare	.strict
+has	organizer_compare	.strict: boolean
+has	organizer_compare	input: object
+has	organizer_compare	reads only
+has	organizer_compare	tool
+has	organizer_delete	.collection
+has	organizer_delete	.collection: string
+has	organizer_delete	.id
+has	organizer_delete	.id: integer
+has	organizer_delete	.wait_s
+has	organizer_delete	.wait_s: integer
+has	organizer_delete	input: object
+has	organizer_delete	tool
+has	organizer_export	.collection
+has	organizer_export	.collection: string
+has	organizer_export	.endpoint
+has	organizer_export	.endpoint: string
+has	organizer_export	.finding_id
+has	organizer_export	.finding_id: integer
+has	organizer_export	.format
+has	organizer_export	.format = "json"
+has	organizer_export	.format = "markdown"
+has	organizer_export	.format: string
+has	organizer_export	.identity
+has	organizer_export	.identity: string
+has	organizer_export	.include_credentials
+has	organizer_export	.include_credentials: boolean
+has	organizer_export	.kind
+has	organizer_export	.kind = "finding"
+has	organizer_export	.kind = "flow"
+has	organizer_export	.kind = "result"
+has	organizer_export	.kind: string
+has	organizer_export	.limit
+has	organizer_export	.limit: integer
+has	organizer_export	.max_body
+has	organizer_export	.max_body: integer
+has	organizer_export	.no_exchanges
+has	organizer_export	.no_exchanges: boolean
+has	organizer_export	.offset
+has	organizer_export	.offset: integer
+has	organizer_export	.status
+has	organizer_export	.status = "done"
+has	organizer_export	.status = "ignored"
+has	organizer_export	.status = "in_progress"
+has	organizer_export	.status = "new"
+has	organizer_export	.status = "postponed"
+has	organizer_export	.status: string
+has	organizer_export	.tag
+has	organizer_export	.tag: string
+has	organizer_export	.text
+has	organizer_export	.text: string
+has	organizer_export	.vulnerability
+has	organizer_export	.vulnerability: string
+has	organizer_export	input: object
+has	organizer_export	reads only
+has	organizer_export	tool
+has	organizer_get	.id
+has	organizer_get	.id: integer
+has	organizer_get	input: object
+has	organizer_get	reads only
+has	organizer_get	tool
+has	organizer_list	.collection
+has	organizer_list	.collection: string
+has	organizer_list	.endpoint
+has	organizer_list	.endpoint: string
+has	organizer_list	.finding_id
+has	organizer_list	.finding_id: integer
+has	organizer_list	.identity
+has	organizer_list	.identity: string
+has	organizer_list	.kind
+has	organizer_list	.kind = "finding"
+has	organizer_list	.kind = "flow"
+has	organizer_list	.kind = "result"
+has	organizer_list	.kind: string
+has	organizer_list	.limit
+has	organizer_list	.limit: integer
+has	organizer_list	.offset
+has	organizer_list	.offset: integer
+has	organizer_list	.status
+has	organizer_list	.status = "done"
+has	organizer_list	.status = "ignored"
+has	organizer_list	.status = "in_progress"
+has	organizer_list	.status = "new"
+has	organizer_list	.status = "postponed"
+has	organizer_list	.status: string
+has	organizer_list	.tag
+has	organizer_list	.tag: string
+has	organizer_list	.text
+has	organizer_list	.text: string
+has	organizer_list	.vulnerability
+has	organizer_list	.vulnerability: string
+has	organizer_list	input: object
+has	organizer_list	reads only
+has	organizer_list	tool
+has	organizer_overview	input: object
+has	organizer_overview	reads only
+has	organizer_overview	tool
+has	organizer_save	.collections
+has	organizer_save	.collections: array
+has	organizer_save	.collections[]: string
+has	organizer_save	.finding_id
+has	organizer_save	.finding_id: integer
+has	organizer_save	.flow_id
+has	organizer_save	.flow_id: integer
+has	organizer_save	.highlight
+has	organizer_save	.highlight = "blue"
+has	organizer_save	.highlight = "cyan"
+has	organizer_save	.highlight = "gray"
+has	organizer_save	.highlight = "green"
+has	organizer_save	.highlight = "magenta"
+has	organizer_save	.highlight = "none"
+has	organizer_save	.highlight = "orange"
+has	organizer_save	.highlight = "pink"
+has	organizer_save	.highlight = "red"
+has	organizer_save	.highlight = "yellow"
+has	organizer_save	.highlight: string
+has	organizer_save	.job_id
+has	organizer_save	.job_id: integer
+has	organizer_save	.job_seq
+has	organizer_save	.job_seq: integer
+has	organizer_save	.links
+has	organizer_save	.links: array
+has	organizer_save	.links[].kind
+has	organizer_save	.links[].kind = "endpoint"
+has	organizer_save	.links[].kind = "finding"
+has	organizer_save	.links[].kind = "identity"
+has	organizer_save	.links[].kind = "vulnerability"
+has	organizer_save	.links[].kind: string
+has	organizer_save	.links[].value
+has	organizer_save	.links[].value: string
+has	organizer_save	.links[]: object
+has	organizer_save	.note
+has	organizer_save	.note: string
+has	organizer_save	.status
+has	organizer_save	.status = "done"
+has	organizer_save	.status = "ignored"
+has	organizer_save	.status = "in_progress"
+has	organizer_save	.status = "new"
+has	organizer_save	.status = "postponed"
+has	organizer_save	.status: string
+has	organizer_save	.tags
+has	organizer_save	.tags: array
+has	organizer_save	.tags[]: string
+has	organizer_save	.title
+has	organizer_save	.title: string
+has	organizer_save	input: object
+has	organizer_save	tool
+has	organizer_update	.add_collections
+has	organizer_update	.add_collections: array
+has	organizer_update	.add_collections[]: string
+has	organizer_update	.add_links
+has	organizer_update	.add_links: array
+has	organizer_update	.add_links[].kind
+has	organizer_update	.add_links[].kind = "endpoint"
+has	organizer_update	.add_links[].kind = "finding"
+has	organizer_update	.add_links[].kind = "identity"
+has	organizer_update	.add_links[].kind = "vulnerability"
+has	organizer_update	.add_links[].kind: string
+has	organizer_update	.add_links[].value
+has	organizer_update	.add_links[].value: string
+has	organizer_update	.add_links[]: object
+has	organizer_update	.add_tags
+has	organizer_update	.add_tags: array
+has	organizer_update	.add_tags[]: string
+has	organizer_update	.highlight
+has	organizer_update	.highlight = "blue"
+has	organizer_update	.highlight = "cyan"
+has	organizer_update	.highlight = "gray"
+has	organizer_update	.highlight = "green"
+has	organizer_update	.highlight = "magenta"
+has	organizer_update	.highlight = "none"
+has	organizer_update	.highlight = "orange"
+has	organizer_update	.highlight = "pink"
+has	organizer_update	.highlight = "red"
+has	organizer_update	.highlight = "yellow"
+has	organizer_update	.highlight: string
+has	organizer_update	.id
+has	organizer_update	.id: integer
+has	organizer_update	.note
+has	organizer_update	.note: string
+has	organizer_update	.remove_collections
+has	organizer_update	.remove_collections: array
+has	organizer_update	.remove_collections[]: string
+has	organizer_update	.remove_links
+has	organizer_update	.remove_links: array
+has	organizer_update	.remove_links[].kind
+has	organizer_update	.remove_links[].kind = "endpoint"
+has	organizer_update	.remove_links[].kind = "finding"
+has	organizer_update	.remove_links[].kind = "identity"
+has	organizer_update	.remove_links[].kind = "vulnerability"
+has	organizer_update	.remove_links[].kind: string
+has	organizer_update	.remove_links[].value
+has	organizer_update	.remove_links[].value: string
+has	organizer_update	.remove_links[]: object
+has	organizer_update	.remove_tags
+has	organizer_update	.remove_tags: array
+has	organizer_update	.remove_tags[]: string
+has	organizer_update	.status
+has	organizer_update	.status = "done"
+has	organizer_update	.status = "ignored"
+has	organizer_update	.status = "in_progress"
+has	organizer_update	.status = "new"
+has	organizer_update	.status = "postponed"
+has	organizer_update	.status: string
+has	organizer_update	.title
+has	organizer_update	.title: string
+has	organizer_update	input: object
+has	organizer_update	tool
+has	payloads_list	input: object
+has	payloads_list	reads only
+has	payloads_list	tool
+has	payloads_show	.id
+has	payloads_show	.id: string
+has	payloads_show	.limit
+has	payloads_show	.limit: integer
+has	payloads_show	input: object
+has	payloads_show	reads only
+has	payloads_show	tool
+has	people_open_list	input: object
+has	people_open_list	reads only
+has	people_open_list	tool
+has	pipes_list	input: object
+has	pipes_list	reads only
+has	pipes_list	tool
+has	playbook_start	.api
+has	playbook_start	.api: integer
+has	playbook_start	.cache
+has	playbook_start	.cache: boolean
+has	playbook_start	.dry_run
+has	playbook_start	.dry_run: boolean
+has	playbook_start	.identities
+has	playbook_start	.identities: array
+has	playbook_start	.identities[]: string
+has	playbook_start	.intrusive
+has	playbook_start	.intrusive: boolean
+has	playbook_start	.name
+has	playbook_start	.name: string
+has	playbook_start	.no_report
+has	playbook_start	.no_report: boolean
+has	playbook_start	.report_format
+has	playbook_start	.report_format = "html"
+has	playbook_start	.report_format = "json"
+has	playbook_start	.report_format = "md"
+has	playbook_start	.report_format = "sarif"
+has	playbook_start	.report_format: string
+has	playbook_start	.seeds
+has	playbook_start	.seeds: array
+has	playbook_start	.seeds[]: string
+has	playbook_start	.session_profile
+has	playbook_start	.session_profile: string
+has	playbook_start	.steps
+has	playbook_start	.steps: array
+has	playbook_start	.steps[] = "active"
+has	playbook_start	.steps[] = "api-authz"
+has	playbook_start	.steps[] = "api-rematch"
+has	playbook_start	.steps[] = "api-undocumented"
+has	playbook_start	.steps[] = "crawl"
+has	playbook_start	.steps[] = "crawl-roles"
+has	playbook_start	.steps[] = "discover"
+has	playbook_start	.steps[] = "host-header"
+has	playbook_start	.steps[] = "infer"
+has	playbook_start	.steps[] = "js-maps"
+has	playbook_start	.steps[] = "mine"
+has	playbook_start	.steps[] = "smuggle"
+has	playbook_start	.steps[]: string
+has	playbook_start	.template
+has	playbook_start	.template: string
+has	playbook_start	.wait_s
+has	playbook_start	.wait_s: integer
+has	playbook_start	input: object
+has	playbook_start	tool
+has	playbooks_list	input: object
+has	playbooks_list	reads only
+has	playbooks_list	tool
+has	project_defaults_show	input: object
+has	project_defaults_show	reads only
+has	project_defaults_show	tool
+has	project_search	.case_sensitive
+has	project_search	.case_sensitive: boolean
+has	project_search	.cursor
+has	project_search	.cursor: object
+has	project_search	.filter
+has	project_search	.filter: string
+has	project_search	.group
+has	project_search	.group: boolean
+has	project_search	.host
+has	project_search	.host: string
+has	project_search	.in_scope
+has	project_search	.in_scope: boolean
+has	project_search	.invert
+has	project_search	.invert: boolean
+has	project_search	.kinds
+has	project_search	.kinds: array
+has	project_search	.kinds[] = "code_comment"
+has	project_search	.kinds[] = "comment"
+has	project_search	.kinds[] = "component"
+has	project_search	.kinds[] = "cookie"
+has	project_search	.kinds[] = "finding"
+has	project_search	.kinds[] = "header"
+has	project_search	.kinds[] = "job"
+has	project_search	.kinds[] = "js"
+has	project_search	.kinds[] = "lead"
+has	project_search	.kinds[] = "link"
+has	project_search	.kinds[] = "note"
+has	project_search	.kinds[] = "organizer"
+has	project_search	.kinds[] = "parameter"
+has	project_search	.kinds[] = "replay"
+has	project_search	.kinds[] = "request"
+has	project_search	.kinds[] = "response"
+has	project_search	.kinds[] = "script"
+has	project_search	.kinds[] = "secret"
+has	project_search	.kinds[] = "url"
+has	project_search	.kinds[] = "websocket"
+has	project_search	.kinds[] = "workflow"
+has	project_search	.kinds[]: string
+has	project_search	.mode
+has	project_search	.mode = "hex"
+has	project_search	.mode = "regex"
+has	project_search	.mode = "text"
+has	project_search	.mode = "url"
+has	project_search	.mode: string
+has	project_search	.per_kind
+has	project_search	.per_kind: integer
+has	project_search	.since
+has	project_search	.since: object
+has	project_search	.text
+has	project_search	.text: string
+has	project_search	input: object
+has	project_search	reads only
+has	project_search	tool
+has	proxy_connection_show	input: object
+has	proxy_connection_show	reads only
+has	proxy_connection_show	tool
+has	proxy_listeners_list	input: object
+has	proxy_listeners_list	reads only
+has	proxy_listeners_list	tool
+has	proxy_logging_show	input: object
+has	proxy_logging_show	reads only
+has	proxy_logging_show	tool
+has	proxy_pwnfox_show	input: object
+has	proxy_pwnfox_show	reads only
+has	proxy_pwnfox_show	tool
+has	race_start	.count
+has	race_start	.count: integer
+has	race_start	.dry_run
+has	race_start	.dry_run: boolean
+has	race_start	.encoding
+has	race_start	.encoding = "escaped"
+has	race_start	.encoding = "utf8"
+has	race_start	.encoding: string
+has	race_start	.from_flow
+has	race_start	.from_flow: integer
+has	race_start	.http_version
+has	race_start	.http_version = "1.0"
+has	race_start	.http_version = "1.1"
+has	race_start	.http_version = "2"
+has	race_start	.http_version: string
+has	race_start	.marker
+has	race_start	.marker: string
+has	race_start	.normalize_crlf
+has	race_start	.normalize_crlf: boolean
+has	race_start	.request
+has	race_start	.request: string
+has	race_start	.session
+has	race_start	.session: string
+has	race_start	.session_profile
+has	race_start	.session_profile: string
+has	race_start	.timeout_s
+has	race_start	.timeout_s: number
+has	race_start	.transform
+has	race_start	.transform: boolean
+has	race_start	.update_content_length
+has	race_start	.update_content_length: boolean
+has	race_start	.url
+has	race_start	.url: string
+has	race_start	.variants
+has	race_start	.variants.brute_force
+has	race_start	.variants.brute_force.charset
+has	race_start	.variants.brute_force.charset: string
+has	race_start	.variants.brute_force.max_len
+has	race_start	.variants.brute_force.max_len: integer
+has	race_start	.variants.brute_force.min_len
+has	race_start	.variants.brute_force.min_len: integer
+has	race_start	.variants.brute_force: object
+has	race_start	.variants.copy_point
+has	race_start	.variants.copy_point: integer
+has	race_start	.variants.dates
+has	race_start	.variants.dates.format
+has	race_start	.variants.dates.format: string
+has	race_start	.variants.dates.from
+has	race_start	.variants.dates.from: string
+has	race_start	.variants.dates.step
+has	race_start	.variants.dates.step: integer
+has	race_start	.variants.dates.to
+has	race_start	.variants.dates.to: string
+has	race_start	.variants.dates.unit
+has	race_start	.variants.dates.unit = "day"
+has	race_start	.variants.dates.unit = "month"
+has	race_start	.variants.dates.unit = "week"
+has	race_start	.variants.dates.unit = "year"
+has	race_start	.variants.dates.unit: string
+has	race_start	.variants.dates: object
+has	race_start	.variants.items
+has	race_start	.variants.items: array
+has	race_start	.variants.items[]: string
+has	race_start	.variants.library
+has	race_start	.variants.library.group
+has	race_start	.variants.library.group: string
+has	race_start	.variants.library.params
+has	race_start	.variants.library.params: string
+has	race_start	.variants.library: object
+has	race_start	.variants.null
+has	race_start	.variants.null.count
+has	race_start	.variants.null.count: integer
+has	race_start	.variants.null.value
+has	race_start	.variants.null.value: string
+has	race_start	.variants.null: object
+has	race_start	.variants.numbers
+has	race_start	.variants.numbers.from
+has	race_start	.variants.numbers.from: integer
+has	race_start	.variants.numbers.hex
+has	race_start	.variants.numbers.hex: boolean
+has	race_start	.variants.numbers.step
+has	race_start	.variants.numbers.step: integer
+has	race_start	.variants.numbers.to
+has	race_start	.variants.numbers.to: integer
+has	race_start	.variants.numbers.width
+has	race_start	.variants.numbers.width: integer
+has	race_start	.variants.numbers: object
+has	race_start	.variants.processors
+has	race_start	.variants.processors: array
+has	race_start	.variants.processors[]: string
+has	race_start	.variants.variants
+has	race_start	.variants.variants.base
+has	race_start	.variants.variants.base: array
+has	race_start	.variants.variants.base[]: string
+has	race_start	.variants.variants.bits
+has	race_start	.variants.variants.bits: array
+has	race_start	.variants.variants.bits[]: integer
+has	race_start	.variants.variants.case_modes
+has	race_start	.variants.variants.case_modes: array
+has	race_start	.variants.variants.case_modes[] = "as_is"
+has	race_start	.variants.variants.case_modes[] = "capitalize"
+has	race_start	.variants.variants.case_modes[] = "first_lower"
+has	race_start	.variants.variants.case_modes[] = "first_upper"
+has	race_start	.variants.variants.case_modes[] = "lower"
+has	race_start	.variants.variants.case_modes[] = "swap"
+has	race_start	.variants.variants.case_modes[] = "title"
+has	race_start	.variants.variants.case_modes[] = "upper"
+has	race_start	.variants.variants.case_modes[]: string
+has	race_start	.variants.variants.kind
+has	race_start	.variants.variants.kind = "bit_flip"
+has	race_start	.variants.variants.kind = "case"
+has	race_start	.variants.variants.kind = "char_substitution"
+has	race_start	.variants.variants.kind = "usernames"
+has	race_start	.variants.variants.kind: string
+has	race_start	.variants.variants.substitutions
+has	race_start	.variants.variants.substitutions: object
+has	race_start	.variants.variants: object
+has	race_start	.variants: object
+has	race_start	.wait_done
+has	race_start	.wait_done: boolean
+has	race_start	.wait_s
+has	race_start	.wait_s: integer
+has	race_start	input: object
+has	race_start	tool
+has	replay_create	.collection
+has	replay_create	.collection: string
+has	replay_create	.encoding
+has	replay_create	.encoding = "escaped"
+has	replay_create	.encoding = "utf8"
+has	replay_create	.encoding: string
+has	replay_create	.from_flow
+has	replay_create	.from_flow: integer
+has	replay_create	.http_version
+has	replay_create	.http_version = "HTTP/1.0"
+has	replay_create	.http_version = "HTTP/1.1"
+has	replay_create	.http_version = "HTTP/2"
+has	replay_create	.http_version: string
+has	replay_create	.name
+has	replay_create	.name: string
+has	replay_create	.normalize_crlf
+has	replay_create	.normalize_crlf: boolean
+has	replay_create	.request
+has	replay_create	.request: string
+has	replay_create	.sni
+has	replay_create	.sni: string
+has	replay_create	.text
+has	replay_create	.text: string
+has	replay_create	.url
+has	replay_create	.url: string
+has	replay_create	input: object
+has	replay_create	tool
+has	replay_edit	.collection
+has	replay_edit	.collection: string
+has	replay_edit	.encoding
+has	replay_edit	.encoding = "escaped"
+has	replay_edit	.encoding = "utf8"
+has	replay_edit	.encoding: string
+has	replay_edit	.http_version
+has	replay_edit	.http_version = "HTTP/1.0"
+has	replay_edit	.http_version = "HTTP/1.1"
+has	replay_edit	.http_version = "HTTP/2"
+has	replay_edit	.http_version: string
+has	replay_edit	.name
+has	replay_edit	.name: string
+has	replay_edit	.normalize_crlf
+has	replay_edit	.normalize_crlf: boolean
+has	replay_edit	.note
+has	replay_edit	.note: string
+has	replay_edit	.request
+has	replay_edit	.request: string
+has	replay_edit	.session
+has	replay_edit	.session: string
+has	replay_edit	.sni
+has	replay_edit	.sni: string
+has	replay_edit	.url
+has	replay_edit	.url: string
+has	replay_edit	input: object
+has	replay_edit	tool
+has	replay_get	.max_bytes
+has	replay_get	.max_bytes: integer
+has	replay_get	.offset
+has	replay_get	.offset: integer
+has	replay_get	.session
+has	replay_get	.session: string
+has	replay_get	input: object
+has	replay_get	reads only
+has	replay_get	tool
+has	replay_list	.closed
+has	replay_list	.closed: boolean
+has	replay_list	input: object
+has	replay_list	reads only
+has	replay_list	tool
+has	replay_reopen	.session
+has	replay_reopen	.session: string
+has	replay_reopen	.wait_s
+has	replay_reopen	.wait_s: integer
+has	replay_reopen	input: object
+has	replay_reopen	tool
+has	replay_send	.max_bytes
+has	replay_send	.max_bytes: integer
+has	replay_send	.session
+has	replay_send	.session: string
+has	replay_send	.session_profile
+has	replay_send	.session_profile: string
+has	replay_send	.settings
+has	replay_send	.settings: object
+has	replay_send	.timeout_s
+has	replay_send	.timeout_s: number
+has	replay_send	.transform
+has	replay_send	.transform: boolean
+has	replay_send	.update_content_length
+has	replay_send	.update_content_length: boolean
+has	replay_send	.wait_s
+has	replay_send	.wait_s: integer
+has	replay_send	input: object
+has	replay_send	tool
+has	replay_settings	.defaults
+has	replay_settings	.defaults: boolean
+has	replay_settings	.reset
+has	replay_settings	.reset: boolean
+has	replay_settings	.session
+has	replay_settings	.session: string
+has	replay_settings	.settings
+has	replay_settings	.settings: object
+has	replay_settings	input: object
+has	replay_settings	tool
+has	resource_pools_list	input: object
+has	resource_pools_list	reads only
+has	resource_pools_list	tool
+has	response_mods_show	input: object
+has	response_mods_show	reads only
+has	response_mods_show	tool
+has	retest_start	.allow_unsafe
+has	retest_start	.allow_unsafe: boolean
+has	retest_start	.check_id
+has	retest_start	.check_id: string
+has	retest_start	.dry_run
+has	retest_start	.dry_run: boolean
+has	retest_start	.finding_ids
+has	retest_start	.finding_ids: array
+has	retest_start	.finding_ids[]: integer
+has	retest_start	.host
+has	retest_start	.host: string
+has	retest_start	.job_id
+has	retest_start	.job_id: integer
+has	retest_start	.mark_fixed
+has	retest_start	.mark_fixed: boolean
+has	retest_start	.max_duration_s
+has	retest_start	.max_duration_s: number
+has	retest_start	.max_requests
+has	retest_start	.max_requests: integer
+has	retest_start	.min_severity
+has	retest_start	.min_severity = "critical"
+has	retest_start	.min_severity = "high"
+has	retest_start	.min_severity = "info"
+has	retest_start	.min_severity = "low"
+has	retest_start	.min_severity = "medium"
+has	retest_start	.min_severity: string
+has	retest_start	.rate_per_s
+has	retest_start	.rate_per_s: number
+has	retest_start	.session_profile
+has	retest_start	.session_profile: string
+has	retest_start	.source
+has	retest_start	.source = "access"
+has	retest_start	.source = "active"
+has	retest_start	.source = "api"
+has	retest_start	.source = "auth"
+has	retest_start	.source = "dom"
+has	retest_start	.source = "everywhere"
+has	retest_start	.source = "extension"
+has	retest_start	.source = "highlight"
+has	retest_start	.source = "jsminer"
+has	retest_start	.source = "manual"
+has	retest_start	.source = "miner"
+has	retest_start	.source = "passive"
+has	retest_start	.source = "sequencer"
+has	retest_start	.source = "smuggle"
+has	retest_start	.source = "template"
+has	retest_start	.source = "upload"
+has	retest_start	.source = "vuln"
+has	retest_start	.source = "workflow"
+has	retest_start	.source: string
+has	retest_start	.statuses
+has	retest_start	.statuses: array
+has	retest_start	.statuses[] = "confirmed"
+has	retest_start	.statuses[] = "false_positive"
+has	retest_start	.statuses[] = "fixed"
+has	retest_start	.statuses[] = "open"
+has	retest_start	.statuses[]: string
+has	retest_start	.thorough
+has	retest_start	.thorough: boolean
+has	retest_start	.tiers
+has	retest_start	.tiers: array
+has	retest_start	.tiers[] = "all"
+has	retest_start	.tiers[] = "confirmed"
+has	retest_start	.tiers[] = "likely"
+has	retest_start	.tiers[] = "refuted"
+has	retest_start	.tiers[] = "tentative"
+has	retest_start	.tiers[]: string
+has	retest_start	.wait_s
+has	retest_start	.wait_s: integer
+has	retest_start	input: object
+has	retest_start	tool
+has	rule_add	.direction
+has	rule_add	.direction = "request"
+has	rule_add	.direction = "response"
+has	rule_add	.direction: string
+has	rule_add	.enabled
+has	rule_add	.enabled: boolean
+has	rule_add	.filter
+has	rule_add	.filter: string
+has	rule_add	.header_name
+has	rule_add	.header_name: string
+has	rule_add	.match
+has	rule_add	.match: string
+has	rule_add	.name
+has	rule_add	.name: string
+has	rule_add	.part
+has	rule_add	.part = "body"
+has	rule_add	.part = "head"
+has	rule_add	.part = "header"
+has	rule_add	.part = "header_line"
+has	rule_add	.part = "param_name"
+has	rule_add	.part = "param_value"
+has	rule_add	.part = "start_line"
+has	rule_add	.part: string
+has	rule_add	.regex
+has	rule_add	.regex: boolean
+has	rule_add	.replace
+has	rule_add	.replace: string
+has	rule_add	.transform
+has	rule_add	.transform.back
+has	rule_add	.transform.back: array
+has	rule_add	.transform.back[]: string
+has	rule_add	.transform.group
+has	rule_add	.transform.group: integer
+has	rule_add	.transform.restore
+has	rule_add	.transform.restore: boolean
+has	rule_add	.transform.steps
+has	rule_add	.transform.steps: array
+has	rule_add	.transform.steps[]: string
+has	rule_add	.transform: object
+has	rule_add	.update_content_length
+has	rule_add	.update_content_length: boolean
+has	rule_add	.wait_s
+has	rule_add	.wait_s: integer
+has	rule_add	input: object
+has	rule_add	tool
+has	rule_presets_list	input: object
+has	rule_presets_list	reads only
+has	rule_presets_list	tool
+has	rule_remove	.id
+has	rule_remove	.id: integer
+has	rule_remove	.wait_s
+has	rule_remove	.wait_s: integer
+has	rule_remove	input: object
+has	rule_remove	tool
+has	rule_set_enabled	.enabled
+has	rule_set_enabled	.enabled: boolean
+has	rule_set_enabled	.id
+has	rule_set_enabled	.id: integer
+has	rule_set_enabled	.wait_s
+has	rule_set_enabled	.wait_s: integer
+has	rule_set_enabled	input: object
+has	rule_set_enabled	tool
+has	rule_test	.direction
+has	rule_test	.direction = "request"
+has	rule_test	.direction = "response"
+has	rule_test	.direction: string
+has	rule_test	.enabled
+has	rule_test	.enabled: boolean
+has	rule_test	.filter
+has	rule_test	.filter: string
+has	rule_test	.flow_id
+has	rule_test	.flow_id: integer
+has	rule_test	.header_name
+has	rule_test	.header_name: string
+has	rule_test	.id
+has	rule_test	.id: integer
+has	rule_test	.match
+has	rule_test	.match: string
+has	rule_test	.name
+has	rule_test	.name: string
+has	rule_test	.part
+has	rule_test	.part = "body"
+has	rule_test	.part = "head"
+has	rule_test	.part = "header"
+has	rule_test	.part = "header_line"
+has	rule_test	.part = "param_name"
+has	rule_test	.part = "param_value"
+has	rule_test	.part = "start_line"
+has	rule_test	.part: string
+has	rule_test	.regex
+has	rule_test	.regex: boolean
+has	rule_test	.replace
+has	rule_test	.replace: string
+has	rule_test	.transform
+has	rule_test	.transform.back
+has	rule_test	.transform.back: array
+has	rule_test	.transform.back[]: string
+has	rule_test	.transform.group
+has	rule_test	.transform.group: integer
+has	rule_test	.transform.restore
+has	rule_test	.transform.restore: boolean
+has	rule_test	.transform.steps
+has	rule_test	.transform.steps: array
+has	rule_test	.transform.steps[]: string
+has	rule_test	.transform: object
+has	rule_test	.update_content_length
+has	rule_test	.update_content_length: boolean
+has	rule_test	input: object
+has	rule_test	reads only
+has	rule_test	tool
+has	rules_list	input: object
+has	rules_list	reads only
+has	rules_list	tool
+has	saved_searches_list	input: object
+has	saved_searches_list	reads only
+has	saved_searches_list	tool
+has	scope_check	.url
+has	scope_check	.url: string
+has	scope_check	.wait_s
+has	scope_check	.wait_s: integer
+has	scope_check	input: object
+has	scope_check	reads only
+has	scope_check	tool
+has	script_start	.code
+has	script_start	.code: string
+has	script_start	.dry_run
+has	script_start	.dry_run: boolean
+has	script_start	.encoding
+has	script_start	.encoding = "escaped"
+has	script_start	.encoding = "utf8"
+has	script_start	.encoding: string
+has	script_start	.from_flow
+has	script_start	.from_flow: integer
+has	script_start	.http_version
+has	script_start	.http_version = "1.0"
+has	script_start	.http_version = "1.1"
+has	script_start	.http_version = "2"
+has	script_start	.http_version: string
+has	script_start	.marker
+has	script_start	.marker: string
+has	script_start	.max_duration_ms
+has	script_start	.max_duration_ms: integer
+has	script_start	.normalize_crlf
+has	script_start	.normalize_crlf: boolean
+has	script_start	.pool
+has	script_start	.pool: string
+has	script_start	.request
+has	script_start	.request: string
+has	script_start	.session
+has	script_start	.session: string
+has	script_start	.session_profile
+has	script_start	.session_profile: string
+has	script_start	.timeout_s
+has	script_start	.timeout_s: number
+has	script_start	.url
+has	script_start	.url: string
+has	script_start	.wait_done
+has	script_start	.wait_done: boolean
+has	script_start	.wait_s
+has	script_start	.wait_s: integer
+has	script_start	input: object
+has	script_start	tool
+has	search_alerts_list	.limit
+has	search_alerts_list	.limit: integer
+has	search_alerts_list	.search_id
+has	search_alerts_list	.search_id: integer
+has	search_alerts_list	.unseen
+has	search_alerts_list	.unseen: boolean
+has	search_alerts_list	input: object
+has	search_alerts_list	reads only
+has	search_alerts_list	tool
+has	secrets_list	input: object
+has	secrets_list	reads only
+has	secrets_list	tool
+has	sequencer_analyze	.detail
+has	sequencer_analyze	.detail: boolean
+has	sequencer_analyze	.job_id
+has	sequencer_analyze	.job_id: integer
+has	sequencer_analyze	.tokens
+has	sequencer_analyze	.tokens: array
+has	sequencer_analyze	.tokens[]: string
+has	sequencer_analyze	input: object
+has	sequencer_analyze	reads only
+has	sequencer_analyze	tool
+has	sequencer_capture	.concurrency
+has	sequencer_capture	.concurrency: integer
+has	sequencer_capture	.dry_run
+has	sequencer_capture	.dry_run: boolean
+has	sequencer_capture	.encoding
+has	sequencer_capture	.encoding = "escaped"
+has	sequencer_capture	.encoding = "utf8"
+has	sequencer_capture	.encoding: string
+has	sequencer_capture	.from_flow
+has	sequencer_capture	.from_flow: integer
+has	sequencer_capture	.http_version
+has	sequencer_capture	.http_version = "1.0"
+has	sequencer_capture	.http_version = "1.1"
+has	sequencer_capture	.http_version = "2"
+has	sequencer_capture	.http_version: string
+has	sequencer_capture	.keep_cookies
+has	sequencer_capture	.keep_cookies: boolean
+has	sequencer_capture	.location
+has	sequencer_capture	.location = "body"
+has	sequencer_capture	.location = "cookie"
+has	sequencer_capture	.location = "header"
+has	sequencer_capture	.location: string
+has	sequencer_capture	.marker
+has	sequencer_capture	.marker: string
+has	sequencer_capture	.max_duration_s
+has	sequencer_capture	.max_duration_s: number
+has	sequencer_capture	.name
+has	sequencer_capture	.name: string
+has	sequencer_capture	.normalize_crlf
+has	sequencer_capture	.normalize_crlf: boolean
+has	sequencer_capture	.rate_per_s
+has	sequencer_capture	.rate_per_s: number
+has	sequencer_capture	.regex
+has	sequencer_capture	.regex: string
+has	sequencer_capture	.request
+has	sequencer_capture	.request: string
+has	sequencer_capture	.samples
+has	sequencer_capture	.samples: integer
+has	sequencer_capture	.session
+has	sequencer_capture	.session: string
+has	sequencer_capture	.session_profile
+has	sequencer_capture	.session_profile: string
+has	sequencer_capture	.url
+has	sequencer_capture	.url: string
+has	sequencer_capture	.wait_s
+has	sequencer_capture	.wait_s: integer
+has	sequencer_capture	input: object
+has	sequencer_capture	tool
+has	session_check_test	.profile
+has	session_check_test	.profile: string
+has	session_check_test	.relogin
+has	session_check_test	.relogin: boolean
+has	session_check_test	.wait_s
+has	session_check_test	.wait_s: integer
+has	session_check_test	input: object
+has	session_check_test	tool
+has	session_create	.name
+has	session_create	.name: string
+has	session_create	.wait_s
+has	session_create	.wait_s: integer
+has	session_create	input: object
+has	session_create	tool
+has	session_delete	.profile
+has	session_delete	.profile: string
+has	session_delete	.wait_s
+has	session_delete	.wait_s: integer
+has	session_delete	input: object
+has	session_delete	tool
+has	session_flows	.flow_id
+has	session_flows	.flow_id: integer
+has	session_flows	input: object
+has	session_flows	reads only
+has	session_flows	tool
+has	session_get	.profile
+has	session_get	.profile: string
+has	session_get	input: object
+has	session_get	reads only
+has	session_get	tool
+has	session_macro_test	.macro
+has	session_macro_test	.macro: string
+has	session_macro_test	.profile
+has	session_macro_test	.profile: string
+has	session_macro_test	.wait_s
+has	session_macro_test	.wait_s: integer
+has	session_macro_test	input: object
+has	session_macro_test	tool
+has	session_update	.add_macro
+has	session_update	.add_macro.extract
+has	session_update	.add_macro.extract: array
+has	session_update	.add_macro.extract[]: string
+has	session_update	.add_macro.name
+has	session_update	.add_macro.name: string
+has	session_update	.add_macro.steps
+has	session_update	.add_macro.steps: array
+has	session_update	.add_macro.steps[].encoding
+has	session_update	.add_macro.steps[].encoding = "escaped"
+has	session_update	.add_macro.steps[].encoding = "utf8"
+has	session_update	.add_macro.steps[].encoding: string
+has	session_update	.add_macro.steps[].from_flow
+has	session_update	.add_macro.steps[].from_flow: integer
+has	session_update	.add_macro.steps[].http_version
+has	session_update	.add_macro.steps[].http_version = "HTTP/1.1"
+has	session_update	.add_macro.steps[].http_version = "HTTP/2"
+has	session_update	.add_macro.steps[].http_version: string
+has	session_update	.add_macro.steps[].normalize_crlf
+has	session_update	.add_macro.steps[].normalize_crlf: boolean
+has	session_update	.add_macro.steps[].request
+has	session_update	.add_macro.steps[].request: string
+has	session_update	.add_macro.steps[].session
+has	session_update	.add_macro.steps[].session: string
+has	session_update	.add_macro.steps[].url
+has	session_update	.add_macro.steps[].url: string
+has	session_update	.add_macro.steps[]: object
+has	session_update	.add_macro.trigger
+has	session_update	.add_macro.trigger: string
+has	session_update	.add_macro: object
+has	session_update	.add_rule
+has	session_update	.add_rule.group
+has	session_update	.add_rule.group: integer
+has	session_update	.add_rule.kind
+has	session_update	.add_rule.kind = "extract"
+has	session_update	.add_rule.kind = "inject"
+has	session_update	.add_rule.kind: string
+has	session_update	.add_rule.raw
+has	session_update	.add_rule.raw: boolean
+has	session_update	.add_rule.spec
+has	session_update	.add_rule.spec: string
+has	session_update	.add_rule: object
+has	session_update	.clear_jar
+has	session_update	.clear_jar = true
+has	session_update	.clear_jar: boolean
+has	session_update	.clear_token
+has	session_update	.clear_token = true
+has	session_update	.clear_token: boolean
+has	session_update	.forget_sent
+has	session_update	.forget_sent = true
+has	session_update	.forget_sent: boolean
+has	session_update	.profile
+has	session_update	.profile: string
+has	session_update	.remove_check
+has	session_update	.remove_check = true
+has	session_update	.remove_check: boolean
+has	session_update	.remove_macro
+has	session_update	.remove_macro: string
+has	session_update	.remove_rule
+has	session_update	.remove_rule: integer
+has	session_update	.remove_variable
+has	session_update	.remove_variable: string
+has	session_update	.seed_jar_from_flow
+has	session_update	.seed_jar_from_flow: integer
+has	session_update	.set_check
+has	session_update	.set_check.every
+has	session_update	.set_check.every: integer
+has	session_update	.set_check.expect
+has	session_update	.set_check.expect = "logged_in"
+has	session_update	.set_check.expect = "logged_out"
+has	session_update	.set_check.expect: string
+has	session_update	.set_check.login
+has	session_update	.set_check.login: string
+has	session_update	.set_check.pattern
+has	session_update	.set_check.pattern: string
+has	session_update	.set_check.request
+has	session_update	.set_check.request.encoding
+has	session_update	.set_check.request.encoding = "escaped"
+has	session_update	.set_check.request.encoding = "utf8"
+has	session_update	.set_check.request.encoding: string
+has	session_update	.set_check.request.from_flow
+has	session_update	.set_check.request.from_flow: integer
+has	session_update	.set_check.request.http_version
+has	session_update	.set_check.request.http_version = "HTTP/1.1"
+has	session_update	.set_check.request.http_version = "HTTP/2"
+has	session_update	.set_check.request.http_version: string
+has	session_update	.set_check.request.normalize_crlf
+has	session_update	.set_check.request.normalize_crlf: boolean
+has	session_update	.set_check.request.request
+has	session_update	.set_check.request.request: string
+has	session_update	.set_check.request.session
+has	session_update	.set_check.request.session: string
+has	session_update	.set_check.request.url
+has	session_update	.set_check.request.url: string
+has	session_update	.set_check.request: object
+has	session_update	.set_check.statuses
+has	session_update	.set_check.statuses: array
+has	session_update	.set_check.statuses[]: integer
+has	session_update	.set_check: object
+has	session_update	.set_variable
+has	session_update	.set_variable.name
+has	session_update	.set_variable.name: string
+has	session_update	.set_variable.value
+has	session_update	.set_variable.value: string
+has	session_update	.set_variable: object
+has	session_update	.track_hosts
+has	session_update	.track_hosts: array
+has	session_update	.track_hosts[]: string
+has	session_update	.use_jar
+has	session_update	.use_jar: boolean
+has	session_update	.wait_s
+has	session_update	.wait_s: integer
+has	session_update	input: object
+has	session_update	tool
+has	sessions_list	input: object
+has	sessions_list	reads only
+has	sessions_list	tool
+has	sitemap	.after
+has	sitemap	.after: string
+has	sitemap	.depth
+has	sitemap	.depth: integer
+has	sitemap	.filter
+has	sitemap	.filter: string
+has	sitemap	.host
+has	sitemap	.host: string
+has	sitemap	.limit
+has	sitemap	.limit: integer
+has	sitemap	.under
+has	sitemap	.under: string
+has	sitemap	input: object
+has	sitemap	reads only
+has	sitemap	tool
+has	smuggle_scan_start	.api
+has	smuggle_scan_start	.api.api
+has	smuggle_scan_start	.api.api: integer
+has	smuggle_scan_start	.api.include_unsafe
+has	smuggle_scan_start	.api.include_unsafe: boolean
+has	smuggle_scan_start	.api.operations
+has	smuggle_scan_start	.api.operations: array
+has	smuggle_scan_start	.api.operations[]: string
+has	smuggle_scan_start	.api.path
+has	smuggle_scan_start	.api.path: string
+has	smuggle_scan_start	.api.tags
+has	smuggle_scan_start	.api.tags: array
+has	smuggle_scan_start	.api.tags[]: string
+has	smuggle_scan_start	.api: object
+has	smuggle_scan_start	.diff_timeout_ms
+has	smuggle_scan_start	.diff_timeout_ms: integer
+has	smuggle_scan_start	.dry_run
+has	smuggle_scan_start	.dry_run: boolean
+has	smuggle_scan_start	.from_flows
+has	smuggle_scan_start	.from_flows: array
+has	smuggle_scan_start	.from_flows[]: integer
+has	smuggle_scan_start	.max_duration_s
+has	smuggle_scan_start	.max_duration_s: number
+has	smuggle_scan_start	.max_requests
+has	smuggle_scan_start	.max_requests: integer
+has	smuggle_scan_start	.per_endpoint
+has	smuggle_scan_start	.per_endpoint: integer
+has	smuggle_scan_start	.pool
+has	smuggle_scan_start	.pool: string
+has	smuggle_scan_start	.rate_per_s
+has	smuggle_scan_start	.rate_per_s: number
+has	smuggle_scan_start	.raw
+has	smuggle_scan_start	.raw.encoding
+has	smuggle_scan_start	.raw.encoding = "escaped"
+has	smuggle_scan_start	.raw.encoding = "utf8"
+has	smuggle_scan_start	.raw.encoding: string
+has	smuggle_scan_start	.raw.http_version
+has	smuggle_scan_start	.raw.http_version = "1.0"
+has	smuggle_scan_start	.raw.http_version = "1.1"
+has	smuggle_scan_start	.raw.http_version = "2"
+has	smuggle_scan_start	.raw.http_version: string
+has	smuggle_scan_start	.raw.request
+has	smuggle_scan_start	.raw.request: string
+has	smuggle_scan_start	.raw.url
+has	smuggle_scan_start	.raw.url: string
+has	smuggle_scan_start	.raw: object
+has	smuggle_scan_start	.subtree
+has	smuggle_scan_start	.subtree.host
+has	smuggle_scan_start	.subtree.host: string
+has	smuggle_scan_start	.subtree.path
+has	smuggle_scan_start	.subtree.path: string
+has	smuggle_scan_start	.subtree: object
+has	smuggle_scan_start	.techniques
+has	smuggle_scan_start	.techniques: array
+has	smuggle_scan_start	.techniques[]: string
+has	smuggle_scan_start	.timing_timeout_ms
+has	smuggle_scan_start	.timing_timeout_ms: integer
+has	smuggle_scan_start	.verify_rounds
+has	smuggle_scan_start	.verify_rounds: integer
+has	smuggle_scan_start	.wait_s
+has	smuggle_scan_start	.wait_s: integer
+has	smuggle_scan_start	input: object
+has	smuggle_scan_start	tool
+has	smuggle_techniques_list	input: object
+has	smuggle_techniques_list	reads only
+has	smuggle_techniques_list	tool
+has	status	input: object
+has	status	reads only
+has	status	tool
+has	suppress_rule_suggest	.finding_id
+has	suppress_rule_suggest	.finding_id: integer
+has	suppress_rule_suggest	input: object
+has	suppress_rule_suggest	reads only
+has	suppress_rule_suggest	tool
+has	suppress_rules_list	input: object
+has	suppress_rules_list	reads only
+has	suppress_rules_list	tool
+has	suppress_rules_set	.rules
+has	suppress_rules_set	.rules: array
+has	suppress_rules_set	.rules[].action
+has	suppress_rules_set	.rules[].action = "downgrade"
+has	suppress_rules_set	.rules[].action = "hide"
+has	suppress_rules_set	.rules[].action: string
+has	suppress_rules_set	.rules[].check
+has	suppress_rules_set	.rules[].check: string
+has	suppress_rules_set	.rules[].enabled
+has	suppress_rules_set	.rules[].enabled: boolean
+has	suppress_rules_set	.rules[].evidence
+has	suppress_rules_set	.rules[].evidence: string
+has	suppress_rules_set	.rules[].host
+has	suppress_rules_set	.rules[].host: string
+has	suppress_rules_set	.rules[].id
+has	suppress_rules_set	.rules[].id: string
+has	suppress_rules_set	.rules[].note
+has	suppress_rules_set	.rules[].note: string
+has	suppress_rules_set	.rules[].param
+has	suppress_rules_set	.rules[].param: string
+has	suppress_rules_set	.rules[].path
+has	suppress_rules_set	.rules[].path: string
+has	suppress_rules_set	.rules[].source
+has	suppress_rules_set	.rules[].source: string
+has	suppress_rules_set	.rules[]: object
+has	suppress_rules_set	.wait_s
+has	suppress_rules_set	.wait_s: integer
+has	suppress_rules_set	input: object
+has	suppress_rules_set	tool
+has	suppress_rules_test	.rules
+has	suppress_rules_test	.rules: array
+has	suppress_rules_test	.rules[].action
+has	suppress_rules_test	.rules[].action = "downgrade"
+has	suppress_rules_test	.rules[].action = "hide"
+has	suppress_rules_test	.rules[].action: string
+has	suppress_rules_test	.rules[].check
+has	suppress_rules_test	.rules[].check: string
+has	suppress_rules_test	.rules[].enabled
+has	suppress_rules_test	.rules[].enabled: boolean
+has	suppress_rules_test	.rules[].evidence
+has	suppress_rules_test	.rules[].evidence: string
+has	suppress_rules_test	.rules[].host
+has	suppress_rules_test	.rules[].host: string
+has	suppress_rules_test	.rules[].id
+has	suppress_rules_test	.rules[].id: string
+has	suppress_rules_test	.rules[].note
+has	suppress_rules_test	.rules[].note: string
+has	suppress_rules_test	.rules[].param
+has	suppress_rules_test	.rules[].param: string
+has	suppress_rules_test	.rules[].path
+has	suppress_rules_test	.rules[].path: string
+has	suppress_rules_test	.rules[].source
+has	suppress_rules_test	.rules[].source: string
+has	suppress_rules_test	.rules[]: object
+has	suppress_rules_test	input: object
+has	suppress_rules_test	reads only
+has	suppress_rules_test	tool
+has	template_scan_start	.api
+has	template_scan_start	.api: integer
+has	template_scan_start	.authors
+has	template_scan_start	.authors: array
+has	template_scan_start	.authors[]: string
+has	template_scan_start	.concurrency
+has	template_scan_start	.concurrency: integer
+has	template_scan_start	.dry_run
+has	template_scan_start	.dry_run: boolean
+has	template_scan_start	.exclude_tags
+has	template_scan_start	.exclude_tags: array
+has	template_scan_start	.exclude_tags[]: string
+has	template_scan_start	.from_sitemap
+has	template_scan_start	.from_sitemap: boolean
+has	template_scan_start	.hosts
+has	template_scan_start	.hosts: array
+has	template_scan_start	.hosts[]: string
+has	template_scan_start	.ids
+has	template_scan_start	.ids: array
+has	template_scan_start	.ids[]: string
+has	template_scan_start	.include_tags
+has	template_scan_start	.include_tags: array
+has	template_scan_start	.include_tags[]: string
+has	template_scan_start	.max_requests
+has	template_scan_start	.max_requests: integer
+has	template_scan_start	.per_host
+has	template_scan_start	.per_host: integer
+has	template_scan_start	.pool
+has	template_scan_start	.pool: string
+has	template_scan_start	.rate_per_s
+has	template_scan_start	.rate_per_s: number
+has	template_scan_start	.severities
+has	template_scan_start	.severities: array
+has	template_scan_start	.severities[] = "critical"
+has	template_scan_start	.severities[] = "high"
+has	template_scan_start	.severities[] = "info"
+has	template_scan_start	.severities[] = "low"
+has	template_scan_start	.severities[] = "medium"
+has	template_scan_start	.severities[]: string
+has	template_scan_start	.tags
+has	template_scan_start	.tags: array
+has	template_scan_start	.tags[]: string
+has	template_scan_start	.timeout_s
+has	template_scan_start	.timeout_s: number
+has	template_scan_start	.urls
+has	template_scan_start	.urls: array
+has	template_scan_start	.urls[]: string
+has	template_scan_start	.verification
+has	template_scan_start	.verification = "off"
+has	template_scan_start	.verification = "standard"
+has	template_scan_start	.verification = "thorough"
+has	template_scan_start	.verification: string
+has	template_scan_start	.wait_s
+has	template_scan_start	.wait_s: integer
+has	template_scan_start	input: object
+has	template_scan_start	tool
+has	templates_dirs	input: object
+has	templates_dirs	reads only
+has	templates_dirs	tool
+has	templates_dirs_set	.add
+has	templates_dirs_set	.add: boolean
+has	templates_dirs_set	.dirs
+has	templates_dirs_set	.dirs: array
+has	templates_dirs_set	.dirs[]: string
+has	templates_dirs_set	.wait_s
+has	templates_dirs_set	.wait_s: integer
+has	templates_dirs_set	input: object
+has	templates_dirs_set	tool
+has	templates_list	.authors
+has	templates_list	.authors: array
+has	templates_list	.authors[]: string
+has	templates_list	.exclude_tags
+has	templates_list	.exclude_tags: array
+has	templates_list	.exclude_tags[]: string
+has	templates_list	.ids
+has	templates_list	.ids: array
+has	templates_list	.ids[]: string
+has	templates_list	.include_tags
+has	templates_list	.include_tags: array
+has	templates_list	.include_tags[]: string
+has	templates_list	.limit
+has	templates_list	.limit: integer
+has	templates_list	.severities
+has	templates_list	.severities: array
+has	templates_list	.severities[] = "critical"
+has	templates_list	.severities[] = "high"
+has	templates_list	.severities[] = "info"
+has	templates_list	.severities[] = "low"
+has	templates_list	.severities[] = "medium"
+has	templates_list	.severities[]: string
+has	templates_list	.tags
+has	templates_list	.tags: array
+has	templates_list	.tags[]: string
+has	templates_list	input: object
+has	templates_list	reads only
+has	templates_list	tool
+has	transform_expand	.check_only
+has	transform_expand	.check_only: boolean
+has	transform_expand	.encoding
+has	transform_expand	.encoding = "escaped"
+has	transform_expand	.encoding = "utf8"
+has	transform_expand	.encoding: string
+has	transform_expand	.input
+has	transform_expand	.input: string
+has	transform_expand	.max_bytes
+has	transform_expand	.max_bytes: integer
+has	transform_expand	.request
+has	transform_expand	.request: boolean
+has	transform_expand	.seed
+has	transform_expand	.seed: integer
+has	transform_expand	.vars
+has	transform_expand	.vars: object
+has	transform_expand	input: object
+has	transform_expand	reads only
+has	transform_expand	tool
+has	transform_tags_list	.category
+has	transform_tags_list	.category = "compress"
+has	transform_tags_list	.category = "convert"
+has	transform_tags_list	.category = "decode"
+has	transform_tags_list	.category = "encode"
+has	transform_tags_list	.category = "generate"
+has	transform_tags_list	.category = "hash"
+has	transform_tags_list	.category = "string"
+has	transform_tags_list	.category = "variables"
+has	transform_tags_list	.category: string
+has	transform_tags_list	input: object
+has	transform_tags_list	reads only
+has	transform_tags_list	tool
+has	upload_scan_start	.api
+has	upload_scan_start	.api.api
+has	upload_scan_start	.api.api: integer
+has	upload_scan_start	.api.include_unsafe
+has	upload_scan_start	.api.include_unsafe: boolean
+has	upload_scan_start	.api.operations
+has	upload_scan_start	.api.operations: array
+has	upload_scan_start	.api.operations[]: string
+has	upload_scan_start	.api.path
+has	upload_scan_start	.api.path: string
+has	upload_scan_start	.api.tags
+has	upload_scan_start	.api.tags: array
+has	upload_scan_start	.api.tags[]: string
+has	upload_scan_start	.api: object
+has	upload_scan_start	.dry_run
+has	upload_scan_start	.dry_run: boolean
+has	upload_scan_start	.field
+has	upload_scan_start	.field: string
+has	upload_scan_start	.from_flows
+has	upload_scan_start	.from_flows: array
+has	upload_scan_start	.from_flows[]: integer
+has	upload_scan_start	.max_duration_s
+has	upload_scan_start	.max_duration_s: number
+has	upload_scan_start	.max_requests
+has	upload_scan_start	.max_requests: integer
+has	upload_scan_start	.rate_per_s
+has	upload_scan_start	.rate_per_s: number
+has	upload_scan_start	.raw
+has	upload_scan_start	.raw.encoding
+has	upload_scan_start	.raw.encoding = "escaped"
+has	upload_scan_start	.raw.encoding = "utf8"
+has	upload_scan_start	.raw.encoding: string
+has	upload_scan_start	.raw.http_version
+has	upload_scan_start	.raw.http_version = "1.0"
+has	upload_scan_start	.raw.http_version = "1.1"
+has	upload_scan_start	.raw.http_version = "2"
+has	upload_scan_start	.raw.http_version: string
+has	upload_scan_start	.raw.request
+has	upload_scan_start	.raw.request: string
+has	upload_scan_start	.raw.url
+has	upload_scan_start	.raw.url: string
+has	upload_scan_start	.raw: object
+has	upload_scan_start	.session_profile
+has	upload_scan_start	.session_profile: string
+has	upload_scan_start	.strength
+has	upload_scan_start	.strength = "high"
+has	upload_scan_start	.strength = "insane"
+has	upload_scan_start	.strength = "low"
+has	upload_scan_start	.strength = "medium"
+has	upload_scan_start	.strength: string
+has	upload_scan_start	.subtree
+has	upload_scan_start	.subtree.host
+has	upload_scan_start	.subtree.host: string
+has	upload_scan_start	.subtree.path
+has	upload_scan_start	.subtree.path: string
+has	upload_scan_start	.subtree: object
+has	upload_scan_start	.techniques
+has	upload_scan_start	.techniques: array
+has	upload_scan_start	.techniques[]: string
+has	upload_scan_start	.timeout_ms
+has	upload_scan_start	.timeout_ms: integer
+has	upload_scan_start	.wait_s
+has	upload_scan_start	.wait_s: integer
+has	upload_scan_start	input: object
+has	upload_scan_start	tool
+has	upload_techniques_list	input: object
+has	upload_techniques_list	reads only
+has	upload_techniques_list	tool
+has	version_probe_start	.dry_run
+has	version_probe_start	.dry_run: boolean
+has	version_probe_start	.host
+has	version_probe_start	.host: string
+has	version_probe_start	.max_duration_s
+has	version_probe_start	.max_duration_s: number
+has	version_probe_start	.max_requests
+has	version_probe_start	.max_requests: integer
+has	version_probe_start	.only_given
+has	version_probe_start	.only_given: boolean
+has	version_probe_start	.paths
+has	version_probe_start	.paths: array
+has	version_probe_start	.paths[]: string
+has	version_probe_start	.port
+has	version_probe_start	.port: integer
+has	version_probe_start	.rate_per_s
+has	version_probe_start	.rate_per_s: number
+has	version_probe_start	.scheme
+has	version_probe_start	.scheme = "http"
+has	version_probe_start	.scheme = "https"
+has	version_probe_start	.scheme: string
+has	version_probe_start	.session_profile
+has	version_probe_start	.session_profile: string
+has	version_probe_start	.timeout_ms
+has	version_probe_start	.timeout_ms: integer
+has	version_probe_start	.wait_s
+has	version_probe_start	.wait_s: integer
+has	version_probe_start	input: object
+has	version_probe_start	tool
+has	vuln_confirm_start	.component
+has	vuln_confirm_start	.component: integer
+has	vuln_confirm_start	.dirs
+has	vuln_confirm_start	.dirs: array
+has	vuln_confirm_start	.dirs[]: string
+has	vuln_confirm_start	.dry_run
+has	vuln_confirm_start	.dry_run: boolean
+has	vuln_confirm_start	.host
+has	vuln_confirm_start	.host: string
+has	vuln_confirm_start	.max_duration_s
+has	vuln_confirm_start	.max_duration_s: number
+has	vuln_confirm_start	.max_requests
+has	vuln_confirm_start	.max_requests: integer
+has	vuln_confirm_start	.port
+has	vuln_confirm_start	.port: integer
+has	vuln_confirm_start	.rate_per_s
+has	vuln_confirm_start	.rate_per_s: number
+has	vuln_confirm_start	.session_profile
+has	vuln_confirm_start	.session_profile: string
+has	vuln_confirm_start	.timeout_ms
+has	vuln_confirm_start	.timeout_ms: integer
+has	vuln_confirm_start	.verification
+has	vuln_confirm_start	.verification = "off"
+has	vuln_confirm_start	.verification = "standard"
+has	vuln_confirm_start	.verification = "thorough"
+has	vuln_confirm_start	.verification: string
+has	vuln_confirm_start	.vulnerabilities
+has	vuln_confirm_start	.vulnerabilities: array
+has	vuln_confirm_start	.vulnerabilities[]: string
+has	vuln_confirm_start	.wait_s
+has	vuln_confirm_start	.wait_s: integer
+has	vuln_confirm_start	input: object
+has	vuln_confirm_start	tool
+has	vulnerability_feed_status	input: object
+has	vulnerability_feed_status	reads only
+has	vulnerability_feed_status	tool
+has	vulnerability_lookup	.product
+has	vulnerability_lookup	.product: string
+has	vulnerability_lookup	.version
+has	vulnerability_lookup	.version: string
+has	vulnerability_lookup	input: object
+has	vulnerability_lookup	reads only
+has	vulnerability_lookup	tool
+has	wordlists_show	input: object
+has	wordlists_show	reads only
+has	wordlists_show	tool
+has	workflow_check	.definition
+has	workflow_check	.definition: object
+has	workflow_check	input: object
+has	workflow_check	reads only
+has	workflow_check	tool
+has	workflow_copy	.name
+has	workflow_copy	.name: string
+has	workflow_copy	.save_as
+has	workflow_copy	.save_as: string
+has	workflow_copy	.wait_s
+has	workflow_copy	.wait_s: integer
+has	workflow_copy	input: object
+has	workflow_copy	tool
+has	workflow_debug	.action
+has	workflow_debug	.action = "breakpoints"
+has	workflow_debug	.action = "continue"
+has	workflow_debug	.action = "pause"
+has	workflow_debug	.action = "start"
+has	workflow_debug	.action = "state"
+has	workflow_debug	.action = "step"
+has	workflow_debug	.action = "stop"
+has	workflow_debug	.action: string
+has	workflow_debug	.breakpoints
+has	workflow_debug	.breakpoints: array
+has	workflow_debug	.breakpoints[]: string
+has	workflow_debug	.definition
+has	workflow_debug	.definition: object
+has	workflow_debug	.flow_id
+has	workflow_debug	.flow_id: integer
+has	workflow_debug	.id
+has	workflow_debug	.id: integer
+has	workflow_debug	.name
+has	workflow_debug	.name: string
+has	workflow_debug	.params
+has	workflow_debug	.params: object
+has	workflow_debug	.pause
+has	workflow_debug	.pause: boolean
+has	workflow_debug	.payload
+has	workflow_debug	.payload: string
+has	workflow_debug	.since
+has	workflow_debug	.since: integer
+has	workflow_debug	.url
+has	workflow_debug	.url: string
+has	workflow_debug	input: object
+has	workflow_debug	tool
+has	workflow_delete	.name
+has	workflow_delete	.name: string
+has	workflow_delete	.wait_s
+has	workflow_delete	.wait_s: integer
+has	workflow_delete	input: object
+has	workflow_delete	tool
+has	workflow_from_flows	.flow_ids
+has	workflow_from_flows	.flow_ids: array
+has	workflow_from_flows	.flow_ids[]: integer
+has	workflow_from_flows	.name
+has	workflow_from_flows	.name: string
+has	workflow_from_flows	input: object
+has	workflow_from_flows	reads only
+has	workflow_from_flows	tool
+has	workflow_get	.name
+has	workflow_get	.name: string
+has	workflow_get	input: object
+has	workflow_get	reads only
+has	workflow_get	tool
+has	workflow_hooks_list	input: object
+has	workflow_hooks_list	reads only
+has	workflow_hooks_list	tool
+has	workflow_menu	.on
+has	workflow_menu	.on = "endpoint"
+has	workflow_menu	.on = "finding"
+has	workflow_menu	.on = "request"
+has	workflow_menu	.on = "result"
+has	workflow_menu	.on: string
+has	workflow_menu	input: object
+has	workflow_menu	reads only
+has	workflow_menu	tool
+has	workflow_ports	input: object
+has	workflow_ports	reads only
+has	workflow_ports	tool
+has	workflow_reading	.flow_id
+has	workflow_reading	.flow_id: integer
+has	workflow_reading	.value
+has	workflow_reading	.value: string
+has	workflow_reading	input: object
+has	workflow_reading	reads only
+has	workflow_reading	tool
+has	workflow_run	.definition
+has	workflow_run	.definition: object
+has	workflow_run	.filter
+has	workflow_run	.filter: string
+has	workflow_run	.finding_id
+has	workflow_run	.finding_id: integer
+has	workflow_run	.flow_id
+has	workflow_run	.flow_id: integer
+has	workflow_run	.job_id
+has	workflow_run	.job_id: integer
+has	workflow_run	.name
+has	workflow_run	.name: string
+has	workflow_run	.params
+has	workflow_run	.params: object
+has	workflow_run	.payload
+has	workflow_run	.payload: string
+has	workflow_run	.result_seq
+has	workflow_run	.result_seq: integer
+has	workflow_run	.trace
+has	workflow_run	.trace: boolean
+has	workflow_run	.url
+has	workflow_run	.url: string
+has	workflow_run	.wait
+has	workflow_run	.wait: boolean
+has	workflow_run	.wait_s
+has	workflow_run	.wait_s: integer
+has	workflow_run	input: object
+has	workflow_run	tool
+has	workflow_save	.definition
+has	workflow_save	.definition: object
+has	workflow_save	.wait_s
+has	workflow_save	.wait_s: integer
+has	workflow_save	input: object
+has	workflow_save	tool
+has	workflow_triggers_list	input: object
+has	workflow_triggers_list	reads only
+has	workflow_triggers_list	tool
+has	workflows_builtins	input: object
+has	workflows_builtins	reads only
+has	workflows_builtins	tool
+has	workflows_list	input: object
+has	workflows_list	reads only
+has	workflows_list	tool
+has	ws_connections	.limit
+has	ws_connections	.limit: integer
+has	ws_connections	.offset
+has	ws_connections	.offset: integer
+has	ws_connections	input: object
+has	ws_connections	reads only
+has	ws_connections	tool
+has	ws_messages	.after_seq
+has	ws_messages	.after_seq: integer
+has	ws_messages	.contains
+has	ws_messages	.contains: string
+has	ws_messages	.direction
+has	ws_messages	.direction = "to_client"
+has	ws_messages	.direction = "to_server"
+has	ws_messages	.direction: string
+has	ws_messages	.flow_id
+has	ws_messages	.flow_id: integer
+has	ws_messages	.limit
+has	ws_messages	.limit: integer
+has	ws_messages	.opcode
+has	ws_messages	.opcode = "binary"
+has	ws_messages	.opcode = "close"
+has	ws_messages	.opcode = "ping"
+has	ws_messages	.opcode = "pong"
+has	ws_messages	.opcode = "text"
+has	ws_messages	.opcode: string
+has	ws_messages	input: object
+has	ws_messages	reads only
+has	ws_messages	tool
+has	ws_rule_add	.direction
+has	ws_rule_add	.direction = "to_client"
+has	ws_rule_add	.direction = "to_server"
+has	ws_rule_add	.direction: string
+has	ws_rule_add	.enabled
+has	ws_rule_add	.enabled: boolean
+has	ws_rule_add	.filter
+has	ws_rule_add	.filter: string
+has	ws_rule_add	.match
+has	ws_rule_add	.match: string
+has	ws_rule_add	.name
+has	ws_rule_add	.name: string
+has	ws_rule_add	.regex
+has	ws_rule_add	.regex: boolean
+has	ws_rule_add	.replace
+has	ws_rule_add	.replace: string
+has	ws_rule_add	.wait_s
+has	ws_rule_add	.wait_s: integer
+has	ws_rule_add	input: object
+has	ws_rule_add	tool
+has	ws_rule_remove	.id
+has	ws_rule_remove	.id: integer
+has	ws_rule_remove	.wait_s
+has	ws_rule_remove	.wait_s: integer
+has	ws_rule_remove	input: object
+has	ws_rule_remove	tool
+has	ws_rule_set_enabled	.enabled
+has	ws_rule_set_enabled	.enabled: boolean
+has	ws_rule_set_enabled	.id
+has	ws_rule_set_enabled	.id: integer
+has	ws_rule_set_enabled	.wait_s
+has	ws_rule_set_enabled	.wait_s: integer
+has	ws_rule_set_enabled	input: object
+has	ws_rule_set_enabled	tool
+has	ws_rules_list	input: object
+has	ws_rules_list	reads only
+has	ws_rules_list	tool
+has	ws_send	.binary
+has	ws_send	.binary: boolean
+has	ws_send	.encoding
+has	ws_send	.encoding = "escaped"
+has	ws_send	.encoding = "utf8"
+has	ws_send	.encoding: string
+has	ws_send	.flow_id
+has	ws_send	.flow_id: integer
+has	ws_send	.handshake
+has	ws_send	.handshake: string
+has	ws_send	.messages
+has	ws_send	.messages: array
+has	ws_send	.messages[]: string
+has	ws_send	.session_profile
+has	ws_send	.session_profile: string
+has	ws_send	.settle_ms
+has	ws_send	.settle_ms: integer
+has	ws_send	.timeout_s
+has	ws_send	.timeout_s: integer
+has	ws_send	.wait_s
+has	ws_send	.wait_s: integer
+has	ws_send	input: object
+has	ws_send	tool
+needs	access_horizontal	.flow
+needs	access_horizontal	.swaps
+needs	access_horizontal	.swaps[].profile
+needs	access_horizontal	.swaps[].source_flows
+needs	access_run	.flows
+needs	access_run	.profiles
+needs	access_vertical	.flow
+needs	access_vertical	.profiles
+needs	active_scan_start	.api.api
+needs	active_scan_start	.raw.request
+needs	active_scan_start	.raw.url
+needs	active_scan_start	.subtree.host
+needs	api_authz_matrix	.job
+needs	api_authz_policy	.api
+needs	api_authz_policy_set	.api
+needs	api_authz_policy_set	.policy
+needs	api_authz_start	.api
+needs	api_coverage	.id
+needs	api_delete	.id
+needs	api_flow	.flow
+needs	api_get	.id
+needs	api_undocumented_start	.api
+needs	api_unmatched	.id
+needs	auth_check_pkce	.verifier
+needs	auth_inspect_saml	.message
+needs	auth_inspect_token	.token
+needs	auth_mint_token	.attack
+needs	auth_redirect_mutations	.attacker_host
+needs	auth_redirect_mutations	.registered
+needs	auth_saml_replay	.message
+needs	auth_verify_saml	.message
+needs	browser_crawl_start	.seeds
+needs	compare_flows	.flows
+needs	compare_identities	.identities
+needs	component_get	.id
+needs	discover_start	.urls
+needs	dom_scan_start	.urls
+needs	dom_shapes_list	.job
+needs	dom_snapshot_get	.id
+needs	dom_snapshots_list	.job
+needs	extension_command	.command
+needs	extension_command	.id
+needs	extension_generate	.id
+needs	extension_set	.enabled
+needs	extension_set	.id
+needs	extension_settings	.id
+needs	extension_view	.id
+needs	extension_view	.view
+needs	finding_add	.evidence
+needs	finding_add	.flow
+needs	finding_add	.severity
+needs	finding_add	.title
+needs	finding_edit	.id
+needs	finding_get	.id
+needs	finding_proof	.finding_id
+needs	finding_set_status	.id
+needs	finding_set_status	.status
+needs	findings_diff	.now_job_id
+needs	findings_diff	.was_job_id
+needs	flow_diff	.a
+needs	flow_diff	.b
+needs	flow_get	.id
+needs	flow_reflections	.flow
+needs	flows_grep	.pattern
+needs	flows_mark	.ids
+needs	fuzz_continue	.id
+needs	fuzz_start	.grep[].pattern
+needs	fuzz_start	.payload_sets[].brute_force.charset
+needs	fuzz_start	.payload_sets[].brute_force.max_len
+needs	fuzz_start	.payload_sets[].brute_force.min_len
+needs	fuzz_start	.payload_sets[].dates.from
+needs	fuzz_start	.payload_sets[].dates.to
+needs	fuzz_start	.payload_sets[].library.group
+needs	fuzz_start	.payload_sets[].null.count
+needs	fuzz_start	.payload_sets[].numbers.from
+needs	fuzz_start	.payload_sets[].numbers.to
+needs	fuzz_start	.payload_sets[].variants.base
+needs	fuzz_start	.payload_sets[].variants.kind
+needs	fuzz_start	.recursive_grep.pattern
+needs	grpc_reflect_start	.url
+needs	highlight_rule_test	.flow_id
+needs	highlight_rule_test	.rules[].id
+needs	highlight_rule_test	.rules[].regex
+needs	highlight_rules_set	.rules
+needs	highlight_rules_set	.rules[].id
+needs	highlight_rules_set	.rules[].regex
+needs	import_get	.id
+needs	intercept_drop	.id
+needs	intercept_forward	.id
+needs	intercept_get	.id
+needs	intercept_release	.action
+needs	intercept_rules_set	.request
+needs	intercept_rules_set	.request[].field
+needs	intercept_rules_set	.response
+needs	intercept_rules_set	.response[].field
+needs	job_cancel	.id
+needs	job_clusters	.job_id
+needs	job_results	.id
+needs	job_status	.id
+needs	js_asset_get	.hash
+needs	logger_table	.columns[].part
+needs	logger_table	.columns[].regex
+needs	logger_table	.columns[].title
+needs	marketplace_get	.id
+needs	message_panes_run	.flow
+needs	mine_start	.api.api
+needs	mine_start	.raw.request
+needs	mine_start	.raw.url
+needs	mine_start	.subtree.host
+needs	module_set	.enabled
+needs	module_set	.id
+needs	note_add	.text
+needs	note_delete	.id
+needs	note_edit	.id
+needs	note_get	.id
+needs	note_picture_get	.id
+needs	oauth_redirect_start	.attacker_host
+needs	oauth_redirect_start	.authorize_url
+needs	organizer_collection	.name
+needs	organizer_collection	.op
+needs	organizer_compare	.items
+needs	organizer_get	.id
+needs	organizer_save	.links[].kind
+needs	organizer_save	.links[].value
+needs	organizer_update	.add_links[].kind
+needs	organizer_update	.add_links[].value
+needs	organizer_update	.id
+needs	organizer_update	.remove_links[].kind
+needs	organizer_update	.remove_links[].value
+needs	payloads_show	.id
+needs	race_start	.variants.brute_force.charset
+needs	race_start	.variants.brute_force.max_len
+needs	race_start	.variants.brute_force.min_len
+needs	race_start	.variants.dates.from
+needs	race_start	.variants.dates.to
+needs	race_start	.variants.library.group
+needs	race_start	.variants.null.count
+needs	race_start	.variants.numbers.from
+needs	race_start	.variants.numbers.to
+needs	race_start	.variants.variants.base
+needs	race_start	.variants.variants.kind
+needs	replay_edit	.session
+needs	replay_get	.session
+needs	replay_send	.session
+needs	rule_add	.direction
+needs	rule_add	.match
+needs	rule_add	.name
+needs	rule_add	.part
+needs	rule_add	.transform.steps
+needs	rule_remove	.id
+needs	rule_set_enabled	.enabled
+needs	rule_set_enabled	.id
+needs	rule_test	.flow_id
+needs	rule_test	.transform.steps
+needs	scope_check	.url
+needs	script_start	.code
+needs	sequencer_capture	.location
+needs	session_check_test	.profile
+needs	session_create	.name
+needs	session_delete	.profile
+needs	session_flows	.flow_id
+needs	session_get	.profile
+needs	session_macro_test	.macro
+needs	session_macro_test	.profile
+needs	session_update	.add_macro.name
+needs	session_update	.add_macro.steps
+needs	session_update	.add_rule.spec
+needs	session_update	.profile
+needs	session_update	.set_check.login
+needs	session_update	.set_check.request
+needs	session_update	.set_variable.name
+needs	session_update	.set_variable.value
+needs	smuggle_scan_start	.api.api
+needs	smuggle_scan_start	.raw.request
+needs	smuggle_scan_start	.raw.url
+needs	smuggle_scan_start	.subtree.host
+needs	suppress_rule_suggest	.finding_id
+needs	suppress_rules_set	.rules
+needs	suppress_rules_set	.rules[].id
+needs	suppress_rules_test	.rules[].id
+needs	templates_dirs_set	.dirs
+needs	transform_expand	.input
+needs	upload_scan_start	.api.api
+needs	upload_scan_start	.raw.request
+needs	upload_scan_start	.raw.url
+needs	upload_scan_start	.subtree.host
+needs	version_probe_start	.host
+needs	vulnerability_lookup	.product
+needs	workflow_check	.definition
+needs	workflow_copy	.name
+needs	workflow_debug	.action
+needs	workflow_delete	.name
+needs	workflow_from_flows	.flow_ids
+needs	workflow_get	.name
+needs	workflow_reading	.flow_id
+needs	workflow_reading	.value
+needs	workflow_save	.definition
+needs	ws_messages	.flow_id
+needs	ws_rule_add	.direction
+needs	ws_rule_add	.match
+needs	ws_rule_add	.name
+needs	ws_rule_add	.replace
+needs	ws_rule_remove	.id
+needs	ws_rule_set_enabled	.enabled
+needs	ws_rule_set_enabled	.id
+needs	ws_send	.flow_id

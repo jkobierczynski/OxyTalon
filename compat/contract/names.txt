@@ -1,0 +1,422 @@
+# OxyTalon 1.0.0
+has	active rule	active/backslash
+has	active rule	active/backup-files
+has	active rule	active/buffer-overflow
+has	active rule	active/cloud-metadata
+has	active rule	active/code-injection
+has	active rule	active/command-injection
+has	active rule	active/command-injection-timing
+has	active rule	active/cors
+has	active rule	active/crlf-injection
+has	active rule	active/cross-domain-policy
+has	active rule	active/directory-browsing
+has	active rule	active/elmah
+has	active rule	active/env-file
+has	active rule	active/expression-language
+has	active rule	active/external-redirect
+has	active rule	active/file-upload
+has	active rule	active/forbidden-bypass
+has	active rule	active/format-string
+has	active rule	active/get-for-post
+has	active rule	active/graphql
+has	active rule	active/hidden-files
+has	active rule	active/host-header
+has	active rule	active/hql-injection
+has	active rule	active/htaccess
+has	active rule	active/httpoxy
+has	active rule	active/insecure-http-methods
+has	active rule	active/jwt
+has	active rule	active/ldap-injection
+has	active rule	active/log4shell
+has	active rule	active/nosql-mongodb
+has	active rule	active/nosql-mongodb-timing
+has	active rule	active/oob-xss
+has	active rule	active/padding-oracle
+has	active rule	active/parameter-pollution
+has	active rule	active/parameter-tamper
+has	active rule	active/path-traversal
+has	active rule	active/rce-cve-2012-1823
+has	active rule	active/relative-path-confusion
+has	active rule	active/remote-file-include
+has	active rule	active/server-side-include
+has	active rule	active/shellshock
+has	active rule	active/slacker-cookie
+has	active rule	active/soap-action-spoofing
+has	active rule	active/soap-xml-injection
+has	active rule	active/source-code-disclosure-cve-2012-1823
+has	active rule	active/source-code-disclosure-git
+has	active rule	active/source-code-disclosure-svn
+has	active rule	active/spring-actuator
+has	active rule	active/spring4shell
+has	active rule	active/sql-injection
+has	active rule	active/sqli-hypersonic-timing
+has	active rule	active/sqli-mssql-timing
+has	active rule	active/sqli-mysql-timing
+has	active rule	active/sqli-oracle-timing
+has	active rule	active/sqli-postgresql-timing
+has	active rule	active/sqli-sqlite-timing
+has	active rule	active/ssrf
+has	active rule	active/ssti
+has	active rule	active/ssti-blind
+has	active rule	active/stored-xss
+has	active rule	active/text4shell
+has	active rule	active/trace-axd
+has	active rule	active/user-agent
+has	active rule	active/web-cache-deception
+has	active rule	active/web-inf
+has	active rule	active/xpath-injection
+has	active rule	active/xslt-injection
+has	active rule	active/xss-reflected
+has	active rule	active/xxe
+has	check	ai-instructions
+has	check	application-error
+has	check	big-redirect
+has	check	cache-control
+has	check	cacheable-credentials
+has	check	charset-mismatch
+has	check	content-type-mismatch
+has	check	content-type-missing
+has	check	cookie-httponly
+has	check	cookie-loosely-scoped
+has	check	cookie-poisoning
+has	check	cookie-samesite
+has	check	cookie-secure
+has	check	cors
+has	check	cross-domain-script
+has	check	csp
+has	check	csrf-token-missing
+has	check	dangerous-js-functions
+has	check	db-connection-string
+has	check	debug-error-message
+has	check	debug-page
+has	check	directory-listing
+has	check	duplicate-set-cookie
+has	check	frame-protection
+has	check	hash-disclosure
+has	check	heartbleed
+has	check	hsts
+has	check	in-page-banner
+has	check	insecure-form-load
+has	check	insecure-form-post
+has	check	insecure-jsf-viewstate
+has	check	internal-ip
+has	check	java-serialization
+has	check	jwt-in-response
+has	check	mixed-content
+has	check	modern-web-app
+has	check	off-site-redirect
+has	check	parameter-override
+has	check	password-autocomplete
+has	check	password-field-cleartext
+has	check	permissions-policy
+has	check	pii
+has	check	polyfill-cdn
+has	check	referrer-policy
+has	check	retrieved-from-cache
+has	check	reverse-tabnabbing
+has	check	secret-in-response
+has	check	sensitive-referrer
+has	check	sensitive-url
+has	check	server-banner
+has	check	server-version-vulnerable
+has	check	session-id-in-url
+has	check	site-isolation
+has	check	source-code-disclosure
+has	check	sri-missing
+has	check	stack-trace
+has	check	suspicious-comments
+has	check	timestamp-disclosure
+has	check	user-controlled-charset
+has	check	user-controlled-html-attribute
+has	check	user-controlled-js-event
+has	check	viewstate
+has	check	vulnerable-js-library
+has	check	weak-authentication
+has	check	wsdl-file
+has	check	x-aspnet-version
+has	check	x-backend-server
+has	check	x-chromelogger-data
+has	check	x-content-type-options
+has	check	x-debug-token
+has	check	x-powered-by
+has	codec	base64
+has	codec	base64url
+has	codec	br
+has	codec	deflate
+has	codec	gzip
+has	codec	hex
+has	codec	html
+has	codec	js
+has	codec	js-beautify
+has	codec	js-hex
+has	codec	jwt
+has	codec	sha224
+has	codec	sha256
+has	codec	sha384
+has	codec	sha512
+has	codec	unicode
+has	codec	url
+has	codec	url-full
+has	codec	zstd
+has	finding source	access
+has	finding source	active
+has	finding source	api
+has	finding source	auth
+has	finding source	dom
+has	finding source	everywhere
+has	finding source	extension
+has	finding source	highlight
+has	finding source	jsminer
+has	finding source	manual
+has	finding source	miner
+has	finding source	passive
+has	finding source	sequencer
+has	finding source	smuggle
+has	finding source	template
+has	finding source	upload
+has	finding source	vuln
+has	finding source	workflow
+has	log column	comment
+has	log column	component
+has	log column	cookies
+has	log column	error
+has	log column	ext
+has	log column	extracted
+has	log column	host
+has	log column	id
+has	log column	identity
+has	log column	ip
+has	log column	job
+has	log column	length
+has	log column	location
+has	log column	method
+has	log column	mime
+has	log column	ms
+has	log column	origin
+has	log column	page
+has	log column	params
+has	log column	path
+has	log column	person
+has	log column	port
+has	log column	req_length
+has	log column	req_type
+has	log column	scheme
+has	log column	sent_by
+has	log column	server
+has	log column	status
+has	log column	tab
+has	log column	test
+has	log column	time
+has	log column	title
+has	log column	tls
+has	log column	ttfb
+has	log column	url
+has	log column	version
+has	module	agents
+has	module	api
+has	module	attack-surface
+has	module	auth
+has	module	browser
+has	module	checks
+has	module	collaborator-everywhere
+has	module	compare
+has	module	crawl
+has	module	crawl.browser
+has	module	decoder
+has	module	discover
+has	module	dom
+has	module	findings
+has	module	fuzzer
+has	module	highlighter
+has	module	import
+has	module	jsminer
+has	module	logger
+has	module	marketplace
+has	module	oast
+has	module	organizer
+has	module	proxy
+has	module	replay
+has	module	scanner.active
+has	module	scanner.passive
+has	module	search
+has	module	sequencer
+has	module	sessions
+has	module	smuggler
+has	module	transform
+has	module	upload
+has	module	vuln
+has	module	workflows
+has	payload group	cmdi
+has	payload group	crlf
+has	payload group	fuzz
+has	payload group	ldap
+has	payload group	lfi
+has	payload group	nosqli
+has	payload group	open-redirect
+has	payload group	sqli
+has	payload group	ssrf
+has	payload group	ssti
+has	payload group	traversal
+has	payload group	xpath
+has	payload group	xss
+has	payload group	xxe
+has	query field	auto_highlight
+has	query field	comment
+has	query field	component
+has	query field	content_type
+has	query field	error
+has	query field	extract
+has	query field	highlight
+has	query field	host
+has	query field	id
+has	query field	identity
+has	query field	ip
+has	query field	job
+has	query field	method
+has	query field	origin
+has	query field	page
+has	query field	path
+has	query field	person
+has	query field	port
+has	query field	req.body
+has	query field	req.head
+has	query field	req.trailers
+has	query field	resp.body
+has	query field	resp.head
+has	query field	resp.trailers
+has	query field	scheme
+has	query field	sent_by
+has	query field	status
+has	query field	tab
+has	query field	target
+has	query field	test
+has	query field	title
+has	transform tag	auto_decode
+has	transform tag	base64
+has	transform tag	base64url
+has	transform tag	binary
+has	transform tag	css_escape
+has	transform tag	d_base64
+has	transform tag	d_base64url
+has	transform tag	d_binary
+has	transform tag	d_css_escape
+has	transform tag	d_deflate
+has	transform tag	d_gzip
+has	transform tag	d_hex
+has	transform tag	d_html
+has	transform tag	d_js
+has	transform tag	d_octal_escape
+has	transform tag	d_url
+has	transform tag	d_url_plus
+has	transform tag	date
+has	transform tag	dec2hex
+has	transform tag	deflate
+has	transform tag	from_charcodes
+has	transform tag	fromcharcode
+has	transform tag	get
+has	transform tag	grpc
+has	transform tag	gzip
+has	transform tag	hex
+has	transform tag	hex2dec
+has	transform tag	hex_escape
+has	transform tag	hmac_sha256
+has	transform tag	hmac_sha512
+has	transform tag	html_dec_entities
+has	transform tag	html_entities
+has	transform tag	html_hex_entities
+has	transform tag	js_string
+has	transform tag	length
+has	transform tag	let
+has	transform tag	lowercase
+has	transform tag	octal_escape
+has	transform tag	protobuf
+has	transform tag	random_alnum
+has	transform tag	random_alpha
+has	transform tag	random_case
+has	transform tag	random_from
+has	transform tag	random_hex
+has	transform tag	random_num
+has	transform tag	range
+has	transform tag	raw
+has	transform tag	regex_replace
+has	transform tag	repeat
+has	transform tag	replace
+has	transform tag	reverse
+has	transform tag	set
+has	transform tag	sha224
+has	transform tag	sha256
+has	transform tag	sha384
+has	transform tag	sha512
+has	transform tag	sql_char
+has	transform tag	substring
+has	transform tag	timestamp
+has	transform tag	timestamp_ms
+has	transform tag	to_charcodes
+has	transform tag	trim
+has	transform tag	unicode_escape
+has	transform tag	uppercase
+has	transform tag	urlencode
+has	transform tag	urlencode_all
+has	transform tag	urlencode_plus
+has	transform tag	urlencode_unicode
+has	transform tag	uuid
+has	transform tag	workflow
+has	view	access
+has	view	agent
+has	view	api
+has	view	attack-surface
+has	view	auth
+has	view	browser
+has	view	collaborator
+has	view	comparer
+has	view	components
+has	view	console
+has	view	crawler
+has	view	dashboard
+has	view	decoder
+has	view	discovery
+has	view	dom
+has	view	findings
+has	view	fuzzer
+has	view	highlighter
+has	view	history
+has	view	imports
+has	view	js-miner
+has	view	logger
+has	view	marketplace
+has	view	notes
+has	view	organizer
+has	view	playbooks
+has	view	project
+has	view	proxy
+has	view	replay
+has	view	search
+has	view	sequencer
+has	view	sessions
+has	view	sitemap
+has	view	smuggler
+has	view	stepper
+has	view	transform
+has	view	upload
+has	view	websockets
+has	view	workflows
+has	workflow step	branch
+has	workflow step	codec
+has	workflow step	color
+has	workflow step	command
+has	workflow step	console
+has	workflow step	each
+has	workflow step	endpoints
+has	workflow step	extract
+has	workflow step	finding
+has	workflow step	findings
+has	workflow step	javascript
+has	workflow step	job
+has	workflow step	log
+has	workflow step	output
+has	workflow step	pipe
+has	workflow step	replace
+has	workflow step	send
+has	workflow step	set
+has	workflow step	shell
+has	workflow step	stop

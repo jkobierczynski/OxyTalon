@@ -35,6 +35,7 @@ mod browser_open;
 mod ca;
 mod collab_everywhere;
 mod compare;
+mod compat;
 mod connection;
 mod crawl;
 mod decoding;

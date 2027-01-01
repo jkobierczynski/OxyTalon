@@ -129,3 +129,10 @@ jobs:
           dbus-run-session -- bash -c '
             echo -n "for this run" | gnome-keyring-daemon --unlock --components=secrets
             cargo test --locked --lib keychain::'
+      # The program built above and the released ones, each as the other's
+      # server (docs/RELEASES.md, "Compatibility").
+      - name: Work with released versions (Linux)
+        if: runner.os == 'Linux'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: scripts/compat/released.sh target/debug/oxytalon

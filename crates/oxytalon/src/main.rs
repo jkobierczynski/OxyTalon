@@ -31,6 +31,8 @@ mod collab_everywhere;
 mod compare;
 mod connection;
 mod console;
+#[cfg(test)]
+mod contract;
 mod crawl;
 mod defaults;
 mod discover;
