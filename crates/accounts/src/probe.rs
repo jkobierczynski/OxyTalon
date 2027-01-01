@@ -75,6 +75,8 @@ impl Ask {
         channel: String,
     ) -> Self {
         let mut private = vec![project.to_path_buf(), project.join("project.db")];
+        // What an encrypted project keeps its data in.
+        private.extend(Some(project.join("data.db")).filter(|p| p.exists()));
         private.extend(key_file);
         // Each entry too: a directory that cannot be listed may still let
         // somebody through who knows a name in it.

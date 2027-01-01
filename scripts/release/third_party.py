@@ -46,10 +46,14 @@ def main():
         if p.get("repository"):
             lines.append(f"Repository: {p['repository']}")
         root = os.path.dirname(p["manifest_path"])
-        files = sorted(
-            f for f in os.listdir(root)
-            if f.lower().startswith(PREFIXES) and os.path.isfile(os.path.join(root, f))
-        )
+        # C code that a crate carries has a licence file of its own.
+        places = ["", "sqlite3mc"] if p["name"] in deps.COMPILED_IN else [""]
+        files = [
+            os.path.join(d, f)
+            for d in places
+            for f in sorted(os.listdir(os.path.join(root, d)))
+            if f.lower().startswith(PREFIXES) and os.path.isfile(os.path.join(root, d, f))
+        ]
         if not files:
             lines.append("(no licence file in the crate; see its licence expression above)")
         for f in files:

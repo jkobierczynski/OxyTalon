@@ -6,6 +6,10 @@ Shared by third_party.py (licence texts) and sbom.py. Standard library only.
 import json
 import subprocess
 
+# Crates whose C code a build script compiles into the program: build
+# dependencies, and in the binary all the same.
+COMPILED_IN = {"sqlite3mc-src"}
+
 
 def metadata(target):
     """`cargo metadata` as resolved for one target."""
@@ -20,9 +24,9 @@ def metadata(target):
 def linked(specs):
     """Walk the normal dependencies of each `PACKAGE=TARGET`.
 
-    Build and development dependencies are left out: they are not in the
-    binary. Returns (packages by id, workspace member ids, edges), where edges
-    maps every linked package id to the ids it depends on.
+    Build and development dependencies are not in the binary and left out,
+    except COMPILED_IN. Returns (packages by id, workspace member ids, edges),
+    where edges maps every linked package id to the ids it depends on.
     """
     packages, members, edges = {}, set(), {}
     for spec in specs:
@@ -47,6 +51,7 @@ def linked(specs):
                 d["pkg"]
                 for d in nodes[pid]["deps"]
                 if any(k["kind"] is None for k in d["dep_kinds"])
+                or packages[d["pkg"]]["name"] in COMPILED_IN
             }
             edges.setdefault(pid, set()).update(deps)
             stack.extend(deps)

@@ -10,6 +10,7 @@ import sys
 import tarfile
 import tempfile
 import unittest
+import unittest.mock
 import zipfile
 
 sys.dont_write_bytecode = True
@@ -17,6 +18,7 @@ HERE = pathlib.Path(__file__).resolve().parent / "release"
 sys.path.insert(0, str(HERE))
 
 import buildinfo  # noqa: E402
+import deps  # noqa: E402
 
 EPOCH = "1700000000"
 CLEAN = {"PATH": os.environ["PATH"], "HOME": os.environ.get("HOME", "/"), "SOURCE_DATE_EPOCH": EPOCH}
@@ -43,6 +45,31 @@ def built(platform="linux-x86_64", **changes):
         "archive": {"name": "x.tar.gz", "sha256": "33"},
         **changes,
     }
+
+
+class Linked(unittest.TestCase):
+    """Which crates the licence texts and the software list name."""
+
+    def test_a_library_compiled_in_by_a_build_script_is_named(self):
+        def dep(name, kind):
+            return {"pkg": name, "dep_kinds": [{"kind": kind, "target": None}]}
+
+        names = ["app", "sqlite", "sqlite3mc-src", "cc", "normal"]
+        needs = {
+            "app": [dep("sqlite", None), dep("normal", None), dep("cc", "build")],
+            "sqlite": [dep("sqlite3mc-src", "build"), dep("cc", "build")],
+            # What the library itself needs for its build is not in the binary.
+            "sqlite3mc-src": [dep("cc", "build")],
+        }
+        meta = {
+            "workspace_members": ["app", "sqlite"],
+            "packages": [{"id": n, "name": n} for n in names],
+            "resolve": {"nodes": [{"id": n, "deps": needs.get(n, [])} for n in names]},
+        }
+        with unittest.mock.patch.object(deps, "metadata", lambda target: meta):
+            _, _, edges = deps.linked(["app=any"])
+        self.assertEqual(set(edges), {"app", "sqlite", "sqlite3mc-src", "normal"})
+        self.assertEqual(edges["sqlite"], {"sqlite3mc-src"})
 
 
 class Compare(unittest.TestCase):

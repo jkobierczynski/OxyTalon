@@ -13,6 +13,7 @@ use rusqlite::{Connection, OptionalExtension, params};
 use serde::Serialize;
 use sha2::{Digest, Sha256};
 
+pub mod access;
 pub mod apis;
 pub mod attachments;
 pub mod blob;
@@ -55,6 +56,7 @@ pub mod versions;
 mod workflows;
 pub mod ws;
 
+pub use access::{Access, Cipher};
 pub use apis::{
     API_HITS_MAX, ApiFlowHit, ApiHitGroup, ApiOperationRow, ApiSummary, ApiUnmatched, NewApi,
     NewApiHit, NewApiOperation,
@@ -300,6 +302,8 @@ pub struct Store {
     plain_left: std::cell::Cell<bool>,
     /// Told of every change of what people edit (`versions.rs`).
     on_change: Option<versions::OnChange>,
+    /// What opens the project when it is encrypted (`access.rs`).
+    access: Option<Access>,
 }
 
 pub(crate) fn db_err(e: rusqlite::Error) -> Error {
@@ -316,40 +320,77 @@ pub fn now_ms() -> i64 {
 impl Store {
     /// Create a new project directory. Fails if it already holds a project.
     pub fn create(dir: &Path) -> Result<Self, Error> {
-        if dir.join(DB_FILE).exists() {
-            return Err(Error::new(
-                ErrorCode::Conflict,
-                format!("{} is already a project", dir.display()),
-            ));
-        }
+        access::check_new(dir)?;
+        Self::create_db(dir, None)
+    }
+
+    /// Create a new project directory whose data is encrypted with what
+    /// `access` has. `key` is the key behind it as its holder keeps it, and
+    /// is all of the project that can be read without that holder.
+    pub fn create_encrypted(
+        dir: &Path,
+        access: Access,
+        key: &vault::KeyRow,
+    ) -> Result<Self, Error> {
+        access::check_new(dir)?;
+        let cipher = access.cipher();
+        let store = Self::create_db(dir, Some(access))?;
+        // Last: a directory without this file is no project.
+        access::write_stub(dir, cipher, key)?;
+        Ok(store)
+    }
+
+    fn create_db(dir: &Path, access: Option<Access>) -> Result<Self, Error> {
         std::fs::create_dir_all(dir)
             .map_err(|e| Error::internal(format!("cannot create {}: {e}", dir.display())))?;
-        let store = Self::open_db(dir)?;
-        store.append_audit(
-            &Origin::System,
-            "project.create",
-            &serde_json::json!({}),
-            "ok",
-        )?;
+        let cipher = access.as_ref().map(|a| a.cipher().name());
+        let store = Self::open_db(dir, access)?;
+        let args = match cipher {
+            Some(c) => serde_json::json!({ "encrypted": c }),
+            None => serde_json::json!({}),
+        };
+        store.append_audit(&Origin::System, "project.create", &args, "ok")?;
         Ok(store)
     }
 
     /// Open an existing project directory.
     pub fn open(dir: &Path) -> Result<Self, Error> {
-        if !dir.join(DB_FILE).exists() {
+        if access::sealed(dir)?.is_some() {
             return Err(Error::new(
-                ErrorCode::NotFound,
-                format!(
-                    "{} is not an OxyTalon project (run `oxytalon init`)",
-                    dir.display()
-                ),
+                ErrorCode::Conflict,
+                format!("{} is encrypted, and its key was not given", dir.display()),
             ));
         }
-        Self::open_db(dir)
+        Self::open_db(dir, None)
     }
 
-    fn open_db(dir: &Path) -> Result<Self, Error> {
-        let conn = Connection::open(dir.join(DB_FILE)).map_err(db_err)?;
+    /// Open a project that [`access::sealed`] says is encrypted.
+    pub fn open_encrypted(dir: &Path, access: Access) -> Result<Self, Error> {
+        if access::sealed(dir)?.is_none() {
+            return Err(Error::new(
+                ErrorCode::Conflict,
+                format!("{} is not encrypted", dir.display()),
+            ));
+        }
+        Self::open_db(dir, Some(access))
+    }
+
+    /// Another connection to the same project. It has no [`vault::Vault`].
+    pub fn open_again(&self) -> Result<Self, Error> {
+        Self::open_db(&self.dir, self.access.clone())
+    }
+
+    pub fn is_encrypted(&self) -> bool {
+        self.access.is_some()
+    }
+
+    fn blobs(&self) -> blob::BlobStore {
+        access::blobs(&self.dir, self.access.as_ref())
+    }
+
+    fn open_db(dir: &Path, access: Option<Access>) -> Result<Self, Error> {
+        let conn = Connection::open(access::data_file(dir, access.as_ref())).map_err(db_err)?;
+        access::start(&conn, access.as_ref())?;
         conn.execute_batch(
             "PRAGMA journal_mode=WAL; PRAGMA foreign_keys=ON; PRAGMA secure_delete=ON;",
         )
@@ -364,6 +405,7 @@ impl Store {
             vault: None,
             plain_left: std::cell::Cell::new(false),
             on_change: None,
+            access,
         };
         store.migrate()?;
         Ok(store)

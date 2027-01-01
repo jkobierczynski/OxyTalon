@@ -86,6 +86,28 @@ struct Key {
     others: &'static [(&'static str, &'static str)],
 }
 
+/// What a new project can be encrypted with, and not at all.
+const CIPHERS: [(Option<&str>, &str); 3] = [
+    (None, "not encrypted"),
+    (Some("chacha20-poly1305"), "encrypted, ChaCha20-Poly1305"),
+    (Some("aegis-256"), "encrypted, AEGIS-256"),
+];
+
+pub(super) fn cipher_choice(
+    ui: &mut egui::Ui,
+    chosen: &mut Option<&'static str>,
+) -> egui::Response {
+    let shown = CIPHERS.iter().find(|c| c.0 == *chosen).map_or("", |c| c.1);
+    egui::ComboBox::from_id_salt("new-project-cipher")
+        .selected_text(shown)
+        .show_ui(ui, |ui| {
+            for (cipher, text) in CIPHERS {
+                ui.selectable_value(chosen, cipher, text);
+            }
+        })
+        .response
+}
+
 fn key(k: &Value) -> Key {
     let text = |f: &str| k[f].as_str().unwrap_or_default();
     let holder = text("holder");
@@ -94,7 +116,12 @@ fn key(k: &Value) -> Key {
         "key-file" => format!("in the file {}", text("place")),
         _ => format!("in {}", text("place")),
     };
+    let whole = k["encrypted"] == true;
     let line = match text("state") {
+        "open" if whole => format!(
+            "The whole project is encrypted ({}). The key is {place}.",
+            text("cipher")
+        ),
         "open" => format!("Encrypted. The key is {place}."),
         "unused" => format!("Nothing is encrypted yet. The key would be {place}."),
         "locked" => "Locked: no stored secret can be read or added.".into(),
@@ -103,6 +130,10 @@ fn key(k: &Value) -> Key {
     Key {
         // A key that is away cannot be moved.
         others: match (text("state"), holder) {
+            // These move the key as it is; a new one or a passphrase for a
+            // whole project comes later.
+            ("open", "key-file") if whole => &[("keychain", "Keep it in the keychain")],
+            ("open", _) if whole => &[("key-file", "Keep it in a file")],
             ("open" | "unused", "key-file") => &[
                 ("keychain", "Keep it in the keychain"),
                 ("passphrase", "Keep it under a passphrase…"),
@@ -118,7 +149,7 @@ fn key(k: &Value) -> Key {
             ],
             _ => &[],
         },
-        open: text("state") == "open",
+        open: text("state") == "open" && !whole,
         line,
         problem: k["problem"].as_str().map(str::to_string),
         can_ask: k["can_ask"] == true,

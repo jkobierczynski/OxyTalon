@@ -597,10 +597,14 @@ impl Remote {
         }
     }
 
-    /// Create the remote project (`oxytalon --project P init` there).
-    pub async fn init(&self) -> Result<serde_json::Value, Error> {
+    /// Create the remote project (`oxytalon --project P init` there), encrypted
+    /// as a whole with a key kept on that host when `encrypt` names a cipher.
+    pub async fn init(&self, encrypt: Option<&str>) -> Result<serde_json::Value, Error> {
         self.not_at_an_entrance("create a project")?;
-        self.run_cli(&["init"]).await
+        match encrypt {
+            Some(c) => self.run_cli(&["init", "--encrypt", "--cipher", c]).await,
+            None => self.run_cli(&["init"]).await,
+        }
     }
 
     /// Forward a local loopback port to `target` (the proxy, as the remote
@@ -1377,7 +1381,7 @@ mod tests {
         // Refused before ssh is started, which would fail here.
         for e in [
             r.start_daemon().await.unwrap_err(),
-            r.init().await.unwrap_err(),
+            r.init(None).await.unwrap_err(),
         ] {
             assert_eq!(e.code, ErrorCode::InvalidArgument);
             assert!(e.message.contains("your entrance"), "{}", e.message);

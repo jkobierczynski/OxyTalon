@@ -174,6 +174,8 @@ The first two layers follow brainproxy's model, which is the strongest part of i
 
 **Secrets.** What a project stores (proxy passwords, client keys, the CA's keys, session credentials and tokens, session profiles with their cookies, variables and macros, the OAST token, extension secrets) is encrypted with a key per project, which is wrapped with a key in the operating system's keychain or, where there is none, in an owner-only key file outside the project (`crates/core/src/keys.rs`, `crates/core/src/keychain.rs`, `crates/store/src/vault.rs`); without that key the secrets are locked, never stored unencrypted. No call gives a value back, `oxytalon secrets` lists them by name and forgets them, and a deleted one is overwritten. See [the design](design/Secret%20protection%20at%20rest%20%E2%80%94%20design%20and%20PR%20plan.md). Captured credentials in history can be redacted on export.
 
+**Encrypted projects.** A project can be encrypted as a whole (`init --encrypt`): the database with SQLite3 Multiple Ciphers (`crates/sqlite`), bodies with AES-256-GCM, under a data key that is wrapped like the key of the secrets. `project.db` is then a small readable file with the wrapped key, the data is in `data.db`. See [the design](design/Encrypted%20projects%20and%20backups%20%E2%80%94%20design%20and%20PR%20plan.md).
+
 **Plugins and checks.** Plugins are sandboxed as described above. Check feeds are signature-verified before install and pinned to a version.
 
 ## Crate layout and technology choices

@@ -16,10 +16,11 @@ use serde::Serialize;
 
 use oxytalon_http::decode::{DecodeLimits, Decoded, decode_message};
 
+use crate::access::{self, Access};
 use crate::blob::BlobStore;
 use crate::flow_sort::{self, FlowSort};
 use crate::query::{self, Atom, Bytes, Compiled, Query, ReEngine, ReSource, Side};
-use crate::{DB_FILE, FlowSource, Store, db_err};
+use crate::{FlowSource, Store, db_err};
 
 /// Bodies larger than this (decoded) are not put in the full-text index.
 pub const FTS_BODY_MAX: usize = 1 << 20;
@@ -413,7 +414,7 @@ impl Store {
         f: &NewFlow,
         source: Option<&FlowSource>,
     ) -> Result<FlowId, Error> {
-        let blobs = BlobStore::new(&self.dir);
+        let blobs = self.blobs();
         let limits = self.decode_limits;
         let req = prepare(&blobs, &f.request, &limits)?;
         let resp = f
@@ -550,7 +551,7 @@ impl Store {
     /// transaction and marks the flows it did, so it can be repeated until
     /// `remaining` is 0 and resumed after an interruption.
     pub fn reindex_decoded(&mut self, max_flows: usize) -> Result<ReindexProgress, Error> {
-        let blobs = BlobStore::new(&self.dir);
+        let blobs = self.blobs();
         let limits = self.decode_limits;
         let tx = self.conn.transaction().map_err(db_err)?;
         let rows: Vec<OldRow> = {
@@ -667,7 +668,7 @@ impl Store {
     /// A read-only view of flows on its own connection, so long queries do
     /// not hold up writers (the database is in WAL mode).
     pub fn flow_reader(&self) -> Result<FlowReader, Error> {
-        FlowReader::open(&self.dir)
+        FlowReader::open_with(&self.dir, self.access.as_ref())
     }
 }
 
@@ -857,18 +858,20 @@ fn corrupt(what: &str, v: &str) -> rusqlite::Error {
 }
 
 impl FlowReader {
-    pub fn open(project: &Path) -> Result<Self, Error> {
+    /// Only [`Store::flow_reader`] makes one: the store knows the key.
+    fn open_with(project: &Path, access: Option<&Access>) -> Result<Self, Error> {
         let conn = Connection::open_with_flags(
-            project.join(DB_FILE),
+            access::data_file(project, access),
             rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY | rusqlite::OpenFlags::SQLITE_OPEN_NO_MUTEX,
         )
         .map_err(db_err)?;
+        access::start(&conn, access)?;
         conn.execute_batch("PRAGMA busy_timeout=5000;")
             .map_err(db_err)?;
         flow_sort::register(&conn).map_err(db_err)?;
         Ok(Self {
             conn,
-            blobs: BlobStore::new(project),
+            blobs: access::blobs(project, access),
         })
     }
 
@@ -1385,6 +1388,7 @@ impl FlowReader {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::DB_FILE;
     use crate::blob::digest;
 
     fn msg(head: &str, body: &[u8]) -> CapturedMessage {

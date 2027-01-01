@@ -19,6 +19,7 @@ mod defaults;
 mod desktop_start;
 mod discover;
 mod dom;
+mod encrypted;
 mod ext;
 mod findings;
 mod flows;

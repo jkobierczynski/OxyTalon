@@ -2236,13 +2236,13 @@ async fn dispatch(cli: Cli, out: &Output, oneshot: Option<Client>) -> Result<Exi
                          `oxytalon --remote ... modules enable|disable`",
                     ));
                 }
-                let data = r.init().await?;
+                let data = r.init(m.cipher().map(|c| c.name())).await?;
                 out.ok(&data, || {
                     format!(
                         "created project in {} on {}",
                         data["project"].as_str().unwrap_or(&r.url.path),
                         r.url.host_label()
-                    )
+                    ) + &secrets::new_key_note(&data["key"])
                 });
                 return Ok(ExitCode::SUCCESS);
             }
@@ -2317,9 +2317,27 @@ async fn dispatch(cli: Cli, out: &Output, oneshot: Option<Client>) -> Result<Exi
             }
         }
         Command::Init(m) => {
-            let (store, applied) =
-                oxytalon_core::init_project(&project, &m.choice(), !m.no_defaults)?;
+            let (choice, defaults) = (m.choice(), !m.no_defaults);
+            let (store, applied, key) = if let Some(cipher) = m.cipher() {
+                let (store, applied, key) = oxytalon_core::init_encrypted(
+                    &project,
+                    &choice,
+                    defaults,
+                    cipher,
+                    oxytalon_core::keys::KeyPlace::default(),
+                )?;
+                (store, applied, Some(key))
+            } else {
+                let (store, applied) = oxytalon_core::init_project(&project, &choice, defaults)?;
+                (store, applied, None)
+            };
             let mut data = serde_json::json!({ "project": store });
+            if let Some(k) = key {
+                data["key"] = serde_json::to_value(k).unwrap_or_default();
+                if m.cipher().is_some_and(|c| c.is_slow_here()) {
+                    data["key"]["note"] = secrets::SLOW_CIPHER.into();
+                }
+            }
             if let Some(a) = &applied {
                 data["defaults"] = serde_json::to_value(a).unwrap_or_default();
             }
@@ -2338,6 +2356,7 @@ async fn dispatch(cli: Cli, out: &Output, oneshot: Option<Client>) -> Result<Exi
                         s.push_str(&format!("\ndefaults: {} skipped: {}", k.section, k.reason));
                     }
                 }
+                s.push_str(&secrets::new_key_note(&data["key"]));
                 s
             });
         }
@@ -5351,6 +5370,8 @@ async fn client(project: &Path, start: bool) -> Result<Client, Error> {
     if let Some(e) = oxytalon_api::host::refusal(project).await {
         return Err(e);
     }
+    let log = project.join("run").join("daemon.log");
+    let before = std::fs::metadata(&log).map_or(0, |m| m.len());
     let mut daemon = start_daemon(project)?;
     let mut last = None;
     let started = std::time::Instant::now();
@@ -5377,12 +5398,31 @@ async fn client(project: &Path, start: bool) -> Result<Client, Error> {
     if let Some(e) = oxytalon_api::host::blocked(project).await {
         return Err(e);
     }
-    let log = project.join("run").join("daemon.log");
+    if let Some(e) = told_by_daemon(&log, before) {
+        return Err(e);
+    }
     Err(Error::internal(format!(
         "started a daemon but could not reach it ({}); see {}",
         last.map(|e| e.message).unwrap_or_default(),
         log.display()
     )))
+}
+
+/// Why the daemon ended: the error it left in its log after `before`. It is
+/// written like the output of every command, as one line of JSON.
+fn told_by_daemon(log: &Path, before: u64) -> Option<Error> {
+    use std::io::{Read, Seek};
+    let mut f = std::fs::File::open(log).ok()?;
+    f.seek(std::io::SeekFrom::Start(before)).ok()?;
+    let mut text = Vec::new();
+    f.take(1 << 20).read_to_end(&mut text).ok()?;
+    let text = String::from_utf8_lossy(&text);
+    text.lines().rev().find_map(|line| {
+        let v: serde_json::Value = serde_json::from_str(line).ok()?;
+        let error = v.get("error")?;
+        let code = serde_json::from_value(error.get("code")?.clone()).ok()?;
+        Some(Error::new(code, error.get("message")?.as_str()?))
+    })
 }
 
 /// How long a daemon may take to answer after it was started.

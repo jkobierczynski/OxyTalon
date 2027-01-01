@@ -474,6 +474,8 @@ impl OxyTalon for Service {
                 problem: s.keys.problem.unwrap_or_default(),
                 can_ask: s.keys.can_ask,
                 needs_passphrase: s.keys.needs_passphrase,
+                encrypted: s.keys.encrypted,
+                cipher: s.keys.cipher.unwrap_or_default().into(),
             }),
             caller: caller.to_string(),
         }))
