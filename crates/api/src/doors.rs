@@ -30,6 +30,7 @@ use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, ReadBuf};
 use tokio::sync::watch;
 use tokio::task::{AbortHandle, JoinSet};
 
+use crate::gate::Sent;
 use crate::people::People;
 pub use crate::transport::account::Stream;
 use crate::{Client, Keys, pb, transport};
@@ -72,6 +73,7 @@ pub type ServeAgent =
 struct Serve {
     agents: ServeAgent,
     people: People,
+    sent: Arc<Sent>,
 }
 
 /// The state of one entrance, for people to see.
@@ -98,6 +100,8 @@ type Open = HashMap<String, (Account, Door, AbortHandle)>;
 pub(crate) struct Doors {
     /// Set once this process serves them; a one-shot engine does not.
     open: Mutex<Option<Open>>,
+    /// What went out through the gate.
+    sent: Arc<Sent>,
 }
 
 impl Doors {
@@ -109,7 +113,11 @@ impl Doors {
         agents: ServeAgent,
         people: People,
     ) {
-        let serve = Serve { agents, people };
+        let serve = Serve {
+            agents,
+            people,
+            sent: self.sent.clone(),
+        };
         let mut list = engine.watch_accounts();
         let live = list.clone();
         drop(engine);
@@ -165,6 +173,13 @@ impl Doors {
             name: a.name.clone(),
             hosts: a.hosts.clone(),
             person: a.person.clone().unwrap_or_default(),
+            host_use: (a.hosts.iter())
+                .map(|h| pb::HostUse {
+                    host: h.clone(),
+                    sent_today: self.sent.today(&a.id, h),
+                    limit_per_day: a.limits.get(h).copied().unwrap_or(0),
+                })
+                .collect(),
             ..Default::default()
         };
         match own_id() {
@@ -327,7 +342,7 @@ async fn connection(
     };
     drop(new);
     if tunnel {
-        return crate::gate::serve(stream, a, list).await;
+        return crate::gate::serve(stream, a, list, serve.sent).await;
     }
     let stream = Box::new(Begun {
         first,
@@ -447,6 +462,7 @@ mod tests {
             role: Role::Agent,
             name: "sandbox".into(),
             hosts: Vec::new(),
+            limits: Default::default(),
             person: None,
         };
         assert!(is_still(&row("daemon", &id)).await);

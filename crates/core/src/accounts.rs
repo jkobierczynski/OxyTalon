@@ -10,6 +10,7 @@
 //! whole API as far as their role goes, as `user:NAME` ([`Role::person`]). A
 //! list with a role this build does not know lets nobody in.
 
+use std::collections::BTreeMap;
 use std::sync::{Mutex, PoisonError};
 
 use oxytalon_accounts::{ADMIN_ID, same_name};
@@ -96,6 +97,10 @@ pub struct Account {
     /// `HOST:PORT` or `*.SUFFIX:PORT`. Nothing else: empty is none.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub hosts: Vec<String>,
+    /// How many bytes its programs may send in a day (UTC) to what is listed
+    /// under a host, for those of `hosts` that have a limit.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub limits: BTreeMap<String, u64>,
     /// For an agent, the person of this list it works for: it has no more
     /// rights than they have, and leaves the list with them.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -118,16 +123,24 @@ impl Account {
     /// Whether the list has `host`, as a program asked for it, and `port`.
     /// An address counts only where the list has that address itself.
     pub fn may_reach(&self, host: &str, port: u16) -> bool {
+        self.rule_for(host, port).is_some()
+    }
+
+    /// What of the list lets its programs reach `host` and `port`: the most
+    /// specific, whose limit is what counts.
+    pub fn rule_for(&self, host: &str, port: u16) -> Option<&str> {
         if self.role != Role::Agent {
-            return false;
+            return None;
         }
         let host = oxytalon_model::scope::normalize_host(host);
         let address = host.parse::<std::net::IpAddr>().is_ok();
         self.hosts
             .iter()
             .filter(|h| !(address && h.starts_with("*.")))
-            .filter_map(|h| h.parse::<DestPattern>().ok())
-            .any(|p| p.matches(&host, port))
+            .filter_map(|h| Some((h.as_str(), h.parse::<DestPattern>().ok()?)))
+            .filter(|(_, p)| p.matches(&host, port))
+            .max_by_key(|(_, p)| p.specificity())
+            .map(|(h, _)| h)
     }
 }
 
@@ -242,6 +255,7 @@ impl Engine {
             role,
             name: name.to_string(),
             hosts: Vec::new(),
+            limits: BTreeMap::new(),
             person: None,
         };
         let _one = self
@@ -254,6 +268,7 @@ impl Engine {
             let old = list.remove(at);
             if role == Role::Agent {
                 new.hosts = old.hosts;
+                new.limits = old.limits;
                 new.person = old.person;
             } else if old.role != Role::Agent {
                 // Their agents go on under their new name.
@@ -320,6 +335,20 @@ impl Engine {
         add: &[String],
         remove: &[String],
     ) -> Result<Account, Error> {
+        self.change_hosts_and_limits(actor, account, add, remove, &BTreeMap::new())
+    }
+
+    /// The same, and how many bytes may be sent in a day to those of
+    /// `limits` (0: as many as it likes), which are on the list or added
+    /// with it. All of it or nothing.
+    pub fn change_hosts_and_limits(
+        &self,
+        actor: &Origin,
+        account: &str,
+        add: &[String],
+        remove: &[String],
+        limits: &BTreeMap<String, u64>,
+    ) -> Result<Account, Error> {
         crate::agent::human_only(actor, "decide which hosts an account may reach")?;
         let rules = |l: &[String]| {
             l.iter()
@@ -339,6 +368,7 @@ impl Engine {
                 "{account} is a person's account: the hosts of a list are for agents only"
             )));
         }
+        let mut gone = Vec::new();
         let hosts = &mut list[at].hosts;
         for h in &remove {
             let at = hosts.iter().position(|o| o == h).ok_or_else(|| {
@@ -348,6 +378,7 @@ impl Engine {
                 )
             })?;
             hosts.remove(at);
+            gone.push(h);
         }
         for h in add {
             if !hosts.contains(&h) {
@@ -358,6 +389,23 @@ impl Engine {
             return Err(Error::invalid(format!(
                 "an account may reach at most {MAX_HOSTS} listed hosts"
             )));
+        }
+        let row = &mut list[at];
+        for h in gone {
+            row.limits.remove(h);
+        }
+        for (h, most) in limits {
+            let h = host_rule(h)?;
+            if !row.hosts.contains(&h) {
+                return Err(Error::new(
+                    ErrorCode::NotFound,
+                    format!("{h} is not on the list of {account}: a limit is for a host on it"),
+                ));
+            }
+            match most {
+                0 => row.limits.remove(&h),
+                _ => row.limits.insert(h, *most),
+            };
         }
         let now = list[at].clone();
         self.store_accounts(actor, list, "access.account.hosts", &now)?;
@@ -506,6 +554,7 @@ mod tests {
             role: Role::Agent,
             name: "x".into(),
             hosts: listed.iter().map(|h| host_rule(h).unwrap()).collect(),
+            limits: BTreeMap::new(),
             person: None,
         };
         assert_eq!(a.hosts[0], "api.a.test:443");

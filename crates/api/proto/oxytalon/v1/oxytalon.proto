@@ -5865,6 +5865,17 @@ message Account {
   repeated string hosts = 8;
   // The person an agent works for; empty for people and the project's own.
   string person = 9;
+  // What was sent to them, in the order of `hosts`.
+  repeated HostUse host_use = 10;
+}
+message HostUse {
+  // As in `Account.hosts`.
+  string host = 1;
+  // Bytes its programs sent there today (UTC), counted since the daemon
+  // started.
+  uint64 sent_today = 2;
+  // The most they may send in a day; 0 is no limit.
+  uint64 limit_per_day = 3;
 }
 message ChangeAccountHostsRequest {
   // Its name or id.
@@ -5872,6 +5883,9 @@ message ChangeAccountHostsRequest {
   // HOST or *.SUFFIX, with :PORT where it is not 443.
   repeated string add = 2;
   repeated string remove = 3;
+  // The most bytes its programs may send in a day (UTC) to a host that is
+  // listed or added here; 0 takes the limit off.
+  map<string, uint64> limits = 4;
 }
 message Accounts {
   repeated Account accounts = 1;

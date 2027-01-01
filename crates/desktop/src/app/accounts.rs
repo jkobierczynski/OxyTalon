@@ -258,13 +258,9 @@ impl App {
                         }
                     });
                 if let Some(a) = list.iter().find(|a| s.open.as_ref() == Some(&a.id))
-                    && let Some((add, remove)) = hosts_editor(ui, a, &mut s.host)
+                    && let Some(change) = hosts_editor(ui, a, &mut s.host)
                 {
-                    call = Some(AccountCall::Hosts {
-                        account: a.id.clone(),
-                        add,
-                        remove,
-                    });
+                    call = Some(change);
                 }
             }
         }
@@ -370,12 +366,33 @@ pub(super) fn copies(ui: &mut egui::Ui, a: &pb::Account, endpoint: Option<&Endpo
     }
 }
 
-/// The hosts of one account; what to add and take off, once asked for.
-fn hosts_editor(
-    ui: &mut egui::Ui,
-    a: &pb::Account,
-    host: &mut String,
-) -> Option<(Vec<String>, Vec<String>)> {
+/// What may be picked as the most to send in a day.
+const LIMITS: [(&str, u64); 6] = [
+    ("no limit", 0),
+    ("1 MiB a day", 1 << 20),
+    ("10 MiB a day", 10 << 20),
+    ("50 MiB a day", 50 << 20),
+    ("200 MiB a day", 200 << 20),
+    ("1 GiB a day", 1 << 30),
+];
+
+fn limit_text(most: u64) -> String {
+    let size = || super::jsminer::size_text(most.try_into().unwrap_or(i64::MAX));
+    match LIMITS.iter().find(|l| l.1 == most) {
+        Some(l) => l.0.into(),
+        None => format!("{} a day", size()),
+    }
+}
+
+/// The hosts of one account and what was sent there; a change, once asked
+/// for.
+fn hosts_editor(ui: &mut egui::Ui, a: &pb::Account, host: &mut String) -> Option<AccountCall> {
+    let call = |add, remove, limits| AccountCall::Hosts {
+        account: a.id.clone(),
+        add,
+        remove,
+        limits,
+    };
     let mut change = None;
     ui.group(|ui| {
         ui.label(
@@ -390,9 +407,28 @@ fn hosts_editor(
         for h in &a.hosts {
             ui.horizontal(|ui| {
                 if ui.small_button("✕").on_hover_text("Take it off").clicked() {
-                    change = Some((Vec::new(), vec![h.clone()]));
+                    change = Some(call(Vec::new(), vec![h.clone()], Default::default()));
                 }
                 ui.label(RichText::new(h).code());
+                // An older daemon does not count.
+                let Some(u) = a.host_use.iter().find(|u| &u.host == h) else {
+                    return;
+                };
+                let sent = super::jsminer::size_text(u.sent_today.try_into().unwrap_or(i64::MAX));
+                ui.label(RichText::new(format!("{sent} sent today")).weak())
+                    .on_hover_text("Since midnight UTC, or since the server started.");
+                let mut most = u.limit_per_day;
+                egui::ComboBox::from_id_salt(("host-limit", h))
+                    .selected_text(limit_text(most))
+                    .show_ui(ui, |ui| {
+                        for (text, n) in LIMITS {
+                            ui.selectable_value(&mut most, n, text);
+                        }
+                    });
+                if most != u.limit_per_day {
+                    let limits = [(h.clone(), most)].into();
+                    change = Some(call(Vec::new(), Vec::new(), limits));
+                }
             });
         }
         ui.horizontal(|ui| {
@@ -404,7 +440,8 @@ fn hosts_editor(
             let enter = field.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
             let typed = !host.trim().is_empty();
             if (ui.add_enabled(typed, egui::Button::new("Add")).clicked() || enter) && typed {
-                change = Some((vec![host.trim().to_string()], Vec::new()));
+                let add = vec![host.trim().to_string()];
+                change = Some(call(add, Vec::new(), Default::default()));
             }
         });
     });
@@ -436,6 +473,13 @@ mod tests {
             setup_command(&there, "a;b"),
             "oxytalon --project '/srv/a b' accounts setup 'a;b'"
         );
+    }
+
+    #[test]
+    fn a_limit_set_elsewhere_is_shown_as_it_is() {
+        assert_eq!(limit_text(0), "no limit");
+        assert_eq!(limit_text(10 << 20), "10 MiB a day");
+        assert_eq!(limit_text(3 << 20), "3.0 MiB a day");
     }
 
     #[test]
