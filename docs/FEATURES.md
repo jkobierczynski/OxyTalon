@@ -1702,7 +1702,7 @@ In the desktop app, the Project view has the same list under **Accounts for AI a
 
 That account then gets one entrance to this project, which speaks MCP and nothing else. The operating system tells the daemon which account calls, so what the agent says about itself does not count, and it holds no key or password that could leak. For an agent in a container or on another computer there is the SSH key limited to the MCP server.
 
-The steps for Linux, macOS and Windows, and what this does not stop, are in [the documentation](https://jkobierczynski.github.io/OxyTalon/agents.html#agent-account).
+The steps for Linux, macOS and Windows, and what this does not stop, are in [the documentation](https://jkobierczynski.github.io/OxyTalon/agents.html#agent-account). For Windows it has [a full example](https://jkobierczynski.github.io/OxyTalon/agents.html#agent-windows): starting an AI tool with `runas`, testing that it runs as the other account, and filling in its MCP settings.
 
 ### People of a team
 
