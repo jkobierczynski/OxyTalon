@@ -136,3 +136,18 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: scripts/compat/released.sh target/debug/oxytalon
+
+  # The release's static program for Linux on ARM has a C library and a
+  # compiler that no other check uses. `cargo check` runs the build scripts, so
+  # it compiles all C code for it; the release workflow links and starts it.
+  static-arm:
+    runs-on: ubuntu-22.04-arm
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Install toolchain from rust-toolchain.toml
+        run: |
+          rustup show active-toolchain || rustup toolchain install
+          rustup target add aarch64-unknown-linux-musl
+          sudo apt-get update && sudo apt-get install -y --no-install-recommends musl-tools
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - run: cargo check --locked -p oxytalon --target aarch64-unknown-linux-musl

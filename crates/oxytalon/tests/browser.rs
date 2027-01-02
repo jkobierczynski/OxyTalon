@@ -875,7 +875,11 @@ async fn a_linked_browser_says_which_code_sent_each_request() {
             if let Some(f) = found["flows"].get(0) {
                 break f.clone();
             }
-            assert!(Instant::now() < deadline, "nobody sent {path}: {found}");
+            if Instant::now() >= deadline {
+                // Whether it was not recorded, or its source never told.
+                let any = vec!["flows".into(), "query".into(), format!("path:{path}")];
+                panic!("nobody sent {path}: {found}; recorded: {}", q(any).await);
+            }
             tokio::time::sleep(Duration::from_millis(200)).await;
         };
         let id = row["id"].to_string();

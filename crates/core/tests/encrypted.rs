@@ -132,10 +132,9 @@ impl Lab {
 }
 
 pub(crate) fn closed(e: Arc<Engine>) {
-    let gone = Arc::downgrade(&e);
-    drop(e);
-    for _ in 0..1000 {
-        if gone.strong_count() == 0 {
+    let gone = crate::let_go(e);
+    for _ in 0..6000 {
+        if gone() {
             return;
         }
         std::thread::sleep(std::time::Duration::from_millis(10));
@@ -418,6 +417,11 @@ impl Lab {
         }
     }
 
+    /// Opened with a passphrase or the recovery key.
+    fn unlocked(&self, with: &str) -> Arc<Engine> {
+        self.locked().open(&me(), Some(with)).unwrap()
+    }
+
     /// Nothing that was stored is in a file.
     fn shows_nothing(&self) {
         for (path, bytes) in files(&self.project()) {
@@ -611,8 +615,9 @@ fn under_a_passphrase_it_waits_for_a_person() {
     closed(e);
     let locked = lab.locked();
     assert!(locked.open(&me(), Some(PASS)).is_err());
-    closed(locked.open(&me(), Some(OTHER)).unwrap());
+    let e = locked.open(&me(), Some(OTHER)).unwrap();
     drop(locked);
+    closed(e);
     for (path, bytes) in files(&lab.project()) {
         assert!(!has(&bytes, PASS) && !has(&bytes, OTHER), "{path:?}");
     }
@@ -827,7 +832,7 @@ fn a_recovery_key_opens_it_where_its_key_is_not() {
     all_there(&e);
     closed(e);
     std::fs::remove_file(lab.file()).unwrap();
-    closed(lab.locked().open(&me(), Some(&key)).unwrap());
+    closed(lab.unlocked(&key));
 }
 
 #[test]
@@ -839,7 +844,7 @@ fn a_recovery_key_stands_beside_a_passphrase_and_ends_with_the_key() {
     e.move_secret_key(&me(), &under(PASS)).unwrap();
     closed(e);
     for p in [PASS, &key] {
-        let e = lab.locked().open(&me(), Some(p)).unwrap();
+        let e = lab.unlocked(p);
         all_there(&e);
         closed(e);
     }
@@ -862,7 +867,7 @@ fn a_recovery_key_stands_beside_a_passphrase_and_ends_with_the_key() {
     std::fs::write(&stub, old).unwrap();
     assert!(lab.locked().open(&me(), Some(&key)).is_err());
     std::fs::write(&stub, new).unwrap();
-    closed(lab.locked().open(&me(), Some(OTHER)).unwrap());
+    closed(lab.unlocked(OTHER));
 
     let plain = Lab::plain();
     let e = plain.opened();

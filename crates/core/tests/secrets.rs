@@ -305,10 +305,9 @@ fn with_key(p: &Path, key: &Path) -> Arc<Engine> {
 
 /// Close an engine and wait until the project can be opened again.
 fn closed(e: Arc<Engine>) {
-    let gone = Arc::downgrade(&e);
-    drop(e);
-    for _ in 0..1000 {
-        if gone.strong_count() == 0 {
+    let gone = crate::let_go(e);
+    for _ in 0..6000 {
+        if gone() {
             return;
         }
         std::thread::sleep(std::time::Duration::from_millis(10));

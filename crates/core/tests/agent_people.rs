@@ -312,7 +312,7 @@ async fn an_account_of_an_agent_goes_with_its_person() {
     e.allow_account(&owner(), of_tom, Listed::Tester, "thomas")
         .unwrap();
     assert_eq!(who(&e, second).as_deref(), Some("agent:thomas/claude"));
-    crate::hooks::closed(e, dir.path()).await;
+    crate::hooks::closed(e).await;
     let e = open(dir.path());
     assert_eq!(who(&e, second).as_deref(), Some("agent:thomas/claude"));
 
