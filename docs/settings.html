@@ -242,7 +242,7 @@ oxytalon secrets unlock                  <span class="c"># give the passphrase, 
 oxytalon secrets rotate-key              <span class="c"># a new key; everything is encrypted again</span></pre>
 <p>The desktop app has the same under <strong>Stored secrets</strong> in the Project view. All of it is for people; an agent can only read the names.</p>
 <ul>
-<li><strong>Back up what opens them.</strong> Keep a copy of the key file apart from your projects. A key in the keychain can't be copied: put the project under a passphrase before you back it up or move it. Nobody can bring back a forgotten passphrase.</li>
+<li><strong>Back up what opens them.</strong> Keep a copy of the key file apart from your projects. A key in the keychain can't be copied: make a <a href="#backups">backup</a> with a passphrase, or put the project under one before you copy its directory. Nobody can bring back a forgotten passphrase.</li>
 <li><strong>Without its key</strong> a project still opens (an encrypted one does not), but what needs a secret is refused with the reason, and nothing is stored unencrypted instead. If the key is gone for good, <code>secrets forget --all --yes</code> clears the way for new secrets.</li>
 <li><strong>To another computer:</strong> <code>secrets key passphrase</code>, <code>oxytalon stop</code>, copy the directory, and there <code>secrets unlock</code>, then <code>secrets key keychain</code> or <code>key-file</code>.</li>
 <li><strong>Not encrypted</strong>, unless <a href="#encrypted">the whole project is</a>: recorded traffic, notes and Replay sessions. Programs of your own account can read the key file or ask the keychain as you can.</li>
@@ -256,6 +256,7 @@ oxytalon init --no-encrypt                  <span class="c"># leave it readable<
 oxytalon encrypt                            <span class="c"># a project that exists, after oxytalon stop</span>
 oxytalon encrypt passphrase                 <span class="c"># the same, with its key under a passphrase</span>
 oxytalon encrypt --again                    <span class="c"># an encrypted project, with a new key</span>
+oxytalon secrets recovery-key               <span class="c"># a second way in, shown once: write it down</span>
 oxytalon status                             <span class="c"># whether the project is encrypted, and where its key is</span></pre>
 <p>In the desktop app, <strong>Stored secrets</strong> in the Project view makes a recovery key and writes backups, and a project that waits for its passphrase asks for it when you open it.</p>
 <p><img src="screenshots/desktop/project-recovery-key.png" alt="The recovery key in the Project view, shown once" style="max-width:100%;border:1px solid #2a3550;border-radius:8px"></p>
@@ -269,6 +270,16 @@ oxytalon status                             <span class="c"># whether the projec
 <li><strong>Copy the whole directory</strong> with the daemon stopped: <code>project.db</code> holds the encrypted key, <code>data.db</code> and <code>blobs/</code> the data.</li>
 <li><strong>OxyTalon 1.1.0 and older refuse it.</strong></li>
 <li><strong>Still visible:</strong> the sizes and dates of the files. The daemon's log <code>run/daemon.log</code> says only when something happened and where in the code; the text is in the Logger. An external tool that asks for a file gets a readable one while it runs.</li>
+</ul>
+<h3 id="backups">Backups</h3>
+<pre>oxytalon backup acme.oxybackup               <span class="c"># the whole project in one new file</span>
+oxytalon backup acme.oxybackup --passphrase  <span class="c"># the same, with a passphrase of its own</span>
+oxytalon restore acme.oxybackup ~/acme       <span class="c"># make a project of it, in a new directory</span></pre>
+<ul>
+<li><strong>Always encrypted</strong>, also when the project is not, and complete: stored secrets and the CA are in it. You can go on working while it is made.</li>
+<li><strong>What opens it:</strong> the project's recovery key, its passphrase, or the one you give with <code>--passphrase</code>. The keychain or key file of your computer is not enough, since it would be gone with the computer, so a project that has none of the three needs <code>--passphrase</code>.</li>
+<li><strong>Restoring</strong> refuses a file that was cut off or changed, and leaves nothing behind then. The restored project is encrypted.</li>
+<li><strong>Who can:</strong> the owner of a project or a lead of its team. Agents can't. The desktop app writes backups under <strong>Stored secrets</strong>; restoring is done on the command line.</li>
 </ul>
 <p>More detail is in <a href="https://github.com/jkobierczynski/OxyTalon/blob/main/docs/FEATURES.md#stored-secrets">docs/FEATURES.md</a>.</p>
 

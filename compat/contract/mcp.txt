@@ -1,4 +1,4 @@
-# OxyTalon 1.1.0
+# OxyTalon 1.2.0
 has	access_horizontal	.flow
 has	access_horizontal	.flow: integer
 has	access_horizontal	.similarity

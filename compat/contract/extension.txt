@@ -1,4 +1,4 @@
-# OxyTalon 1.1.0
+# OxyTalon 1.2.0
 has	interface active-rule	declared
 has	interface active-rule	enum confidence { low, medium, high }
 has	interface active-rule	record point { label: string, value: string, }

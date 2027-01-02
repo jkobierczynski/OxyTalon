@@ -1,4 +1,4 @@
-# OxyTalon 1.1.0
+# OxyTalon 1.2.0
 has	active rule	active/backslash
 has	active rule	active/backup-files
 has	active rule	active/buffer-overflow

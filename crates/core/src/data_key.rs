@@ -92,6 +92,18 @@ pub(crate) fn open(
     }
 }
 
+/// See [`crate::encrypt::database_as_it_is`].
+pub(crate) fn as_it_is(project: &Path, place: KeyPlace) -> Result<access::AsItIs, Error> {
+    let access = match access::sealed(project)? {
+        None => None,
+        Some(sealed) => {
+            let key = ProjectVault::at(place).take_data_key(&sealed, false, None)?;
+            Some(access(sealed.cipher, &key))
+        }
+    };
+    access::as_it_is(project, access.as_ref())
+}
+
 /// Make an encrypted project.
 pub(crate) fn create(
     dir: &Path,

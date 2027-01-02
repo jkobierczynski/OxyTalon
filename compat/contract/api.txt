@@ -1,4 +1,4 @@
-# OxyTalon 1.1.0
+# OxyTalon 1.2.0
 has	AccessComparison	1 int64 flow_id
 has	AccessComparison	2 string profile
 has	AccessComparison	3 string verdict
@@ -11,6 +11,7 @@ has	AccessScanReply	1 repeated oxytalon.v1.AccessComparison comparisons
 has	AccessScanReply	2 uint64 findings
 has	AccessScanReply	message
 has	Account	1 string account
+has	Account	10 repeated oxytalon.v1.HostUse host_use
 has	Account	2 string id
 has	Account	3 string role
 has	Account	4 string name
@@ -179,6 +180,11 @@ has	AuditRequest	2 bool verify
 has	AuditRequest	message
 has	AuthJsonRequest	1 string json
 has	AuthJsonRequest	message
+has	BackupPart	1 bytes data
+has	BackupPart	2 uint64 done
+has	BackupPart	3 uint64 total
+has	BackupPart	4 string json
+has	BackupPart	message
 has	BinaryDiff	1 bool identical
 has	BinaryDiff	2 uint64 a_len
 has	BinaryDiff	3 uint64 b_len
@@ -229,7 +235,11 @@ has	CaInfo	message
 has	ChangeAccountHostsRequest	1 string account
 has	ChangeAccountHostsRequest	2 repeated string add
 has	ChangeAccountHostsRequest	3 repeated string remove
+has	ChangeAccountHostsRequest	4 repeated oxytalon.v1.ChangeAccountHostsRequest.LimitsEntry limits
 has	ChangeAccountHostsRequest	message
+has	ChangeAccountHostsRequest.LimitsEntry	1 string key
+has	ChangeAccountHostsRequest.LimitsEntry	2 uint64 value
+has	ChangeAccountHostsRequest.LimitsEntry	message
 has	CheckChanged	1 string id
 has	CheckChanged	2 bool enabled
 has	CheckChanged	message
@@ -997,6 +1007,10 @@ has	HorizontalScanReply	message
 has	HostOverride	1 string host
 has	HostOverride	2 repeated string addresses
 has	HostOverride	message
+has	HostUse	1 string host
+has	HostUse	2 uint64 sent_today
+has	HostUse	3 uint64 limit_per_day
+has	HostUse	message
 has	IdSwap	1 string profile
 has	IdSwap	2 repeated int64 source_flows
 has	IdSwap	message
@@ -1172,11 +1186,15 @@ has	JobUpdated	message
 has	JsJsonRequest	1 string json
 has	JsJsonRequest	message
 has	KeyStatus	1 string state
+has	KeyStatus	10 string advice
 has	KeyStatus	2 string holder
 has	KeyStatus	3 string place
 has	KeyStatus	4 string problem
 has	KeyStatus	5 bool can_ask
 has	KeyStatus	6 bool needs_passphrase
+has	KeyStatus	7 bool encrypted
+has	KeyStatus	8 string cipher
+has	KeyStatus	9 bool recovery_key
 has	KeyStatus	message
 has	Lagged	1 uint64 missed
 has	Lagged	message
@@ -1625,6 +1643,7 @@ has	OxyTalon	AuthMintToken (.oxytalon.v1.AuthJsonRequest) returns (.oxytalon.v1.
 has	OxyTalon	AuthRedirectMutations (.oxytalon.v1.AuthJsonRequest) returns (.oxytalon.v1.OrganizerJsonReply)
 has	OxyTalon	AuthSamlReplay (.oxytalon.v1.AuthJsonRequest) returns (.oxytalon.v1.OrganizerJsonReply)
 has	OxyTalon	AuthVerifySaml (.oxytalon.v1.AuthJsonRequest) returns (.oxytalon.v1.OrganizerJsonReply)
+has	OxyTalon	Backup (.oxytalon.v1.SecretsJsonRequest) returns (stream .oxytalon.v1.BackupPart)
 has	OxyTalon	BeautifyJs (.oxytalon.v1.JsJsonRequest) returns (.oxytalon.v1.OrganizerJsonReply)
 has	OxyTalon	CaCertificate (.oxytalon.v1.CaCertificateRequest) returns (.oxytalon.v1.CaCertificateReply)
 has	OxyTalon	ChangeAccountHosts (.oxytalon.v1.ChangeAccountHostsRequest) returns (.oxytalon.v1.Account)
@@ -1795,6 +1814,7 @@ has	OxyTalon	MoveReplaySessions (.oxytalon.v1.NotesJsonRequest) returns (.oxytal
 has	OxyTalon	MoveSecretKey (.oxytalon.v1.SecretsJsonRequest) returns (.oxytalon.v1.OrganizerJsonReply)
 has	OxyTalon	MoveWsMatchReplaceRule (.oxytalon.v1.MoveWsMatchReplaceRuleRequest) returns (.oxytalon.v1.WsMatchReplaceRules)
 has	OxyTalon	NewEngagement (.oxytalon.v1.NewEngagementRequest) returns (.oxytalon.v1.NewEngagementReply)
+has	OxyTalon	NewRecoveryKey (.oxytalon.v1.SecretsJsonRequest) returns (.oxytalon.v1.OrganizerJsonReply)
 has	OxyTalon	OastGetPayload (.oxytalon.v1.OastGetPayloadRequest) returns (.oxytalon.v1.OastPayloadReply)
 has	OxyTalon	OastListInteractions (.oxytalon.v1.OastListInteractionsRequest) returns (.oxytalon.v1.OastListInteractionsReply)
 has	OxyTalon	OastListPayloads (.oxytalon.v1.OastListPayloadsRequest) returns (.oxytalon.v1.OastListPayloadsReply)
