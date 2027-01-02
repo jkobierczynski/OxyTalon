@@ -434,15 +434,15 @@ oxytalon --project acme accounts rm ai           <span class="c"># shut it out; 
 <li>Only you can change this list, for each project apart, and each change is in the audit log.</li>
 </ul>
 <h4 id="agent-windows">5. Windows, from start to finish</h4>
-<p>The example uses an account <code>ai</code> and an AI tool in <code>C:\Program Files\Example AI\example.exe</code>. Replace both, and the pipe name, with your own: <code>oxytalon --project acme accounts list</code> and the Project view show the address. Type these commands in a <strong>Command Prompt</strong> (<code>cmd</code>), because PowerShell reads <code>\"</code> differently.</p>
+<p>The example uses an account <code>ai</code> and an AI tool in <code>C:\Program Files\My AI\ai.exe</code>. Replace both with your own, and <code>ADDRESS</code> with the address of the entrance, which looks like <code>\\.\pipe\oxytalon-account-S-1-5-21-…-1001-0e67bf51ca05726d</code>. <code>oxytalon --project acme accounts list</code> shows it, and the Project view copies the whole command. Type these commands in a <strong>Command Prompt</strong> (<code>cmd</code>), because PowerShell reads <code>\"</code> differently.</p>
 <p><strong>First a test, with a command window in the place of the AI:</strong></p>
-<pre>runas /user:ai "\"C:\Program Files\OxyTalon Agent\oxytalon.exe\" agent-run \\.\pipe\oxytalon-account-S-1-5-21-…-1001-0e67bf51ca05726d -- cmd.exe"</pre>
+<pre>runas /user:ai "\"C:\Program Files\OxyTalon Agent\oxytalon.exe\" agent-run ADDRESS -- cmd.exe"</pre>
 <p>Windows asks for the password of <code>ai</code>, the one you chose during <code>setup</code>, not your own. Nothing shows while you type it. A new window opens. Type <code>whoami</code> there:</p>
 <pre>C:\Windows\System32&gt;whoami
 mypc\ai</pre>
 <p>It must name the AI's account. If it names yours, the program was not started this way. Type <code>exit</code> to close the window.</p>
 <p><strong>Then the AI.</strong> Put its program in the place of <code>cmd.exe</code>. A path with spaces gets <code>\"</code> before and after it, and the whole command keeps its own quotes:</p>
-<pre>runas /user:ai "\"C:\Program Files\OxyTalon Agent\oxytalon.exe\" agent-run \\.\pipe\oxytalon-account-S-1-5-21-…-1001-0e67bf51ca05726d -- \"C:\Program Files\Example AI\example.exe\""</pre>
+<pre>runas /user:ai "\"C:\Program Files\OxyTalon Agent\oxytalon.exe\" agent-run ADDRESS -- \"C:\Program Files\My AI\ai.exe\""</pre>
 <ul>
 <li><strong>Start it this way every time.</strong> From the Start menu or its own shortcut the AI runs as you, with all your rights, and nothing on this page holds it.</li>
 <li>Leave the window of <code>agent-run</code> open while you work. The AI's way to its hosts ends with it.</li>
@@ -453,7 +453,7 @@ mypc\ai</pre>
 <pre>@echo off
 rem Start in a folder that both accounts can open
 cd /d C:\
-runas /user:ai "\"C:\Program Files\OxyTalon Agent\oxytalon.exe\" agent-run \\.\pipe\oxytalon-account-S-1-5-21-…-1001-0e67bf51ca05726d -- \"C:\Program Files\Example AI\example.exe\""</pre>
+runas /user:ai "\"C:\Program Files\OxyTalon Agent\oxytalon.exe\" agent-run ADDRESS -- \"C:\Program Files\My AI\ai.exe\""</pre>
 <p><strong>Last, connect it to OxyTalon</strong>, in the settings of the AI tool that you just started as <code>ai</code>. The same settings in the tool on your own account do not work: the entrance lets in <code>ai</code> and nobody else. A tool with a JSON file takes the configuration that <code>setup</code> printed. Many tools have a form instead:</p>
 <table>
 <tr><th>Field</th><th>What to fill in</th></tr>
