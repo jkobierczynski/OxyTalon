@@ -3,6 +3,7 @@
 
 fn main() {
     println!("cargo:rerun-if-changed=build.rs");
+    println!("cargo:rerun-if-changed=musl");
     let dir = sqlite3mc_src::source_dir();
     let mut cc = cc::Build::new();
     cc.file(dir.join(sqlite3mc_src::SOURCE_FILE))
@@ -32,6 +33,10 @@ fn main() {
     if std::env::var_os("CARGO_CFG_WINDOWS").is_none() {
         cc.define("_POSIX_THREAD_SAFE_FUNCTIONS", None)
             .define("HAVE_LOCALTIME_R", None);
+    }
+    // The release's static program for Linux: see the header in there.
+    if std::env::var("CARGO_CFG_TARGET_ENV").is_ok_and(|e| e == "musl") {
+        cc.include("musl");
     }
     // Without optimisation, encryption alone makes tests ten times slower.
     if std::env::var("OPT_LEVEL").is_ok_and(|l| l == "0") {
