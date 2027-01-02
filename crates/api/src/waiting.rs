@@ -14,6 +14,7 @@ use std::pin::Pin;
 use std::sync::{Arc, OnceLock};
 use std::task::{Context, Poll};
 
+use oxytalon_core::keys::KeyState;
 use oxytalon_core::{Engine, Locked, Opening, lock};
 use oxytalon_model::Error;
 use tokio::sync::Notify;
@@ -113,6 +114,14 @@ impl Waiting {
 
     fn locked(&self) -> Option<Arc<Locked>> {
         held(&self.0.seen).clone()
+    }
+
+    /// The key was accepted and the project is starting, or just did. A
+    /// client that sees it goes on at once, so its calls wait for the whole
+    /// API.
+    fn is_starting(&self) -> bool {
+        self.locked()
+            .is_none_or(|l| l.status().state != KeyState::Locked)
     }
 
     fn status(&self, req: &Request<pb::StatusRequest>) -> Result<pb::StatusReply, Status> {
@@ -217,6 +226,26 @@ impl tower::Service<http::Request<Body>> for Waiting {
         if let Some(open) = self.0.open.get() {
             return (open.api)(req);
         }
+        let call = call_of(req.uri().path());
+        if call != "Shutdown" && self.is_starting() {
+            let this = self.clone();
+            return Box::pin(async move {
+                // Held by the call that gave the key, until the API is there.
+                drop(this.0.locked.lock().await);
+                match this.0.open.get() {
+                    Some(open) => (open.api)(req).await,
+                    // It did not start.
+                    None => this.before(req).await,
+                }
+            });
+        }
+        self.before(req)
+    }
+}
+
+impl Waiting {
+    /// The answer while the project has not been opened.
+    fn before(&self, req: http::Request<Body>) -> Answer {
         let this = self.clone();
         match call_of(req.uri().path()) {
             "Status" => answer(req, move |r| {
@@ -384,5 +413,24 @@ mod tests {
         let engine = w.engine().unwrap();
         let audit = engine.audit(20).unwrap();
         assert!(audit.iter().any(|a| a.action == "project.unlock"));
+    }
+
+    #[tokio::test]
+    async fn a_client_that_sees_the_key_accepted_can_go_on_at_once() {
+        let dir = tempfile::tempdir().unwrap();
+        let w = waiting(dir.path()).await;
+        let mut c = pb::oxy_talon_client::OxyTalonClient::new(w);
+        let mut other = c.clone();
+        let opens = tokio::spawn(async move { other.open_secret_key(give(PASS)).await });
+        loop {
+            let s = c.status(pb::StatusRequest {}).await.unwrap().into_inner();
+            if s.keys.unwrap().state != "locked" {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(1)).await;
+        }
+        let all = pb::NotesJsonRequest { json: "{}".into() };
+        c.list_notes(all).await.unwrap();
+        opens.await.unwrap().unwrap();
     }
 }
