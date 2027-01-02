@@ -139,3 +139,14 @@ fn every_test_file_is_listed() {
         .collect();
     assert!(missing.is_empty(), "add to tests/all.rs: {missing:?}");
 }
+
+/// Let go of an engine; the answer says whether its project can be opened
+/// again. Background workers hold an engine for a moment more, and the
+/// project's lock is given back only after the last of them let go: nobody
+/// holds an engine a moment before its files are closed.
+pub(crate) fn let_go(e: std::sync::Arc<oxytalon_core::Engine>) -> impl Fn() -> bool {
+    let project = e.status().unwrap().project;
+    let weak = std::sync::Arc::downgrade(&e);
+    drop(e);
+    move || weak.strong_count() == 0 && !oxytalon_core::is_in_use(&project)
+}

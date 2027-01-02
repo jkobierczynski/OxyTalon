@@ -101,10 +101,9 @@ fn me() -> Origin {
 
 /// Let go of the engine and wait until its workers did too.
 async fn closed(e: Arc<Engine>) {
-    let weak = Arc::downgrade(&e);
-    drop(e);
-    for _ in 0..1000 {
-        if weak.strong_count() == 0 {
+    let gone = crate::let_go(e);
+    for _ in 0..6000 {
+        if gone() {
             return;
         }
         tokio::time::sleep(Duration::from_millis(10)).await;

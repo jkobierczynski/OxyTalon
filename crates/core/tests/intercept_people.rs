@@ -264,7 +264,7 @@ async fn a_stopped_proxy_and_a_new_start_are_per_person() {
         .await
         .unwrap();
     e.stop_proxy(&owner()).await.unwrap();
-    crate::hooks::closed(e, dir.path()).await;
+    crate::hooks::closed(e).await;
     let e = open(dir.path());
     let (_, s) = e.intercept_settings_of(&tom(), Whose::Caller).unwrap();
     assert_eq!((s.enabled, s.filter.as_deref()), (true, Some("path:/tom")));

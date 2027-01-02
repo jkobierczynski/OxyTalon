@@ -393,17 +393,11 @@ fn text(b: &[u8]) -> String {
 /// background workers hold it while they are at work, which on a busy
 /// machine takes long, and the project stays locked until the last one has
 /// let go.
-pub(crate) async fn closed(e: Arc<Engine>, project: &Path) {
-    let lock = oxytalon_core::lock_path(project);
-    let weak = Arc::downgrade(&e);
-    drop(e);
+pub(crate) async fn closed(e: Arc<Engine>) {
+    let gone = crate::let_go(e);
     for _ in 0..6000 {
-        // Nobody holds it a moment before its files are closed.
-        if weak.strong_count() == 0 {
-            let file = std::fs::File::options().write(true).open(&lock).unwrap();
-            if file.try_lock().is_ok() {
-                return;
-            }
+        if gone() {
+            return;
         }
         tokio::time::sleep(Duration::from_millis(10)).await;
     }
@@ -1103,7 +1097,7 @@ async fn interception_rules_persist_and_restore_intercept_at_start() {
     // Off at start by default, even after it was on.
     let e = open();
     e.set_intercept(&me(), on.clone()).unwrap();
-    closed(e, dir.path()).await;
+    closed(e).await;
     let e = open();
     assert!(!e.intercept_settings().enabled);
 
@@ -1113,7 +1107,7 @@ async fn interception_rules_persist_and_restore_intercept_at_start() {
     rules.request.truncate(1);
     e.set_intercept_rules(&me(), rules.clone()).unwrap();
     e.set_intercept(&me(), on.clone()).unwrap();
-    closed(e, dir.path()).await;
+    closed(e).await;
     let e = open();
     assert_eq!(e.intercept_settings(), on);
     let stored = e.intercept_rules().unwrap();
