@@ -58,8 +58,8 @@
 <br><b>Replay and diff</b>. Exact-bytes editor, resend, and an A/B diff of any two responses.
 </td>
 <td width="50%" valign="top">
-<a href="docs/screenshots/desktop/fuzzer-results.png"><img src="docs/screenshots/desktop/fuzzer-results.png" alt="Fuzzer"></a>
-<br><b>Fuzzer</b>. Four attack types, live results, anomalies against the baseline.
+<a href="docs/screenshots/desktop/fuzzer-results.png"><img src="docs/screenshots/desktop/fuzzer-results.png" alt="Intruder"></a>
+<br><b>Intruder</b>. Four attack types, live results with what differs from the baseline, and the exact request and response of each.
 </td>
 </tr>
 <tr>
@@ -80,6 +80,16 @@
 <td width="50%" valign="top">
 <a href="docs/screenshots/desktop/dashboard.png"><img src="docs/screenshots/desktop/dashboard.png" alt="Dashboard"></a>
 <br><b>Dashboard</b>. Everything OxyTalon sends, by people and agents, in one filtered list, findings at a glance, and shared rate and concurrency pools.
+</td>
+</tr>
+<tr>
+<td width="50%" valign="top">
+<a href="docs/screenshots/desktop/project-recovery-key.png"><img src="docs/screenshots/desktop/project-recovery-key.png" alt="Encrypted projects"></a>
+<br><b>Encrypted projects</b>. New projects are encrypted on disk. Make a recovery key and a backup from the Project view.
+</td>
+<td width="50%" valign="top">
+<a href="docs/screenshots/desktop/project-unlock.png"><img src="docs/screenshots/desktop/project-unlock.png" alt="Unlocking a project"></a>
+<br><b>Unlocking a project</b>. A project under a passphrase shows nothing until you give it, or the recovery key.
 </td>
 </tr>
 </table>

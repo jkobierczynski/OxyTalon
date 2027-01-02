@@ -174,8 +174,8 @@ oxytalon scan passive                    <span class="c"># counters: scanned, sk
 oxytalon scan passive --rescan           <span class="c"># run enabled checks over stored flows (resumable; --restart from the first)</span>
 oxytalon findings list --source passive</pre>
 <figure>
-<img src="screenshots/findings.png" alt="Findings view with the passive results" style="max-width:100%;border:1px solid #2a3550;border-radius:8px">
-<figcaption>Passive results in the lab after only browsing: missing headers, missing CSRF tokens, PHP and Apache version exposure, with evidence and remediation.</figcaption>
+<img src="screenshots/findings.png" alt="Findings view with passive and active results" style="max-width:100%;border:1px solid #2a3550;border-radius:8px">
+<figcaption>Passive results in a demo shop: missing headers, missing CSRF tokens, and Apache and PHP versions with known advisories. The findings of an active scan, such as the cross-site scripting at the top, are in the same list.</figcaption>
 </figure>
 
 <p><strong>Lab use.</strong> After the browsing in <a href="proxy.html#lab-walk">§5.4</a> alone, Findings lists DVWA's missing <code>Content-Security-Policy</code> and anti-clickjacking headers, missing anti-CSRF tokens, cookies without <code>HttpOnly</code>, and the PHP 5.2.4 and Apache 2.2.8 version disclosures with their known advisories.</p>
