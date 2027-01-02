@@ -807,6 +807,8 @@ New projects are encrypted unless you say `--no-encrypt`. Projects that you have
 
 ![The recovery key, shown once](screenshots/desktop/project-recovery-key.png)
 
+![A project under a passphrase, waiting to be unlocked](screenshots/desktop/project-unlock.png)
+
 **A recovery key** is made with `oxytalon secrets recovery-key`. It is shown once and stored nowhere: write it down and keep it apart from the project, because whoever has both can read everything. It opens the project on any computer. Give it to `oxytalon secrets unlock` (with `--recovery-key` where a keychain would otherwise be asked), then choose with `oxytalon secrets key` who keeps the key from now on. `--replace` ends the old one and makes another, and `oxytalon encrypt --again` ends it too. Until there is one, `oxytalon status` reminds you, unless the key is under a passphrase.
 
 **A project that exists** is encrypted with `oxytalon encrypt`, on the computer that holds it. Its daemon has to be stopped (`oxytalon stop`), since every file is written again: the copy is read back and compared before it takes the place of the old files, which are then written over and removed. That needs free space for a second copy of the project. When it is stopped halfway, by you or by a power cut, the project is the old one or the new one the next time it is opened, never half of each. A recorded body that is damaged stops it, unless you leave those out with `--skip-damaged`; the result names them. While the passphrase lock (`oxytalon lock`) is on, it asks for that passphrase first. Agents can't do it.
@@ -1700,7 +1702,7 @@ In the desktop app, the Project view has the same list under **Accounts for AI a
 
 That account then gets one entrance to this project, which speaks MCP and nothing else. The operating system tells the daemon which account calls, so what the agent says about itself does not count, and it holds no key or password that could leak. For an agent in a container or on another computer there is the SSH key limited to the MCP server.
 
-The steps for Linux, macOS and Windows, and what this does not stop, are in [the documentation](https://jkobierczynski.github.io/OxyTalon/agents.html#agent-account).
+The steps for Linux, macOS and Windows, and what this does not stop, are in [the documentation](https://jkobierczynski.github.io/OxyTalon/agents.html#agent-account). For Windows it has [a full example](https://jkobierczynski.github.io/OxyTalon/agents.html#agent-windows): starting an AI tool with `runas`, testing that it runs as the other account, and filling in its MCP settings.
 
 ### People of a team
 

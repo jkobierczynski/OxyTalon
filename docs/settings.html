@@ -260,6 +260,7 @@ oxytalon secrets recovery-key               <span class="c"># a second way in, s
 oxytalon status                             <span class="c"># whether the project is encrypted, and where its key is</span></pre>
 <p>In the desktop app, <strong>Stored secrets</strong> in the Project view makes a recovery key and writes backups, and a project that waits for its passphrase asks for it when you open it.</p>
 <p><img src="screenshots/desktop/project-recovery-key.png" alt="The recovery key in the Project view, shown once" style="max-width:100%;border:1px solid #2a3550;border-radius:8px"></p>
+<p><img src="screenshots/desktop/project-unlock.png" alt="A project under a passphrase, waiting to be unlocked" style="max-width:100%;border:1px solid #2a3550;border-radius:8px"></p>
 <ul>
 <li><strong>If you lose the key, the project is gone.</strong> The project's key is encrypted with the one in your keychain or key file, so back that up. A recovery key (<code>oxytalon secrets recovery-key</code>, shown once) is a second way in, and a forgotten passphrase can't be replaced without one.</li>
 <li><strong>Encrypting a project that exists</strong> writes all of it again, so it needs the daemon stopped and free space for a second copy. When it is interrupted, the project is the old one or the new one, never half of each. Backups and snapshots from before, and spare blocks of an SSD, can still hold the old files.</li>

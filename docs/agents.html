@@ -368,10 +368,10 @@ oxytalon agent policy set --mode auto --max-requests-per-hour 30
 oxytalon agent stop --reason "client asked to pause"   <span class="c"># kill switch</span>
 oxytalon agent resume</pre>
 <p>While an action waits, the tool call blocks for up to <code>--approval-wait</code> seconds (a call's <code>wait_s</code> can shorten it), then returns <code>{"status":"pending","approval_id":7,…}</code>; the agent polls <code>approval_status</code>. Approved, the call returns the action's result; rejected, an error with the person's reason. Every step is audited (<code>approval.request</code> with the bytes' SHA-256, <code>approval.approve</code>/<code>reject</code>, the action, <code>approval.result</code>).</p>
-<p><strong>Desktop.</strong> The <strong>Agent</strong> view (<kbd>Ctrl</kbd>+<kbd>5</kbd>) shows pending approvals with the exact bytes in hex, <strong>Approve</strong> (<kbd>Ctrl</kbd>+<kbd>Enter</kbd>) and <strong>Reject</strong> with a reason (<kbd>Ctrl</kbd>+<kbd>D</kbd>), the policy and budget with each agent's use, the kill switch (<kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>K</kbd> from any view) and a live feed of what agents sent.</p>
+<p><strong>Desktop.</strong> The <strong>Agent</strong> view (<kbd>Ctrl</kbd>+<kbd>5</kbd>) shows pending approvals with the exact bytes in hex, <strong>Approve</strong> (<kbd>Ctrl</kbd>+<kbd>Enter</kbd>) and <strong>Reject</strong> with a reason (<kbd>Ctrl</kbd>+<kbd>D</kbd>), the policy and budget with each agent's use, the kill switch (<kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>K</kbd> from any view) and a live feed of every call agents make and what they sent.</p>
 <figure>
 <img src="screenshots/agent.png" alt="The Agent view" style="max-width:100%;border:1px solid #2a3550;border-radius:8px">
-<figcaption>The Agent view: a pending approval with its bytes, the policy and budget, and agent activity.</figcaption>
+<figcaption>The Agent view: three actions waiting for approval, the exact bytes of the first, the policy and budget, and every call the agent made.</figcaption>
 </figure>
 <figure>
 <img src="screenshots/agent-stopped.png" alt="Agents stopped by the kill switch" style="max-width:100%;border:1px solid #2a3550;border-radius:8px">
@@ -401,11 +401,11 @@ oxytalon --project acme accounts setup ai           <span class="c"># shows them
 <p>The AI's own network is closed: no program of that account can send anything to another computer, and none can connect to other programs on this computer, your proxy included. It works on targets through OxyTalon, in scope and recorded. What it needs besides, such as its own model or a package registry, you list for the project:</p>
 <pre>oxytalon --project acme accounts hosts ai --add api.anthropic.com
 oxytalon --project acme accounts hosts ai --add '*.npmjs.org' --add git.example.com:8443
-oxytalon --project acme accounts hosts ai                    <span class="c"># shows the list; --remove takes one off, and what was sent today</span>
+oxytalon --project acme accounts hosts ai                    <span class="c"># shows the list and what was sent today; --remove takes one off</span>
 oxytalon --project acme accounts hosts ai --limit api.anthropic.com=50M   <span class="c"># the most that may be sent there in a day</span></pre>
 <p>Then start the AI through <code>agent-run</code>, with the address that <code>setup</code> and <code>allow</code> show:</p>
 <pre>sudo -H -u ai -- /usr/local/lib/oxytalon-agent/oxytalon agent-run ADDRESS -- claude   <span class="c"># Linux and macOS</span></pre>
-<p>On Windows, use the <code>runas</code> line that <code>setup</code> prints. <code>agent-run</code> gives the program a proxy in <code>HTTPS_PROXY</code> and <code>HTTP_PROXY</code>, for as long as it runs. Your daemon decides at the other end what is on the list, so the AI cannot change that. A program that ignores those variables gets no network, and neither does one that leaves out the user name and password in them: they are new for each run, and only what <code>agent-run</code> started knows them.</p>
+<p>On Windows, use the <code>runas</code> line that <code>setup</code> prints; <a href="#agent-windows">step 5</a> shows it in full. <code>agent-run</code> gives the program a proxy in <code>HTTPS_PROXY</code> and <code>HTTP_PROXY</code>, for as long as it runs. Your daemon decides at the other end what is on the list, so the AI cannot change that. A program that ignores those variables gets no network, and neither does one that leaves out the user name and password in them: they are new for each run, and only what <code>agent-run</code> started knows them.</p>
 <p>The network stays closed after a restart, and when something else on the computer throws the firewall rules away: a small service puts them back within seconds, and ends what the account runs when it cannot. <code>agent-run</code> starts nothing when the network that setup closed is open, looks again every few seconds, and ends the AI when it opens.</p>
 <ul>
 <li>The list starts empty, belongs to one account in one project and is not the scope: do not put targets on it. Every change is in the audit log.</li>
@@ -433,6 +433,37 @@ oxytalon --project acme accounts rm ai           <span class="c"># shut it out; 
 <li>After <code>accounts rm</code>, jobs the agent started go on until they end or you cancel them on the Dashboard, and what waits for approval stays for you to decide. If you delete the account from the computer yourself, remove it here too.</li>
 <li>Only you can change this list, for each project apart, and each change is in the audit log.</li>
 </ul>
+<h4 id="agent-windows">5. Windows, from start to finish</h4>
+<p>The example uses an account <code>ai</code> and an AI tool in <code>C:\Program Files\My AI\ai.exe</code>. Replace both with your own, and <code>ADDRESS</code> with the address of the entrance, which looks like <code>\\.\pipe\oxytalon-account-S-1-5-21-…-1001-0e67bf51ca05726d</code>. <code>oxytalon --project acme accounts list</code> shows it, and the Project view copies the whole command. Type these commands in a <strong>Command Prompt</strong> (<code>cmd</code>), because PowerShell reads <code>\"</code> differently.</p>
+<p><strong>First a test, with a command window in the place of the AI:</strong></p>
+<pre>runas /user:ai "\"C:\Program Files\OxyTalon Agent\oxytalon.exe\" agent-run ADDRESS -- cmd.exe"</pre>
+<p>Windows asks for the password of <code>ai</code>, the one you chose during <code>setup</code>, not your own. Nothing shows while you type it. A new window opens. Type <code>whoami</code> there:</p>
+<pre>C:\Windows\System32&gt;whoami
+mypc\ai</pre>
+<p>It must name the AI's account. If it names yours, the program was not started this way. Type <code>exit</code> to close the window.</p>
+<p><strong>Then the AI.</strong> Put its program in the place of <code>cmd.exe</code>. A path with spaces gets <code>\"</code> before and after it, and the whole command keeps its own quotes:</p>
+<pre>runas /user:ai "\"C:\Program Files\OxyTalon Agent\oxytalon.exe\" agent-run ADDRESS -- \"C:\Program Files\My AI\ai.exe\""</pre>
+<ul>
+<li><strong>Start it this way every time.</strong> From the Start menu or its own shortcut the AI runs as you, with all your rights, and nothing on this page holds it.</li>
+<li>Leave the window of <code>agent-run</code> open while you work. The AI's way to its hosts ends with it.</li>
+<li><strong>The AI's program must be where <code>ai</code> can read it</strong>, such as <code>C:\Program Files</code>. Many tools install themselves in your own user folder (<code>C:\Users\me\AppData\…</code>), and <code>ai</code> cannot open that. Install the tool for all users, or put its installer in <code>C:\Users\Public</code> and run it as <code>ai</code> from the test window.</li>
+<li>The tool starts with empty settings there, because each Windows account has its own. Sign in to it again, and list the hosts it needs for that (step 3).</li>
+</ul>
+<p><strong>To save typing</strong>, put the line in a text file with a name such as <code>start-ai.cmd</code> in your own user folder, and double-click that. It still asks for the password.</p>
+<pre>@echo off
+rem Start in a folder that both accounts can open
+cd /d C:\
+runas /user:ai "\"C:\Program Files\OxyTalon Agent\oxytalon.exe\" agent-run ADDRESS -- \"C:\Program Files\My AI\ai.exe\""</pre>
+<p><strong>Last, connect it to OxyTalon</strong>, in the settings of the AI tool that you just started as <code>ai</code>. The same settings in the tool on your own account do not work: the entrance lets in <code>ai</code> and nobody else. A tool with a JSON file takes the configuration that <code>setup</code> printed. Many tools have a form instead:</p>
+<table>
+<tr><th>Field</th><th>What to fill in</th></tr>
+<tr><td>Type</td><td>stdio (a local command)</td></tr>
+<tr><td>Command</td><td><code>C:\Program Files\OxyTalon Agent\oxytalon.exe</code>, without quotes</td></tr>
+<tr><td>Argument 1</td><td><code>agent-connect</code></td></tr>
+<tr><td>Argument 2</td><td><code>\\.\pipe\oxytalon-account-S-1-5-21-…-1001-0e67bf51ca05726d</code></td></tr>
+</table>
+<p>They are two arguments, each in its own field or on its own line. In a form, backslashes are typed as they are. Only JSON doubles them: <code>"\\\\.\\pipe\\oxytalon-account-…"</code>. Your project must be open on your own account.</p>
+
 <h4>In the desktop app</h4>
 <p>The Project view has a section <strong>Accounts for AI agents</strong> with the accounts this project lets in. There you allow and remove an account, edit the hosts it may reach, see how much was sent there and limit it, and copy the command that starts a program in it and its MCP configuration. Making and checking an account stays a command for the terminal, because it needs your administrator password; the section shows it with your project filled in.</p>
 <figure>

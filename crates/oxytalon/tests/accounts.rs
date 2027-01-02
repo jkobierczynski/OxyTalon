@@ -921,6 +921,28 @@ fn network(lab: &Lab, name: &str, a: &Value) {
         assert!(udp.recv(&mut b).is_err(), "a UDP packet got out");
     }
 
+    // What agent-run starts is that account's, as the documentation has people
+    // test it, and a program's path may have spaces.
+    let run = |program: &[&str]| {
+        let args = [&["agent-run", address, "--"], program].concat();
+        let r = other(&lab.bin, &args);
+        assert_eq!(r.code, 0, "{}", r.err);
+        r.out.trim().to_lowercase()
+    };
+    if cfg!(windows) {
+        let who = run(&["cmd.exe", "/c", "whoami"]);
+        assert!(
+            who.ends_with(&format!("\\{}", name.to_lowercase())),
+            "{who}"
+        );
+        let copy = oxytalon_accounts::run::copy_path();
+        let copy = copy.to_str().unwrap();
+        assert!(copy.contains(' '), "{copy}");
+        assert!(run(&[copy, "--version"]).starts_with("oxytalon"));
+    } else {
+        assert_eq!(run(&["whoami"]), name.to_lowercase());
+    }
+
     // Through agent-run: only once it is listed, and only that.
     let through = |port: u16| {
         let url = url(port);
