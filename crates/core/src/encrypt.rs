@@ -9,6 +9,7 @@
 use std::path::Path;
 
 use oxytalon_model::{Error, ErrorCode};
+use oxytalon_store::access::AsItIs;
 use oxytalon_store::{Cipher, moving};
 use serde::Serialize;
 
@@ -78,6 +79,13 @@ pub fn needs(project: &Path, place: KeyPlace) -> Result<Needs, Error> {
         passphrase: keys.needs_passphrase,
         recovery_key: keys.recovery_key,
     })
+}
+
+/// For tests: a connection to the database of `project`, encrypted or not,
+/// which brings nothing in it up to date.
+#[doc(hidden)]
+pub fn database_as_it_is(project: &Path, place: KeyPlace) -> Result<AsItIs, Error> {
+    data_key::as_it_is(project, place)
 }
 
 /// What lies in the directory of an encrypted project and is not encrypted,

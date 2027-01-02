@@ -65,7 +65,7 @@
 <p>Every command and subcommand of <code>oxytalon</code>, generated from the binary's own help. Run <code>oxytalon COMMAND --help</code> or <code>oxytalon COMMAND SUBCOMMAND --help</code> for the options; each chapter of these docs covers its commands in detail.</p>
 <table>
 <tr><th>Command</th><th>What it is</th><th>Subcommands</th></tr>
-<tr><td><code>init</code></td><td>Create a project directory (with --remote: on the remote host, over ssh). Every built-in module starts on except the active scanner, OAST, discovery, Attack…</td><td></td></tr>
+<tr><td><code>init</code></td><td>Create a project directory, encrypted unless <code>--no-encrypt</code> is given (with --remote: on the remote host, over ssh). Every built-in module starts on except the active scanner, OAST, discovery, Attack…</td><td></td></tr>
 <tr><td><code>daemon</code></td><td>Run the daemon in the foreground</td><td></td></tr>
 <tr><td><code>status</code></td><td>Show daemon, project and scope state</td><td></td></tr>
 <tr><td><code>stop</code></td><td>Stop the project&#x27;s daemon</td><td></td></tr>
@@ -90,8 +90,10 @@
 <tr><td><a href="agents.html#agent-account"><code>agent-run</code></a></td><td>Run in the agent's own account: start its program with a proxy that reaches only the hosts the project's owner listed</td><td></td></tr>
 <tr><td><a href="agents.html#agent-account"><code>agent-connect</code></a></td><td>Run in the agent's own account: connect the agent's MCP client to the project at the address <code>accounts allow</code> printed</td><td></td></tr>
 <tr><td><a href="settings.html#encrypted"><code>encrypt</code></a></td><td>Encrypt a project that exists, with its key in the keychain, a key file or under a passphrase, or encrypt one again with a new key (<code>--again</code>). Its daemon has to be stopped</td><td></td></tr>
-<tr><td><a href="settings.html#secrets"><code>secrets</code></a></td><td>The secrets the project stores: list them by name, forget them, and where the key that encrypts them is kept</td><td><code>list</code> · <code>forget</code> · <code>key</code> · <code>unlock</code> · <code>rotate-key</code></td></tr>
-<tr><td><a href="agents.html#team"><code>who</code></a></td><td>What the people of a shared project have open in the desktop app</td></tr>
+<tr><td><a href="settings.html#backups"><code>backup</code></a></td><td>Write the whole project to one encrypted file, while you go on working</td><td></td></tr>
+<tr><td><a href="settings.html#backups"><code>restore</code></a></td><td>Make a project of a backup, in a new directory, on this computer or another</td><td></td></tr>
+<tr><td><a href="settings.html#secrets"><code>secrets</code></a></td><td>The secrets the project stores: list them by name, forget them, and where the key that encrypts them is kept; a recovery key for an encrypted project</td><td><code>list</code> · <code>forget</code> · <code>key</code> · <code>unlock</code> · <code>rotate-key</code> · <code>recovery-key</code></td></tr>
+<tr><td><a href="agents.html#team"><code>who</code></a></td><td>What the people of a shared project have open in the desktop app</td><td></td></tr>
 <tr><td><a href="agents.html#agent-lock"><code>lock</code></a></td><td>The passphrase lock: while it is set, a call without the passphrase counts as an agent’s, whatever program makes it</td><td><code>status</code> · <code>set</code> · <code>change</code> · <code>remove</code> · <code>dismiss</code></td></tr>
 <tr><td><a href="findings.html"><code>findings</code></a></td><td>Findings raised by the passive checks and template scans: list, show, triage, or write one by hand</td><td><code>list</code> · <code>show</code> · <code>diff</code> · <code>add</code> · <code>edit</code> · <code>set-status</code> · <code>suppress</code> · <code>retest</code> · <code>proof</code> · <code>attachments</code> · <code>attachment</code></td></tr>
 <tr><td><a href="findings.html#components"><code>vuln</code></a></td><td>Components and CVEs: what was recognised in traffic, its known advisories, the checks that confirm them, and the signed feed</td><td><code>components</code> · <code>show</code> · <code>lookup</code> · <code>confirm</code> · <code>probe</code> · <code>feed</code></td></tr>
@@ -228,6 +230,7 @@ content_type:application/json AND NOT path~/static/
 <li><strong>Decoder:</strong> no MD5 or SHA-1 (and template DSL functions that need them make a template skip).</li>
 <li><strong>Managed browser:</strong> Chromium-family only (no Firefox); not a hardened everyday browser, and <a href="proxy.html#isolated"><code>--isolated</code></a> works on Linux only; a few start-up background requests reach the proxy and are refused by scope. The Render tab draws a picture of the page, not a live page.</li>
 <li><strong>Proxy settings:</strong> no PKCS#12 import or encrypted keys for the CA or client certificates; proxy passwords and client keys are encrypted with a key kept in the operating system's keychain, or in a key file where there is none.</li>
+<li><strong>Encrypted projects:</strong> encrypting a project that exists and restoring a backup are done on the command line only; backups are not made on a schedule; an external tool's own temporary files and the managed browser's profile are not encrypted.</li>
 <li><strong>Logger:</strong> <code>logger tail</code> and the desktop view poll (every 1 and 1.5 seconds) rather than stream.</li>
 <li><strong>Remote daemon:</strong> one ssh login per CLI command (use ssh's <code>ControlMaster</code>).</li>
 <li><strong>JavaScript:</strong> bundles joined into one scope (Rollup, Vite) have no module borders to split at; JSFuck, JJencode and AAencode are not decoded; positions are those of the served file, not of its source map.</li>
@@ -237,7 +240,7 @@ content_type:application/json AND NOT path~/static/
 <li><strong>Not built:</strong> a CI baseline mode that fails only on new findings.</li>
 <li><strong>Deferred:</strong> HTTP/3 and QUIC, PDF or Word reports, CVSS 4.0 scores for OxyTalon's own findings (those of published advisories are read). Burp extension compatibility will not be done.</li>
 </ul>
-<p class="note">Commands and options in these docs were checked against the <code>oxytalon</code> 1.1.0 binary from the repository on 1 January 2027. The worked examples use Metasploitable&nbsp;2 at <code>192.168.56.101</code>; some screenshots were taken against a local lab origin standing in for it.</p>
+<p class="note">Commands and options in these docs were checked against the <code>oxytalon</code> 1.2.0 binary from the repository on 2 January 2027. The worked examples use Metasploitable&nbsp;2 at <code>192.168.56.101</code>; some screenshots were taken against a local lab origin standing in for it.</p>
 
 <div class="pager"><a href="agents.html">← Agents</a><a href="index.html">← Start</a></div>
 </main>

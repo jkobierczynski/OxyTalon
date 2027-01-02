@@ -89,6 +89,18 @@ pub(crate) fn blobs(dir: &Path, access: Option<&Access>) -> BlobStore {
     }
 }
 
+#[doc(hidden)]
+pub type AsItIs = Connection;
+
+/// For tests: a connection to the database as it lies there, which brings
+/// nothing in it up to date.
+#[doc(hidden)]
+pub fn as_it_is(dir: &Path, access: Option<&Access>) -> Result<AsItIs, Error> {
+    let conn = Connection::open(data_file(dir, access)).map_err(db_err)?;
+    start(&conn, access)?;
+    Ok(conn)
+}
+
 /// The first thing done on every connection.
 pub(crate) fn start(conn: &Connection, access: Option<&Access>) -> Result<(), Error> {
     let Some(a) = access else {

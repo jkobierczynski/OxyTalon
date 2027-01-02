@@ -12,14 +12,13 @@ use std::time::Duration;
 
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
-use oxytalon_core::encrypt::encrypt_project;
+use oxytalon_core::encrypt::{EncryptReq, database_as_it_is, encrypt_project};
 use oxytalon_core::keys::KeyPlace;
 use oxytalon_core::lock::Owner;
 use oxytalon_core::secrets::{Exposure, SecretKind, SecretMatch, StoredSecret};
 use oxytalon_core::{Engine, SystemScopeSource};
 use oxytalon_model::Origin;
 use oxytalon_model::scope::SystemScope;
-use rusqlite::{Connection, OpenFlags};
 use sha2::{Digest, Sha256};
 
 /// Secrets that `project.py` stored.
@@ -76,9 +75,8 @@ fn unpack(made: &Made, dir: &Path) -> (PathBuf, PathBuf) {
 }
 
 /// What the database has: the tables with their rows, and how it is built.
-fn database(project: &Path) -> (BTreeMap<String, i64>, BTreeMap<String, String>) {
-    let flags = OpenFlags::SQLITE_OPEN_READ_WRITE;
-    let db = Connection::open_with_flags(project.join("project.db"), flags).unwrap();
+fn database(project: &Path, key: &Path) -> (BTreeMap<String, i64>, BTreeMap<String, String>) {
+    let db = database_as_it_is(project, KeyPlace::File(key.to_path_buf())).unwrap();
     let mut built = BTreeMap::new();
     let mut names = db
         .prepare("SELECT type || ' ' || name, name, sql FROM sqlite_master WHERE sql IS NOT NULL")
@@ -109,13 +107,12 @@ fn database(project: &Path) -> (BTreeMap<String, i64>, BTreeMap<String, String>)
 fn open(project: &Path, key: &Path) -> Arc<Engine> {
     for _ in 0..100 {
         let scope = SystemScopeSource::Fixed(SystemScope::Absent);
-        match Engine::open(project, scope, Default::default(), "test") {
-            Ok(e) => {
-                if key.exists() {
-                    e.use_key_file(key).unwrap();
-                }
-                return e;
-            }
+        let place = match key.exists() {
+            true => KeyPlace::File(key.to_path_buf()),
+            false => KeyPlace::Account,
+        };
+        match Engine::open_with(project, scope, Default::default(), "test", place) {
+            Ok(e) => return e,
             Err(e) if e.message.contains("is using this project") => {
                 std::thread::sleep(Duration::from_millis(50));
             }
@@ -341,11 +338,9 @@ fn workflow(def: &serde_json::Value) -> oxytalon_workflow::Workflow {
 fn projects_of_every_release_open_with_everything_in_them() {
     let fresh = tempfile::tempdir().unwrap();
     oxytalon_core::create_project(&fresh.path().join("p")).unwrap();
-    drop(open(
-        &fresh.path().join("p"),
-        &fresh.path().join("secret.key"),
-    ));
-    let (_, built) = database(&fresh.path().join("p"));
+    let (project, key) = (fresh.path().join("p"), fresh.path().join("secret.key"));
+    drop(open(&project, &key));
+    let (_, built) = database(&project, &key);
 
     let all = projects();
     assert!(all.len() >= 13, "{}", all.len());
@@ -353,7 +348,7 @@ fn projects_of_every_release_open_with_everything_in_them() {
         let v = &made.version;
         let dir = tempfile::tempdir().unwrap();
         let (project, key) = unpack(made, dir.path());
-        let (before, _) = database(&project);
+        let (before, _) = database(&project, &key);
 
         let e = open(&project, &key);
         check(made, &e);
@@ -376,7 +371,7 @@ fn projects_of_every_release_open_with_everything_in_them() {
         let e = open(&project, &key);
         check(made, &e);
         drop(e);
-        let (after, now) = database(&project);
+        let (after, now) = database(&project, &key);
         for (table, n) in before {
             let may = MAY_SHRINK.iter().any(|(t, _)| *t == table);
             let left = after.get(&table).copied();
@@ -393,7 +388,8 @@ fn projects_of_every_release_open_with_everything_in_them() {
 
 /// A copy from before projects were encrypted, such as an old backup, is
 /// treated with `oxytalon encrypt`, by people who may never have opened it
-/// with a version that encrypts stored secrets.
+/// with a version that encrypts stored secrets. The projects of later
+/// releases are encrypted from the start, and get a new key that way.
 #[test]
 fn an_old_copy_of_every_release_is_encrypted_with_nothing_left_to_read() {
     let secrets = [
@@ -410,11 +406,18 @@ fn an_old_copy_of_every_release_is_encrypted_with_nothing_left_to_read() {
         let v = &made.version;
         let dir = tempfile::tempdir().unwrap();
         let (project, key) = unpack(made, dir.path());
-        seen += found(&project, &secrets).len();
+        let readable = found(&project, &secrets);
+        let again = project.join("data.db").exists();
+        assert!(!again || readable.is_empty(), "{v}: {readable:?}");
+        seen += readable.len();
 
         let owner = Owner::show(&me(), None, None).unwrap();
         let place = KeyPlace::File(key.clone());
-        let done = encrypt_project(&project, &owner, &Default::default(), place, &|_, _| {})
+        let req = EncryptReq {
+            again,
+            ..Default::default()
+        };
+        let done = encrypt_project(&project, &owner, &req, place, &|_, _| {})
             .unwrap_or_else(|e| panic!("{v}: {e}"));
         assert_eq!(found(&project, &secrets), Vec::<String>::new(), "{v}");
         assert_eq!(done.readable, Vec::<String>::new(), "{v}");

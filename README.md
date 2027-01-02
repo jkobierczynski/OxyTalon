@@ -167,7 +167,7 @@ Each module links to its section in **[docs/FEATURES.md](docs/FEATURES.md)**, wh
 | Module | What it does |
 | --- | --- |
 | [**People of a team**](docs/FEATURES.md#people-of-a-team) | Several people in one project, over SSH, each as viewer, tester or lead, with a proxy listener, an Intercept queue and AI agents of their own; nobody overwrites another's newer version. |
-| [**Stored secrets**](docs/FEATURES.md#stored-secrets) | Passwords, tokens, session profiles and CA keys encrypted with a key in the system's keychain, a key file or under a passphrase; a new project can be [encrypted as a whole](docs/FEATURES.md#encrypted-projects); exports hide credentials unless you include them. |
+| [**Stored secrets**](docs/FEATURES.md#stored-secrets) | Passwords, tokens, session profiles and CA keys encrypted with a key in the system's keychain, a key file or under a passphrase; new projects are [encrypted as a whole](docs/FEATURES.md#encrypted-projects), with a recovery key and encrypted backups; exports hide credentials unless you include them. |
 
 ### 🧩 Modules and extensibility
 

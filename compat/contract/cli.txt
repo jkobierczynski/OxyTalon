@@ -1,4 +1,4 @@
-# OxyTalon 1.1.0
+# OxyTalon 1.2.0
 has	errors	conflict is exit code 1
 has	errors	internal is exit code 1
 has	errors	invalid_argument is exit code 2
@@ -93,6 +93,8 @@ has	oxytalon accounts hosts	--add (value)
 has	oxytalon accounts hosts	--add several times
 has	oxytalon accounts hosts	--help (switch)
 has	oxytalon accounts hosts	--help or -h
+has	oxytalon accounts hosts	--limit (value)
+has	oxytalon accounts hosts	--limit several times
 has	oxytalon accounts hosts	--remove (value)
 has	oxytalon accounts hosts	--remove several times
 has	oxytalon accounts hosts	argument 1 (value)
@@ -228,6 +230,13 @@ has	oxytalon agent-connect	--help (switch)
 has	oxytalon agent-connect	--help or -h
 has	oxytalon agent-connect	argument 1 (value)
 has	oxytalon agent-connect	command
+has	oxytalon agent-network	--help (switch)
+has	oxytalon agent-network	--help or -h
+has	oxytalon agent-network	argument 1 (value)
+has	oxytalon agent-network	argument 1 close
+has	oxytalon agent-network	argument 1 open
+has	oxytalon agent-network	argument 2 (value)
+has	oxytalon agent-network	command
 has	oxytalon agent-probe	--help (switch)
 has	oxytalon agent-probe	--help or -h
 has	oxytalon agent-probe	command
@@ -481,6 +490,11 @@ has	oxytalon auth token mint	--secret (value)
 has	oxytalon auth token mint	--token (value)
 has	oxytalon auth token mint	argument 1 (value)
 has	oxytalon auth token mint	command
+has	oxytalon backup	--help (switch)
+has	oxytalon backup	--help or -h
+has	oxytalon backup	--passphrase (switch)
+has	oxytalon backup	argument 1 (value)
+has	oxytalon backup	command
 has	oxytalon bridge	--help (switch)
 has	oxytalon bridge	--help or -h
 has	oxytalon bridge	command
@@ -902,6 +916,20 @@ has	oxytalon encode	--text or -t
 has	oxytalon encode	argument 1 (value)
 has	oxytalon encode	argument 1 several times
 has	oxytalon encode	command
+has	oxytalon encrypt	--again (switch)
+has	oxytalon encrypt	--cipher (value)
+has	oxytalon encrypt	--cipher aegis
+has	oxytalon encrypt	--cipher aegis-256
+has	oxytalon encrypt	--cipher chacha20
+has	oxytalon encrypt	--cipher chacha20-poly1305
+has	oxytalon encrypt	--help (switch)
+has	oxytalon encrypt	--help or -h
+has	oxytalon encrypt	--skip-damaged (switch)
+has	oxytalon encrypt	argument 1 (value)
+has	oxytalon encrypt	argument 1 key-file
+has	oxytalon encrypt	argument 1 keychain
+has	oxytalon encrypt	argument 1 passphrase
+has	oxytalon encrypt	command
 has	oxytalon engagement	--help (switch)
 has	oxytalon engagement	--help or -h
 has	oxytalon engagement	command
@@ -1781,13 +1809,20 @@ has	oxytalon import show	--help or -h
 has	oxytalon import show	argument 1 (value)
 has	oxytalon import show	command
 has	oxytalon init	--all-modules (switch)
+has	oxytalon init	--cipher (value)
+has	oxytalon init	--cipher aegis
+has	oxytalon init	--cipher aegis-256
+has	oxytalon init	--cipher chacha20
+has	oxytalon init	--cipher chacha20-poly1305
 has	oxytalon init	--disable (value)
 has	oxytalon init	--disable several times
 has	oxytalon init	--enable (value)
 has	oxytalon init	--enable several times
+has	oxytalon init	--encrypt (switch)
 has	oxytalon init	--help (switch)
 has	oxytalon init	--help or -h
 has	oxytalon init	--no-defaults (switch)
+has	oxytalon init	--no-encrypt (switch)
 has	oxytalon init	command
 has	oxytalon intercept	--help (switch)
 has	oxytalon intercept	--help or -h
@@ -3182,6 +3217,20 @@ has	oxytalon report	--status several times
 has	oxytalon report	--tier (value)
 has	oxytalon report	--tier several times
 has	oxytalon report	command
+has	oxytalon restore	--cipher (value)
+has	oxytalon restore	--cipher aegis
+has	oxytalon restore	--cipher aegis-256
+has	oxytalon restore	--cipher chacha20
+has	oxytalon restore	--cipher chacha20-poly1305
+has	oxytalon restore	--help (switch)
+has	oxytalon restore	--help or -h
+has	oxytalon restore	--key (value)
+has	oxytalon restore	--key key-file
+has	oxytalon restore	--key keychain
+has	oxytalon restore	--key passphrase
+has	oxytalon restore	argument 1 (value)
+has	oxytalon restore	argument 2 (value)
+has	oxytalon restore	command
 has	oxytalon rules	--help (switch)
 has	oxytalon rules	--help or -h
 has	oxytalon rules	command
@@ -3504,12 +3553,18 @@ has	oxytalon secrets key	command
 has	oxytalon secrets list	--help (switch)
 has	oxytalon secrets list	--help or -h
 has	oxytalon secrets list	--kind (value)
+has	oxytalon secrets list	--old-copies (switch)
 has	oxytalon secrets list	command
+has	oxytalon secrets recovery-key	--help (switch)
+has	oxytalon secrets recovery-key	--help or -h
+has	oxytalon secrets recovery-key	--replace (switch)
+has	oxytalon secrets recovery-key	command
 has	oxytalon secrets rotate-key	--help (switch)
 has	oxytalon secrets rotate-key	--help or -h
 has	oxytalon secrets rotate-key	command
 has	oxytalon secrets unlock	--help (switch)
 has	oxytalon secrets unlock	--help or -h
+has	oxytalon secrets unlock	--recovery-key (switch)
 has	oxytalon secrets unlock	command
 has	oxytalon sequencer	--help (switch)
 has	oxytalon sequencer	--help or -h
@@ -4440,6 +4495,8 @@ needs	oxytalon accounts rm	argument 1
 needs	oxytalon active cancel	argument 1
 needs	oxytalon active status	argument 1
 needs	oxytalon agent-connect	argument 1
+needs	oxytalon agent-network	argument 1
+needs	oxytalon agent-network	argument 2
 needs	oxytalon agent-run	argument 1
 needs	oxytalon agent-run	argument 2
 needs	oxytalon api authz matrix	argument 1
@@ -4475,6 +4532,7 @@ needs	oxytalon auth saml replay	argument 1
 needs	oxytalon auth saml verify	argument 1
 needs	oxytalon auth token inspect	argument 1
 needs	oxytalon auth token mint	argument 1
+needs	oxytalon backup	argument 1
 needs	oxytalon ca import	--cert
 needs	oxytalon ca import	--key
 needs	oxytalon checks disable	argument 1
@@ -4694,6 +4752,8 @@ needs	oxytalon replay send	argument 1
 needs	oxytalon replay show	argument 1
 needs	oxytalon report	--format
 needs	oxytalon report	--out
+needs	oxytalon restore	argument 1
+needs	oxytalon restore	argument 2
 needs	oxytalon rules disable	argument 1
 needs	oxytalon rules edit	argument 1
 needs	oxytalon rules enable	argument 1
