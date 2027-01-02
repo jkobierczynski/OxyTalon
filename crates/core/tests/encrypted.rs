@@ -870,3 +870,40 @@ fn a_recovery_key_stands_beside_a_passphrase_and_ends_with_the_key() {
     let no = e.new_recovery_key(&me(), false).unwrap_err();
     assert!(no.message.contains("oxytalon encrypt"), "{no}");
 }
+
+/// What an external tool gets as a file, and what one of a daemon that was
+/// killed left behind.
+#[cfg(unix)]
+#[test]
+fn an_external_tools_input_does_not_stay_in_the_project() {
+    let lab = Lab::new();
+    let run = lab.project().join("run");
+    std::fs::create_dir_all(&run).unwrap();
+    std::fs::write(run.join("pipe-00000000000000aa.tmp"), BODY).unwrap();
+    std::fs::write(run.join("mine.tmp"), "not a tool's").unwrap();
+    let e = lab.opened();
+    assert!(!run.join("pipe-00000000000000aa.tmp").exists());
+    assert!(run.join("mine.tmp").exists());
+
+    let tools = json!([
+        {"id": "where", "title": "Where", "args": ["ls", "{file}"]},
+        {"id": "read", "title": "Read", "args": ["cat", "{file}"]},
+    ]);
+    e.set_pipes(&me(), serde_json::from_value(tools).unwrap())
+        .unwrap();
+    e.set_pipes_allowed(&me(), true).unwrap();
+    let out = |tool: &str| {
+        // `BODY`, in base64.
+        let data = base64::Engine::encode(&base64::engine::general_purpose::STANDARD, BODY);
+        let req = serde_json::from_value(json!({ "tool": tool, "data": data })).unwrap();
+        e.run_pipe(&me(), req).unwrap()["text"].clone()
+    };
+    assert_eq!(out("read"), BODY);
+    let at = PathBuf::from(out("where").as_str().unwrap().trim());
+    assert!(!at.exists(), "{}", at.display());
+    if cfg!(target_os = "linux") {
+        assert!(at.starts_with("/dev/shm"), "{}", at.display());
+    }
+    closed(e);
+    lab.shows_nothing();
+}

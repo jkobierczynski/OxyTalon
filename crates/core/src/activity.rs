@@ -12,6 +12,7 @@
 
 use std::cell::Cell;
 use std::collections::VecDeque;
+use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -78,6 +79,29 @@ thread_local! {
 
 fn waiting() -> std::sync::MutexGuard<'static, Option<Waiting>> {
     WAITING.lock().unwrap_or_else(|p| p.into_inner())
+}
+
+/// Set once this process has an encrypted project open.
+static NO_TEXT: AtomicBool = AtomicBool::new(false);
+
+/// The text of the log names hosts, addresses and engagements, so a file of
+/// its own must not have it while an encrypted project is open: there it goes
+/// to the Logger alone. For the rest of the process, whose last lines are
+/// about the project too.
+pub(crate) fn keep_text_out_of_the_log() {
+    NO_TEXT.store(true, Relaxed);
+}
+
+/// Whether a file that holds the log may say when and where only.
+pub fn is_text_kept_out() -> bool {
+    NO_TEXT.load(Relaxed)
+}
+
+fn elsewhere() -> &'static str {
+    match is_text_kept_out() {
+        true => "daemon.log has where they came from",
+        false => "they are in daemon.log only",
+    }
 }
 
 /// Keep the lines given to [`log_line`] from now on. For the daemon: no other
@@ -168,10 +192,7 @@ impl Engine {
             ts_ms: oxytalon_store::now_ms(),
             level: Level::Warning,
             part: "logger".into(),
-            text: format!(
-                "{} more lines came too fast; they are in daemon.log only",
-                w.lost
-            ),
+            text: format!("{} more lines came too fast; {}", w.lost, elsewhere()),
         });
         for l in w.lines.into_iter().chain(lost) {
             self.keep(
@@ -212,7 +233,7 @@ impl Engine {
                 }
             });
         if let Err(e) = started {
-            tracing::warn!(error = %e, "the server's log is in daemon.log only");
+            tracing::warn!(error = %e, "the server's log is not in the Logger");
         }
     }
 

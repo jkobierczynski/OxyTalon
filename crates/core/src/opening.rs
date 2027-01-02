@@ -29,6 +29,7 @@ pub(crate) fn begin(project: &Path) -> Result<File, Error> {
     let lock = lock_project(project)?;
     moving::settle(project)?;
     oxytalon_store::backup::tidy(project);
+    crate::pipes::tidy(project);
     tighten_project(project);
     Ok(lock)
 }

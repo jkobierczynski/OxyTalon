@@ -134,7 +134,17 @@ pub(crate) fn key_line(k: &pb::KeyStatus) -> String {
 
 pub(crate) const SLOW_CIPHER: &str = "This computer's processor has no AES instructions: aegis-256 is much slower on it than chacha20-poly1305.";
 
-/// What `init --encrypt` says about the key it made; nothing without one.
+/// For a new project whose key has no place: what else there is.
+pub(crate) fn without_a_key(mut e: Error) -> Error {
+    if e.message.contains("does not give the key") {
+        e.message += "\nNo project was made. To keep its key in a file of your own instead, run \
+                      this with OXYTALON_KEY_HOLDER=key-file; to leave the project unencrypted, \
+                      with --no-encrypt.";
+    }
+    e
+}
+
+/// What `init` says about the key it made; nothing without one.
 pub(crate) fn new_key_note(key: &Value) -> String {
     if key["encrypted"] != true {
         return String::new();

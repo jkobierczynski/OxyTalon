@@ -24,6 +24,7 @@ use std::time::Duration;
 
 use oxytalon_model::{Error, ErrorCode, Origin};
 use oxytalon_proxy::pipeline::set_content_length;
+use oxytalon_store::moving::wipe;
 use oxytalon_workflow::{HostError, PIPE_ID_MAX, PipeRequest, is_pipe_id};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -245,11 +246,31 @@ fn fill(arg: &str, file: Option<&std::ffi::OsStr>, url: &str) -> std::ffi::OsStr
 /// The input as a file only the owner reads, removed when dropped.
 struct TempInput(PathBuf);
 
+const INPUT: &str = "pipe-";
+
+/// Wipe the inputs that a daemon which was killed left behind.
+pub(crate) fn tidy(project: &Path) {
+    for f in std::fs::read_dir(project.join("run"))
+        .into_iter()
+        .flatten()
+        .flatten()
+    {
+        let name = f.file_name();
+        let name = name.to_string_lossy();
+        if name.starts_with(INPUT)
+            && name.ends_with(".tmp")
+            && let Err(e) = wipe(&f.path())
+        {
+            tracing::warn!("an external tool's input was left: {e}");
+        }
+    }
+}
+
 impl TempInput {
     fn write(dir: &Path, input: &[u8]) -> Result<Self, String> {
         use std::io::Write;
         let name: [u8; 8] = rand::random();
-        let path = dir.join(format!("pipe-{:016x}.tmp", u64::from_be_bytes(name)));
+        let path = dir.join(format!("{INPUT}{:016x}.tmp", u64::from_be_bytes(name)));
         let mut opts = std::fs::OpenOptions::new();
         opts.write(true).create_new(true);
         #[cfg(unix)]
@@ -270,7 +291,10 @@ impl TempInput {
 
 impl Drop for TempInput {
     fn drop(&mut self) {
-        let _ = std::fs::remove_file(&self.0);
+        // A tool may have made it read-only, or have it open still.
+        if wipe(&self.0).is_err() {
+            let _ = std::fs::remove_file(&self.0);
+        }
     }
 }
 
@@ -519,6 +543,12 @@ impl Engine {
     }
 
     fn pipe_dir(&self) -> PathBuf {
+        // An encrypted project keeps it in memory where the system has files
+        // there; it is readable for as long as the tool runs.
+        let memory = Path::new("/dev/shm");
+        if cfg!(target_os = "linux") && self.store().is_encrypted() && memory.is_dir() {
+            return memory.into();
+        }
         // Owner-only, like everything in the project directory.
         self.project.join("run")
     }

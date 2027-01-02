@@ -94,7 +94,8 @@ fn readable(project: &Path) -> Vec<String> {
             }
             match f.file_type() {
                 Ok(t) if t.is_dir() => walk(&f.path(), &format!("{name}/"), list),
-                // A socket has nothing in it.
+                // A socket has nothing in it, and neither has an emptied log.
+                Ok(t) if t.is_file() && f.metadata().is_ok_and(|m| m.len() == 0) => {}
                 Ok(t) if t.is_file() || t.is_symlink() => list.push(name),
                 Ok(_) => {}
                 Err(_) => list.push(name),

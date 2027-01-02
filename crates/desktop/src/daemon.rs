@@ -74,6 +74,18 @@ pub fn run_cli_with(bin: &Path, project: &Path, args: &[&str]) -> Result<(), Api
     }))
 }
 
+/// Make a project, encrypted with the cipher named or not at all. Blocking.
+pub fn init(bin: &Path, project: &Path, encrypt: Option<&str>) -> Result<(), ApiError> {
+    use oxytalon_api::remote::{NO_ENCRYPTION_THERE, init_args, is_before_encryption};
+    match run_cli_with(bin, project, &init_args(encrypt)) {
+        Err(e) if is_before_encryption(&e.message) => match encrypt {
+            None => run_cli_with(bin, project, &["init"]),
+            Some(_) => Err(ApiError::local(NO_ENCRYPTION_THERE)),
+        },
+        r => r,
+    }
+}
+
 /// A new file in the system temp directory, removed on drop.
 struct TempFile {
     path: PathBuf,

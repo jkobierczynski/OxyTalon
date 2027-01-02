@@ -5,7 +5,7 @@
 
 use std::future::Future;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -143,6 +143,9 @@ pub enum ConnState {
     /// Running `oxytalon status` to start a daemon.
     Starting,
     Connected,
+    /// The daemon runs and its encrypted project waits for its key, which
+    /// [`Backend::open_secret_key`] gives. [`ConnState::Connected`] follows.
+    Locked(Box<pb::KeyStatus>),
     /// No daemon reachable; retrying every second.
     Disconnected(String),
     /// Starting failed (not a project, binary missing...). No retry.
@@ -1311,6 +1314,9 @@ pub struct Backend {
     tx: Sender<Msg>,
     pub rx: Receiver<Msg>,
     client: Arc<Mutex<Option<Client>>>,
+    /// While the project waits for its key: a client for giving it. Kept
+    /// apart, since every other call would only be refused.
+    waiting: Arc<Mutex<Option<Client>>>,
     wake: Wake,
     /// Bumped when the project changes; old connection loops stop.
     conn_gen: Arc<AtomicU64>,
@@ -1390,6 +1396,7 @@ impl Backend {
             tx,
             rx,
             client: Arc::new(Mutex::new(None)),
+            waiting: Arc::new(Mutex::new(None)),
             wake: Arc::new(wake),
             conn_gen: Arc::new(AtomicU64::new(0)),
             keys: Mutex::default(),
@@ -1441,6 +1448,7 @@ impl Backend {
         }
         let (tx, wake) = self.sender();
         let slot = self.client.clone();
+        let waiting = self.waiting.clone();
         let gens = self.conn_gen.clone();
         let keys = self.new_keys();
         self.rt.spawn(async move {
@@ -1494,7 +1502,7 @@ impl Backend {
                         // Start a daemon only on open: once connected, a
                         // stopped daemon was stopped on purpose.
                         start = false;
-                        pump(c, &slot, &send, &live).await;
+                        pump(c, &slot, &waiting, &send, &live).await;
                         if live() {
                             send(Msg::Conn(ConnState::Disconnected(
                                 "the daemon closed the connection".into(),
@@ -1516,6 +1524,7 @@ impl Backend {
         let generation = self.conn_gen.fetch_add(1, Ordering::SeqCst) + 1;
         let (tx, wake) = self.sender();
         let slot = self.client.clone();
+        let waiting = self.waiting.clone();
         let gens = self.conn_gen.clone();
         self.rt.spawn(async move {
             let send = |m: Msg| {
@@ -1523,7 +1532,7 @@ impl Backend {
                 wake();
             };
             let live = || gens.load(Ordering::SeqCst) == generation;
-            pump(client, &slot, &send, &live).await;
+            pump(client, &slot, &waiting, &send, &live).await;
         });
     }
 
@@ -2053,9 +2062,22 @@ impl Backend {
         F: FnOnce(Client) -> Fut + Send + 'static,
         Fut: Future<Output = Result<T, Status>> + Send + 'static,
     {
+        self.polled_by(&self.client, f)
+    }
+
+    fn polled_by<T, F, Fut>(
+        &self,
+        slot: &Mutex<Option<Client>>,
+        f: F,
+    ) -> Receiver<Result<T, String>>
+    where
+        T: Send + 'static,
+        F: FnOnce(Client) -> Fut + Send + 'static,
+        Fut: Future<Output = Result<T, Status>> + Send + 'static,
+    {
         let (tx, rx) = channel();
         let wake = self.wake.clone();
-        let client = self.client.lock().ok().and_then(|c| c.clone());
+        let client = slot.lock().ok().and_then(|c| c.clone());
         self.rt.spawn(async move {
             let r = match client {
                 Some(c) => f(c).await.map_err(|s| {
@@ -2664,13 +2686,17 @@ impl Backend {
     }
 
     /// Ask the keychain for the key of the stored secrets, and wait while it
-    /// asks the person; or open it with the passphrase it is kept under.
+    /// asks the person; or open it with the passphrase it is kept under, or an
+    /// encrypted project with its recovery key. This is also what a project
+    /// that is [`ConnState::Locked`] waits for.
     pub fn open_secret_key(
         &self,
         passphrase: Option<String>,
     ) -> Receiver<Result<serde_json::Value, String>> {
         let json = serde_json::json!({ "passphrase": passphrase }).to_string();
-        self.polled(move |mut c| async move {
+        let waits = self.waiting.lock().is_ok_and(|w| w.is_some());
+        let slot = if waits { &self.waiting } else { &self.client };
+        self.polled_by(slot, move |mut c| async move {
             let r = pb::SecretsJsonRequest { json };
             let reply = c.open_secret_key(r).await?.into_inner();
             serde_json::from_str(&reply.json).map_err(|e| Status::internal(e.to_string()))
@@ -2700,6 +2726,74 @@ impl Backend {
                 .await?
                 .into_inner();
             serde_json::from_str(&reply.json).map_err(|e| Status::internal(e.to_string()))
+        })
+    }
+
+    /// Make a recovery key for an encrypted project, in the place of the one
+    /// it has with `replace`. The answer is the only time it is shown.
+    pub fn new_recovery_key(&self, replace: bool) -> Receiver<Result<serde_json::Value, String>> {
+        let json = serde_json::json!({ "replace": replace }).to_string();
+        self.polled(move |mut c| async move {
+            let r = pb::SecretsJsonRequest { json };
+            let reply = c.new_recovery_key(r).await?.into_inner();
+            serde_json::from_str(&reply.json).map_err(|e| Status::internal(e.to_string()))
+        })
+    }
+
+    /// Write a backup of the project, encrypted by its daemon, into the new
+    /// file `to` on this computer. `run` says how far it is and can stop it;
+    /// whatever ends it early leaves no file.
+    pub fn backup(
+        &self,
+        to: PathBuf,
+        passphrase: Option<String>,
+        run: Arc<BackupRun>,
+    ) -> Receiver<Result<serde_json::Value, String>> {
+        let mut req = serde_json::json!({});
+        if let Some(p) = passphrase {
+            req["passphrase"] = p.into();
+        }
+        let wake = self.wake.clone();
+        self.polled(move |mut c| async move {
+            let failed = |e: std::io::Error| Status::internal(format!("{}: {e}", to.display()));
+            // Asked first, so that a refusal leaves no file behind.
+            if to.exists() {
+                return Err(Status::invalid_argument(format!(
+                    "{} exists already: a backup goes into a new file",
+                    to.display()
+                )));
+            }
+            let req = pb::SecretsJsonRequest {
+                json: req.to_string(),
+            };
+            let mut parts = c.backup(req).await?.into_inner();
+            let file = new_private(&to).map_err(failed)?;
+            let mut file = Unfinished {
+                file: Some(file),
+                at: &to,
+            };
+            while let Some(part) = parts.message().await? {
+                if run.stop.load(Ordering::Relaxed) {
+                    return Err(Status::cancelled("stopped: there is no backup"));
+                }
+                let out = file
+                    .file
+                    .as_mut()
+                    .ok_or_else(|| Status::internal("no file"))?;
+                std::io::Write::write_all(out, &part.data).map_err(failed)?;
+                if !part.json.is_empty() {
+                    out.sync_all().map_err(failed)?;
+                    file.file = None;
+                    return serde_json::from_str(&part.json)
+                        .map_err(|e| Status::internal(e.to_string()));
+                }
+                run.done.store(part.done, Ordering::Relaxed);
+                run.total.store(part.total, Ordering::Relaxed);
+                wake();
+            }
+            Err(Status::internal(
+                "the daemon stopped before the backup was whole",
+            ))
         })
     }
 
@@ -2801,19 +2895,18 @@ impl Backend {
         });
     }
 
-    /// Run `oxytalon init` in `project` (off the UI thread).
+    /// Run `oxytalon init` in `project` (off the UI thread), encrypted with
+    /// the cipher named or not at all.
     pub fn init_project(&self, project: PathBuf, encrypt: Option<&'static str>) {
-        let mut args = vec!["init"];
-        if let Some(cipher) = encrypt {
-            args.extend(["--encrypt", "--cipher", cipher]);
-        }
         let (tx, wake) = self.sender();
         self.rt.spawn(async move {
             let p = project.clone();
-            let r = tokio::task::spawn_blocking(move || crate::daemon::run_cli(&p, &args))
-                .await
-                .map_err(|e| ApiError::local(e.to_string()))
-                .and_then(|r| r);
+            let r = tokio::task::spawn_blocking(move || {
+                crate::daemon::init(&crate::daemon::cli_binary(), &p, encrypt)
+            })
+            .await
+            .map_err(|e| ApiError::local(e.to_string()))
+            .and_then(|r| r);
             let _ = tx.send(match r {
                 Ok(()) => Msg::Reply(Reply::Initialised(project)),
                 Err(err) => Msg::Error { op: "init", err },
@@ -6129,13 +6222,53 @@ async fn start_daemon(endpoint: &Endpoint, keys: &Keys) -> Result<Client, ApiErr
     )))
 }
 
+/// Wait until the daemon has the key of its project, if it lacks it: until
+/// then it answers little more than its status. False when it went away.
+async fn unlocked(
+    client: &mut Client,
+    waiting: &Mutex<Option<Client>>,
+    send: &impl Fn(Msg),
+    live: &impl Fn() -> bool,
+) -> bool {
+    let mut told = None;
+    while live() {
+        let keys = match client.status(pb::StatusRequest {}).await {
+            Ok(s) => s.into_inner().keys.unwrap_or_default(),
+            // What is wrong is told by the call that follows.
+            Err(_) => return told.is_none(),
+        };
+        if !keys.encrypted || keys.state != "locked" {
+            return true;
+        }
+        if told.as_ref() != Some(&keys) {
+            if let Ok(mut w) = waiting.lock() {
+                *w = Some(client.clone());
+            }
+            send(Msg::Conn(ConnState::Locked(Box::new(keys.clone()))));
+            told = Some(keys);
+        }
+        tokio::time::sleep(Duration::from_millis(500)).await;
+    }
+    false
+}
+
 /// Subscribe, publish the client, forward events until the stream ends.
 async fn pump(
     mut client: Client,
     slot: &Mutex<Option<Client>>,
+    waiting: &Mutex<Option<Client>>,
     send: &impl Fn(Msg),
     live: &impl Fn() -> bool,
 ) {
+    let open = unlocked(&mut client, waiting, send, live).await;
+    if live()
+        && let Ok(mut w) = waiting.lock()
+    {
+        *w = None;
+    }
+    if !open {
+        return;
+    }
     let mut stream = match client
         .subscribe(pb::SubscribeRequest { flow_query: None })
         .await
@@ -6335,9 +6468,33 @@ pub fn read_bundle(dir: &std::path::Path) -> Result<ExtensionBundle, ApiError> {
     })
 }
 
-/// Write a new file only the owner can read (refuses to overwrite one).
-fn write_new_private(path: &Path, data: &[u8]) -> Result<(), ApiError> {
-    use std::io::Write;
+/// How far a [`Backend::backup`] is, in bytes, and whether to stop it.
+#[derive(Default)]
+pub struct BackupRun {
+    pub done: AtomicU64,
+    /// An estimate.
+    pub total: AtomicU64,
+    pub stop: AtomicBool,
+}
+
+/// A file being written, which is removed unless it was finished (`file`
+/// taken), also when the app closes meanwhile.
+struct Unfinished<'a> {
+    file: Option<std::fs::File>,
+    at: &'a Path,
+}
+
+impl Drop for Unfinished<'_> {
+    fn drop(&mut self) {
+        if let Some(f) = self.file.take() {
+            drop(f);
+            let _ = std::fs::remove_file(self.at);
+        }
+    }
+}
+
+/// Make a new file only the owner can read (refuses to overwrite one).
+fn new_private(path: &Path) -> std::io::Result<std::fs::File> {
     let mut opts = std::fs::OpenOptions::new();
     opts.write(true).create_new(true);
     #[cfg(unix)]
@@ -6345,9 +6502,14 @@ fn write_new_private(path: &Path, data: &[u8]) -> Result<(), ApiError> {
         use std::os::unix::fs::OpenOptionsExt;
         opts.mode(0o600);
     }
-    let err = |e: std::io::Error| ApiError::local(format!("{}: {e}", path.display()));
-    let mut f = opts.open(path).map_err(err)?;
-    f.write_all(data).map_err(err)
+    opts.open(path)
+}
+
+/// Write such a file.
+fn write_new_private(path: &Path, data: &[u8]) -> Result<(), ApiError> {
+    new_private(path)
+        .and_then(|mut f| std::io::Write::write_all(&mut f, data))
+        .map_err(|e| ApiError::local(format!("{}: {e}", path.display())))
 }
 
 #[cfg(test)]

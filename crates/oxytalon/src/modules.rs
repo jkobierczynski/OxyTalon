@@ -57,20 +57,18 @@ pub(crate) struct InitModules {
     #[arg(long)]
     pub(crate) no_defaults: bool,
     /// Encrypt the whole project: traffic, notes, Replay sessions and
-    /// everything else it stores. The key is kept in the system's keychain,
-    /// or in a file of your own where there is none; without it nobody opens
-    /// the project, you included.
+    /// everything else it stores. This is what happens without the switch
+    /// too.
     #[arg(long)]
     encrypt: bool,
+    /// Leave the project readable for whoever gets its files. Only its stored
+    /// secrets are encrypted then. `oxytalon encrypt` encrypts it later.
+    #[arg(long, conflicts_with_all = ["encrypt", "cipher"])]
+    no_encrypt: bool,
     /// What the database is encrypted with. `aegis-256` is faster on a
     /// processor with AES instructions, as nearly every PC and Mac has, and
     /// much slower on one without.
-    #[arg(
-        long,
-        value_enum,
-        requires = "encrypt",
-        default_value = "chacha20-poly1305"
-    )]
+    #[arg(long, value_enum, default_value = "chacha20-poly1305")]
     cipher: CipherArg,
 }
 
@@ -93,9 +91,9 @@ impl From<CipherArg> for oxytalon_core::Cipher {
 }
 
 impl InitModules {
-    /// With what the whole project is to be encrypted, if at all.
+    /// With what the whole project is encrypted; `None` when it is not.
     pub(crate) fn cipher(&self) -> Option<oxytalon_core::Cipher> {
-        self.encrypt.then(|| self.cipher.into())
+        (!self.no_encrypt).then(|| self.cipher.into())
     }
 
     pub(crate) fn is_default(&self) -> bool {

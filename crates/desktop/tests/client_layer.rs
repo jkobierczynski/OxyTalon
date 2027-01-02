@@ -4957,3 +4957,98 @@ fn a_newer_version_through_the_client_layer() {
     let open = open.recv_timeout(Duration::from_secs(20)).unwrap().unwrap();
     assert_eq!(open[0].things, [HOSTS]);
 }
+
+/// An encrypted project in the app: its server waits for the passphrase, the
+/// app unlocks it over the connection it has, makes the recovery key and
+/// writes a backup.
+#[test]
+fn an_encrypted_project_is_unlocked_and_backed_up_through_the_client_layer() {
+    use oxytalon_core::encrypt::{EncryptReq, encrypt_project};
+    use oxytalon_core::keys::{KeyPlace, PASSPHRASE};
+    use oxytalon_desktop::client::{BackupRun, Endpoint};
+
+    const PASS: &str = "correct horse battery";
+    let dir = tempfile::tempdir().unwrap();
+    let project = oxytalon_core::create_project(&dir.path().join("p")).unwrap();
+    let me = oxytalon_model::Origin::User("me".into());
+    let owner = oxytalon_core::lock::Owner::show(&me, None, None).unwrap();
+    let req = EncryptReq {
+        holder: Some(PASSPHRASE.into()),
+        passphrase: Some(PASS.into()),
+        ..Default::default()
+    };
+    let file = KeyPlace::File(dir.path().join("secret.key"));
+    encrypt_project(&project, &owner, &req, file, &|_, _| {}).unwrap();
+
+    let at = project.clone();
+    let server = std::thread::spawn(move || {
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        let system = SystemScopeSource::Fixed(SystemScope::Absent);
+        rt.block_on(oxytalon_api::serve(&at, system))
+    });
+    let mut h = Harness {
+        backend: Backend::new(|| {}).unwrap(),
+        history: History::default(),
+        queue: InterceptQueue::default(),
+    };
+    h.backend.open(Endpoint::local(&project), false);
+    let keys = h.wait("locked", |_, m| match m {
+        Msg::Conn(ConnState::Locked(k)) => Some(k.clone()),
+        Msg::Conn(ConnState::Connected) => panic!("open without the passphrase"),
+        _ => None,
+    });
+    assert!(keys.needs_passphrase && keys.holder == PASSPHRASE);
+    // Nothing else is asked of a server that waits.
+    assert!(!h.backend.is_connected());
+    let wait = Duration::from_secs(60);
+    assert!(
+        h.backend
+            .list_secrets()
+            .recv_timeout(wait)
+            .unwrap()
+            .is_err()
+    );
+
+    let open = |h: &Harness, p: &str| {
+        let r = h.backend.open_secret_key(Some(p.into()));
+        r.recv_timeout(wait).unwrap()
+    };
+    assert!(open(&h, "a wrong passphrase").is_err());
+    assert_eq!(open(&h, PASS).unwrap()["state"], "open");
+    h.wait("connected", |_, m| {
+        matches!(m, Msg::Conn(ConnState::Connected)).then_some(())
+    });
+
+    let recovery = |replace| {
+        let r = h.backend.new_recovery_key(replace);
+        r.recv_timeout(wait).unwrap()
+    };
+    let code = recovery(false).unwrap()["recovery_key"].clone();
+    let code = code.as_str().unwrap();
+    assert!(recovery(false).is_err(), "one is replaced only when asked");
+
+    let to = dir.path().join("p.oxybackup");
+    let backup = |run: Arc<BackupRun>| {
+        let r = h.backend.backup(to.clone(), None, run);
+        r.recv_timeout(wait).unwrap()
+    };
+    let stopped = Arc::<BackupRun>::default();
+    stopped
+        .stop
+        .store(true, std::sync::atomic::Ordering::Relaxed);
+    assert!(backup(stopped).is_err() && !to.exists(), "no half a file");
+    let done = backup(Arc::default()).unwrap();
+    let bytes = std::fs::read(&to).unwrap();
+    assert_eq!(done["bytes"], bytes.len());
+    assert!(!done.to_string().contains(code));
+    assert!(backup(Arc::default()).unwrap_err().contains("exists"));
+    assert_eq!(std::fs::read(&to).unwrap(), bytes);
+
+    h.backend
+        .block_on(async {
+            let mut c = oxytalon_api::connect(&project).await.unwrap();
+            c.shutdown(pb::ShutdownRequest {}).await
+        })
+        .unwrap();
+    server.join().unwrap().unwrap();
+}
